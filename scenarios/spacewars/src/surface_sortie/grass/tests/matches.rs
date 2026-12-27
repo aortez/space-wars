@@ -20,7 +20,7 @@ fn sparse_patches_preserve_ore_surface_and_spawns_and_start_with_finite_stores()
         let mut game = ordinary(seed);
         let mut plain = game.clone();
         let mut grass = game.clone();
-        grass.plant_match(false);
+        grass.plant_match(false, MatchClimate::Varied);
         game.enable_match_plants();
         let setup = game.match_planting().unwrap().clone();
         assert_eq!(setup.patches.len(), 2, "seed {seed} {setup:?}");
@@ -321,7 +321,7 @@ fn dense_cut_pairs_use_the_same_ground_and_keep_one_clock() {
             off.enable_dirt_mode(mode);
         }
         let mut grass = off.clone();
-        grass.enable_grass_control();
+        grass.enable_grass_control(MatchClimate::Varied);
         let mut on = off.clone();
         on.enable_match_plants();
         assert_eq!(

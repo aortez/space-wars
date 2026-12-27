@@ -78,6 +78,8 @@ pub enum AnalysisSuite {
     NesSmb2,
     /// Evaluate all ten NES Bubble Bobble curriculum tiers (`bb-r1..bb-full-run`).
     NesBubbleBobble,
+    /// Evaluate all ten NES Super Mario Bros. 3 curriculum tiers (`smb3-1-1..smb3-full-game`).
+    NesSmb3,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -364,6 +366,7 @@ impl SensoryPathway {
                 dst.contra_extras[10] = src.contra_extras[10];
                 dst.smb2_extras[10..12].copy_from_slice(&src.smb2_extras[10..12]);
                 dst.bb_extras[12] = src.bb_extras[12];
+                dst.smb3_extras[14..16].copy_from_slice(&src.smb3_extras[14..16]);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
@@ -381,6 +384,8 @@ impl SensoryPathway {
                 dst.smb2_extras[12..14].copy_from_slice(&src.smb2_extras[12..14]);
                 dst.bb_extras[..12].copy_from_slice(&src.bb_extras[..12]);
                 dst.bb_extras[13..17].copy_from_slice(&src.bb_extras[13..17]);
+                dst.smb3_extras[..14].copy_from_slice(&src.smb3_extras[..14]);
+                dst.smb3_extras[16] = src.smb3_extras[16];
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]);
@@ -409,6 +414,7 @@ impl SensoryPathway {
                 dst.contra_extras[10] = 0.0;
                 dst.smb2_extras[10..12].fill(0.0);
                 dst.bb_extras[12] = 0.0;
+                dst.smb3_extras[14..16].fill(0.0);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
@@ -426,6 +432,8 @@ impl SensoryPathway {
                 dst.smb2_extras[12..14].fill(0.0);
                 dst.bb_extras[..12].fill(0.0);
                 dst.bb_extras[13..17].fill(0.0);
+                dst.smb3_extras[..14].fill(0.0);
+                dst.smb3_extras[16] = 0.0;
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].fill(0.0);
@@ -896,6 +904,7 @@ fn run_profiled_model_with_options(
                 smb2_controls: Vec::new(),
                 bb_controls: Vec::new(),
                 bb_p2_controls: Vec::new(),
+                smb3_controls: Vec::new(),
                 behavior: None,
             },
             roll_state.finish(),
@@ -1103,6 +1112,7 @@ fn run_profiled_reference_with_rom(
             smb2_controls: Vec::new(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -1168,6 +1178,7 @@ fn run_profiled(
             smb2_controls: Vec::new(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -2436,6 +2447,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::NesContra => CreatureTask::NesContra.curriculum_tiers(),
         AnalysisSuite::NesSmb2 => CreatureTask::NesSmb2.curriculum_tiers(),
         AnalysisSuite::NesBubbleBobble => CreatureTask::NesBubbleBobble.curriculum_tiers(),
+        AnalysisSuite::NesSmb3 => CreatureTask::NesSmb3.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2453,7 +2465,8 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                 | CreatureTask::NesSmb
                 | CreatureTask::NesContra
                 | CreatureTask::NesSmb2
-                | CreatureTask::NesBubbleBobble => task.curriculum_tiers(),
+                | CreatureTask::NesBubbleBobble
+                | CreatureTask::NesSmb3 => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {
@@ -2543,6 +2556,7 @@ fn resolve_external_rom_for_snapshots(
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
+            | CreatureTask::NesSmb3
     ) {
         return Ok(None);
     }
@@ -2586,6 +2600,9 @@ fn resolve_external_rom_for_snapshots(
             saved_rom_path,
             expected_identity,
         )?,
+        CreatureTask::NesSmb3 => {
+            crate::nes_training::smb3::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
+        }
         _ => unreachable!(),
     };
     Ok(Some(rom))

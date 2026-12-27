@@ -15,8 +15,8 @@ use engine_common::{
     brain_controls::{
         BUBBLE_BOBBLE_PROFILE, BodyProfile, BrainBinding, BubbleBobbleControls, CONTRA_PROFILE,
         CROW_PROFILE, ContraControls, CreatureControls, CrowControls, SHIP_PROFILE, SMB2_PROFILE,
-        SPACELING_PROFILE, ShipControls, Smb2Controls, SpacelingControls, TANK_PROFILE,
-        TankControls,
+        SMB3_PROFILE, SPACELING_PROFILE, ShipControls, Smb2Controls, Smb3Controls,
+        SpacelingControls, TANK_PROFILE, TankControls,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -776,6 +776,8 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
             CreatureTask::NesSmb2
         } else if genome.binding().profile == BUBBLE_BOBBLE_PROFILE {
             CreatureTask::NesBubbleBobble
+        } else if genome.binding().profile == SMB3_PROFILE {
+            CreatureTask::NesSmb3
         } else {
             CreatureTask::ClockDuck
         };
@@ -858,6 +860,7 @@ pub struct LiveCreatureDriver {
     last_contra_controls: ContraControls,
     last_smb2_controls: Smb2Controls,
     last_bb_controls: BubbleBobbleControls,
+    last_smb3_controls: Smb3Controls,
     invalid_decisions: u64,
 }
 
@@ -881,6 +884,7 @@ impl LiveCreatureDriver {
             last_contra_controls: ContraControls::default(),
             last_smb2_controls: Smb2Controls::default(),
             last_bb_controls: BubbleBobbleControls::default(),
+            last_smb3_controls: Smb3Controls::default(),
             invalid_decisions: 0,
         })
     }
@@ -906,6 +910,7 @@ impl LiveCreatureDriver {
             last_contra_controls: ContraControls::default(),
             last_smb2_controls: Smb2Controls::default(),
             last_bb_controls: BubbleBobbleControls::default(),
+            last_smb3_controls: Smb3Controls::default(),
             invalid_decisions: 0,
         })
     }
@@ -954,6 +959,10 @@ impl LiveCreatureDriver {
         self.last_bb_controls
     }
 
+    pub fn last_smb3_controls(&self) -> Smb3Controls {
+        self.last_smb3_controls
+    }
+
     pub fn invalid_decisions(&self) -> u64 {
         self.invalid_decisions
     }
@@ -971,6 +980,7 @@ impl LiveCreatureDriver {
         self.last_contra_controls = ContraControls::default();
         self.last_smb2_controls = Smb2Controls::default();
         self.last_bb_controls = BubbleBobbleControls::default();
+        self.last_smb3_controls = Smb3Controls::default();
     }
 
     /// Runs one forward step through the C3 network and decodes ordinary
@@ -1137,6 +1147,26 @@ impl LiveCreatureDriver {
             }
         };
         self.last_bb_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the C3 network and decodes ordinary
+    /// [`Smb3Controls`] for a bound `smb3_controls_v1` body profile.
+    pub fn decide_smb3(&mut self, observation: &CreatureObservation) -> Smb3Controls {
+        let controls = match self.genome.infer(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = Smb3Controls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                Smb3Controls::default()
+            }
+        };
+        self.last_smb3_controls = controls;
         controls
     }
 }

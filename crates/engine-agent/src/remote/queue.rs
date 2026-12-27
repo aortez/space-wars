@@ -1239,6 +1239,7 @@ fn normalize_label(raw: Option<&str>, spec: &QueueJobSpec, id: u64) -> Result<St
                 CreatureTask::NesContra => "contra",
                 CreatureTask::NesSmb2 => "smb2",
                 CreatureTask::NesBubbleBobble => "bb",
+                CreatureTask::NesSmb3 => "smb3",
             };
             format!("{short}-g{}-s{}", config.generations, config.seed)
         }

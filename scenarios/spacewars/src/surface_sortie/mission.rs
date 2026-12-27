@@ -176,11 +176,56 @@ pub struct MissionObservationV1 {
     /// show it to a player. Absent when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tanks: Vec<MissionTank>,
+    /// Live Planetary Start Field Foundry complexes and surface defenses
+    /// (`FoundryCanopy` and `DefenseTurret`), read-only with honest first-solid
+    /// sight lines. Empty in standard `Start: Ships` matches and labs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub launch_sites: Vec<MissionLaunchSite>,
 }
 
 /// How far from a seat's ship a tank's line of sight is asked, a little
 /// beyond the laser's reach of 250.
 pub const MISSION_TANK_SIGHT: f32 = 260.0;
+/// Canonical engagement range of an anchored Planetary Start `DefenseTurret`.
+pub const MISSION_TURRET_RANGE: f32 = heavy_launch::defense::TURRET_RANGE;
+
+/// One Field-Foundry-forged surface defense structure (`FoundryCanopy` or
+/// `DefenseTurret`) as an orbital ship sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct MissionDefenseTarget {
+    pub position: Vec2,
+    pub velocity: Vec2,
+    pub health_fraction: f32,
+    /// True when the defense is actively armed (e.g. a bedrock-anchored
+    /// `DefenseTurret` able to track and fire anti-air rounds).
+    pub armed: bool,
+    /// First-solid line-of-sight check from the observing ship within
+    /// [`MISSION_TANK_SIGHT`].
+    pub visible: bool,
+}
+
+/// One live Planetary Start launch complex as an orbital ship sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct MissionLaunchSite {
+    pub owner: PlayerId,
+    pub hostile: bool,
+    pub planet: usize,
+    /// True while the owning seat has not yet commissioned its scratch-built
+    /// starship and is still working on the surface.
+    pub pre_launch: bool,
+    /// Local planetary radial up at the Field Foundry hearth.
+    pub pad_up: Vec2,
+    pub foundry_position: Vec2,
+    pub foundry_velocity: Vec2,
+    pub foundry_anchored: bool,
+    /// True when the observing ship has an unobstructed sight line to the
+    /// Field Foundry hearth or its immediate bedrock/sill footing.
+    pub foundry_visible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canopy: Option<MissionDefenseTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turret: Option<MissionDefenseTarget>,
+}
 
 /// A live tank as a seat sees it: where its chassis is and how it moves, the
 /// planet whose claim counts it, what its armor has left, and whether the
@@ -787,6 +832,7 @@ impl SurfaceSortieState {
                 .vehicle_continuation = Some(continuation);
         }
         let tanks = self.mission_tanks(player, &local.combat);
+        let launch_sites = self.mission_launch_sites(player, &local.combat);
         let observer_position = self
             .world
             .physics
@@ -851,7 +897,107 @@ impl SurfaceSortieState {
             opponents,
             allies,
             tanks,
+            launch_sites,
         }
+    }
+
+    /// Live Planetary Start Field Foundry complexes and surface defenses as
+    /// seat `player` sees them, with honest first-solid sight lines.
+    fn mission_launch_sites(
+        &self,
+        player: usize,
+        combat: &combat::CombatObservationV2,
+    ) -> Vec<MissionLaunchSite> {
+        if !self.is_planetary_start() {
+            return Vec::new();
+        }
+        let pilot = &combat.recovery.flight.pilot;
+        let aboard = pilot.queries_ready
+            && pilot.ship_available
+            && matches!(pilot.location, PilotLocation::Aboard(_));
+        let world = &self.world.physics.world;
+        let sight_hits = |target_pos: Vec2, expected_entity: PhysicsId, allow_footing: bool| {
+            if !aboard {
+                return false;
+            }
+            let delta = target_pos - pilot.ship.position;
+            let dist = delta.length();
+            if dist <= 0.01 || dist > MISSION_TANK_SIGHT {
+                return false;
+            }
+            let Some((hit_entity, hit_point)) = self.world.physics.cast_sight_entity(
+                pilot.vehicle.0,
+                pilot.ship.position,
+                delta / dist,
+                dist,
+            ) else {
+                return false;
+            };
+            hit_entity == expected_entity
+                || (allow_footing && hit_point.distance_to(target_pos) <= 2.6)
+        };
+
+        self.world
+            .terrain
+            .heavy_launches
+            .iter()
+            .filter_map(|heavy| {
+                let seat = heavy.owner;
+                let owner_pilot = self.pilots.get(seat)?;
+                let foundry = heavy.foundry.as_ref()?;
+                let hearth_pose = world.motion(foundry.hearth.timber.body)?;
+                let planet = self.world.planets.get(heavy.planet)?;
+                let pad_up = (hearth_pose.position - planet.position).normalized();
+                let hostile = !self.world.same_side(player, seat);
+                let ship = self.world.ships.get(owner_pilot.vehicle.0);
+                let in_orbit_ship = owner_pilot.aboard_ship()
+                    && ship.is_some_and(|s| !s.dead && s.form == ShipForm::Ship);
+                let pre_launch = !heavy.boarded_once && !in_orbit_ship;
+                let foundry_anchored = foundry.anchored(world);
+                let foundry_visible = sight_hits(hearth_pose.position, heavy.ids.foundry, true);
+
+                let canopy = heavy.canopy.as_ref().and_then(|c| {
+                    let pose = world.motion(c.body.body)?;
+                    Some(MissionDefenseTarget {
+                        position: pose.position,
+                        velocity: pose.linear_velocity,
+                        health_fraction: (c.health
+                            / heavy_launch::defense::CANOPY_MAX_HEALTH.max(1.0))
+                        .clamp(0.0, 1.0),
+                        armed: false,
+                        visible: sight_hits(pose.position, heavy.ids.foundry_canopy, false),
+                    })
+                });
+
+                let turret = heavy.turret.as_ref().and_then(|t| {
+                    let pose = world.motion(t.body.body)?;
+                    let armed = t.anchored(world);
+                    Some(MissionDefenseTarget {
+                        position: pose.position,
+                        velocity: pose.linear_velocity,
+                        health_fraction: (t.health
+                            / heavy_launch::defense::TURRET_MAX_HEALTH.max(1.0))
+                        .clamp(0.0, 1.0),
+                        armed,
+                        visible: sight_hits(pose.position, heavy.ids.defense_turret, false),
+                    })
+                });
+
+                Some(MissionLaunchSite {
+                    owner: owner_pilot.owner,
+                    hostile,
+                    planet: heavy.planet,
+                    pre_launch,
+                    pad_up,
+                    foundry_position: hearth_pose.position,
+                    foundry_velocity: hearth_pose.linear_velocity,
+                    foundry_anchored,
+                    foundry_visible,
+                    canopy,
+                    turret,
+                })
+            })
+            .collect()
     }
 
     /// The live tanks as seat `player` sees them.

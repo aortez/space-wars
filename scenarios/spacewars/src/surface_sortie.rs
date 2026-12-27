@@ -1391,7 +1391,7 @@ impl Scenario for SurfaceSortieScenario {
             #[cfg(feature = "plant-qualification")]
             let start = std::time::Instant::now();
             bed.apply_failures(&mut state.world);
-            bed.advance(&state.world, dt);
+            bed.advance(&state.world, dt, state.planting.as_deref());
             #[cfg(feature = "plant-qualification")]
             bed.profile.finish(start.elapsed());
         }

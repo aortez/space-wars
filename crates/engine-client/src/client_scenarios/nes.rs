@@ -13,6 +13,10 @@ use engine_agent::{
         contra::is_contra_cartridge,
         smb::is_smb1_cartridge,
         smb2::is_smb2_cartridge,
+        smb3::{
+            build_smb3_observation, controls_to_buttons as smb3_controls_to_nes_buttons,
+            is_smb3_cartridge, is_smb3_gameplay_active,
+        },
     },
 };
 use engine_common::{
@@ -20,9 +24,10 @@ use engine_common::{
     NesSmb2CoursePattern, NesSmbCoursePattern, RenderFrame, Settings, StepResult, TickModel,
     brain_controls::{
         BodyProfile, BubbleBobbleControls, ContraControls, CreatureControls, Smb2Controls,
+        Smb3Controls,
     },
 };
-use engine_nes::{AudioOutput, ControllerButtons, FrameInput, NES_PALETTE_RGB565};
+use engine_nes::{AudioOutput, ControllerButtons, FrameInput, NES_PALETTE_RGB565, NesMachine};
 use scenario_nes::{NesAction, NesScenarioConfig, NesScenarioError, NesScenarioState};
 use spacewars_ai::c3::CreatureObservation;
 
@@ -255,6 +260,7 @@ enum LiveNesBrain {
     Contra(LiveContraBrain),
     Smb2(LiveSmb2Brain),
     BubbleBobble(LiveBubbleBobbleBrain),
+    Smb3(LiveSmb3Brain),
 }
 
 struct LiveBubbleBobbleBrain {
@@ -490,6 +496,92 @@ impl LiveSmb2Brain {
     }
 }
 
+struct LiveSmb3Brain {
+    driver: LiveCreatureDriver,
+    observation: CreatureObservation,
+    prev_controls: Smb3Controls,
+    in_stage: bool,
+    prev_lives: u8,
+    active: bool,
+}
+
+impl LiveSmb3Brain {
+    fn new(driver: LiveCreatureDriver) -> Self {
+        Self {
+            driver,
+            observation: CreatureObservation::default(),
+            prev_controls: Smb3Controls::default(),
+            in_stage: false,
+            prev_lives: 4,
+            active: true,
+        }
+    }
+
+    fn yield_to_human(&mut self) {
+        self.active = false;
+        self.in_stage = false;
+    }
+
+    fn reset_stage(&mut self) {
+        self.driver.reset();
+        self.prev_controls = Smb3Controls::default();
+        self.in_stage = false;
+    }
+
+    fn next_buttons_from_machine(&mut self, machine: &NesMachine) -> ControllerButtons {
+        if !self.active {
+            return ControllerButtons::NONE;
+        }
+        let ram = machine.bus().ram();
+        let stage_ended = ram[0x070a] == 0
+            || ram[0x00f1] != 0
+            || ram[0x0014] != 0
+            || ram[0x078d] != 0
+            || (self.in_stage && ram[0x0736] < self.prev_lives);
+        if !is_smb3_gameplay_active(machine) {
+            // Reset recurrent C3 state only at genuine stage/episode boundaries
+            // (World Map, Title, death, stage exit, Bowser defeat), preserving
+            // recurrent state and `prev_controls` across door/pipe transitions,
+            // halt ticks, and pauses to match training and Inspector playback.
+            if self.in_stage && stage_ended {
+                self.reset_stage();
+            }
+            return ControllerButtons::NONE;
+        }
+        if !self.in_stage {
+            self.driver.reset();
+            self.prev_controls = Smb3Controls::default();
+            self.in_stage = true;
+            self.prev_lives = ram[0x0736];
+        } else {
+            self.prev_lives = self.prev_lives.max(ram[0x0736]);
+        }
+        if build_smb3_observation(machine, self.prev_controls, &mut self.observation).is_ok() {
+            let controls = self.driver.decide_smb3(&self.observation);
+            self.prev_controls = controls;
+            return smb3_controls_to_nes_buttons(controls);
+        }
+        ControllerButtons::NONE
+    }
+
+    fn apply_frame_for_machine(
+        &mut self,
+        machine: &NesMachine,
+        controllers: &mut [ControllerButtons; 2],
+    ) {
+        let active_play = is_smb3_gameplay_active(machine);
+        if controllers[0] != ControllerButtons::NONE {
+            if active_play {
+                self.yield_to_human();
+            }
+            return;
+        }
+        if self.active {
+            controllers[0] = self.next_buttons_from_machine(machine);
+        }
+    }
+}
+
 impl LiveNesBrain {
     fn is_gameplay_active(&self, state: &NesScenarioState) -> bool {
         match self {
@@ -497,6 +589,7 @@ impl LiveNesBrain {
             Self::Contra(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::Smb2(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::BubbleBobble(b) => b.adapter.is_gameplay_active(state.machine()),
+            Self::Smb3(_) => is_smb3_gameplay_active(state.machine()),
         }
     }
 
@@ -544,6 +637,9 @@ impl LiveNesBrain {
                 } else if b.active {
                     controllers[0] = b.next_buttons(state);
                 }
+            }
+            Self::Smb3(b) => {
+                b.apply_frame_for_machine(state.machine(), controllers);
             }
         }
     }
@@ -604,6 +700,13 @@ fn create(
             BodyProfile::nes_bubble_bobble(),
         )
         .map(|d| LiveNesBrain::BubbleBobble(LiveBubbleBobbleBrain::new(d)))
+    } else if is_smb3_cartridge(&asset.image, Some(&asset.display_name)) {
+        resolve_live_driver(
+            settings.creature_brains.nes_brain.as_deref(),
+            ENV_NES_BRAIN,
+            BodyProfile::nes_smb3(),
+        )
+        .map(|d| LiveNesBrain::Smb3(LiveSmb3Brain::new(d)))
     } else {
         None
     };
@@ -1029,6 +1132,139 @@ mod tests {
         assert!(
             brain.in_episode[1],
             "P2 must resume once death animation ends"
+        );
+    }
+
+    #[test]
+    fn smb3_live_brain_preserves_state_across_interruptions_and_supports_takeover() {
+        use engine_common::brain_controls::BrainBinding;
+        use engine_nes::{AudioOutput, CartridgeImage, MachineConfig, NesMachine, VideoOutput};
+        use spacewars_ai::c3::C3Genome;
+        use std::sync::Arc;
+
+        // Build a minimal valid iNES Mapper 4 (MMC3) ROM with PRG-RAM enabled so
+        // NesMachine exposes both RAM ($0000..$07FF) and 8 KiB PRG-RAM ($6000..$7FFF).
+        let mut ines = vec![0_u8; 16 + 32 * 1024 + 8 * 1024];
+        ines[0..4].copy_from_slice(b"NES\x1a");
+        ines[4] = 2; // 32 KiB PRG-ROM
+        ines[5] = 1; // 8 KiB CHR-ROM
+        ines[6] = 0x42; // Mapper 4 low nibble + battery-backed PRG-RAM
+        let cart = CartridgeImage::parse(&ines).unwrap();
+        let mut machine = NesMachine::power_on(
+            cart,
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+
+        let genome = Arc::new(C3Genome::random_for_binding(73, 0, BrainBinding::smb3()));
+        let live_driver = LiveCreatureDriver::from_genome(
+            "smb3-live",
+            "SMB3 Live",
+            Arc::clone(&genome),
+            BodyProfile::nes_smb3(),
+        )
+        .unwrap();
+        let mut ref_driver = LiveCreatureDriver::from_genome(
+            "smb3-ref",
+            "SMB3 Ref",
+            Arc::clone(&genome),
+            BodyProfile::nes_smb3(),
+        )
+        .unwrap();
+
+        let mut brain = LiveSmb3Brain::new(live_driver);
+
+        // 1. On World Map ($070A == 0), human presses directions/A to pick a stage:
+        //    brain must stay silent AND preserve ownership (`active == true`).
+        {
+            let ram = machine.bus_mut().ram_mut();
+            ram[0x070a] = 0; // World Map
+            ram[0x0100] = 0xc0;
+            ram[0x0729] = 0x0d;
+        }
+        let mut map_ctrls = [
+            ControllerButtons::RIGHT | ControllerButtons::A,
+            ControllerButtons::NONE,
+        ];
+        brain.apply_frame_for_machine(&machine, &mut map_ctrls);
+        assert_eq!(
+            map_ctrls[0],
+            ControllerButtons::RIGHT | ControllerButtons::A
+        );
+        assert!(
+            brain.active,
+            "Q2: World Map input must preserve SMB3 brain ownership"
+        );
+
+        // 2. Enter active gameplay ($070A=1, $0100=0xC0, $00EB=0x18).
+        {
+            let ram = machine.bus_mut().ram_mut();
+            ram[0x070a] = 1;
+            ram[0x0100] = 0xc0;
+            ram[0x00eb] = 0x18;
+            ram[0x0090] = 48;
+            ram[0x0087] = 1;
+            ram[0x00a2] = 128;
+            ram[0x0736] = 4;
+        }
+        let mut ref_obs = CreatureObservation::default();
+        let mut ref_prev = Smb3Controls::default();
+        for step in 0..4 {
+            machine.bus_mut().ram_mut()[0x0090] = 48 + step * 6;
+            build_smb3_observation(&machine, ref_prev, &mut ref_obs).unwrap();
+            let expected = ref_driver.decide_smb3(&ref_obs);
+            ref_prev = expected;
+
+            let mut ctrls = [ControllerButtons::NONE; 2];
+            brain.apply_frame_for_machine(&machine, &mut ctrls);
+            assert_eq!(
+                ctrls[0],
+                smb3_controls_to_nes_buttons(expected),
+                "pre-door tick {step} must match reference driver"
+            );
+        }
+
+        // 3. B6: Temporary door/pipe junction interruption ($03DE = 3) for 6 frames:
+        //    live brain must emit NONE without resetting recurrent state or prev_controls!
+        machine.bus_mut().ram_mut()[0x03de] = 3;
+        for _ in 0..6 {
+            let mut ctrls = [ControllerButtons::NONE; 2];
+            brain.apply_frame_for_machine(&machine, &mut ctrls);
+            assert_eq!(ctrls[0], ControllerButtons::NONE);
+        }
+
+        // Resume active gameplay ($03DE = 0): next decision MUST match reference driver
+        // whose recurrent state was never reset across the door transition!
+        machine.bus_mut().ram_mut()[0x03de] = 0;
+        machine.bus_mut().ram_mut()[0x0090] = 96;
+        build_smb3_observation(&machine, ref_prev, &mut ref_obs).unwrap();
+        let expected_post_door = ref_driver.decide_smb3(&ref_obs);
+        let mut post_ctrls = [ControllerButtons::NONE; 2];
+        brain.apply_frame_for_machine(&machine, &mut post_ctrls);
+        assert_eq!(
+            post_ctrls[0],
+            smb3_controls_to_nes_buttons(expected_post_door),
+            "B6: post-door decision must match training/playback without recurrent-state reset"
+        );
+
+        // 4. Q2: Active P1 human input immediately yields control and stays disabled on
+        //    subsequent released frames!
+        let mut human_ctrls = [ControllerButtons::LEFT, ControllerButtons::NONE];
+        brain.apply_frame_for_machine(&machine, &mut human_ctrls);
+        assert_eq!(human_ctrls[0], ControllerButtons::LEFT);
+        assert!(
+            !brain.active,
+            "Q2: active gameplay input must yield SMB3 brain to human"
+        );
+        let mut released_ctrls = [ControllerButtons::NONE; 2];
+        brain.apply_frame_for_machine(&machine, &mut released_ctrls);
+        assert_eq!(
+            released_ctrls[0],
+            ControllerButtons::NONE,
+            "Q2: brain must stay disabled on released frames after human takeover"
         );
     }
 }

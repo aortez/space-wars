@@ -2293,7 +2293,8 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             ("settings-3p-ffa", 3, "3P FFA", 6),
             ("settings-2v2-top", 4, "2v2 Teams", 0),
             ("settings-2v2-start", 4, "2v2 Teams", 18),
-            ("settings-2v2-bottom", 4, "2v2 Teams", 19),
+            ("settings-2v2-plants", 4, "2v2 Teams", 19),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 20),
         ] {
             reset_panels(&ui);
             ui.set_launcher_visible(true);
@@ -2330,6 +2331,17 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             let bar_y = (height as f32 + page_h) / 2.0 - 38.0;
 
             if tag == "settings-2v2-bottom" {
+                let next_x = (width as f32 + page_w) / 2.0 - 62.0;
+                for label in ["Mild", "Humid", "Arid", "Frost", "Varied"] {
+                    click_at(next_x, bar_y - 56.0);
+                    assert_eq!(
+                        ui.get_launcher_match_climate().as_str(),
+                        label,
+                        "{width}x{height}"
+                    );
+                }
+            }
+            if tag == "settings-2v2-plants" {
                 // The last row must scroll into view above the fixed buttons.
                 let next_x = (width as f32 + page_w) / 2.0 - 62.0;
                 assert!(!ui.get_launcher_match_plants());

@@ -1877,6 +1877,7 @@ fn ui_state(
             match_water: window.get_launcher_match_water(),
             match_atmospheres: window.get_launcher_match_atmospheres(),
             match_plants: window.get_launcher_match_plants(),
+            match_climate: window.get_launcher_match_climate().to_string(),
             match_start: window.get_launcher_match_start().to_string(),
             combat_break_interval: window.get_launcher_combat_break_interval().to_string(),
             combat_break_duration: window.get_launcher_combat_break_duration().to_string(),
@@ -2125,6 +2126,7 @@ mod tests {
                 leaving: None,
             }),
             flag: None,
+            monument: None,
             accounting: Default::default(),
         });
         let chess = clock

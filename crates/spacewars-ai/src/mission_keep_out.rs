@@ -11,7 +11,7 @@
 use super::*;
 use crate::landing_safety::distance_to_segment;
 use scenario_spacewars::{
-    surface_sortie::{mission::MissionTank, pilot::LandingSiteId},
+    surface_sortie::{mission::MISSION_TURRET_RANGE, pilot::LandingSiteId},
     tanks::{GUARD_RANGE, TankId},
 };
 
@@ -22,12 +22,17 @@ pub(super) const KEEP_OUT: f32 = GUARD_RANGE + 20.0;
 /// from the barrel, so that it doesn't turn straight back. Routes keep this
 /// far from it, and so does every entry the bot screens for tanks.
 pub(super) const CLEAR: f32 = KEEP_OUT + 20.0;
+/// Anti-air keep-out envelope for a hostile bedrock-anchored Planetary Start
+/// `DefenseTurret` (`MISSION_TURRET_RANGE = 130 m`).
+pub(super) const TURRET_KEEP_OUT: f32 = MISSION_TURRET_RANGE + 18.0;
+pub(super) const TURRET_CLEAR: f32 = TURRET_KEEP_OUT + 20.0;
 /// A ship starts to leave once its present course, against the tank, would
 /// bring it within `KEEP_OUT` of the barrel in this many seconds.
 const LOOKAHEAD: f32 = 2.0;
 /// The radius a route takes a tank's reach to have, as a planet's: a route
 /// keeps 65 beyond it, and turns at a waypoint 105 beyond it.
 pub(super) const ROUTE_RADIUS: f32 = KEEP_OUT + 20.0 - 65.0;
+pub(super) const TURRET_ROUTE_RADIUS: f32 = TURRET_CLEAR - 65.0;
 /// A ship lands nowhere it would come within this of a tank's barrel within
 /// `SITE_HORIZON`, while it lands and its pilot claims, should the site and
 /// the tank go on as they move now.
@@ -59,33 +64,76 @@ pub(super) const CHASE_CLEAR: f32 = CLEAR + LINE_HYSTERESIS;
 /// What the pilot is doing while it leaves a tank's reach, whatever its
 /// mission.
 pub(super) const LEAVING: &str = "leaving a tank's reach";
+/// What the pilot is doing while it leaves a hostile defense turret's reach.
+pub(super) const LEAVING_TURRET: &str = "leaving a turret's reach";
 
-/// The hostile tanks that hold a planet, whose guards fire on the seat. A
-/// tank thrown off its planet holds its fire while it flies loose.
-pub(super) fn guards(o: &MissionObservationV1) -> impl Iterator<Item = &MissionTank> {
-    o.tanks
-        .iter()
-        .filter(|tank| tank.hostile && tank.planet.is_some())
+/// One planetary anti-air guard hazard: either a hostile surface tank or an
+/// anchored Planetary Start anti-air `DefenseTurret`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GuardHazard {
+    pub(super) obstacle: MissionObstacleId,
+    pub(super) planet: usize,
+    pub(super) mount: Vec2,
+    pub(super) velocity: Vec2,
+    pub(super) keep_out: f32,
+    pub(super) clear: f32,
+    pub(super) route_radius: f32,
 }
 
-/// Whether `point` lies within `reach` of the barrel of a hostile tank that
-/// holds a planet.
+/// The hostile ground weapons that hold a planet and fire on the seat: surface
+/// tank guards plus anchored Planetary Start anti-air `DefenseTurret`s.
+pub(super) fn guards(o: &MissionObservationV1) -> impl Iterator<Item = GuardHazard> + '_ {
+    let tanks = o.tanks.iter().filter_map(|tank| {
+        let planet = tank.planet.filter(|_| tank.hostile)?;
+        Some(GuardHazard {
+            obstacle: MissionObstacleId::Tank(tank.id),
+            planet,
+            mount: tank.mount,
+            velocity: tank.motion.velocity,
+            keep_out: KEEP_OUT,
+            clear: CLEAR,
+            route_radius: ROUTE_RADIUS,
+        })
+    });
+    let turrets = o.launch_sites.iter().filter_map(|site| {
+        let turret = site.turret.filter(|t| site.hostile && t.armed)?;
+        Some(GuardHazard {
+            obstacle: MissionObstacleId::Turret(site.owner),
+            planet: site.planet,
+            mount: turret.position,
+            velocity: turret.velocity,
+            keep_out: TURRET_KEEP_OUT,
+            clear: TURRET_CLEAR,
+            route_radius: TURRET_ROUTE_RADIUS,
+        })
+    });
+    tanks.chain(turrets)
+}
+
+/// Whether `point` lies within `reach` of the barrel of a hostile tank or
+/// armed defense turret that holds a planet.
 pub(super) fn guarded(o: &MissionObservationV1, point: Vec2, reach: f32) -> bool {
-    guards(o).any(|tank| point.distance_to(tank.mount) < reach)
+    guards(o).any(|guard| {
+        let limit = reach.max(guard.clear - CLEAR + reach);
+        point.distance_to(guard.mount) < limit
+    })
 }
 
 /// Whether something at `position`, moving at `velocity`, lies within
 /// `reach` of a guard's barrel or would come within it in `LOOKAHEAD` on its
 /// present course.
 pub(super) fn nears(o: &MissionObservationV1, position: Vec2, velocity: Vec2, reach: f32) -> bool {
-    guards(o).any(|tank| approach(position, velocity, tank) < reach)
+    guards(o).any(|guard| {
+        let limit = reach.max(guard.clear - CLEAR + reach);
+        approach(position, velocity, guard) < limit
+    })
 }
 
 /// How near the straight line from `from` to `to` passes the nearest guard's
 /// barrel, infinitely far with no guard.
 pub(super) fn reach_clearance(o: &MissionObservationV1, from: Vec2, to: Vec2) -> f32 {
     guards(o)
-        .map(|tank| distance_to_segment(tank.mount, from, to))
+        .map(|guard| distance_to_segment(guard.mount, from, to) - (guard.clear - CLEAR))
         .fold(f32::INFINITY, f32::min)
 }
 
@@ -146,10 +194,11 @@ pub(super) fn guarded_sites(o: &MissionObservationV1) -> impl Iterator<Item = La
     p.sites
         .iter()
         .filter(move |site| {
-            guards(o).any(|tank| {
-                let offset = site.vehicle_position - tank.mount;
-                let relative = site.velocity - tank.motion.velocity;
-                closest(offset, relative, SITE_HORIZON) < SITE_REACH
+            guards(o).any(|guard| {
+                let offset = site.vehicle_position - guard.mount;
+                let relative = site.velocity - guard.velocity;
+                let reach = SITE_REACH.max(guard.clear);
+                closest(offset, relative, SITE_HORIZON) < reach
             })
         })
         .map(|site| site.id)
@@ -187,28 +236,29 @@ impl MaterialMissionPilot {
     }
 
     /// The guards whose reach the ship keeps out of: all but the tank the
-    /// pilot attacks.
+    /// pilot attacks or the launch site it is actively raiding.
     pub(super) fn opposing_guards<'a>(
         &self,
         o: &'a MissionObservationV1,
-    ) -> impl Iterator<Item = &'a MissionTank> + use<'a> {
-        let attacked = self.telemetry.assault.map(|assault| assault.tank);
-        guards(o).filter(move |tank| Some(tank.id) != attacked)
+    ) -> impl Iterator<Item = GuardHazard> + use<'a> {
+        let attacked_tank = self.telemetry.assault.map(|assault| assault.tank);
+        let raided_owner = self.raided_site_owner(o);
+        guards(o).filter(move |guard| match guard.obstacle {
+            MissionObstacleId::Tank(id) => Some(id) != attacked_tank,
+            MissionObstacleId::Turret(owner) => Some(owner) != raided_owner,
+            MissionObstacleId::Planet(_) | MissionObstacleId::Sun => true,
+        })
     }
 
-    /// Flies the ship out of the reach of a hostile tank that holds a planet,
-    /// while the pilot is aboard its whole ship and would come within
-    /// `KEEP_OUT` of the tank's barrel within `LOOKAHEAD` on its present
-    /// course, or has yet to get `CLEAR` of it since it last had to leave. Of
-    /// several such tanks, it leaves the one whose limit it would come
-    /// farthest within. An attack on a tank flies as it would near that tank,
-    /// and so does a ship within the `GROUND_BAND`. A chase gives way to the
-    /// leaving and waits to start again, and a landing in hand starts the
-    /// times in which it must make progress again once it goes on.
+    /// Flies the ship out of the reach of a hostile tank or armed defense
+    /// turret that holds a planet, while the pilot is aboard its whole ship
+    /// and would come within `keep_out` within `LOOKAHEAD` on its present
+    /// course, or has yet to get `clear` since it last had to leave.
     pub(super) fn keep_out_intent(&mut self, o: &MissionObservationV1) -> Option<CombatIntent> {
         let c = &o.local.combat;
         let p = &c.recovery.flight.pilot;
         let leaving = self.leaving.take();
+        let leaving_turret = self.leaving_turret.take();
         if !o.match_rules
             || !p.controls_armed
             || !p.ship_available
@@ -217,48 +267,60 @@ impl MaterialMissionPilot {
         {
             return None;
         }
-        let (tank, _) = self
+        let (guard, _) = self
             .opposing_guards(o)
-            .map(|tank| {
-                let limit = if leaving.is_some_and(|l| l.tank == tank.id) {
-                    CLEAR
-                } else {
-                    KEEP_OUT
+            .map(|guard| {
+                let is_same = match guard.obstacle {
+                    MissionObstacleId::Tank(id) => leaving.is_some_and(|l| l.tank == id),
+                    MissionObstacleId::Turret(owner) => leaving_turret == Some(owner),
+                    MissionObstacleId::Planet(_) | MissionObstacleId::Sun => false,
                 };
+                let limit = if is_same { guard.clear } else { guard.keep_out };
                 (
-                    tank,
-                    approach(p.ship.position, p.ship.velocity, tank) - limit,
+                    guard,
+                    approach(p.ship.position, p.ship.velocity, guard) - limit,
                 )
             })
             .filter(|&(_, margin)| margin < 0.0)
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        let planet = o.planets.iter().find(|q| Some(q.index) == tank.planet)?;
+        let planet = o.planets.iter().find(|q| q.index == guard.planet)?;
         if within_ground_band(o) {
             self.leaving = leaving;
+            self.leaving_turret = leaving_turret;
             return None;
         }
-        if leaving.is_none() {
-            self.planet_event(p.tick, tank.planet, "leaving_reach", None);
+        if leaving.is_none() && leaving_turret.is_none() {
+            self.planet_event(p.tick, Some(guard.planet), "leaving_reach", None);
         }
-        self.end_pursuit(p.tick, LEAVING);
+        let reason = match guard.obstacle {
+            MissionObstacleId::Turret(owner) => {
+                self.leaving_turret = Some(owner);
+                LEAVING_TURRET
+            }
+            MissionObstacleId::Tank(id) => {
+                self.leaving = Some(Leaving { tank: id });
+                LEAVING
+            }
+            MissionObstacleId::Planet(_) | MissionObstacleId::Sun => LEAVING,
+        };
+        self.end_pursuit(p.tick, reason);
         if let Some(capture) = &mut self.capture {
             capture.restart_progress();
         }
-        self.leaving = Some(Leaving { tank: tank.id });
-        self.telemetry.reason = Some(LEAVING);
-        Some(self.leave_reach(o, tank, planet))
+        self.telemetry.reason = Some(reason);
+        Some(self.leave_reach(o, guard.mount, planet))
     }
 
-    /// Flies the ship straight away from `tank`'s barrel, against the turning
-    /// ground of `planet`, the tank's. Low over a planet, the ship slides round
+    /// Flies the ship straight away from a guard barrel `mount`, against the
+    /// turning ground of `planet`. Low over a planet, the ship slides round
     /// it as it goes, and within `SUN_BAND` of the sun, it goes round the sun.
-    /// Over the tank's planet, it brakes while it closes on the tank, and over
-    /// any planet, while it falls toward the ground too fast to turn and stop
-    /// above it.
+    /// Over the guard's planet, it brakes while it closes on the barrel, and
+    /// over any planet, while it falls toward the ground too fast to turn and
+    /// stop above it.
     pub(super) fn leave_reach(
         &mut self,
         o: &MissionObservationV1,
-        tank: &MissionTank,
+        mount: Vec2,
         planet: &PilotPlanetObservation,
     ) -> CombatIntent {
         let c = &o.local.combat;
@@ -278,7 +340,7 @@ impl MaterialMissionPilot {
         let turning = turn / limits.turn_speed.max(0.1)
             + limits.turn_speed / limits.turn_acceleration.max(0.1);
         let plunging = falling > 2.0 && altitude < falling * turning + falling * falling / 50.0;
-        let away = (ship - tank.mount).normalized();
+        let away = (ship - mount).normalized();
         let below = low.then(|| (lift, p.planet.velocity_at(ship)));
         let sunward = o
             .sun
@@ -289,14 +351,10 @@ impl MaterialMissionPilot {
     }
 }
 
-/// How near a ship at `position`, moving at `velocity`, comes to `tank`'s
-/// barrel within `LOOKAHEAD` on its present course against the tank.
-fn approach(position: Vec2, velocity: Vec2, tank: &MissionTank) -> f32 {
-    closest(
-        position - tank.mount,
-        velocity - tank.motion.velocity,
-        LOOKAHEAD,
-    )
+/// How near a ship at `position`, moving at `velocity`, comes to `guard`'s
+/// barrel within `LOOKAHEAD` on its present course against the guard.
+fn approach(position: Vec2, velocity: Vec2, guard: GuardHazard) -> f32 {
+    closest(position - guard.mount, velocity - guard.velocity, LOOKAHEAD)
 }
 
 /// How near a point at `offset` from another, moving at `relative` against
@@ -351,6 +409,8 @@ fn leaving_velocity(
     desired
 }
 
+#[cfg(test)]
+use scenario_spacewars::surface_sortie::mission::MissionTank;
 #[cfg(test)]
 #[path = "mission_keep_out_tests.rs"]
 pub(super) mod tests;

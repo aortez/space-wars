@@ -511,7 +511,9 @@ impl crate::ClockState {
             return Refused(ActivityRefusal::SpacelingWaits);
         }
         let mut owners = self.arena_owners();
-        owners.push(Owner::Stranded);
+        if !owners.contains(&Owner::Stranded) {
+            owners.push(Owner::Stranded);
+        }
         if let Err(why) = self.arena.admissible(&owners) {
             return Refused(ActivityRefusal::Arena(why));
         }
@@ -538,9 +540,10 @@ impl crate::ClockState {
         };
         let world = self
             .arena
-            .claim_resident(crate::arena::Owner::Stranded, layout);
+            .ensure_resident(crate::arena::Owner::Stranded, layout);
+        let slot = (self.stranded.accounting.escaped_by_rocket as usize) & 1;
         let strand = Strand {
-            slot: 0,
+            slot,
             motion: BodyMotion {
                 position: preview_position(layout),
                 angle: 0.0,
@@ -645,6 +648,13 @@ pub(crate) struct Stranded {
     /// Continuous quiet ticks after the Tier-1 beacon rocket departed before
     /// an orbital recovery pod descends for Stage-2 crewed escape.
     beacon_quiet_ticks: u64,
+    /// Continuous quiet ticks spent on a Clock with an intact standing
+    /// `HeavyMonument` before calling in an orbital resupply pod to
+    /// recommission the existing spaceport.
+    monument_quiet_ticks: u64,
+    /// True while a recovery or spaceport-resupply drop is pending or
+    /// descending, holding `Departure::TimeUp` cleanly.
+    recovery_pending: bool,
     /// Last fastened step and the block used to secure it. Keep the
     /// search mark separately from the shelters we can still land on.
     fastened: Option<(scavenging::StepMark, BodyId)>,
@@ -727,6 +737,8 @@ impl Stranded {
             heavy_launch: None,
             home_quiet_ticks: 0,
             beacon_quiet_ticks: 0,
+            monument_quiet_ticks: 0,
+            recovery_pending: false,
             fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
@@ -814,6 +826,8 @@ impl Stranded {
             heavy_launch: None,
             home_quiet_ticks: 0,
             beacon_quiet_ticks: 0,
+            monument_quiet_ticks: 0,
+            recovery_pending: false,
             fastened: None,
         }
     }
@@ -885,6 +899,8 @@ impl Stranded {
             heavy_launch: Some(heavy),
             home_quiet_ticks: 0,
             beacon_quiet_ticks: 0,
+            monument_quiet_ticks: 0,
+            recovery_pending: false,
             fastened: None,
         }
     }
@@ -1297,7 +1313,7 @@ impl Stranded {
         if self.evicted(around) {
             return self.leave(world, Departure::Event);
         }
-        if self.heavy_launch.is_none()
+        if !self.committed_to_spaceflight()
             && ((self.age >= STAY_TICKS && changed) || self.age >= STAY_TICKS + GRACE_TICKS)
         {
             return self.leave(world, Departure::TimeUp);
@@ -1485,6 +1501,26 @@ impl Stranded {
             block.insert(world, self.layout.pitch, perch());
             self.perch = Some(block);
         }
+    }
+
+    /// True while the spaceling is actively building, fueling, launching, or
+    /// awaiting an orbital recovery/resupply pod so `Departure::TimeUp` never
+    /// beams it out mid-countdown. Halted (`Stopped`) builds release the hold.
+    pub(crate) fn committed_to_spaceflight(&self) -> bool {
+        self.recovery_pending
+            || self
+                .launch_prep
+                .as_ref()
+                .is_some_and(|prep| prep.stage != launch::PrepStage::Stopped)
+            || self.launch.as_ref().is_some_and(|pad| {
+                !pad.departed
+                    && pad.launcher.stage()
+                        != engine_rapier::spaceling::shelter::launch::LaunchStage::Stopped
+            })
+            || self
+                .heavy_launch
+                .as_ref()
+                .is_some_and(|heavy| !heavy.is_stopped())
     }
 
     /// Its tick after the arena's step. It reads its body back, goes by what
@@ -2109,6 +2145,22 @@ impl Scene {
         let Some(spaceling) = &mut self.spaceling else {
             return false;
         };
+        let beacon_waiting = !self.launch_preview
+            && !self.crewed_launch_preview
+            && self.accounting.rockets_launched >= 1
+            && self.monument.is_none()
+            && spaceling.heavy_launch.is_none()
+            && spaceling.launch.as_ref().is_some_and(|pad| pad.departed);
+        let monument_waiting = spaceling.heavy_launch.is_none()
+            && spaceling.launch.is_none()
+            && spaceling.launch_prep.is_none()
+            && self
+                .monument
+                .as_ref()
+                .is_some_and(|monument| monument.intact(world));
+        spaceling.recovery_pending =
+            self.recovery_drop.is_some() || beacon_waiting || monument_waiting;
+
         let gone = spaceling.step(world, around, &mut self.flag);
         if let Some(pad) = &mut spaceling.launch
             && std::mem::take(&mut pad.departure_pending)
@@ -2116,34 +2168,74 @@ impl Scene {
             self.accounting.rockets_launched += 1;
         }
         if gone.is_none() {
-            // Living Clock Act I -> Act II: after the Tier-1 beacon rocket
-            // clears the top of the Clock, an orbital retro-braked recovery
-            // pod descends onto a clear floor bank and unpacks the dry Tier-2
-            // heavy launch complex so the spaceling itself can escape.
+            // Living Clock Act I -> Act II & Generational Spaceport Reuse:
+            // - After a Tier-1 beacon rocket clears the top of the Clock, an
+            //   orbital `InitialHeavyKit` capsule descends onto a clear bank
+            //   and unpacks the dry Tier-2 heavy launch & Field Foundry complex.
+            // - When a later stranded survivor arrives on a Clock with an
+            //   intact standing `HeavyMonument`, a lightweight
+            //   `SpaceportResupply` capsule lands on the monument's right
+            //   trestle apron so the new pilot recommissions the exact same
+            //   physical trestle, anchored Field Foundry, gantry, and sled.
             if let Some(drop) = &mut self.recovery_drop {
                 let landed =
                     drop.post_step(world, spaceling.layout, &mut spaceling.puffs, spaceling.age);
                 if landed && around.quiet_floor() {
+                    let kind = drop.kind;
                     let pad_x = drop.pad_x;
                     drop.remove(world);
                     self.recovery_drop = None;
                     let pilot_entity = spaceling.spaceling.body().entity;
-                    if let Some(mut heavy) =
-                        launch::HeavyPadLaunch::insert(world, spaceling.layout, pad_x, pilot_entity)
-                    {
-                        heavy.paused = true;
-                        spaceling.heavy_launch = Some(heavy);
+                    match kind {
+                        launch::RecoveryDropKind::InitialHeavyKit => {
+                            if let Some(mut heavy) = launch::HeavyPadLaunch::insert(
+                                world,
+                                spaceling.layout,
+                                pad_x,
+                                pilot_entity,
+                            ) {
+                                heavy.paused = true;
+                                spaceling.heavy_launch = Some(heavy);
+                            }
+                        }
+                        launch::RecoveryDropKind::SpaceportResupply => {
+                            if self
+                                .monument
+                                .as_ref()
+                                .is_some_and(|monument| monument.intact(world))
+                                && let Some(monument) = self.monument.take()
+                                && let Some(heavy) = launch::HeavyPadLaunch::recommission_monument(
+                                    monument,
+                                    world,
+                                    pilot_entity,
+                                )
+                            {
+                                spaceling.heavy_launch = Some(heavy);
+                            }
+                        }
                     }
                     spaceling.beacon_quiet_ticks = 0;
+                    spaceling.monument_quiet_ticks = 0;
                 }
-            } else if !self.launch_preview
-                && !self.crewed_launch_preview
-                && self.accounting.rockets_launched >= 1
-                && self.accounting.escaped_by_rocket == 0
-                && spaceling.heavy_launch.is_none()
-                && self.monument.is_none()
-                && spaceling.launch.as_ref().is_some_and(|pad| pad.departed)
-            {
+            } else if monument_waiting {
+                if around.quiet_floor() {
+                    spaceling.monument_quiet_ticks += 1;
+                    if spaceling.monument_quiet_ticks >= launch::MONUMENT_SURVEY_DELAY
+                        && let Some(monument) = &self.monument
+                        && monument.intact(world)
+                    {
+                        self.recovery_drop = launch::RecoveryDrop::insert_resupply(
+                            world,
+                            spaceling.layout,
+                            monument.pad_x,
+                            monument.deck_y,
+                        );
+                        spaceling.monument_quiet_ticks = 0;
+                    }
+                } else {
+                    spaceling.monument_quiet_ticks = 0;
+                }
+            } else if beacon_waiting {
                 if around.quiet_floor() {
                     spaceling.beacon_quiet_ticks += 1;
                     if spaceling.beacon_quiet_ticks >= launch::BEACON_RESPONSE_DELAY {
@@ -2236,7 +2328,7 @@ impl Scene {
 
     /// The scene as Clock's state publishes it, at the run's `tick`: none
     /// until a fight has left a spaceling behind.
-    pub fn state(&self, tick: u64) -> Option<ClockStrandedState> {
+    pub fn state(&self, tick: u64, world: Option<&PhysicsWorld>) -> Option<ClockStrandedState> {
         (self.accounting.stranded > 0).then(|| ClockStrandedState {
             spaceling: self.spaceling.as_ref().map(Stranded::diagnostics),
             flag: self.flag.map(|flag| ClockStrandedFlag {
@@ -2244,6 +2336,11 @@ impl Scene {
                 block: flag.key,
                 age_ticks: tick.saturating_sub(flag.planted),
             }),
+            monument: self
+                .monument
+                .as_ref()
+                .zip(world)
+                .map(|(monument, world)| monument.diagnostics(world)),
             accounting: self.accounting,
         })
     }

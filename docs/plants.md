@@ -969,6 +969,82 @@ tick reports surface intake and neighbor checks. Off schedules no
 plant update or query. The [qualification notes](design/spacewars-moss-qualification.md)
 cover the controls, measurements and replay commands.
 
+### Planetary habitats (#1146)
+
+For a planted material match, **Varied** shuffles Mild, Humid, Arid and
+Frost with its own seed stream and assigns one climate per planet without
+repeating any of the first four. A fixed choice applies to every planet.
+Air and lakes keep their own assignments. A dry planet can have thick air,
+and a lake can sit under thin air. The starting biomass fingerprint stays
+the same across climate choices. Runtime status reports `match_climate`
+and the resolved `planet_climates` in planet order.
+
+Once per simulated second the [habitat sampler](../scenarios/spacewars/src/surface_sortie/grass/climate.rs)
+reads local air density and the rotating water grid at each attached root
+and moss cell. Water deeper than 5 cm helps nearby plants, with the benefit
+falling to zero over 16 m. The search covers at most 25 water columns per
+cell. Soil holds more moisture than rock. Thin air gives hotter days and
+colder nights. Moss uses its own sunlight ray. A root uses the nearest
+living shoot within 3 m on the same support to estimate warmth.
+
+The climate sets a local limit on water intake. Heat reduces that limit,
+and freezing temperatures or a vacuum cut off the supply. Stored water
+can carry a plant through a cold night. The existing plant rules still
+control contact, growth, spending and death. This approximation leaves
+lake volumes and the physics of the air and water unchanged.
+
+`grass_observation().habitat` records the last sample by tissue ID, with
+temperature in °C, sunlight, air density relative to thick surface air,
+shore influence and available water. The last three quantities use
+thousandths. Absent air means the Atmospheres setting is off and the
+pressure penalty is disabled. An airless planet reports zero.
+
+Try **Frost** with air, water and plants on in seed 7. A root on the first
+planet starts in sunlight at 11 °C. A minute in, the same root is in shade
+at −15 °C, still near the lake but unable to take up water. To replay the
+habitat checks and optionally render the four climates on that ledge, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --features plant-qualification --lib grass::tests::habitats
+out=$(mktemp -d)
+SPACEWARS_CLIMATE_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored climate_comparison_on_the_same_ledge --nocapture
+```
+
+### Growth on a new shoreline (#1149)
+
+An impact can expose a new surface and open a path for lake water to
+reach it. Every second the host checks proposed growth sites against
+the current waterline, after terrain edits and water movement. It checks
+the center and foot of each new cushion or shoot against standing water.
+Moss can creep down a damp rock or ore face. Grass runners and roots
+still need soil. The material and water move with the planet, so a site
+that was suitable before a cut can become too wet or too dry afterward.
+
+A new site must supply at least the water its moss or root would spend
+on upkeep. Runners use the same threshold as roots in the soil they cross.
+The host uses the same climate, air and shore calculation as established
+plants. A moss bud uses its lit parent's daylight for the first estimate
+and gets its own sunlight ray on the next plant tick. Each new cell
+still needs a living neighbor, a free slot and enough stored resources.
+A bare crater without a plant nearby stays bare.
+
+In seed 79 under Mild, a crater with a 3 m radius opens an ore shelf
+beside a lake. The paired test removes the water from a copy after
+planting and queues the same cut in both. Both banks start with two
+moss cells. After 42 seconds the wet bank has nine, including one
+where there was solid ore. The dry bank still has two. Draining the
+lake at 42 seconds lets the established colony spend its reserves
+before it dies back. In seed 609 under Arid, moss spreads first,
+then grass sends roots through the surviving soil and adds a shoot.
+
+To check the paired cuts and export the player views locally, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --features plant-qualification --lib grass::tests::shoreline
+out=$(mktemp -d)
+SPACEWARS_SHORE_FRAMES="$out" cargo test --locked --profile ci -p engine-client --features plant-qualification --bin engine-client -- shoreline_comparison --nocapture
+```
+
 ## Wood (#743)
 
 `Role::Wood` is a fifth runtime role, for a tree's trunk and branches, and the

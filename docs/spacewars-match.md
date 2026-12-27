@@ -35,6 +35,25 @@ the [moss](plants.md#moss-in-material-matches-336) can keep growing on
 the moving rock. You can shoot it or crush it with a tank. Claiming a
 planet leaves both plants in place.
 
+With **Plants** on, choose **Options → Climate (next match)**. The default
+**Varied** gives each planet a different climate for that world seed. To
+compare the same ledge across matches, pick one climate for all planets.
+**Mild** offers moderate moisture. **Humid** keeps more water available
+inland. **Arid** makes lake edges especially valuable. **Frost** lets
+plants take up water when the sun warms their patch above freezing.
+
+Changing the climate leaves terrain, lakes, air and starting plants in
+place. On airless planets, plants live on their starting water. Turning
+**Atmospheres** off removes the effect of air on growth. With **Plants**
+off, the game remembers your climate choice for the next planted match.
+See [planetary habitats](plants.md#planetary-habitats-1146) for an example.
+
+Try opening a crater between a lake and a patch of moss. If water flows
+in, watch the exposed rim. Moss can spread onto the [new shoreline](plants.md#growth-on-a-new-shoreline-1149),
+and nearby grass can send runners through damp soil. A plant needs a
+living neighbor to spread from. Drain the lake and the patch may die
+back as its stored water runs out.
+
 A restart or rematch applies the saved choice and starts the same world
 afresh. New Match picks a new seed. You can leave **Dirt physics** off
 and still grow both plants.
@@ -59,7 +78,11 @@ orbital raids, refines `75 kg` golden `ORE` boulders into `+25` base minerals
 (`MineralIngot`) for an operational home base, and doubles post-launch surface
 ship rebuild speed (`4 s` vs. `8 s`) while intact. Autonomous bot seats run
 `FoundryLauncher` on foot (reactively fortifying when a rival reaches orbit)
-and hand straight off to their configured `MissionBot` on commissioning. See
+and hand straight off to their configured `MissionBot` on commissioning—which
+flies autonomous interplanetary orbital raids (`MissionGoal::Raid`, suppressing
+anti-air turrets with evasive jinks, cracking blast canopies, and cratering
+rival foundries) against stranded rivals while respecting armed hostile
+turrets in transit and landing keep-out. See
 the [Planetary Start design note](design/spacewars-planetary-start.md).
 
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions

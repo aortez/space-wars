@@ -6,15 +6,45 @@ struct Patch<'a> {
     world: &'a SpacewarsState,
     availability: [u16; 2],
     light: &'a Sunlight,
+    habitat: &'a [HabitatSample],
+    sites: Option<climate::Sites<'a>>,
+    grass_up: Option<[i32; 2]>,
     target: Option<Support>,
     moss: Option<&'a moss::HabitatState>,
 }
 
+// Follow the interpolated terrain just as the renderer does. Test both
+// the center and the contact, including the diagonal feet of corner moss.
+fn exposed_point(
+    world: &SpacewarsState,
+    r: &RootUptake<'_>,
+    cell: [i32; 2],
+    up: [i32; 2],
+) -> Option<Vec2> {
+    let local = r.terrain.cell_center(CellCoord::new(cell[0], cell[1]));
+    let center = projected_local(r, cell, up, local);
+    let body = r.assembly.body();
+    let point = r.world.body_point_to_world(body, center)?;
+    if world.planetary_water.is_some() {
+        let foot = r
+            .world
+            .body_point_to_world(body, center - vector(up) * 0.5)?;
+        if world.is_point_submerged(point) || world.is_point_submerged(foot) {
+            return None;
+        }
+    }
+    Some(point)
+}
+
 impl Environment for Patch<'_> {
     fn exposure(&self, t: &Tissue) -> Exposure {
+        let mut availability = self.availability;
+        if let Some(site) = self.habitat.iter().find(|s| s.tissue == t.id) {
+            availability[1] = availability[1].min(site.water);
+        }
         Exposure {
             light: self.light.intensity(t.id),
-            ..transfer::exposure(self.world, t, self.availability, self.moss)
+            ..transfer::exposure(self.world, t, availability, self.moss)
         }
     }
 
@@ -41,14 +71,38 @@ impl Environment for Patch<'_> {
             if role == Role::Moss {
                 // Only a traced living parent can select a fragment. A
                 // crop trims empty border cells, not the reachable surface.
-                return size == plants::moss::TISSUE_SIZE
-                    && r.assembly.plant_support() == target
-                    && engine_rapier::moss::contact(r.terrain, r.geometry, cell)
-                        == engine_rapier::root_uptake::ContactReason::Eligible
-                    && moss::surface(&r, cell).is_some()
-                    && habitat.actor_clear(cell);
+                if size != plants::moss::TISSUE_SIZE
+                    || r.assembly.plant_support() != target
+                    || engine_rapier::moss::contact(r.terrain, r.geometry, cell)
+                        != engine_rapier::root_uptake::ContactReason::Eligible
+                    || !habitat.actor_clear(cell)
+                {
+                    return false;
+                }
+                let Some(anchor) = moss::surface(&r, cell) else {
+                    return false;
+                };
+                let Some(point) = exposed_point(self.world, &r, cell, anchor.up) else {
+                    return false;
+                };
+                return self
+                    .sites
+                    .as_ref()
+                    .is_none_or(|s| s.can_spread(target, point, Some(anchor)));
             }
-            return habitat.space_available(cell, role, size);
+            if !habitat.space_available(cell, role, size) {
+                return false;
+            }
+            return match role {
+                Role::Root | Role::Runner => self
+                    .sites
+                    .as_ref()
+                    .is_none_or(|s| s.can_spread(target, position(&r, cell), None)),
+                Role::Shoot => self
+                    .grass_up
+                    .is_some_and(|up| exposed_point(self.world, &r, cell, up).is_some()),
+                _ => true,
+            };
         }
         // A single loose grain owns one soil cell. Only a shoot can grow
         // outside it. Development and placement still require actor clearance.
@@ -60,18 +114,30 @@ impl Environment for Patch<'_> {
         let Some(m) = physics.motion(body) else {
             return false;
         };
-        physics.current_cuboid_is_clear(
-            m.position + vector(cell).rotate_radians(m.angle),
-            m.angle,
-            Vec2::splat(0.5),
-            CollisionGroups::ALL,
-            &[body.entity],
-        )
+        let point = m.position + vector(cell).rotate_radians(m.angle);
+        let Some(up) = self.grass_up else {
+            return false;
+        };
+        let foot = point - vector(up).rotate_radians(m.angle) * 0.5;
+        !self.world.is_point_submerged(point)
+            && !self.world.is_point_submerged(foot)
+            && physics.current_cuboid_is_clear(
+                point,
+                m.angle,
+                Vec2::splat(0.5),
+                CollisionGroups::ALL,
+                &[body.entity],
+            )
     }
 }
 
 impl Bed {
-    pub(in crate::surface_sortie) fn advance(&mut self, world: &SpacewarsState, dt: f32) {
+    pub(in crate::surface_sortie) fn advance(
+        &mut self,
+        world: &SpacewarsState,
+        dt: f32,
+        planting: Option<&MatchPlanting>,
+    ) {
         if !self.clips.is_empty() {
             let sources = terrain::loose::material_sources(world);
             let config = planetary_water::spacewars_gravity_config(world.config.delta_time());
@@ -107,7 +173,15 @@ impl Bed {
             light.status,
             SunStatus::Capacity | SunStatus::InvalidGeometry
         );
+        let sites =
+            planting.map(|setup| climate::Sites::new(world, setup, &before, &self.poses, light));
+        if let Some(sites) = &sites {
+            sites.sample(self.moss.as_deref(), &mut self.habitat);
+        }
         let mut env = Patch {
+            sites,
+            grass_up: None,
+            habitat: &self.habitat,
             world,
             availability: self.availability,
             light,
@@ -152,6 +226,7 @@ impl Bed {
             }
             policy.traits.max_tissues = limit(support, plants::grass::POLICY);
             env.target = Some(support);
+            env.grass_up = Some(policy.up);
             plan = policy.plan(&before, &env);
             self.rejected_growth += plan
                 .decisions

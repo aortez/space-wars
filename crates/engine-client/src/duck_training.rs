@@ -29,8 +29,8 @@ use engine_agent::{
 };
 use engine_common::{
     ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, NesBubbleBobbleCoursePattern,
-    NesContraCoursePattern, NesFallingCoursePattern, NesSmb2CoursePattern, NesSmbCoursePattern,
-    SpacelingCoursePattern, SpacewarsShipCoursePattern,
+    NesContraCoursePattern, NesFallingCoursePattern, NesSmb2CoursePattern, NesSmb3CoursePattern,
+    NesSmbCoursePattern, SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -66,7 +66,8 @@ pub(super) const RECIPE_NES_SMB: i32 = 6;
 pub(super) const RECIPE_NES_CONTRA: i32 = 7;
 pub(super) const RECIPE_NES_SMB2: i32 = 8;
 pub(super) const RECIPE_NES_BUBBLE_BOBBLE: i32 = 9;
-pub(super) const RECIPE_COUNT: i32 = 10;
+pub(super) const RECIPE_NES_SMB3: i32 = 10;
+pub(super) const RECIPE_COUNT: i32 = 11;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
     match recipe {
@@ -79,6 +80,7 @@ pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
         RECIPE_NES_CONTRA => CreatureTask::NesContra,
         RECIPE_NES_SMB2 => CreatureTask::NesSmb2,
         RECIPE_NES_BUBBLE_BOBBLE => CreatureTask::NesBubbleBobble,
+        RECIPE_NES_SMB3 => CreatureTask::NesSmb3,
         _ => CreatureTask::ClockDuck,
     }
 }
@@ -947,6 +949,7 @@ impl Client {
             CreatureTask::NesContra => TrainerConfig::nes_contra(None),
             CreatureTask::NesSmb2 => TrainerConfig::nes_smb2(None),
             CreatureTask::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(None),
+            CreatureTask::NesSmb3 => TrainerConfig::nes_smb3(None),
         };
         #[cfg(test)]
         let cases_per_generation = self
@@ -3296,6 +3299,9 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
         CreatureTask::NesBubbleBobble => NesBubbleBobbleCoursePattern::from_tier(tier)
             .unwrap_or(NesBubbleBobbleCoursePattern::BbFullRun)
             .short_label(),
+        CreatureTask::NesSmb3 => NesSmb3CoursePattern::from_tier(tier)
+            .unwrap_or(NesSmb3CoursePattern::Smb3FullGame)
+            .short_label(),
     }
 }
 
@@ -3438,6 +3444,15 @@ fn behavior_summary_and_alert(
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
+        CreatureTask::NesSmb3 => format!(
+            "Pop · Run/B {:.0}% · Jmp {:.1}/s ({:.0}%g) · Suit {:.0}% · Goal {:.0}% · Deaths {:.0}%",
+            b.run_fraction * 100.0,
+            b.jump_press_hz,
+            b.grounded_jump_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
     };
     let (alert, tone) = if task == CreatureTask::ClockDuck && b.dive_fraction >= 0.95 {
         (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
@@ -3529,6 +3544,7 @@ fn curriculum_badge(
         CreatureTask::NesContra => "Contra",
         CreatureTask::NesSmb2 => "SMB2",
         CreatureTask::NesBubbleBobble => "BubBob",
+        CreatureTask::NesSmb3 => "SMB3",
     };
     let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
@@ -3569,6 +3585,7 @@ fn curriculum_badge(
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
+            | CreatureTask::NesSmb3
     ) || is_2d_config(config)
     {
         if config.case_mix.len() == 1
@@ -3638,6 +3655,7 @@ fn door_caption(record: &GenerationSummary) -> String {
         CreatureTask::NesContra => ("zones", "segments"),
         CreatureTask::NesSmb2 => ("zones", "segments"),
         CreatureTask::NesBubbleBobble => ("zones", "clears"),
+        CreatureTask::NesSmb3 => ("zones", "segments"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
         CreatureTask::ClockDuck => ("crossings", "gaps"),
     };
@@ -3675,6 +3693,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::NesContra => "Jungle (T0)",
             CreatureTask::NesSmb2 => "SMB2 1-1 (T0)",
             CreatureTask::NesBubbleBobble => "Round 1 (T0)",
+            CreatureTask::NesSmb3 => "SMB3 1-1 (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
@@ -3687,6 +3706,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::NesContra => "Contra Auto",
             CreatureTask::NesSmb2 => "SMB2 Auto",
             CreatureTask::NesBubbleBobble => "BubBob Auto",
+            CreatureTask::NesSmb3 => "SMB3 Auto",
         };
         let tier = config.case_mix.first().map_or(fallback, |p| p.label());
         return format!("{prefix} · {tier}");
@@ -3775,6 +3795,16 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::NesBubbleBobble {
         if patterns.len() == NesBubbleBobbleCoursePattern::ALL.len() {
             return "All Bubble Bobble rounds".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::NesSmb3 {
+        if patterns.len() == NesSmb3CoursePattern::ALL.len() {
+            return "All SMB3 worlds".into();
         }
         return patterns
             .iter()
@@ -4145,6 +4175,33 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                             .collect()
                     } else {
                         vec![CoursePattern::NesBubbleBobble(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::NesSmb3 => {
+                let all = NesSmb3CoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| Some(&CoursePattern::NesSmb3(*p)) == config.case_mix.first())
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::NesSmb3(NesSmb3CoursePattern::Smb3_1_1)];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::NesSmb3).collect()
+                    } else {
+                        vec![CoursePattern::NesSmb3(all[(new - 1) as usize])]
                     };
                 }
             }

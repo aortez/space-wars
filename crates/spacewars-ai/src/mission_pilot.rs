@@ -111,6 +111,9 @@ pub type TransferComparisonQueue = TransferForecastQueue<TransferComparisonJob>;
 #[path = "mission_assault.rs"]
 mod assault;
 pub use assault::Assault;
+#[path = "mission_raid.rs"]
+mod raid;
+pub use raid::{OrbitalRaid, RaidTargetKind};
 #[path = "mission_defended_recovery.rs"]
 mod defended_recovery;
 #[path = "mission_disengagement.rs"]
@@ -159,6 +162,7 @@ pub enum MissionGoal {
     AvoidSun,
     Blocked,
     Assault,
+    Raid,
     TankTrip,
 }
 
@@ -177,6 +181,7 @@ impl MissionGoal {
             Self::AvoidSun => "escaping solar heat",
             Self::Blocked => "mission blocked",
             Self::Assault => "attacking a planet's defender",
+            Self::Raid => "raiding rival launch site",
             Self::TankTrip => "visiting a friendly tank",
         }
     }
@@ -247,6 +252,9 @@ pub struct MissionTelemetry {
     /// The attack under way on a planet's defending tanks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assault: Option<Assault>,
+    /// The orbital raid under way against a rival Planetary Start launch site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raid: Option<OrbitalRaid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -263,6 +271,8 @@ pub enum MissionObstacleId {
     Sun,
     /// The reach of a tank that opposes the seat.
     Tank(scenario_spacewars::tanks::TankId),
+    /// The anti-air flak reach of a hostile Planetary Start defense turret.
+    Turret(PlayerId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -363,8 +373,13 @@ pub struct MaterialMissionPilot {
     /// The first tick after an attack given up for a cause that the pilot
     /// may start another.
     next_assault_tick: u64,
+    /// The first tick after a raid given up or completed that the pilot may
+    /// start another orbital raid.
+    next_raid_tick: u64,
     /// The tank whose reach the ship is leaving, if any.
     leaving: Option<keep_out::Leaving>,
+    /// The hostile defense turret whose anti-air reach the ship is leaving.
+    leaving_turret: Option<PlayerId>,
     /// The tick combat was last held back from the opponent, because the
     /// line to it passed a tank's reach.
     combat_withheld: Option<u64>,
@@ -431,6 +446,7 @@ impl MaterialMissionPilot {
                 learned_transfer: None,
                 learned_entries: None,
                 assault: None,
+                raid: None,
             },
             capture: None,
             recovery: None,
@@ -470,7 +486,9 @@ impl MaterialMissionPilot {
             pod_departure: None,
             pod_departure_retry_tick: 0,
             next_assault_tick: 0,
+            next_raid_tick: 0,
             leaving: None,
+            leaving_turret: None,
             combat_withheld: None,
             gap_launch: None,
             pod_survival: pod_survival::PodSurvival::default(),
@@ -585,8 +603,11 @@ impl MaterialMissionPilot {
         descriptor
     }
     pub fn label(&self) -> String {
-        let task = if self.telemetry.reason == Some(keep_out::LEAVING) {
-            keep_out::LEAVING
+        let task = if matches!(
+            self.telemetry.reason,
+            Some(keep_out::LEAVING | keep_out::LEAVING_TURRET)
+        ) {
+            self.telemetry.reason.unwrap_or(keep_out::LEAVING)
         } else if self.telemetry.goal == MissionGoal::Capture {
             self.capture
                 .as_ref()
@@ -605,6 +626,8 @@ impl MaterialMissionPilot {
         };
         let planet = if self.telemetry.goal == MissionGoal::Assault {
             self.telemetry.assault.map(|assault| assault.planet)
+        } else if self.telemetry.goal == MissionGoal::Raid {
+            self.telemetry.raid.map(|raid| raid.planet)
         } else {
             self.telemetry.target
         };
@@ -1019,6 +1042,7 @@ impl MaterialMissionPilot {
             defer_new_pursuit,
         );
         self.end_passed_over_assault(o);
+        self.end_passed_over_raid(o);
         self.finish_escape_travel_frame(o, &mut result);
         crate::multi_seat::suppress_friendly_fire(raw, &mut result);
         self.observe_landing_handoff(o);
@@ -1204,6 +1228,9 @@ impl MaterialMissionPilot {
             return intent;
         }
         if let Some(intent) = self.finishing_assault_intent(o) {
+            return intent;
+        }
+        if let Some(intent) = self.raid_intent(o, self.capture.is_none()) {
             return intent;
         }
         self.telemetry.reason = None;
@@ -1750,7 +1777,7 @@ impl MaterialMissionPilot {
             .iter()
             .map(|planet| (planet.motion.position, planet.radius))
             .chain(o.sun.map(|sun| (sun.position, sun.radius)))
-            .chain(keep_out::guards(o).map(|tank| (tank.mount, keep_out::ROUTE_RADIUS)))
+            .chain(keep_out::guards(o).map(|guard| (guard.mount, guard.route_radius)))
         {
             if entry.distance_to(position) < radius + 110.0 {
                 let radial = entry - position;
@@ -1966,6 +1993,16 @@ impl MaterialMissionPilot {
                         return tank.motion.velocity;
                     }
                 }
+                MissionObstacleId::Turret(owner) => {
+                    if let Some(turret) = o
+                        .launch_sites
+                        .iter()
+                        .find(|s| s.owner == owner)
+                        .and_then(|s| s.turret)
+                    {
+                        return turret.velocity;
+                    }
+                }
             }
         }
         if let Some((index, _)) = self.solar_detour
@@ -2002,13 +2039,10 @@ impl MaterialMissionPilot {
                 o.sun
                     .map(|sun| (MissionObstacleId::Sun, sun.position, sun.radius)),
             )
-            .chain(self.opposing_guards(o).map(|tank| {
-                (
-                    MissionObstacleId::Tank(tank.id),
-                    tank.mount,
-                    keep_out::ROUTE_RADIUS,
-                )
-            }))
+            .chain(
+                self.opposing_guards(o)
+                    .map(|guard| (guard.obstacle, guard.mount, guard.route_radius)),
+            )
             .collect();
         // Recheck each detour, since avoiding one body can obstruct a line
         // that was clear of another. Visit each body at most once per decision.

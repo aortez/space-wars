@@ -1,7 +1,7 @@
 //! Support-local grass for the Orbit fixture and opt-in material matches.
 //! The terrain owns the soil. Only the shared plant runtime owns growth and stores.
 use super::*;
-use engine_common::DirtMode;
+use engine_common::{DirtMode, MatchClimate};
 use engine_core::plants::{
     self, Environment, Exposure, Plants, Role, Support, Tissue,
     grass::{Grass, Traits},
@@ -14,6 +14,8 @@ use engine_rapier::{
 use engine_terrain::{CellCoord, MaterialId, Terrain, TerrainError};
 use terrain::{ORE, ROCK, SOIL};
 
+mod climate;
+pub use climate::HabitatSample;
 mod clipping;
 mod damage;
 pub(crate) use damage::Damage;
@@ -202,6 +204,7 @@ pub(super) struct Bed {
     plants: Plants,
     moss: Option<Box<moss::HabitatState>>,
     sunlight: Option<Sunlight>,
+    habitat: Vec<HabitatSample>,
     availability: [u16; 2],
     poses: BTreeMap<u64, Pose>,
     clips: Vec<Clipping>,
@@ -360,6 +363,7 @@ impl Bed {
             plants,
             moss: None,
             sunlight: None,
+            habitat: Vec::new(),
             availability: [1000; 2],
             poses: BTreeMap::new(),
             clips: Vec::with_capacity(capacity * MAX_TISSUES),
@@ -386,6 +390,9 @@ pub struct GrassObservation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moss: Option<MossObservation>,
     pub sunlight: Option<Sunlight>,
+    /// Last physiology tick, keyed by tissue ID. No samples in Orbit fixtures.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub habitat: Vec<HabitatSample>,
     pub energy: u64,
     pub contacts: usize,
     pub connections: Vec<(u64, u64)>,
@@ -459,6 +466,7 @@ impl SurfaceSortieState {
                 .collect(),
             moss: bed.moss.as_ref().map(|m| m.observe(&o)),
             sunlight: bed.sunlight.clone(),
+            habitat: bed.habitat.clone(),
             energy: o.ledger.intake[2],
             connections: o.connections.clone(),
             clippings: bed.clips.len(),

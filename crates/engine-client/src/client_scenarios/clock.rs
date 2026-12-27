@@ -1714,6 +1714,15 @@ impl ClientScenario for ClockClientScenario {
                     crew.escaped,
                 ));
             }
+            if let Some(monument) = state.monument {
+                diag.push_str(&format!(
+                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_foundry_anchored={}\nclock_monument_sled_locked={}",
+                    monument.launches_completed,
+                    monument.intact,
+                    monument.foundry_anchored,
+                    monument.sled_locked,
+                ));
+            }
             if state.accounting.escaped_by_rocket > 0 {
                 diag.push_str(&format!(
                     "\nclock_escaped_by_rocket={}",

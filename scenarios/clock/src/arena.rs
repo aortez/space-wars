@@ -652,6 +652,56 @@ pub(crate) const DUCK_CLEARANCE_GROUPS: CollisionGroups =
 /// Exchange a closed bank for its drain panels, or back again. The
 /// house pegs stay with the ground while there is still a bearing face.
 /// Short-lived fixtures such as the test stand end with the old slab.
+fn collect_floor_pins(
+    world: &PhysicsWorld,
+    range: std::ops::Range<u64>,
+) -> Vec<(engine_rapier::world::JointId, Vec2, BodyId)> {
+    let body = |id| BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
+    let mut pins = Vec::new();
+    for old in range.map(body) {
+        for pin in world.joints_on(old) {
+            if let Some(joint) = world.connection(pin)
+                && joint.root_body == old
+                && (ids::canonical::EVERGREEN.contains(&joint.body.entity.value())
+                    || ids::canonical::STRANDED_LAUNCH.contains(&joint.body.entity.value())
+                    || ids::canonical::STRANDED_HEAVY_LAUNCH.contains(&joint.body.entity.value()))
+                && pin == crate::evergreen::house_pin(joint.body)
+                && let Some((at, _)) = world.connection_pose(pin)
+            {
+                pins.push((pin, at, old));
+            }
+        }
+    }
+    pins
+}
+
+fn rebind_floor_pins(
+    world: &mut PhysicsWorld,
+    pins: &[(engine_rapier::world::JointId, Vec2, BodyId)],
+    after: std::ops::Range<u64>,
+) -> Vec<(engine_rapier::world::JointId, Vec2, BodyId)> {
+    let body = |id| BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
+    let mut rebound = Vec::new();
+    for &(pin, at, old) in pins {
+        for new in after.clone().map(body) {
+            let collider = ColliderId::new(new.entity, ColliderRole::PRIMARY, 0);
+            if world
+                .nearest_boundary_point(collider, at)
+                .is_some_and(|(p, _)| p.distance_to(at) < 0.01)
+                && world
+                    .motion(new)
+                    .zip(world.motion(old))
+                    .is_some_and(|(a, b)| (a.angle - b.angle).abs() < 0.01)
+                && world.rebind_connection(pin, new).is_ok()
+            {
+                rebound.push((pin, at, new));
+                break;
+            }
+        }
+    }
+    rebound
+}
+
 fn replace_floor(
     world: &mut PhysicsWorld,
     old: &KeptFloor,
@@ -660,67 +710,25 @@ fn replace_floor(
     let slab = ids::canonical::ARENA_FLOOR.start;
     let panels = ids::canonical::ARENA_FLOOR.end - 2;
     let body = |id| BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
-    let collect_pins = |world: &PhysicsWorld, range: std::ops::Range<u64>| {
-        let mut pins = Vec::new();
-        for old in range.map(body) {
-            for pin in world.joints_on(old) {
-                if let Some(joint) = world.connection(pin)
-                    && joint.root_body == old
-                    && (ids::canonical::EVERGREEN.contains(&joint.body.entity.value())
-                        || ids::canonical::STRANDED_LAUNCH.contains(&joint.body.entity.value())
-                        || ids::canonical::STRANDED_HEAVY_LAUNCH
-                            .contains(&joint.body.entity.value()))
-                    && pin == crate::evergreen::house_pin(joint.body)
-                    && let Some((at, _)) = world.connection_pose(pin)
-                {
-                    pins.push((pin, at, old));
-                }
-            }
-        }
-        pins
-    };
-    let rebind_pins = |world: &mut PhysicsWorld,
-                       pins: &[(engine_rapier::world::JointId, Vec2, BodyId)],
-                       after: std::ops::Range<u64>| {
-        let mut rebound = Vec::new();
-        for &(pin, at, old) in pins {
-            for new in after.clone().map(body) {
-                let collider = ColliderId::new(new.entity, ColliderRole::PRIMARY, 0);
-                if world
-                    .nearest_boundary_point(collider, at)
-                    .is_some_and(|(p, _)| p.distance_to(at) < 0.01)
-                    && world
-                        .motion(new)
-                        .zip(world.motion(old))
-                        .is_some_and(|(a, b)| (a.angle - b.angle).abs() < 0.01)
-                    && world.rebind_connection(pin, new).is_ok()
-                {
-                    rebound.push((pin, at, new));
-                    break;
-                }
-            }
-        }
-        rebound
-    };
     match (old, support) {
         (KeptFloor::Slabs(slabs), Some(Support::Panels(_))) if slabs.len() == 1 => {
-            let pins = collect_pins(world, slab..slab + 1);
+            let pins = collect_floor_pins(world, slab..slab + 1);
             if !pins.is_empty() {
                 // The spare IDs let us rebind a live joint without losing
                 // its frames, damage or load. No step sees both floors.
                 let floor = insert_floor(world, support, panels);
-                rebind_pins(world, &pins, panels..panels + 2);
+                rebind_floor_pins(world, &pins, panels..panels + 2);
                 world.remove_entity(PhysicsId::new(slab));
                 return floor;
             }
         }
         (KeptFloor::Panels(start), Some(Support::Slabs(slabs))) if slabs.len() == 1 => {
             let before = *start..*start + 2;
-            let pins = collect_pins(world, before.clone());
+            let pins = collect_floor_pins(world, before.clone());
             if !pins.is_empty() {
                 if *start == panels {
                     let floor = insert_floor(world, support, panels);
-                    rebind_pins(world, &pins, slab..slab + 1);
+                    rebind_floor_pins(world, &pins, slab..slab + 1);
                     for old in before.map(body) {
                         world.remove_entity(old.entity);
                     }
@@ -744,17 +752,59 @@ fn replace_floor(
                         (max.y - min.y) * 0.5,
                     )],
                 ));
-                let staged = rebind_pins(world, &pins, panels..panels + 1);
+                let staged = rebind_floor_pins(world, &pins, panels..panels + 1);
                 for old in before.map(body) {
                     world.remove_entity(old.entity);
                 }
                 let floor = insert_floor(world, support, slab);
-                rebind_pins(world, &staged, slab..slab + 1);
+                rebind_floor_pins(world, &staged, slab..slab + 1);
                 world.remove_entity(stage);
                 return floor;
             }
         }
-        _ => {}
+        _ => {
+            if let Some(Support::Slabs(slabs)) = support
+                && !slabs.is_empty()
+            {
+                let pins = collect_floor_pins(world, ids::canonical::ARENA_FLOOR);
+                if !pins.is_empty() {
+                    let used: Vec<u64> =
+                        pins.iter().map(|(_, _, old)| old.entity.value()).collect();
+                    if let Some(stage_raw) = ids::canonical::ARENA_FLOOR
+                        .rev()
+                        .find(|id| !used.contains(id))
+                    {
+                        let stage = PhysicsId::new(stage_raw);
+                        let stage_body = BodyId::new(stage, BodyRole::PRIMARY);
+                        world.remove_entity(stage);
+                        assert!(world.insert_body(
+                            stage_body,
+                            BodySpec {
+                                kind: BodyKind::Fixed,
+                                position: Vec2::ZERO,
+                                ..BodySpec::default()
+                            },
+                            &[],
+                        ));
+                        let mut staged = Vec::new();
+                        for &(pin, at, _old) in &pins {
+                            if world.rebind_connection(pin, stage_body).is_ok() {
+                                staged.push((pin, at, stage_body));
+                            }
+                        }
+                        for id in ids::canonical::ARENA_FLOOR {
+                            if id != stage_raw {
+                                world.remove_entity(PhysicsId::new(id));
+                            }
+                        }
+                        let floor = insert_floor(world, support, slab);
+                        rebind_floor_pins(world, &staged, slab..slab + slabs.len() as u64);
+                        world.remove_entity(stage);
+                        return floor;
+                    }
+                }
+            }
+        }
     }
     // Keep the ordinary removal and insertion order in every other visit.
     remove_floor(world);
@@ -937,6 +987,19 @@ impl ClockArena {
         }
     }
 
+    /// Ensures `owner` holds the arena, reusing an existing claim when a
+    /// persistent resident structure (such as a standing launch monument)
+    /// already holds it.
+    pub fn ensure_resident(&mut self, owner: Owner, layout: Layout) -> &mut PhysicsWorld {
+        if self.holds(owner) {
+            self.world
+                .as_mut()
+                .expect("an existing claim keeps a world")
+        } else {
+            self.claim_resident(owner, layout)
+        }
+    }
+
     /// The soil's body takes the soil's current shape. The run calls this once
     /// per tick that moves time, just before the arena's step, where contacts
     /// with the soil form. Soil with material claims the arena the first time,
@@ -960,18 +1023,78 @@ impl ClockArena {
     pub fn adopt(&mut self, owner: Owner, mut world: PhysicsWorld) -> &mut PhysicsWorld {
         assert!(!self.holds(owner), "{owner:?} already holds the arena");
         self.debug_assert_admitted(owner);
-        if self.holds(Owner::Evergreen) {
-            // A hinge's rest angle and accumulated work belong to this
-            // world. Falling brings only loose bars, banks and walls.
+        if self.holds(Owner::Evergreen) || self.holds(Owner::Stranded) {
+            // Hinges, timber pins, and bolted launch/foundry structures belong
+            // to this world. Falling brings only loose bars, banks and walls.
             self.floor = KeptFloor::None;
             let kept = self.claim(owner);
-            remove_floor(kept);
             let entities: Vec<_> = world.entity_ids().collect();
+            let incoming_floor: Vec<u64> = entities
+                .iter()
+                .map(|id| id.value())
+                .filter(|v| {
+                    ids::canonical::ARENA_FLOOR.contains(v)
+                        || ids::canonical::DRAIN_BANKS.contains(v)
+                })
+                .collect();
+            let pins = collect_floor_pins(kept, ids::canonical::ARENA_FLOOR);
+            let stage_id = if !pins.is_empty() {
+                ids::canonical::ARENA_FLOOR
+                    .rev()
+                    .find(|id| !incoming_floor.contains(id))
+            } else {
+                None
+            };
+            let mut staged = Vec::new();
+            if let Some(stage_raw) = stage_id {
+                let stage_entity = PhysicsId::new(stage_raw);
+                let stage_body = BodyId::new(stage_entity, BodyRole::PRIMARY);
+                kept.remove_entity(stage_entity);
+                assert!(kept.insert_body(
+                    stage_body,
+                    BodySpec {
+                        kind: BodyKind::Fixed,
+                        position: Vec2::ZERO,
+                        ..Default::default()
+                    },
+                    &[],
+                ));
+                for &(pin, at, _old) in &pins {
+                    if kept.rebind_connection(pin, stage_body).is_ok() {
+                        staged.push((pin, at, stage_body));
+                    }
+                }
+            }
+            for id in ids::canonical::ARENA_FLOOR {
+                if Some(id) != stage_id {
+                    kept.remove_entity(PhysicsId::new(id));
+                }
+            }
             for entity in entities {
                 assert!(
                     world.transfer_entity(entity, kept),
                     "a loose Falling entity"
                 );
+            }
+            if let Some(stage_raw) = stage_id {
+                for &(pin, at, stage_body) in &staged {
+                    for &floor_raw in &incoming_floor {
+                        let new_body = BodyId::new(PhysicsId::new(floor_raw), BodyRole::PRIMARY);
+                        let collider = ColliderId::new(new_body.entity, ColliderRole::PRIMARY, 0);
+                        if kept
+                            .nearest_boundary_point(collider, at)
+                            .is_some_and(|(p, _)| p.distance_to(at) < 0.01)
+                            && kept
+                                .motion(new_body)
+                                .zip(kept.motion(stage_body))
+                                .is_some_and(|(a, b)| (a.angle - b.angle).abs() < 0.01)
+                            && kept.rebind_connection(pin, new_body).is_ok()
+                        {
+                            break;
+                        }
+                    }
+                }
+                kept.remove_entity(PhysicsId::new(stage_raw));
             }
             return kept;
         }
@@ -1019,6 +1142,45 @@ impl ClockArena {
             self.fitted = None;
         } else if held {
             let world = self.world.as_mut().expect("a held arena");
+            if owner == Owner::Visit {
+                let bank_pins = collect_floor_pins(world, ids::canonical::DRAIN_BANKS);
+                if !bank_pins.is_empty() {
+                    let mut staged_banks = Vec::new();
+                    for (idx, bank_raw) in ids::canonical::DRAIN_BANKS.enumerate() {
+                        let old_body = BodyId::new(PhysicsId::new(bank_raw), BodyRole::PRIMARY);
+                        if !bank_pins.iter().any(|(_, _, old)| *old == old_body) {
+                            continue;
+                        }
+                        if let Some((min, max)) = world.body_solid_bounds(old_body) {
+                            let floor_id =
+                                PhysicsId::new(ids::canonical::ARENA_FLOOR.start + idx as u64);
+                            let floor_body = BodyId::new(floor_id, BodyRole::PRIMARY);
+                            world.remove_entity(floor_id);
+                            assert!(world.insert_body(
+                                floor_body,
+                                BodySpec {
+                                    kind: BodyKind::Fixed,
+                                    position: (min + max) * 0.5,
+                                    ..BodySpec::default()
+                                },
+                                &[ColliderSpec::cuboid(
+                                    ColliderId::new(floor_id, ColliderRole::PRIMARY, 0),
+                                    (max.x - min.x) * 0.5,
+                                    (max.y - min.y) * 0.5,
+                                )],
+                            ));
+                            staged_banks.push((old_body, floor_body));
+                        }
+                    }
+                    for &(pin, _, old_body) in &bank_pins {
+                        if let Some(&(_, floor_body)) =
+                            staged_banks.iter().find(|&&(o, _)| o == old_body)
+                        {
+                            let _ = world.rebind_connection(pin, floor_body);
+                        }
+                    }
+                }
+            }
             let owned: Vec<_> = world
                 .entity_ids()
                 .filter(|id| owner.declares(id.value()))
