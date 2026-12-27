@@ -46,11 +46,14 @@ const ENTRY_SPLASH_REARM_SUBMERGED: f64 = 0.05;
 pub struct PlanetaryWaterDiagnostics {
     pub planets: usize,
     pub droplets: usize,
-    /// Liquid on the surface, in flight and held as vapor, in m².
+    /// Surface, droplets, vapor and clouds combined, in liquid-equivalent m².
     pub total_volume: f64,
     pub surface_volume: f64,
     pub droplet_volume: f64,
     pub vapor_volume: f64,
+    pub cloud_volume: f64,
+    /// Cumulative amount released by clouds since the match began.
+    pub rainfall: f64,
     pub inter_body_transfers: u64,
     pub droplets_landed: u64,
     pub entry_splashes: u64,
@@ -65,6 +68,7 @@ pub(crate) struct WaterPlanetSlot {
     pub terrain_hash: Option<u64>,
     pub columns: usize,
     pub min_core_radius: f64,
+    pub(super) cloud: Option<super::rain::Cloud>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +97,8 @@ impl SpacewarsWater {
             surface_volume: ledger.planet_volume,
             droplet_volume: ledger.droplet_volume,
             vapor_volume: ledger.vapor_volume,
+            cloud_volume: ledger.cloud_volume,
+            rainfall: ledger.rainfall,
             inter_body_transfers: ledger.inter_body_transfers,
             droplets_landed: ledger.droplets_landed,
             entry_splashes: self.entry_splashes,
@@ -292,6 +298,7 @@ impl SpacewarsState {
                 terrain_hash,
                 columns,
                 min_core_radius: min_core,
+                cloud: None,
             });
             Ok(water_index)
         } else {
@@ -304,6 +311,7 @@ impl SpacewarsState {
                     terrain_hash,
                     columns,
                     min_core_radius: min_core,
+                    cloud: None,
                 }],
                 evaporation: None,
                 splash_disarmed: BTreeSet::new(),
@@ -1013,7 +1021,14 @@ pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
     );
 
     if let Some(evaporation) = &mut water.evaporation {
-        evaporation.advance(state, &mut water.world, &water.slots, f64::from(dt));
+        evaporation.advance(state, &mut water.world, &mut water.slots, f64::from(dt));
+        for slot in &mut water.slots {
+            if let Some(cloud) = &mut slot.cloud
+                && !state.atmosphere_profiles().is_empty()
+            {
+                cloud.advance(&mut water.world, slot.water_index, f64::from(dt));
+            }
+        }
     }
     state.planetary_water = Some(water);
 }
@@ -1043,6 +1058,13 @@ pub(crate) fn render_in_world_on_layer(
     let Some(water) = state.planetary_water.as_deref() else {
         return;
     };
+    if !state.atmosphere_profiles().is_empty() {
+        for slot in &water.slots {
+            if let Some(cloud) = &slot.cloud {
+                cloud.draw(&water.world.planets()[slot.water_index], frame);
+            }
+        }
+    }
     draw_water(
         &water.world,
         camera.height,

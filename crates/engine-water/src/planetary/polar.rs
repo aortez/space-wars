@@ -268,6 +268,7 @@ pub struct PolarPlanet {
     pub(super) bed_radius: Vec<f64>,
     pub(super) volume: Vec<f64>,
     pub(super) vapor: f64,
+    pub(super) cloud: f64,
     pub(super) displaced: Vec<f64>,
     /// Tangential velocity (m/s, CCW positive) on periodic face `f` separating
     /// column `(f + n - 1) % n` and column `f`.
@@ -329,6 +330,7 @@ impl PolarPlanet {
             bed_radius,
             volume: vec![0.0; n],
             vapor: 0.0,
+            cloud: 0.0,
             displaced: vec![0.0; n],
             velocity: vec![0.0; n],
             reference_radius: spec.reference_radius,
@@ -416,6 +418,11 @@ impl PolarPlanet {
     /// Water held in the atmosphere, in liquid-equivalent m².
     pub fn vapor_volume(&self) -> f64 {
         self.vapor
+    }
+
+    /// Condensed water waiting to fall, in liquid-equivalent m².
+    pub fn cloud_volume(&self) -> f64 {
+        self.cloud
     }
 
     /// Liquid in surface columns only.
@@ -513,6 +520,7 @@ impl PolarPlanet {
                     volume: vol,
                     age: 0.0,
                     source_planet: Some(planet_idx),
+                    from_cloud: false,
                     launch_grace: 0.04,
                 });
                 self.volume[col] = 0.0;
@@ -614,6 +622,7 @@ impl PolarPlanet {
                     volume: drop_vol,
                     age: 0.0,
                     source_planet: Some(planet_idx),
+                    from_cloud: false,
                     launch_grace: 0.10,
                 },
                 fallback_col,
@@ -715,6 +724,7 @@ impl PolarPlanet {
                     volume: sum_vol,
                     age: 0.0,
                     source_planet: Some(planet_idx),
+                    from_cloud: false,
                     launch_grace: 0.10,
                 },
                 col_start,

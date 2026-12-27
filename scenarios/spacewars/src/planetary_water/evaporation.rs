@@ -53,7 +53,7 @@ impl Evaporation {
         &mut self,
         state: &SpacewarsState,
         water: &mut PlanetaryWaterWorld,
-        slots: &[WaterPlanetSlot],
+        slots: &mut [WaterPlanetSlot],
         dt: f64,
     ) {
         self.elapsed += dt;
@@ -79,10 +79,7 @@ impl Evaporation {
             let density = climate::relative_density(profile.surface_density);
             let capacity = VAPOR_FRACTION * shell * f64::from(density) / 1000.;
             let vapor = water.planets()[slot.water_index].vapor_volume();
-            if vapor >= capacity {
-                continue;
-            }
-            let unsaturated = 1. - vapor / capacity;
+            let unsaturated = (1. - vapor / capacity).max(0.);
             let climate = self.climates[slot.planet_index];
             water
                 .evaporate(slot.water_index, capacity, |pool, col| {
@@ -96,6 +93,9 @@ impl Evaporation {
                     rate(climate, local, f64::from(sun)) * unsaturated * INTERVAL_S
                 })
                 .expect("registered water planet with finite atmospheric capacity");
+            if let Some(cloud) = &mut slot.cloud {
+                cloud.gather(water, slot.water_index, climate, capacity, INTERVAL_S);
+            }
         }
     }
 }

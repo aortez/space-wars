@@ -1198,3 +1198,66 @@ fn evaporation_transfers_an_annular_slice_to_only_the_source_planet() {
     assert!((w.total_volume() - before.total_volume).abs() < 1e-9);
     assert_eq!(w.ledger().vapor_volume, full.vapor_volume);
 }
+
+#[test]
+fn rain_waits_for_a_slot_then_returns_condensed_water_to_the_spinning_pool() {
+    let mut spec = spacewars_planet(Vec2::ZERO, 60., 64);
+    spec.pose.omega = 0.012;
+    let mut w = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig {
+            max_droplets: 1,
+            ..Default::default()
+        },
+        vec![spec],
+    )
+    .unwrap();
+    let initial = w.fill_to_surface_radius(0, 63.).unwrap();
+    assert_eq!(w.condense(0, 2.).unwrap(), 0.);
+    assert_eq!(w.rain(0, 0., 70., 1.).unwrap(), 0.);
+    let moved = w.evaporate(0, 1., |_, _| 1.).unwrap();
+    assert_eq!(w.condense(0, 2.).unwrap(), moved);
+    assert_eq!(w.ledger().vapor_volume, 0.);
+    assert_eq!(w.ledger().cloud_volume, moved);
+    assert_eq!(w.rain(0, 0., 60., moved).unwrap(), 0.);
+    let half = moved / 2.;
+    assert_eq!(w.rain(0, 0., 70., half).unwrap(), half);
+    assert_eq!(
+        w.droplets()[0].velocity,
+        w.planets()[0].pose().surface_velocity(70., 0.)
+    );
+    assert!(w.droplets()[0].from_cloud);
+    let busy = w.ledger();
+    assert_eq!(w.rain(0, 1., 70., half).unwrap(), 0.);
+    assert_eq!(w.ledger(), busy);
+    assert_eq!(busy.droplet_volume, half);
+    assert_eq!(busy.cloud_volume, half);
+    assert_eq!(busy.rainfall, half);
+    for _ in 0..90 {
+        w.step(1. / 60.);
+    }
+    assert_eq!(w.rain(0, 1., 70., 10.).unwrap(), half);
+    for _ in 0..90 {
+        w.step(1. / 60.);
+    }
+    let done = w.ledger();
+    assert_eq!(done.cloud_volume, 0.);
+    assert_eq!(done.rainfall, moved);
+    assert_eq!(done.droplets_landed, 2);
+    assert_eq!(done.added, initial);
+    assert_eq!(done.removed, 0.);
+    assert!((done.planet_volume - initial).abs() < 1e-8);
+    assert!((done.total_volume - initial).abs() < 1e-8);
+    assert_eq!(
+        w.condense(0, f64::NAN),
+        Err(PlanetaryWaterError::InvalidAmount)
+    );
+    assert_eq!(
+        w.rain(1, 0., 70., 1.),
+        Err(PlanetaryWaterError::InvalidIndex)
+    );
+    assert_eq!(
+        w.rain(0, f64::NAN, 70., 1.),
+        Err(PlanetaryWaterError::InvalidAmount)
+    );
+    assert_eq!(w.ledger(), done);
+}

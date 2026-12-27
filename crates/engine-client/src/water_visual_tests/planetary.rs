@@ -458,3 +458,81 @@ fn evaporation_comparison() {
     }
     assert!(end[0] < end[1], "visible water pixels {end:?}");
 }
+
+/// Track the same point on the rotating lake from clear air through the
+/// first shower. Sample the fall at 30 fps and the slower build-up in steps.
+#[test]
+#[ignore = "two minutes of simulated weather for the local cloud and rain replay"]
+fn humid_lake_shower() {
+    use engine_common::MatchClimate;
+    use scenario_spacewars::surface_sortie::SurfaceSortieScenario;
+    let out = std::env::var_os("SPACEWARS_RAIN_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut state = SurfaceSortieScenario::init_material_match(18);
+    state.enable_seeded_atmospheres(18);
+    state.enable_seeded_planet_water(18);
+    state.enable_water_cycle(MatchClimate::Humid);
+    let viewport = Viewport::new(960., 540.);
+    let initial = state.planetary_water_diagnostics().unwrap();
+    let mut clear = None;
+    let mut shower = None;
+    for (i, tick) in (0..75 * 60)
+        .step_by(60)
+        .chain((75 * 60..106 * 60).step_by(12))
+        .chain((106 * 60..=120 * 60).step_by(2))
+        .enumerate()
+    {
+        for _ in state.tick()..tick {
+            SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        assert_eq!(state.tick(), tick);
+        let d = state.planetary_water_diagnostics().unwrap();
+        assert!((d.total_volume - initial.total_volume).abs() < 1e-6);
+        let planet = state.planets()[1];
+        let up = Vec2::new(1., 0.).rotate_radians(planet.wrapper_angle + 1.);
+        let p = planet.position + up * 49.5;
+        let camera = Camera2::with_rotation(
+            RenderPoint::new(p.x, p.y),
+            24.,
+            Camera2::rotation_for_up(up.x, up.y),
+        );
+        let frame = SurfaceSortieScenario::player_frame_with_camera(
+            &state,
+            0,
+            camera,
+            Some(RenderPoint::new(viewport.width, viewport.height)),
+        );
+        let pixels = raster(&frame, viewport);
+        if let Some(dir) = &out {
+            write_png(&dir.join(format!("sky-{i:04}.png")), &pixels);
+            println!(
+                "sky {i} {tick} {:.6} {:.6} {:.6} {:.6} {:.6} {}",
+                d.surface_volume,
+                d.vapor_volume,
+                d.cloud_volume,
+                d.droplet_volume,
+                d.rainfall,
+                d.droplets_landed
+            );
+        }
+        let sky = &pixels.as_slice()[..960 * 330];
+        if tick == 0 {
+            clear = Some(sky.to_vec());
+        }
+        if tick == 110 * 60 {
+            assert!(d.cloud_volume > 0. && d.droplet_volume > 0.);
+            shower = Some(sky.to_vec());
+        }
+    }
+    let clear = clear.unwrap();
+    let shower = shower.unwrap();
+    let changed = |start: usize, end: usize| {
+        (start * 960..end * 960)
+            .filter(|&i| shower[i].b.abs_diff(clear[i].b) > 55)
+            .count()
+    };
+    assert!(changed(0, 190) > 2000, "cloud above the lake");
+    assert!(changed(210, 325) > 80, "rain below the cloud");
+}
