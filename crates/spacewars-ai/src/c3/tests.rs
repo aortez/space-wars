@@ -215,6 +215,7 @@ fn observation() -> CreatureObservation {
         smb2_extras: [0.; SMB2_EXTRA_FEATURES.len()],
         bb_extras: [0.; BUBBLE_BOBBLE_EXTRA_FEATURES.len()],
         smb3_extras: [0.; SMB3_EXTRA_FEATURES.len()],
+        lf_extras: [0.; LIFE_FORCE_EXTRA_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             hazard_cells: Vec::new(),
@@ -1593,6 +1594,80 @@ fn smb3_binding_genome_roundtrips_infers_and_masks_boss_on_no_goal() {
     assert_eq!(obs_nogoal.smb3_extras[15], 0.0);
     assert_eq!(obs_nogoal.smb3_extras[1], 1.0);
     assert_eq!(obs_nogoal.smb3_extras[16], 1.0);
+}
+
+#[test]
+fn life_force_binding_genome_roundtrips_infers_and_masks_boss_on_no_goal() {
+    let model = C3Genome::random_for_binding(97, 0, BrainBinding::life_force());
+    assert_eq!(model.binding().profile, LIFE_FORCE_PROFILE);
+    assert_eq!(model.binding().senses, LIFE_FORCE_SENSES);
+    assert_eq!(model.action_count(), 4);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::nes_life_force())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::nes_smb3())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.lf_extras = [
+        0.0, 1.0, 0.25, 0.85, 0.5, 1.0, 0.2, 0.5, 1.0, 0.0, 0.5, 0.8, 0.0, 1.0, 0.75, 1.0, 0.1,
+        -0.05,
+    ];
+    let mut state = C3State::default();
+    let out = loaded.infer(&obs, &mut state).unwrap();
+    let decoded = engine_common::brain_controls::LifeForceControls::decode(
+        &out,
+        &engine_common::brain_controls::BodyProfile::nes_life_force(),
+    );
+    assert!(!decoded.invalid);
+
+    let mut obs_alt = obs.clone();
+    obs_alt.lf_extras[5] = 0.0;
+    let out_alt = loaded.infer(&obs_alt, &mut C3State::default()).unwrap();
+    assert_ne!(out, out_alt);
+
+    let mut obs_nogoal = obs.clone();
+    // Include both a synthetic Life Force boss weakpoint (`ClockExit`) row and an
+    // independent physical hazard (`OtherSolid`) row to verify `NoGoal` masks only the target.
+    let exit_col = engine_rapier::world::polar::policy::ObjectKind::ClockExit as usize;
+    let solid_col = engine_rapier::world::polar::policy::ObjectKind::OtherSolid as usize;
+    obs_nogoal.objects[0][0] = 1.0;
+    obs_nogoal.objects[0][exit_col] = 1.0;
+    obs_nogoal.objects[0][exit_col + 1] = 0.25;
+    obs_nogoal.objects[1][0] = 1.0;
+    obs_nogoal.objects[1][solid_col] = 1.0;
+    obs_nogoal.objects[1][exit_col + 1] = -0.15;
+
+    let mut obs_without_exit = obs_nogoal.clone();
+    obs_without_exit.objects[0] = [0.0; CREATURE_OBJECT_WIDTH];
+    let out_nogoal_with_exit = loaded
+        .infer_lesioned(&obs_nogoal, &mut C3State::default(), C3Lesion::NoGoal)
+        .unwrap();
+    let out_nogoal_without_exit = loaded
+        .infer_lesioned(&obs_without_exit, &mut C3State::default(), C3Lesion::NoGoal)
+        .unwrap();
+    assert_eq!(
+        out_nogoal_with_exit, out_nogoal_without_exit,
+        "NoGoal on Life Force must mask the synthetic ClockExit boss weakpoint row"
+    );
+
+    C3Lesion::NoGoal.apply_observation_for_schema(&mut obs_nogoal, SensesSchema::LifeForce);
+    assert_eq!(obs_nogoal.lf_extras[13], 0.0);
+    assert_eq!(obs_nogoal.lf_extras[14], 0.0);
+    assert_eq!(obs_nogoal.lf_extras[5], 1.0);
+    assert_eq!(obs_nogoal.lf_extras[15], 1.0);
+    assert_eq!(obs_nogoal.objects[0][0], 0.0);
+    assert_eq!(obs_nogoal.objects[1][0], 1.0);
 }
 
 #[test]

@@ -914,7 +914,7 @@ impl SmbAdapter {
             }
         }
 
-        let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+        let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
         let mut dyn_solids = [SolidBox {
             min_x: 0.0,
             min_y: 0.0,
@@ -952,13 +952,13 @@ impl SmbAdapter {
             let grid_row = SMB_GRID_ROWS - 1 - row;
             let screen_top = SMB_GRID_TOP_Y + row as f32 * SMB_TILE_PX;
             let mid_y = screen_to_world_y(screen_top + SMB_TILE_PX * 0.5);
-            let mut row_bits = 0_u32;
+            let mut row_bits = 0_u64;
             for dc in 0..visible_cols {
                 let col = usize::from(left_col_u16.wrapping_add(dc as u16) & 0x0fff);
                 let tile = Self::block_buffer_tile(ram, col, row);
                 match classify_metatile(tile) {
                     SmbTileKind::Solid => {
-                        row_bits |= 1_u32 << dc;
+                        row_bits |= 1_u64 << dc;
                     }
                     SmbTileKind::Empty => {}
                     SmbTileKind::Coin => {

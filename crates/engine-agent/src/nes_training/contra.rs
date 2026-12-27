@@ -857,7 +857,7 @@ impl ContraAdapter {
         // Build terrain geometry: exact sub-tile scroll-aligned `BG_COLLISION_DATA`
         // for outdoor stages, plus moving platform `SolidBox`es (floating rocks,
         // mine carts), or corridor bounds for indoor base stages.
-        let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+        let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
         let mut dyn_solids = [SolidBox {
             min_x: 0.0,
             min_y: 0.0,
@@ -914,7 +914,7 @@ impl ContraAdapter {
                 }
                 let sample_y = ((vis_top + vis_bottom - 1) / 2) as u8;
                 let grid_r = CONTRA_GRID_ROWS - 1 - r_top;
-                let mut mask = 0_u32;
+                let mut mask = 0_u64;
                 for c in 0..CONTRA_GRID_COLS {
                     let col_left = -phase_x + (c as i32) * 16;
                     let col_right = col_left + 16;
@@ -928,7 +928,7 @@ impl ContraAdapter {
                     // Floor (1), Water (2), and Solid Wall (3) are support surfaces;
                     // Empty (0) exposes open air and bottomless pits cleanly to Polar rays.
                     if code != 0 {
-                        mask |= 1_u32 << c;
+                        mask |= 1_u64 << c;
                     }
                 }
                 solid_rows[grid_r] = mask;

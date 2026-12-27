@@ -49,7 +49,7 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
         "## 1. Policy Overview (Trained vs. Untrained & References)"
     );
     let _ = writeln!(out);
-    write_behavior_header(&mut out);
+    write_behavior_header(&mut out, task);
     let scripted_label = match task {
         CreatureTask::ClockDuck => "Scripted duck",
         CreatureTask::ClockCrow => "Scripted crow",
@@ -62,6 +62,7 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
         CreatureTask::NesSmb2 => "Scripted SMB2",
         CreatureTask::NesBubbleBobble => "Scripted Bubble Bobble",
         CreatureTask::NesSmb3 => "Scripted SMB3",
+        CreatureTask::NesLifeForce => "Scripted Life Force",
     };
     write_behavior_row(&mut out, scripted_label, &report.scripted);
     write_behavior_row(&mut out, "Random controls", &report.random);
@@ -355,31 +356,61 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
     }
 
     // Breeding Population Spread.
+    let task = report
+        .suite_patterns
+        .first()
+        .map_or(CreatureTask::ClockDuck, |p| p.task());
     let ps = &run.population_spread;
     let _ = writeln!(
         out,
-        "### Breeding Population Spread ({}/{} evaluated; {} exiting, {} both-doors)",
-        ps.evaluated_count, ps.total_population, ps.exiting_members, ps.both_doors_members
+        "### Breeding Population Spread ({}/{} evaluated; {} {}, {} {})",
+        ps.evaluated_count,
+        ps.total_population,
+        ps.exiting_members,
+        if task == CreatureTask::NesLifeForce {
+            "clearing"
+        } else {
+            "exiting"
+        },
+        ps.both_doors_members,
+        if task == CreatureTask::NesLifeForce {
+            "both-phases"
+        } else {
+            "both-doors"
+        }
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "| Metric | Min | Q1 | Median | Q3 | Max | Mean |");
     let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|");
-    write_spread_pct(out, "Exit rate", &ps.exit_rate);
-    write_spread_pct(out, "Both-doors rate", &ps.both_doors_rate);
-    write_spread_pct(out, "Fall rate", &ps.fall_rate);
-    write_spread_num(out, "Mean crossings/legs", &ps.mean_crossings, 2);
-    write_spread_pct(out, "Goal-aligned push", &ps.goal_push_fraction);
-    write_spread_pct(out, "Run held", &ps.run_fraction);
-    write_spread_pct(out, "Jump held", &ps.jump_fraction);
-    write_spread_num(out, "Jump presses / sec", &ps.jump_press_hz, 2);
-    write_spread_pct(out, "Grounded jump share", &ps.grounded_jump_fraction);
-    write_spread_pct(out, "Partial jump share", &ps.partial_jump_fraction);
-    write_spread_pct(out, "Ceiling bonk share", &ps.ceiling_bonk_fraction);
-    write_spread_pct(out, "Dive held", &ps.dive_fraction);
-    write_spread_pct(out, "Airborne time", &ps.airborne_fraction);
-    write_spread_pct(out, "Ledge hang time", &ps.ledge_fraction);
-    write_spread_num(out, "Wall jumps / visit", &ps.wall_jumps_per_visit, 2);
-    write_spread_pct(out, "Wall slide time", &ps.wall_slide_fraction);
+    if task == CreatureTask::NesLifeForce {
+        write_spread_pct(out, "Clear rate", &ps.exit_rate);
+        write_spread_pct(out, "Both-phases rate", &ps.both_doors_rate);
+        write_spread_pct(out, "Death rate", &ps.fall_rate);
+        write_spread_num(out, "Mean zones", &ps.mean_crossings, 2);
+        write_spread_pct(out, "Goal-aligned push", &ps.goal_push_fraction);
+        write_spread_pct(out, "Power/A held", &ps.run_fraction);
+        write_spread_pct(out, "Fire/B held", &ps.jump_fraction);
+        write_spread_num(out, "Fire/B presses / sec", &ps.jump_press_hz, 2);
+        write_spread_pct(out, "Move Y Down held", &ps.dive_fraction);
+        write_spread_pct(out, "Armed time", &ps.ledge_fraction);
+    } else {
+        write_spread_pct(out, "Exit rate", &ps.exit_rate);
+        write_spread_pct(out, "Both-doors rate", &ps.both_doors_rate);
+        write_spread_pct(out, "Fall rate", &ps.fall_rate);
+        write_spread_num(out, "Mean crossings/legs", &ps.mean_crossings, 2);
+        write_spread_pct(out, "Goal-aligned push", &ps.goal_push_fraction);
+        write_spread_pct(out, "Run held", &ps.run_fraction);
+        write_spread_pct(out, "Jump held", &ps.jump_fraction);
+        write_spread_num(out, "Jump presses / sec", &ps.jump_press_hz, 2);
+        write_spread_pct(out, "Grounded jump share", &ps.grounded_jump_fraction);
+        write_spread_pct(out, "Partial jump share", &ps.partial_jump_fraction);
+        write_spread_pct(out, "Ceiling bonk share", &ps.ceiling_bonk_fraction);
+        write_spread_pct(out, "Dive held", &ps.dive_fraction);
+        write_spread_pct(out, "Airborne time", &ps.airborne_fraction);
+        write_spread_pct(out, "Ledge hang time", &ps.ledge_fraction);
+        write_spread_num(out, "Wall jumps / visit", &ps.wall_jumps_per_visit, 2);
+        write_spread_pct(out, "Wall slide time", &ps.wall_slide_fraction);
+    }
     let _ = writeln!(out);
 
     // Diversity & Archetypes.
@@ -396,6 +427,8 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         let h = &div.action_disagreement_per_head;
         let head_labels: &[&str] = if h.len() == 6 {
             &["Trn", "Thr", "Brk", "Wng", "Can", "Las"]
+        } else if task == CreatureTask::NesLifeForce {
+            &["Mx", "My", "Fir", "Pwr"]
         } else {
             &["M", "J", "R", "D"]
         };
@@ -438,43 +471,82 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
             arch.pool_label, arch.pool_size
         );
         let _ = writeln!(out);
-        let _ = writeln!(
-            out,
-            "| Role | Rank | Genome | Exit% | L/R% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Part% | Bonk% | Dive% | Ledge% |"
-        );
-        let _ = writeln!(
-            out,
-            "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|"
-        );
-        for e in &arch.entries {
-            let b = &e.behavior;
-            let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
-            let (part_f, bonk_f, _) = jump_precision_cols(b);
+        if task == CreatureTask::NesLifeForce {
             let _ = writeln!(
                 out,
-                "| `{}` | #{} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
-                e.role,
-                e.rank,
-                short_id(&e.genome_id),
-                pct(b.exit_rate),
-                pct(b.left_door_exit_rate),
-                pct(b.right_door_exit_rate),
-                pct(b.fall_rate),
-                opt_sec(b.median_exit_seconds),
-                gp,
-                run_f,
-                jmp_f,
-                jmp_hz,
-                part_f,
-                bonk_f,
-                dive_f,
-                pct(b.ledge_fraction),
+                "| Role | Rank | Genome | Clear% | P0/P1% | Death% | Med s | GoalPush | Power% | Fire% | FirHz | Down% | Armed% |"
             );
+            let _ = writeln!(
+                out,
+                "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+            );
+            for e in &arch.entries {
+                let b = &e.behavior;
+                let (gp, run_f, jmp_f, _, dive_f) = ctrl_cols(b);
+                let fir_hz = b
+                    .controls
+                    .as_ref()
+                    .map_or_else(|| "—".into(), |c| format!("{:.2}", c.jump_press_hz));
+                let _ = writeln!(
+                    out,
+                    "| `{}` | #{} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                    e.role,
+                    e.rank,
+                    short_id(&e.genome_id),
+                    pct(b.exit_rate),
+                    pct(b.left_door_exit_rate),
+                    pct(b.right_door_exit_rate),
+                    pct(b.fall_rate),
+                    opt_sec(b.median_exit_seconds),
+                    gp,
+                    run_f,
+                    jmp_f,
+                    fir_hz,
+                    dive_f,
+                    pct(b.ledge_fraction),
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "| Role | Rank | Genome | Exit% | L/R% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Part% | Bonk% | Dive% | Ledge% |"
+            );
+            let _ = writeln!(
+                out,
+                "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|"
+            );
+            for e in &arch.entries {
+                let b = &e.behavior;
+                let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
+                let (part_f, bonk_f, _) = jump_precision_cols(b);
+                let _ = writeln!(
+                    out,
+                    "| `{}` | #{} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                    e.role,
+                    e.rank,
+                    short_id(&e.genome_id),
+                    pct(b.exit_rate),
+                    pct(b.left_door_exit_rate),
+                    pct(b.right_door_exit_rate),
+                    pct(b.fall_rate),
+                    opt_sec(b.median_exit_seconds),
+                    gp,
+                    run_f,
+                    jmp_f,
+                    jmp_hz,
+                    part_f,
+                    bonk_f,
+                    dive_f,
+                    pct(b.ledge_fraction),
+                );
+            }
         }
         if let Some(pair) = &arch.most_distinct_pair {
             let h = &pair.action_disagreement_per_head;
             let head_labels: &[&str] = if h.len() == 6 {
                 &["Trn", "Thr", "Brk", "Wng", "Can", "Las"]
+            } else if task == CreatureTask::NesLifeForce {
+                &["Mx", "My", "Fir", "Pwr"]
             } else {
                 &["M", "J", "R", "D"]
             };
@@ -537,11 +609,18 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
     }
 }
 
-fn write_behavior_header(out: &mut String) {
-    let _ = writeln!(
-        out,
-        "| Policy | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Vel->Goal | Abs Move | L/R Move | Flip/s | Run% | Jump% | JmpHz (Grnd%) | Part% | Bonk% | Rise (bl p10/50/90) | Dive% | Air% | Ledge% |"
-    );
+fn write_behavior_header(out: &mut String, task: CreatureTask) {
+    if task == CreatureTask::NesLifeForce {
+        let _ = writeln!(
+            out,
+            "| Policy | Clear% | P0/P1% | Both% | Death% | Med s | GoalPush | Vel->Goal | Abs MoveX | P0/P1 MoveX | Flip/s | Power% | Fire% | FirHz (Grnd%) | Part% | Bonk% | Rise (bl p10/50/90) | Down% | Air% | Armed% |"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "| Policy | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Vel->Goal | Abs Move | L/R Move | Flip/s | Run% | Jump% | JmpHz (Grnd%) | Part% | Bonk% | Rise (bl p10/50/90) | Dive% | Air% | Ledge% |"
+        );
+    }
     let _ = writeln!(
         out,
         "|---|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---:|---|---:|---:|---:|"
@@ -599,6 +678,7 @@ fn sensory_head_labels(task: CreatureTask) -> [&'static str; 4] {
         CreatureTask::NesSmb2 => ["Move X", "Move Y", "Jump", "Grab/B"],
         CreatureTask::NesBubbleBobble => ["Move", "Jump", "Bubble", ""],
         CreatureTask::NesSmb3 => ["Move X", "Move Y", "Jump", "Run/B"],
+        CreatureTask::NesLifeForce => ["Move X", "Move Y", "Fire/B", "Power/A"],
         CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
             ["Move", "Jump", "Run", "Dive"]
         }

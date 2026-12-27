@@ -1122,14 +1122,14 @@ impl BubbleBobbleAdapter {
         let o_oam = player_oam_base(other_seat);
 
         // 1. Build 24×32 solid tile bitmask grid directly from $0500..$07FF.
-        let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+        let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
         for r_grid in 0..BB_GRID_ROWS {
             let r_nes = BB_GRID_ROWS - 1 - r_grid;
             let row_start = ADDR_TILE_MAP + r_nes * BB_GRID_COLS;
-            let mut mask = 0_u32;
+            let mut mask = 0_u64;
             for c in 0..BB_GRID_COLS {
                 if is_tile_solid(ram[row_start + c]) {
-                    mask |= 1_u32 << c;
+                    mask |= 1_u64 << c;
                 }
             }
             solid_rows[r_grid] = mask;

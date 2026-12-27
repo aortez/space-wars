@@ -8,8 +8,8 @@ use crate::{
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
     NesBubbleBobbleCoursePattern, NesContraCoursePattern, NesFallingCoursePattern,
-    NesSmb2CoursePattern, NesSmb3CoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
-    SpacewarsShipCoursePattern,
+    NesLifeForceCoursePattern, NesSmb2CoursePattern, NesSmb3CoursePattern, NesSmbCoursePattern,
+    SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -330,6 +330,27 @@ impl TrainerConfig {
             population: 100,
             islands: 4,
             case_mix: vec![CoursePattern::NesSmb3(NesSmb3CoursePattern::Smb3_1_1)],
+            cases_per_generation: 6,
+            auto_curriculum: true,
+            rom_path,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a Life Force curriculum run at Tier 0 (`LfStage1`),
+    /// deterministically mixing 1P solo Vic Viper and 2P Co-Op (Vic Viper +
+    /// Lord British) across all 6 alternating horizontal/vertical stages,
+    /// bosses, and the Stage 6 escape tunnel using an external user-supplied US
+    /// NTSC ROM (`rom_path`, `SPACEWARS_NES_LIFE_FORCE_ROM`, or auto-discovered
+    /// from `<config-dir>/roms/`).
+    pub fn nes_life_force(rom_path: Option<PathBuf>) -> Self {
+        Self {
+            task: CreatureTask::NesLifeForce,
+            population: 100,
+            islands: 4,
+            case_mix: vec![CoursePattern::NesLifeForce(
+                NesLifeForceCoursePattern::LfStage1,
+            )],
             cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
@@ -916,6 +937,19 @@ impl Trainer {
                 }
                 Some(image)
             }
+            CreatureTask::NesLifeForce => {
+                let image = crate::nes_training::life_force::resolve_rom_for_run(
+                    config.rom_path.as_deref(),
+                    None,
+                    config.rom_identity.as_deref(),
+                )?;
+                if config.rom_identity.is_none() {
+                    config.rom_identity = Some(
+                        crate::nes_training::life_force::format_rom_identity(image.identity()),
+                    );
+                }
+                Some(image)
+            }
             _ => None,
         };
         if seeds.len() > config.population {
@@ -1006,6 +1040,14 @@ impl Trainer {
             }
             CreatureTask::NesSmb3 => {
                 let image = crate::nes_training::smb3::resolve_rom_for_run(
+                    rom_override.as_deref(),
+                    state.config.rom_path.as_deref(),
+                    state.config.rom_identity.as_deref(),
+                )?;
+                Some(image)
+            }
+            CreatureTask::NesLifeForce => {
+                let image = crate::nes_training::life_force::resolve_rom_for_run(
                     rom_override.as_deref(),
                     state.config.rom_path.as_deref(),
                     state.config.rom_identity.as_deref(),

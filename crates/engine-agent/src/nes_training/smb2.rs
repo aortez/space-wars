@@ -1131,7 +1131,7 @@ impl Smb2Adapter {
         let phase_y = cam_y.rem_euclid(16);
         let grid_top_screen_y = -phase_y;
         let grid_bottom_screen_y = grid_top_screen_y + (SMB2_GRID_ROWS as i32) * 16;
-        let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+        let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
 
         let mut tile_objects: Vec<(f32, NesObject)> = Vec::with_capacity(32);
 
@@ -1145,7 +1145,7 @@ impl Smb2Adapter {
             }
             let sample_sy = (vis_top + vis_bottom - 1) / 2;
             let grid_r = SMB2_GRID_ROWS - 1 - r_top;
-            let mut mask = 0_u32;
+            let mut mask = 0_u64;
             for c in 0..SMB2_GRID_COLS {
                 let col_left = -phase_x + (c as i32) * 16;
                 let col_right = col_left + 16;
@@ -1159,7 +1159,7 @@ impl Smb2Adapter {
                 let wy = cam_y + sample_sy;
                 let tile = smb2_tile_at(ram, prg_ram, wx, wy);
                 if is_tile_solid_top(tile) {
-                    mask |= 1_u32 << c;
+                    mask |= 1_u64 << c;
                 }
 
                 // Project special interactive tiles into Polar object candidates.

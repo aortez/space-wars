@@ -1038,7 +1038,7 @@ pub fn build_smb3_observation(
     let max_row_down = center_row + (SMB3_GRID_ROWS as i32) / 2;
     let min_row_down = max_row_down - (SMB3_GRID_ROWS as i32) + 1;
 
-    let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
     let empty_obj = NesObject {
         kind: ObjectKind::OtherSolid,
         position: Vec2::ZERO,
@@ -1065,7 +1065,7 @@ pub fn build_smb3_observation(
     for (gr, solid_row) in solid_rows.iter_mut().enumerate().take(SMB3_GRID_ROWS) {
         // gr = 0 is bottom row (max_row_down in Y-down coordinates).
         let row_down = max_row_down - gr as i32;
-        let mut mask = 0_u32;
+        let mut mask = 0_u64;
         for gc in 0..grid_cols {
             let col = min_col + gc as i32;
             let tile = read_smb3_tile(ram, prg_ram, col, row_down);
@@ -1075,7 +1075,7 @@ pub fn build_smb3_observation(
             let (solid_top, solid_all) = tile_solidity(tile, prg_ram);
             // Full solids always block; top-only semisolids act as floor when at/below feet.
             if solid_all || (solid_top && row_down >= feet_row) {
-                mask |= 1_u32 << gc;
+                mask |= 1_u64 << gc;
             }
             // Surface high-signal interactive tiles (coins, vines, P-switch blocks).
             if tile == 0x40 || tile == 0x85 || tile == 0xf2 {

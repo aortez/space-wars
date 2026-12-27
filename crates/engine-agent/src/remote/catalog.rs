@@ -528,6 +528,44 @@ pub fn expected_legs_per_visit(
                 .min((engine_common::NesSmb3CoursePattern::CURRICULUM.len() - 1) as u8);
             tier_legs(active_tier)
         }
+        CreatureTask::NesLifeForce => {
+            const LEGS_PER_STAGE: f64 = 4.0;
+            let tier_legs = |t: u8| {
+                let p = engine_common::NesLifeForceCoursePattern::from_tier(t)
+                    .unwrap_or(engine_common::NesLifeForceCoursePattern::LfFullCoop);
+                f64::from(p.stages_to_clear()) * LEGS_PER_STAGE
+            };
+            if !auto_curriculum {
+                let lf_patterns: Vec<engine_common::NesLifeForceCoursePattern> = case_mix
+                    .iter()
+                    .filter_map(|p| match p {
+                        CoursePattern::NesLifeForce(c) => Some(*c),
+                        _ => None,
+                    })
+                    .collect();
+                if !lf_patterns.is_empty() {
+                    let sum: f64 = lf_patterns
+                        .iter()
+                        .map(|p| f64::from(p.stages_to_clear()) * LEGS_PER_STAGE)
+                        .sum();
+                    return sum / lf_patterns.len() as f64;
+                }
+                return tier.map_or(LEGS_PER_STAGE, tier_legs);
+            }
+            let active_tier = tier
+                .or_else(|| {
+                    case_mix
+                        .iter()
+                        .filter_map(|p| match p {
+                            CoursePattern::NesLifeForce(c) => Some(c.tier()),
+                            _ => None,
+                        })
+                        .max()
+                })
+                .unwrap_or(0)
+                .min((engine_common::NesLifeForceCoursePattern::CURRICULUM.len() - 1) as u8);
+            tier_legs(active_tier)
+        }
         CreatureTask::ClockDuck => {
             let is_2d = auto_curriculum
                 || (!case_mix.is_empty() && case_mix.iter().all(|p| p.curriculum_tier().is_some()));
@@ -636,6 +674,9 @@ fn short_mix_label(
             CreatureTask::NesSmb3 => engine_common::NesSmb3CoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::NesSmb3CoursePattern::Smb3FullGame)
                 .short_label(),
+            CreatureTask::NesLifeForce => engine_common::NesLifeForceCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesLifeForceCoursePattern::LfFullCoop)
+                .short_label(),
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
@@ -649,6 +690,7 @@ fn short_mix_label(
             CreatureTask::NesSmb2 => format!("SMB2 T{tier} {name}"),
             CreatureTask::NesBubbleBobble => format!("BB T{tier} {name}"),
             CreatureTask::NesSmb3 => format!("SMB3 T{tier} {name}"),
+            CreatureTask::NesLifeForce => format!("LF T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -673,6 +715,7 @@ fn short_mix_label(
             CoursePattern::NesSmb2(p) => p.short_label(),
             CoursePattern::NesBubbleBobble(p) => p.short_label(),
             CoursePattern::NesSmb3(p) => p.short_label(),
+            CoursePattern::NesLifeForce(p) => p.short_label(),
         }
         .to_string();
     }

@@ -29,7 +29,7 @@ const RAYS: usize = SECTORS * ANGULAR_SAMPLES;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 const MAX_STACK_BOXES: usize = 128;
 const MAX_DYNAMIC_BOXES: usize = 16;
-pub const MAX_TILE_GRID_ROWS: usize = 24;
+pub const MAX_TILE_GRID_ROWS: usize = 26;
 
 /// Axis-aligned solid obstacle in world Y-up coordinates (e.g. pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,7 +42,7 @@ pub struct SolidBox {
     pub vy: f32,
 }
 
-/// Compact static bitmask tile grid (up to 32 columns × `MAX_TILE_GRID_ROWS` rows)
+/// Compact static bitmask tile grid (up to 64 columns × `MAX_TILE_GRID_ROWS` rows)
 /// in world Y-up coordinates for O(1)-per-subcell occupancy and DDA raycasting.
 #[derive(Debug, Clone, Copy)]
 pub struct TileGrid {
@@ -52,7 +52,7 @@ pub struct TileGrid {
     pub cols: usize,
     pub rows: usize,
     /// `solid_rows[r]` has bit `c` set iff tile `(c, r)` is solid (`r = 0` is bottom row).
-    pub solid_rows: [u32; MAX_TILE_GRID_ROWS],
+    pub solid_rows: [u64; MAX_TILE_GRID_ROWS],
 }
 
 /// Ego-centric non-static entity or landmark surfaced in `CreatureObservation::objects`.
@@ -617,7 +617,7 @@ pub fn encode_tile_grid_with_boxes_observation(
     if !grid.tile_size.is_finite()
         || grid.tile_size <= 0.0
         || grid.cols == 0
-        || grid.cols > 32
+        || grid.cols > 64
         || grid.rows == 0
         || grid.rows > MAX_TILE_GRID_ROWS
     {
@@ -777,10 +777,10 @@ pub fn encode_tile_grid_with_boxes_observation(
                         };
                         let r1 = (libm::floorf(y1) as i32).clamp(0, max_row as i32) as usize;
                         let span = c1 - c0 + 1;
-                        let col_mask: u32 = if span >= 32 {
-                            u32::MAX
+                        let col_mask: u64 = if span >= 64 {
+                            u64::MAX
                         } else {
-                            ((1_u32 << span) - 1) << c0
+                            ((1_u64 << span) - 1) << c0
                         };
                         if grid.solid_rows[r0..=r1]
                             .iter()
@@ -804,7 +804,7 @@ pub fn encode_tile_grid_with_boxes_observation(
                                 };
                                 let pr1 =
                                     (libm::floorf(py) as i32).clamp(0, max_row as i32) as usize;
-                                let pt_mask = ((1_u32 << (pc1 - pc0 + 1)) - 1) << pc0;
+                                let pt_mask = ((1_u64 << (pc1 - pc0 + 1)) - 1) << pc0;
                                 if grid.solid_rows[pr0..=pr1]
                                     .iter()
                                     .any(|&row_mask| (row_mask & pt_mask) != 0)
@@ -969,13 +969,13 @@ pub fn encode_tile_grid_with_boxes_observation(
         if dy2 > max_d2 || dy2 >= best_d2 {
             continue;
         }
-        let left_mask = if c_clamped == 31 {
+        let left_mask = if c_clamped == 63 {
             mask
         } else {
-            mask & ((1_u32 << (c_clamped + 1)) - 1)
+            mask & ((1_u64 << (c_clamped + 1)) - 1)
         };
         if left_mask != 0 {
-            let lc = 31 - left_mask.leading_zeros() as usize;
+            let lc = 63 - left_mask.leading_zeros() as usize;
             let cx = gx0.clamp(lc as f32, (lc + 1) as f32);
             let dx = cx - gx0;
             let d2 = dx * dx + dy2;
@@ -984,7 +984,7 @@ pub fn encode_tile_grid_with_boxes_observation(
                 best_pt = Some((dx, dy));
             }
         }
-        let right_mask = mask & (u32::MAX << c_clamped);
+        let right_mask = mask & (u64::MAX << c_clamped);
         if right_mask != 0 {
             let rc = right_mask.trailing_zeros() as usize;
             let cx = gx0.clamp(rc as f32, (rc + 1) as f32);

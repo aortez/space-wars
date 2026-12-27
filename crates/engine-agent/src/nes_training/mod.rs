@@ -4,6 +4,7 @@
 pub mod bubble_bobble;
 pub mod contra;
 pub mod falling;
+pub mod life_force;
 pub mod polar;
 pub mod smb;
 pub mod smb2;
@@ -29,6 +30,7 @@ use std::{
 pub use bubble_bobble::{BubbleBobbleAdapter, NesBubbleBobbleCase};
 pub use contra::{ContraAdapter, NesContraCase};
 pub use falling::{FallingAdapter, NesFallingCase};
+pub use life_force::{LifeForceAdapter, NesLifeForceCase};
 pub use smb::{NesSmbCase, SmbAdapter};
 pub use smb2::{NesSmb2Case, Smb2Adapter};
 pub use smb3::{NesSmb3Case, Smb3Adapter};
@@ -393,6 +395,31 @@ impl NesEpisode {
         Self::new(
             image,
             Box::new(Smb3Adapter::new(case.pattern, case.seed)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
+    pub fn new_life_force(
+        case: NesLifeForceCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = life_force::resolve_rom()?;
+        Self::new_life_force_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_life_force_with_rom(
+        case: NesLifeForceCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        image: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
+        Self::new(
+            image,
+            Box::new(LifeForceAdapter::new(case.pattern, case.seed)),
             case.seed,
             u8::from(case.entrance_right),
             driver,

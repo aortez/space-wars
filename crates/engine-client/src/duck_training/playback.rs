@@ -131,6 +131,22 @@ fn is_dual_seat_replay(src: &Replay) -> bool {
     src.is_tank_dual_seat() || src.is_ship_dual_seat()
 }
 
+fn is_nes_coop_replay(src: &Replay) -> bool {
+    src.is_bubble_bobble_dual_seat() || src.is_life_force_dual_seat()
+}
+
+fn nes_coop_partner_action_at(src: &Replay, tick: u64) -> Option<CreatureAction> {
+    if src.is_bubble_bobble_dual_seat() {
+        Some(CreatureAction::BubbleBobble(
+            src.partner_bb_control_at(tick),
+        ))
+    } else if src.is_life_force_dual_seat() {
+        Some(CreatureAction::LifeForce(src.partner_lf_control_at(tick)))
+    } else {
+        None
+    }
+}
+
 fn enemy_action_at(src: &Replay, tick: u64) -> Option<CreatureAction> {
     if src.is_tank_dual_seat() {
         Some(CreatureAction::Tank(src.enemy_tank_control_at(tick)))
@@ -211,6 +227,20 @@ fn step_playback_episode(
                 .expect("bubble bobble 2P replay step")
         };
     }
+    if let (CreatureAction::LifeForce(p1), Some(CreatureAction::LifeForce(p2))) =
+        (action, enemy_action)
+        && episode.task() == CreatureTask::NesLifeForce
+    {
+        return if headless {
+            episode
+                .step_headless_life_force_pair(p1, p2)
+                .expect("life force headless 2P replay step")
+        } else {
+            episode
+                .step_life_force_pair(p1, p2)
+                .expect("life force 2P replay step")
+        };
+    }
     if headless {
         episode.step_headless_action(action)
     } else {
@@ -240,10 +270,10 @@ fn trace_genome(
     let mut episode =
         make_playback_episode(case, EpisodeDriver::External, dual_src, false, smb_rom)?;
     let sensor = episode.shared_sensor()?;
-    let dual_bb = episode.supports_second_seat();
-    let bb_body = case.body_profile();
+    let dual_coop = episode.supports_second_seat();
+    let coop_body = case.body_profile();
     let mut held = CreatureAction::neutral_for(case.task());
-    let mut held_p2 = engine_common::brain_controls::BubbleBobbleControls::default();
+    let mut held_p2 = CreatureAction::neutral_for(case.task());
     let mut prev_jump = false;
     let mut brain_state = C3State::default();
     let mut p2_obs = engine_rapier::world::polar::policy::CreatureObservation::default();
@@ -277,14 +307,12 @@ fn trace_genome(
                 held = d.action;
                 prev_jump = d.applied.jump;
             }
-            if dual_bb && active {
+            if dual_coop && active {
                 episode.enemy_observation_into(&sensor, &mut p2_obs)?;
-                let p2_raw = model
-                    .infer_bubble_bobble_lesioned(&p2_obs, &mut p2_state, lesion)
+                let (p2_raw, p2_count) = model
+                    .infer_actions_lesioned(&p2_obs, &mut p2_state, lesion)
                     .map_err(|e| e.to_string())?;
-                held_p2 =
-                    engine_common::brain_controls::BubbleBobbleControls::decode(&p2_raw, &bb_body)
-                        .controls;
+                held_p2 = CreatureAction::decode(&p2_raw[..p2_count], &coop_body).0;
             }
             if lesion == C3Lesion::None
                 && let Some(src) = &recorded
@@ -295,19 +323,21 @@ fn trace_genome(
                         "Recomputed controls differ from the recorded decision at tick {tick}"
                     ));
                 }
-                if src.is_bubble_bobble_dual_seat() && src.partner_bb_control_at(tick) != held_p2 {
+                if let Some(expected_p2) = nes_coop_partner_action_at(src, tick)
+                    && expected_p2 != held_p2
+                {
                     return Err(format!(
                         "Recomputed P2 controls differ from the recorded decision at tick {tick}"
                     ));
                 }
             }
-            let partner_action = dual_bb.then_some(CreatureAction::BubbleBobble(held_p2));
+            let partner_action = dual_coop.then_some(held_p2);
             if tx.send(Ok((decision, partner_action))).is_err() {
                 return Ok(());
             }
         }
-        let partner_step = if dual_bb {
-            Some(CreatureAction::BubbleBobble(held_p2))
+        let partner_step = if dual_coop {
+            Some(held_p2)
         } else {
             dual_src.and_then(|src| enemy_action_at(src, tick))
         };
@@ -1006,13 +1036,11 @@ impl Playback {
         };
         let enemy_ctrl = if self.driver == EpisodeDriver::Scripted {
             None
-        } else if let Some(src) = self
+        } else if let Some(partner) = self
             .recorded_source()
-            .filter(|src| src.is_bubble_bobble_dual_seat())
+            .and_then(|src| nes_coop_partner_action_at(src, tick))
         {
-            Some(CreatureAction::BubbleBobble(
-                src.partner_bb_control_at(tick),
-            ))
+            Some(partner)
         } else if let Some(src) = self.dual_seat_source() {
             enemy_action_at(src, tick)
         } else {
@@ -1388,17 +1416,14 @@ impl Playback {
                 })
                 .collect()
         };
-        let partner_prefix: Vec<Option<CreatureAction>> = if recorded
-            .as_deref()
-            .is_some_and(|r| r.is_bubble_bobble_dual_seat())
-            || dual_source.is_some()
-        {
-            Vec::new()
-        } else {
-            (0..count)
-                .map(|i| self.applied_partner_controls.get(i).copied().flatten())
-                .collect()
-        };
+        let partner_prefix: Vec<Option<CreatureAction>> =
+            if recorded.as_deref().is_some_and(is_nes_coop_replay) || dual_source.is_some() {
+                Vec::new()
+            } else {
+                (0..count)
+                    .map(|i| self.applied_partner_controls.get(i).copied().flatten())
+                    .collect()
+            };
         let attr_rom = self.smb_rom.clone();
         self.cancel_attribution_job();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1437,11 +1462,11 @@ impl Playback {
                                 .copied()
                                 .unwrap_or_else(|| CreatureAction::neutral_for(case.task()))
                         };
-                        let partner_action = if let Some(src) = recorded
+                        let partner_action = if let Some(partner) = recorded
                             .as_deref()
-                            .filter(|s| s.is_bubble_bobble_dual_seat())
+                            .and_then(|s| nes_coop_partner_action_at(s, t))
                         {
-                            Some(CreatureAction::BubbleBobble(src.partner_bb_control_at(t)))
+                            Some(partner)
                         } else if let Some(src) = dual_source.as_deref() {
                             enemy_action_at(src, t)
                         } else {
@@ -1602,6 +1627,7 @@ impl Playback {
                         CreatureTask::NesSmb2 => " · Carry".into(),
                         CreatureTask::NesBubbleBobble => " · Bubble".into(),
                         CreatureTask::NesSmb3 => " · Suit".into(),
+                        CreatureTask::NesLifeForce => " · Armed".into(),
                     }
                 } else {
                     String::new()
@@ -1664,6 +1690,19 @@ impl Playback {
                     format!("{} · {}", p.label(), stage.label)
                 } else {
                     p.label().to_owned()
+                }
+            }
+            engine_common::CoursePattern::NesLifeForce(p) => {
+                let stage = p.start_stage(case.seed());
+                let mode = if p.start_two_player(case.seed()) {
+                    "2P Co-Op"
+                } else {
+                    "1P"
+                };
+                if matches!(p, engine_common::NesLifeForceCoursePattern::LfGauntlet2) {
+                    format!("{} · S{stage} · {mode}", p.label())
+                } else {
+                    format!("{} · {mode}", p.label())
                 }
             }
         };
@@ -1734,6 +1773,8 @@ mod tests {
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
             smb3_controls: Vec::new(),
+            lf_controls: Vec::new(),
+            lf_p2_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();
@@ -2645,6 +2686,92 @@ mod tests {
             assert!(
                 max_diff < 1e-6,
                 "N1 regression ({lesion:?}): deferred 2P attribution diverged from paired observation by {max_diff}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires external local US NTSC Life Force.nes ROM"]
+    fn life_force_2p_deferred_attribution_matches_live_paired_observation() {
+        use engine_agent::nes_training::{NesLifeForceCase, life_force};
+        use engine_common::{NesLifeForceCoursePattern, brain_controls::BrainBinding};
+
+        let rom = life_force::resolve_rom().expect("local Life Force.nes ROM available");
+        let seed_2p = (1..10_000_u64)
+            .find(|&s| NesLifeForceCoursePattern::LfStage1.start_two_player(s))
+            .expect("2P seed");
+        let case = CreatureCase::NesLifeForce(NesLifeForceCase::seeded(
+            seed_2p,
+            NesLifeForceCoursePattern::LfStage1,
+            false,
+        ));
+        let genome = Arc::new(C3Genome::random_for_binding(
+            29,
+            0,
+            BrainBinding::life_force(),
+        ));
+
+        for lesion in [C3Lesion::None, C3Lesion::NoMemory] {
+            let inspect = Arc::new(AtomicBool::new(false));
+            let mut deferred = Playback::new_live_with_rom(
+                "lf-deferred".into(),
+                1,
+                Arc::clone(&genome),
+                case,
+                lesion,
+                Arc::clone(&inspect),
+                Some(Arc::clone(&rom)),
+            )
+            .unwrap();
+            let mut eager = Playback::new_live_with_rom(
+                "lf-eager".into(),
+                1,
+                Arc::clone(&genome),
+                case,
+                lesion,
+                Arc::new(AtomicBool::new(true)),
+                Some(Arc::clone(&rom)),
+            )
+            .unwrap();
+
+            let target = 85_u64;
+            deferred.request_seek(target);
+            eager.request_seek(target);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while (deferred.has_pending_navigation() || eager.has_pending_navigation())
+                && std::time::Instant::now() < deadline
+            {
+                let _ = deferred.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+                let _ = eager.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(deferred.current_tick(), target);
+            assert_eq!(eager.current_tick(), target);
+
+            inspect.store(true, Ordering::Relaxed);
+            while deferred.decision().and_then(|d| d.attribution).is_none()
+                && std::time::Instant::now() < deadline
+            {
+                deferred.request_current_attribution();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let d_attr = deferred
+                .decision()
+                .and_then(|d| d.attribution)
+                .expect("deferred attribution populated");
+            let e_attr = eager
+                .decision()
+                .and_then(|d| d.attribution)
+                .expect("eager attribution populated");
+            let mut max_diff = 0.0_f32;
+            for p in 0..8 {
+                for a in 0..4 {
+                    max_diff = max_diff.max((d_attr[p][a] - e_attr[p][a]).abs());
+                }
+            }
+            assert!(
+                max_diff < 1e-6,
+                "Life Force 2P ({lesion:?}): deferred attribution diverged from paired observation by {max_diff}"
             );
         }
     }

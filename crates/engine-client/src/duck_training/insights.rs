@@ -185,6 +185,7 @@ impl InsightsState {
                 CreatureTask::NesSmb2 => AnalysisSuite::NesSmb2,
                 CreatureTask::NesBubbleBobble => AnalysisSuite::NesBubbleBobble,
                 CreatureTask::NesSmb3 => AnalysisSuite::NesSmb3,
+                CreatureTask::NesLifeForce => AnalysisSuite::NesLifeForce,
             }
         } else {
             AnalysisSuite::Auto
@@ -543,6 +544,7 @@ impl InsightsState {
                             CreatureTask::NesSmb2 => &["Move X", "Move Y", "Jump", "Grab/B"],
                             CreatureTask::NesBubbleBobble => &["Move", "Jump", "Bubble"],
                             CreatureTask::NesSmb3 => &["Move X", "Move Y", "Jump", "Run/B"],
+                            CreatureTask::NesLifeForce => &["Move X", "Move Y", "Fire", "Power"],
                             CreatureTask::ClockDuck
                             | CreatureTask::NesFalling
                             | CreatureTask::NesSmb => &["Move", "Jump", "Run", "Dive"],
@@ -570,47 +572,74 @@ impl InsightsState {
         w.set_duck_insights_senses(ModelRc::new(VecModel::from(sense_rows)));
 
         // Population health, spread, diversity & saturation alert.
+        let suite_task = report
+            .suite_patterns
+            .first()
+            .map_or(CreatureTask::ClockDuck, |p| p.task());
         let ps = &run.population_spread;
-        let jump_precision = run.champion.as_ref().map_or_else(String::new, |c| {
-            if c.ground_jumps == 0 {
-                "\nChamp jumps: none".into()
-            } else {
-                let rise = match (c.apex_rise_bl_p10, c.apex_rise_bl_p50, c.apex_rise_bl_p90) {
-                    (Some(p10), Some(p50), Some(p90)) => {
-                        format!(" · Rise {p10:.1}/{p50:.1}/{p90:.1} bl")
-                    }
-                    _ => String::new(),
-                };
+        if suite_task == CreatureTask::NesLifeForce {
+            w.set_duck_insights_pop(
                 format!(
-                    "\nChamp jumps ({}): {:.0}% partial · {:.0}% bonk{rise} (pool med {:.0}% / {:.0}%)",
-                    c.ground_jumps,
-                    c.partial_jump_fraction * 100.0,
-                    c.ceiling_bonk_fraction * 100.0,
-                    ps.partial_jump_fraction.median * 100.0,
-                    ps.ceiling_bonk_fraction.median * 100.0,
+                    "Kept pool ({}/{} evaluated): {} clearing, {} both phases\nClears Q1 {:.0}% · Med {:.0}% · Q3 {:.0}% · Max {:.0}%\nFire {:.0}% ({:.2}/s) · Power {:.0}% · Armed {:.1}% · Deaths {:.0}% · Goal {:.0}%",
+                    ps.evaluated_count,
+                    ps.total_population,
+                    ps.exiting_members,
+                    ps.both_doors_members,
+                    ps.exit_rate.q1 * 100.0,
+                    ps.exit_rate.median * 100.0,
+                    ps.exit_rate.q3 * 100.0,
+                    ps.exit_rate.max * 100.0,
+                    ps.jump_fraction.median * 100.0,
+                    ps.jump_press_hz.median,
+                    ps.run_fraction.median * 100.0,
+                    ps.ledge_fraction.median * 100.0,
+                    ps.fall_rate.median * 100.0,
+                    ps.goal_push_fraction.median * 100.0,
                 )
-            }
-        });
-        w.set_duck_insights_pop(
-            format!(
-                "Kept pool ({}/{} evaluated): {} exiting, {} both doors\nExits Q1 {:.0}% · Med {:.0}% · Q3 {:.0}% · Max {:.0}%\nRun {:.0}% · Jump {:.2}/s ({:.0}% grnd) · Dive {:.0}% · Ledge {:.1}% · Goal {:.0}%{jump_precision}",
-                ps.evaluated_count,
-                ps.total_population,
-                ps.exiting_members,
-                ps.both_doors_members,
-                ps.exit_rate.q1 * 100.0,
-                ps.exit_rate.median * 100.0,
-                ps.exit_rate.q3 * 100.0,
-                ps.exit_rate.max * 100.0,
-                ps.run_fraction.median * 100.0,
-                ps.jump_press_hz.median,
-                ps.grounded_jump_fraction.median * 100.0,
-                ps.dive_fraction.median * 100.0,
-                ps.ledge_fraction.median * 100.0,
-                ps.goal_push_fraction.median * 100.0,
-            )
-            .into(),
-        );
+                .into(),
+            );
+        } else {
+            let jump_precision = run.champion.as_ref().map_or_else(String::new, |c| {
+                if c.ground_jumps == 0 {
+                    "\nChamp jumps: none".into()
+                } else {
+                    let rise = match (c.apex_rise_bl_p10, c.apex_rise_bl_p50, c.apex_rise_bl_p90) {
+                        (Some(p10), Some(p50), Some(p90)) => {
+                            format!(" · Rise {p10:.1}/{p50:.1}/{p90:.1} bl")
+                        }
+                        _ => String::new(),
+                    };
+                    format!(
+                        "\nChamp jumps ({}): {:.0}% partial · {:.0}% bonk{rise} (pool med {:.0}% / {:.0}%)",
+                        c.ground_jumps,
+                        c.partial_jump_fraction * 100.0,
+                        c.ceiling_bonk_fraction * 100.0,
+                        ps.partial_jump_fraction.median * 100.0,
+                        ps.ceiling_bonk_fraction.median * 100.0,
+                    )
+                }
+            });
+            w.set_duck_insights_pop(
+                format!(
+                    "Kept pool ({}/{} evaluated): {} exiting, {} both doors\nExits Q1 {:.0}% · Med {:.0}% · Q3 {:.0}% · Max {:.0}%\nRun {:.0}% · Jump {:.2}/s ({:.0}% grnd) · Dive {:.0}% · Ledge {:.1}% · Goal {:.0}%{jump_precision}",
+                    ps.evaluated_count,
+                    ps.total_population,
+                    ps.exiting_members,
+                    ps.both_doors_members,
+                    ps.exit_rate.q1 * 100.0,
+                    ps.exit_rate.median * 100.0,
+                    ps.exit_rate.q3 * 100.0,
+                    ps.exit_rate.max * 100.0,
+                    ps.run_fraction.median * 100.0,
+                    ps.jump_press_hz.median,
+                    ps.grounded_jump_fraction.median * 100.0,
+                    ps.dive_fraction.median * 100.0,
+                    ps.ledge_fraction.median * 100.0,
+                    ps.goal_push_fraction.median * 100.0,
+                )
+                .into(),
+            );
+        }
         let arc_line = if !run.archive_arc.is_empty() {
             let pts = run
                 .archive_arc

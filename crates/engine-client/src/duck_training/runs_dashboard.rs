@@ -159,7 +159,7 @@ pub(super) struct RunsDashboardState {
     dirty_queue: bool,
 }
 
-const QUEUE_DRAFT_TASKS: [CreatureTask; 11] = [
+const QUEUE_DRAFT_TASKS: [CreatureTask; 12] = [
     CreatureTask::ClockTank,
     CreatureTask::ClockCrow,
     CreatureTask::ClockDuck,
@@ -171,6 +171,7 @@ const QUEUE_DRAFT_TASKS: [CreatureTask; 11] = [
     CreatureTask::NesSmb2,
     CreatureTask::NesBubbleBobble,
     CreatureTask::NesSmb3,
+    CreatureTask::NesLifeForce,
 ];
 const QUEUE_DRAFT_GENS: [u32; 6] = [500, 1_000, 2_000, 4_000, 8_000, 25_000];
 const QUEUE_DRAFT_BUDGETS_MIN: [Option<u32>; 5] = [None, Some(60), Some(120), Some(240), Some(480)];
@@ -394,6 +395,7 @@ impl RunsDashboardState {
             CreatureTask::NesSmb2 => TrainerConfig::nes_smb2(None),
             CreatureTask::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(None),
             CreatureTask::NesSmb3 => TrainerConfig::nes_smb3(None),
+            CreatureTask::NesLifeForce => TrainerConfig::nes_life_force(None),
         };
         config.generations = self.draft_gens();
         let stop = QueueStopConditions {
@@ -1824,6 +1826,7 @@ fn load_champion_pair(
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
             | CreatureTask::NesSmb3
+            | CreatureTask::NesLifeForce
     ) && let (Some(id_a), Some(id_b)) = (a_rom_id.as_deref(), b_rom_id.as_deref())
         && id_a != id_b
     {
