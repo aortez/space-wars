@@ -788,7 +788,15 @@ fn create_match_for(
         registration,
     );
     if settings.spacewars_match.plants {
-        scenario.sortie.state.enable_match_plants();
+        let state = &mut scenario.sortie.state;
+        #[cfg(feature = "plant-qualification")]
+        if std::env::var("SPACEWARS_PLANT_GRASS_ONLY").as_deref() == Ok("1") {
+            state.enable_grass_control();
+        } else {
+            state.enable_match_plants();
+        }
+        #[cfg(not(feature = "plant-qualification"))]
+        state.enable_match_plants();
     }
     if mode == ScenarioStartMode::Live && worker::requested() {
         let worker =
@@ -1063,12 +1071,17 @@ impl ClientScenario for MaterialMissionClientScenario {
             if let Some(setup) = self.sortie.state.match_planting() {
                 let _ = write!(
                     start_line,
-                    "\nmatch_plants=on\nplant_hash={:016x}\nplant_policy={:016x}\nplant_patches={}\nplant_skipped={:?}\nplant_rejected_sites={}",
+                    concat!(
+                        "\nmatch_plants=on\nplant_hash={:016x}\nplant_policy={:016x}\nplant_patches={}\nplant_skipped={:?}\nplant_rejected_sites={}",
+                        "\nplant_moss_patches={}\nplant_moss_rejected_sites={}"
+                    ),
                     setup.hash,
                     setup.policy,
                     setup.patches.len(),
                     setup.skipped_planets,
                     setup.rejected_sites,
+                    setup.moss.len(),
+                    setup.moss_rejected_sites,
                 );
                 if let Some(grass) = self.sortie.state.grass_observation() {
                     let _ = write!(
@@ -1082,6 +1095,28 @@ impl ClientScenario for MaterialMissionClientScenario {
                         grass.damage.rejected_contacts,
                         grass.damage.rejected_rays,
                     );
+                    let mut stores = [0u64; 3];
+                    let mut moss_cells = 0;
+                    for tissue in &grass.tissues {
+                        moss_cells += usize::from(tissue.role == engine_core::plants::Role::Moss);
+                        for (total, n) in stores.iter_mut().zip(tissue.stores) {
+                            *total += n;
+                        }
+                    }
+                    let _ = write!(
+                        start_line,
+                        "\nplant_moss_cells={}\nplant_stores={:?}\nplant_growth={:?}\nplant_loss={:?}\nplant_failures={}",
+                        moss_cells, stores, grass.growth, grass.loss, grass.damage.failures
+                    );
+                    if let Some(moss) = &grass.moss {
+                        let _ = write!(
+                            start_line,
+                            "\nplant_moss_attached={}\nplant_moss_accepted={:?}\nplant_moss_neighbors={}",
+                            moss.surfaces.len(),
+                            moss.accepted,
+                            moss.neighbor_checks
+                        );
+                    }
                     #[cfg(feature = "plant-qualification")]
                     if let Some(p) = self.sortie.state.grass_profile() {
                         use scenario_spacewars::surface_sortie::grass::qualification::DRAW;
@@ -2132,6 +2167,13 @@ mod tests {
         let initial = match_state(&*planted).grass_observation().unwrap();
         let sites = match_state(&*planted).match_planting().unwrap().clone();
         assert_eq!(sites.patches.len(), 2);
+        assert_eq!(sites.moss.len(), 3);
+        assert!(planted.runtime_diagnostics().contains("plant_moss_cells=6"));
+        assert!(
+            planted
+                .runtime_diagnostics()
+                .contains("plant_stores=[240, 240, 240]")
+        );
         assert_eq!(
             match_state(&*plain).planets(),
             match_state(&*planted).planets()

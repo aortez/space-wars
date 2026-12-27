@@ -1,4 +1,4 @@
-//! Explicit mixed habitat. The host owns placement and surface identity.
+//! Mixed planetary habitat. The host owns placement and surface identity.
 //! The shared moss policy owns every subsequent growth decision.
 use super::*;
 use plants::moss::{self, Moss};
@@ -12,6 +12,9 @@ const CANDIDATES: usize = FACES.len() * WIDTH;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MossPatch {
+    pub planet: usize,
+    pub origin: [i32; 2],
+    pub up: [i32; 2],
     pub material: u8,
     pub tissues: Vec<u64>,
     pub reserves: plants::Resources,
@@ -181,10 +184,59 @@ fn pair([x, y]: [i32; 2], reserves: plants::Resources) -> plants::Established {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Ground {
+    planet: usize,
+    grass: Site,
+    flag: Option<Vec2>,
+    garrison: Option<Vec2>,
+}
+
+impl Ground {
+    fn in_match(game: &SurfaceSortieState, patch: &InitialPatch) -> Self {
+        let planet = patch.planet;
+        Self {
+            planet,
+            grass: Site {
+                origin: CellCoord::new(patch.origin[0], patch.origin[1]),
+                up: patch.up,
+            },
+            flag: game.local_flag_position(planet),
+            garrison: game.planned_garrison_ground(planet),
+        }
+    }
+}
+
 impl Bed {
     pub(super) fn establish_moss(&mut self, world: &SpacewarsState, grass: Site) {
-        let r = uptake(world, self.availability).unwrap();
-        let support = r.assembly.plant_support();
+        let ground = Ground {
+            planet: 0,
+            grass,
+            flag: None,
+            garrison: None,
+        };
+        self.establish_pairs(
+            world,
+            [SOIL.id, ORE, ROCK].map(|material| (ground, material)),
+        );
+    }
+
+    pub(super) fn match_moss(&mut self, game: &SurfaceSortieState, beds: &[InitialPatch]) {
+        // The bed ends are already soil. Never carve a shelf just for moss.
+        // Use both planted planets when available, even in larger rosters.
+        let a = Ground::in_match(game, &beds[0]);
+        let b = Ground::in_match(game, beds.last().unwrap());
+        // The +X face is the service approach. Prefer the other bed
+        // for the soil pair if this one faces the landing lane.
+        let soil = if b.grass.up == [1, 0] { a } else { b };
+        self.establish_pairs(&game.world, [(soil, SOIL.id), (a, ROCK), (b, ROCK)]);
+    }
+
+    fn establish_pairs(
+        &mut self,
+        world: &SpacewarsState,
+        targets: [(Ground, MaterialId); PATCHES],
+    ) {
         let traits = moss::Traits {
             max_tissues: MAX_TISSUES,
             ..Default::default()
@@ -196,9 +248,23 @@ impl Bed {
             ..Default::default()
         };
         let mut rng = seeded_rng(world.seed ^ STREAM);
-        let radius = world.planets[0].radius * BODY_BOUNDS_RADIUS_SCALE;
-        let mut starts = vec![];
-        for wanted in [SOIL.id, ORE, ROCK] {
+        let mut policy = None;
+        for (ground, wanted) in targets {
+            let Ground {
+                planet,
+                grass,
+                flag,
+                garrison,
+            } = ground;
+            let radius = world.planets[planet].radius * BODY_BOUNDS_RADIUS_SCALE;
+            let r = field(
+                world,
+                physics::planet_entity(planet).value(),
+                self.availability,
+            )
+            .unwrap();
+            let support = r.assembly.plant_support();
+            let motion = r.world.motion(r.assembly.body()).unwrap();
             let count = if wanted == SOIL.id { 2 } else { CANDIDATES };
             let first = random_range_f32(&mut rng, 0., count as f32) as usize;
             let mut placed = false;
@@ -214,6 +280,10 @@ impl Bed {
                     // never decides material, contact or placement clearance.
                     let up = FACES[index / WIDTH];
                     let d = (index % WIDTH) as i32 - (WIDTH / 2) as i32;
+                    if d.unsigned_abs() as f32 >= radius {
+                        report.unsuitable_surface += 1;
+                        continue;
+                    }
                     let h = (radius * radius - (d * d) as f32).sqrt().floor();
                     let face = Site {
                         origin: r.terrain.local_to_cell(vector(up) * h).unwrap(),
@@ -237,10 +307,23 @@ impl Bed {
                 }
                 // Keep the landing approach and both boarding points clear.
                 if (site.up == [1, 0] && p.y.abs() < 15.)
-                    || starts.iter().any(|&other| p.distance_to(other) < 12.)
+                    || report.patches.iter().any(|other| {
+                        let [x, y] = other.origin;
+                        planet == other.planet
+                            && p.distance_to(r.terrain.cell_center(CellCoord::new(x, y))) < 12.
+                    })
                     || (0..2).any(|j| {
                         let c = site.cell(j, 1);
-                        world.is_world_point_wet(0, position(&r, [c.x, c.y]), 0.5)
+                        let local =
+                            projected_local(&r, [c.x, c.y], site.up, r.terrain.cell_center(c));
+                        let point = motion.position + local.rotate_radians(motion.angle);
+                        flag.is_some_and(|f| f.distance_to(local) < 3.)
+                            || garrison.is_some_and(|g| g.distance_to(point) < 7.)
+                            || world
+                                .ships
+                                .iter()
+                                .any(|s| (s.position + SHIP_PIVOT).distance_to(point) < 9.)
+                            || world.is_world_point_wet(planet, point, 0.5)
                     })
                 {
                     report.obstructed += 1;
@@ -254,8 +337,11 @@ impl Bed {
                     report.obstructed += 1;
                     continue;
                 };
-                starts.push(p);
+                policy.get_or_insert_with(|| Moss::new(traits.clone(), cell, support).unwrap());
                 report.patches.push(MossPatch {
+                    planet,
+                    origin: cell,
+                    up: site.up,
                     material: wanted.0,
                     tissues: admitted.tissues,
                     reserves: admitted.reserves,
@@ -268,15 +354,8 @@ impl Bed {
                 report.skipped_materials.push(wanted.0);
             }
         }
-        // One policy plans for all patches on this support.
-        let first = self
-            .plants
-            .observe()
-            .tissues
-            .into_iter()
-            .find(|t| t.role == Role::Moss);
         self.moss = Some(Box::new(HabitatState {
-            policy: first.map(|t| Moss::new(traits, t.cell, support).unwrap()),
+            policy,
             anchors: BTreeMap::new(),
             report,
         }));

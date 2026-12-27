@@ -142,7 +142,7 @@ impl SurfaceSortieScenario {
         Self::plant_fixture(seed, dirt, false)
     }
 
-    /// Mixed habitat on the grass fixture's unchanged planet. No match opts in.
+    /// Mixed habitat on the grass fixture's unchanged planet.
     pub fn init_moss_fixture(
         seed: u64,
         dirt: Option<DirtMode>,
@@ -197,6 +197,7 @@ impl SurfaceSortieScenario {
 pub(super) struct Bed {
     #[cfg(feature = "plant-qualification")]
     pub(super) profile: qualification::Profile,
+    support_limit: usize,
     policies: BTreeMap<plants::OrganismId, Grass>,
     plants: Plants,
     moss: Option<Box<moss::HabitatState>>,
@@ -225,6 +226,20 @@ fn position(roots: &RootUptake<'_>, cell: [i32; 2]) -> Vec2 {
         .world
         .body_point_to_world(roots.assembly.body(), local)
         .unwrap()
+}
+
+// The interpolated rim can pass through either half of a cell. Check
+// shoreline clearance at the same position used for light, damage and drawing.
+fn projected_local(r: &RootUptake<'_>, cell: [i32; 2], up: [i32; 2], local: Vec2) -> Vec2 {
+    let offset = vector(up) * 0.5;
+    r.geometry
+        .project_source_surface(
+            r.terrain,
+            CellCoord::new(cell[0] - up[0], cell[1] - up[1]),
+            local - offset,
+            vector(up),
+        )
+        .map_or(local, |(foot, _)| foot + offset)
 }
 
 fn biological_up(
@@ -340,6 +355,7 @@ impl Bed {
         Self {
             #[cfg(feature = "plant-qualification")]
             profile: Default::default(),
+            support_limit: capacity * MAX_TISSUES,
             policies: BTreeMap::new(),
             plants,
             moss: None,

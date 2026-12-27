@@ -69,7 +69,7 @@ fn seeded_pairs_keep_the_original_minerals_actors_and_grass_bed() {
     let mut ordinary = SurfaceSortieScenario::init_material_match(7);
     assert!(ordinary.grass.is_none());
     ordinary.enable_match_plants();
-    assert!(ordinary.grass_observation().unwrap().moss.is_none());
+    assert!(ordinary.grass_observation().unwrap().moss.is_some());
 }
 
 #[test]

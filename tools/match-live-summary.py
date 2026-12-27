@@ -273,7 +273,8 @@ def plant_profile(statuses):
         n = number(last, count)
         return ns / n / 1000 if n and ns is not None else None
 
-    keys = ("plant_tissues", "plant_clippings", "plant_detached", "plant_severed",
+    keys = ("plant_moss_cells", "plant_moss_attached", "plant_moss_neighbors", "plant_failures",
+            "plant_tissues", "plant_clippings", "plant_detached", "plant_severed",
             "plant_crushed", "plant_retired", "plant_rejected_growth",
             "plant_rejected_contacts", "plant_rejected_rays", "plant_rejected_batches",
             "plant_stale_support", "plant_peak_step_ns", "plant_peak_light_ns",
@@ -282,6 +283,8 @@ def plant_profile(statuses):
     return {
         "seed": first.get("match_seed"),
         "setting": first["match_plants"],
+        "moss_patches": number(first, "plant_moss_patches"),
+        "grass_patches": number(first, "plant_patches"),
         "plant_hash": first.get("plant_hash"),
         "ticks": ticks[-1],
         "steps": number(last, "plant_steps"),

@@ -12,7 +12,7 @@ pub struct MatchSettings {
     pub starfield: Starfield,
     /// Seed air profiles when a normal Spacewars match starts.
     pub atmospheres: bool,
-    /// Establish sparse grass beds when a new material match is built.
+    /// Establish grass and moss when a new material match is built.
     pub plants: bool,
     /// How players begin a Spacewars match (in ships or stranded on foot with a Field Foundry).
     pub start: MatchStart,

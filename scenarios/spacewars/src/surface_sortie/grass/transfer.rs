@@ -316,17 +316,10 @@ impl Bed {
             } else {
                 self.policies[&t.organism].up
             };
-            // An interpolated planet's actual rim can pass through either
-            // half of a cell. Light, hits and drawing share this same foot.
             let local = if matches!(t.role, Role::Shoot | Role::Moss)
                 && let Some(r) = field(world, s.body, self.availability)
-                && let Some((foot, _)) = r.geometry.project_source_surface(
-                    r.terrain,
-                    CellCoord::new(t.cell[0] - up[0], t.cell[1] - up[1]),
-                    local - vector(up) * 0.5,
-                    vector(up),
-                ) {
-                foot + vector(up) * 0.5
+            {
+                projected_local(&r, t.cell, up, local)
             } else {
                 local
             };
