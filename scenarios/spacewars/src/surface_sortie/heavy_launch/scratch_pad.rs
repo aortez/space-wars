@@ -487,6 +487,12 @@ impl ScratchPadLauncher {
                     if g.collider != deck_collider {
                         return Some(release_grip(self));
                     }
+                    // The rear pier can be bolted left of its nominal mark.
+                    // Keep the loaded pilot 1.5 cm clear of its near face.
+                    let rear_x =
+                        to_local(state.world.physics.world.motion(rear_pier.body)?.position).x;
+                    let contact_x = rear_x - rear_pier.half.x - body.spec().radius;
+                    let takeoff_x = (-3.50_f32).min(contact_x - 0.015);
                     return Some(self.incremental_launch_deck(
                         state.has_foundry_for(self.player),
                         &suit,
@@ -495,6 +501,7 @@ impl ScratchPadLauncher {
                         energy,
                         half_h,
                         on_left_sill,
+                        takeoff_x,
                         deck_loc,
                         deck_right,
                         target_deck_x,
@@ -1090,6 +1097,7 @@ impl ScratchPadLauncher {
         energy: f32,
         half_h: f32,
         on_left_sill: bool,
+        takeoff_x: f32,
         deck_loc: Vec2,
         deck_right: Vec2,
         target_deck_x: f32,
@@ -1160,8 +1168,8 @@ impl ScratchPadLauncher {
         }
 
         // Phase 1: drag rightward across bare rock and step onto LEFT_SILL up
-        // to the rear pier's left side (`here.x < -3.45`).
-        if here.x < -3.50 {
+        // to the rear pier's left side.
+        if here.x < takeoff_x {
             let at_sill_lip = !on_left_sill
                 && here.x > LEFT_SILL_EDGE_X - 0.55
                 && here.x < LEFT_SILL_EDGE_X + 0.25;
