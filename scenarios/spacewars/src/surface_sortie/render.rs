@@ -9,6 +9,7 @@ const AMBER: RenderColor = RenderColor::rgb(1.0, 0.82, 0.25);
 /// rasterizer can blend their quadratic fade in one pass. Other renderers
 /// (including remote viewers) can draw the individual primitives directly.
 pub const ATMOSPHERE_LAYER: i32 = -23;
+const WIND_LAYER: i32 = -19;
 pub const ATMOSPHERE_BANDS: usize = 20;
 
 fn camera(state: &SurfaceSortieState, player: usize) -> Camera2 {
@@ -62,7 +63,7 @@ pub(super) fn frame_with_storage(
             bounds
         });
     let mut frame = RenderFrame::new(camera);
-    draw_atmospheres(&mut frame, state, view);
+    let atmosphere = draw_atmospheres(&mut frame, state, view, true);
     let mut art =
         cfg!(feature = "render-hints").then(|| state.world.terrain.render_art.borrow_mut());
     if let Some(sun) = state.world.sun {
@@ -146,7 +147,12 @@ pub(super) fn frame_with_storage(
         setup.draw_moisture(&state.world, &mut frame);
     }
     if let Some(bed) = &state.grass {
-        bed.draw(&mut frame, state.planting.is_none());
+        bed.draw(
+            &mut frame,
+            state.planting.is_none(),
+            &atmosphere,
+            state.tick(),
+        );
     }
     terrain::render_loose(&mut frame, &state.world, view);
     // `viewport` is an optional culling rect only (`None` renders the unculled
@@ -309,7 +315,7 @@ pub(super) fn minimap_with_camera(
         render_point(Vec2::splat(radius)),
         radius * 2.08,
     ));
-    draw_atmospheres(&mut map, state, None);
+    draw_atmospheres(&mut map, state, None, false);
     map.push_primitive(
         -20,
         RenderPrimitive::Circle(RenderCircle {
@@ -943,12 +949,11 @@ fn draw_atmospheres(
     frame: &mut RenderFrame,
     state: &SurfaceSortieState,
     view: Option<engine_common::RenderRect>,
-) {
+    show_wind: bool,
+) -> atmosphere::AtmosphereField {
     use crate::atmosphere::Profile;
     let _timer = crate::atmosphere::profiling::BANDS.start();
-    let Ok(field) = state.atmosphere_field() else {
-        return;
-    };
+    let field = state.atmosphere_field().unwrap_or_default();
     for layer in field.layers() {
         let params = layer.profile.v1();
         let outer = layer.radius + params.height;
@@ -981,6 +986,66 @@ fn draw_atmospheres(
                 with_alpha(render_color(params.color), alpha),
             );
             previous = target;
+        }
+        // Keep the fast, circle-only atmosphere layer intact. The small
+        // overview map needs the shell colors but has no room for trails.
+        if show_wind && layer.wind_m_s != 0. {
+            wind_trails(frame, state, layer, view);
+        }
+    }
+    field
+}
+
+// Sparse wisps follow concentric paths in the planet's rotating frame.
+// A short tapered wake points at the bright tip even on a paused approach.
+fn wind_trails(
+    frame: &mut RenderFrame,
+    state: &SurfaceSortieState,
+    layer: &atmosphere::Layer,
+    view: Option<engine_common::RenderRect>,
+) {
+    use std::f32::consts::TAU;
+    let planet = state.planets()[layer.planet.index()];
+    let height = layer.profile.v1().height;
+    let count = ((layer.radius + 0.4 * height) * TAU / 38.)
+        .round()
+        .clamp(5., 24.) as usize;
+    let travel = state.tick() as f32 * state.world.config.delta_time() * layer.wind_m_s;
+    let strength = layer.wind_m_s.abs() / atmosphere::MAX_WIND_M_S;
+    let length = 5. + 8. * strength;
+    let z = WIND_LAYER;
+    for i in 0..count {
+        let lane = (i * 5 + layer.planet.index()) % 7;
+        let base = atmosphere::FREE_WIND_HEIGHT;
+        let radius = layer.radius + base + (height * 0.70 - base) * (lane as f32 / 6.);
+        let phase = i as f32 * TAU / count as f32 + planet.wrapper_angle + travel / radius;
+        let up = Vec2::from_radians(phase);
+        let head = layer.center + up * radius;
+        if view.is_some_and(|v| {
+            head.x + length < v.min.x
+                || head.x - length > v.max.x
+                || head.y + length < v.min.y
+                || head.y - length > v.max.y
+        }) {
+            continue;
+        }
+        let sign = layer.wind_m_s.signum();
+        let trail =
+            |distance: f32| layer.center + up.rotate_radians(-sign * distance / radius) * radius;
+        let color = |alpha| RenderColor::rgba(0.85, 0.94, 1., alpha);
+        let mid = trail(0.45 * length);
+        line(frame, z, trail(length), mid, color(0.21), 1.);
+        line(frame, z, mid, head, color(0.50), 1.5);
+        let tip = trail(0.20 * length);
+        for side in [-1., 1.] {
+            line(
+                frame,
+                z,
+                tip + up * (side * 0.09 * length),
+                head,
+                color(0.66),
+                1.3,
+            );
         }
     }
 }

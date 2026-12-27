@@ -1066,7 +1066,12 @@ pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
             if let Some(cloud) = &mut slot.cloud
                 && !state.atmosphere_profiles().is_empty()
             {
-                cloud.advance(&mut water.world, slot.water_index, f64::from(dt));
+                cloud.advance(
+                    &mut water.world,
+                    slot.water_index,
+                    state.wind_m_s(slot.planet_index),
+                    f64::from(dt),
+                );
             }
         }
     }

@@ -106,8 +106,9 @@ hits on boundary crossings, full dirt pools, hull loss, changing geometry
 and retiring fragments. The [recovery tests](../../scenarios/spacewars/src/surface_sortie/tests/recovery_tests.rs)
 exercise pilot transfer, pod landing, claim, rebuild and departure. The
 model prescribes radial density and samples translational drag at the
-center of mass. It adds no wind, wakes, shielding, lift, aerodynamic
-torque or heating.
+center of mass. These V1 measurements used calm air. To repeat them,
+turn [Wind](spacewars-atmospheres.md#prevailing-wind-436) off. The
+model omits wakes, shielding, lift, aerodynamic torque and heating.
 
 Both [pilot trials](../../crates/engine-client/src/client_scenarios/surface_sortie/mission/atmosphere_trials.rs)
 passed, covering five one-minute pairs and two three-minute pairs.

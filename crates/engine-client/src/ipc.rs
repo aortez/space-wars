@@ -1876,6 +1876,7 @@ fn ui_state(
             match_starfield: window.get_launcher_match_starfield().to_string(),
             match_water: window.get_launcher_match_water(),
             match_atmospheres: window.get_launcher_match_atmospheres(),
+            match_wind: window.get_launcher_match_wind(),
             match_plants: window.get_launcher_match_plants(),
             match_climate: window.get_launcher_match_climate().to_string(),
             match_start: window.get_launcher_match_start().to_string(),

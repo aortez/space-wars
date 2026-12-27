@@ -23,6 +23,17 @@ class PlantQualification(unittest.TestCase):
                 self.assertEqual(explicit, base)
         self.assertNotIn('plants', tomllib.loads(settings('storm', False))['spacewars_match'])
 
+    def test_wind_pairs_keep_the_same_air_water_and_grass(self):
+        for name in ('quiet', 'storm', 'shots', 'repeat'):
+            calm = tomllib.loads(settings(name, True, True))
+            windy = tomllib.loads(settings(name, True, True, wind=True))
+            self.assertTrue(calm['spacewars_match']['atmospheres'])
+            self.assertTrue(calm['spacewars_match']['plants'])
+            self.assertTrue(calm['material_combat']['water'])
+            self.assertFalse(calm['spacewars_match'].pop('wind'))
+            self.assertTrue(windy['spacewars_match'].pop('wind'))
+            self.assertEqual(calm, windy)
+
     def test_peaks_and_means_use_distinct_denominators(self):
         early = dict(match_tick='1800', match_seed='42', match_plants='on',
                      plant_patches='2', plant_moss_patches='3', plant_moss_cells='9',

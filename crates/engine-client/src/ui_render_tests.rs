@@ -2292,9 +2292,10 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             ("settings-1v1", 2, "1v1", 0),
             ("settings-3p-ffa", 3, "3P FFA", 6),
             ("settings-2v2-top", 4, "2v2 Teams", 0),
-            ("settings-2v2-start", 4, "2v2 Teams", 18),
-            ("settings-2v2-plants", 4, "2v2 Teams", 19),
-            ("settings-2v2-bottom", 4, "2v2 Teams", 20),
+            ("settings-2v2-wind", 4, "2v2 Teams", 18),
+            ("settings-2v2-start", 4, "2v2 Teams", 19),
+            ("settings-2v2-plants", 4, "2v2 Teams", 20),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 21),
         ] {
             reset_panels(&ui);
             ui.set_launcher_visible(true);
@@ -2354,6 +2355,14 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
                     text: slint::platform::Key::LeftArrow.into(),
                 });
                 assert!(!ui.get_launcher_match_plants());
+            }
+            if tag == "settings-2v2-wind" {
+                let next_x = (width as f32 + page_w) / 2.0 - 62.0;
+                assert!(ui.get_launcher_match_wind());
+                click_at(next_x, bar_y - 56.0);
+                assert!(!ui.get_launcher_match_wind(), "{width}x{height}");
+                click_at(next_x, bar_y - 56.0);
+                assert!(ui.get_launcher_match_wind());
             }
             if tag == "settings-2v2-start" {
                 let next_x = (width as f32 + page_w) / 2.0 - 62.0;

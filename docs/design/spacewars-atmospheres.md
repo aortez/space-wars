@@ -25,7 +25,7 @@ water use their own streams. Color and ownership never enter the calculation.
 
 The normal match reads `spacewars_match.atmospheres` once at creation.
 The default is true, including for older saves without this key. The
-launcher labels the choice “next match”. Restart, Play Again, New Match
+launcher places the choice beside Wind. Restart, Play Again, New Match
 and unattended repeats create a new world with the selected setting.
 The live worker and direct host both receive the same configured state.
 Runtime status gives `match_atmospheres=on` or `off` and, when enabled,
@@ -39,15 +39,46 @@ recognizes complete stacks and blends each covered pixel once using the
 continuous curve. Incomplete stacks fall back to the original circles.
 This tint provides no light, water or nutrients.
 
+## Prevailing wind (#436)
+
+The separate `spacewars_match.wind` setting defaults to true. It takes
+effect when a normal match starts with Atmospheres on. The preference
+survives turning Atmospheres off. Airless planets always have zero wind.
+Status reports `match_wind` and, when active, signed `planet_wind_m_s` values
+in the same order as the profiles.
+
+The match seed XOR `0x57494e4400000001` selects the first direction.
+Planets with air alternate directions in index order. Each draws its
+own speed of 2, 4 or 6 m/s from this private stream. Positive means
+counterclockwise. Rematches repeat the pattern. The values stay fixed
+through changes of ownership, excavations and pauses.
+
+Each player view draws short white arrows along the wind, with longer
+tails at higher speeds. The arrows follow the completed planet pose and
+the simulation tick. There are at most 24 per shell and four line segments
+per arrow. The minimap keeps just the tint. Living blades on a planet
+lean with the wind and sway at their tips. Their feet, damage geometry
+and growth rules stay fixed. Moisture can change as the wind carries
+[clouds and rain](water.md#clouds-and-rain-1147) across the ground.
+
 ## Motion and sampling
 
 Build one `AtmosphereField` per frame. For the upcoming step use
 `SpacewarsState::atmosphere_field(dt)` after scheduling kinematic poses.
 Observers use zero for the completed frame. Each layer follows the actual
-Rapier body. At point `p` the air velocity is the body's center-of-mass
+Rapier body. At point `p` the calm air velocity is the body's center-of-mass
 velocity plus angular velocity times the perpendicular to `p − COM`.
 This distinction matters when carving a lake moves the center of mass.
-Calm air has no extra wind.
+
+Wind circulates around the geometric center. Multiply the signed speed
+by the unit tangent and by `t² × (3 − 2t)`, where `t` is altitude in
+meters divided by 8 and clamped to [0, 1]. Wind is zero at and below the
+nominal surface, half strength at 4 m and full strength from 8 m up.
+This keeps surface work sheltered while pilots feel crosswinds as
+they approach. Both cloud bases sit above the transition. Density still
+fades to zero at the outer edge. Live physics, cannon aiming, pilot
+observations and flight forecasts sample this velocity through the same
+field. The jetpack route cache also checks the signed wind.
 
 For altitude `h = |p − center| − radius`, set
 `u = clamp(1 − h / height, 0, 1)`. Density is
@@ -254,6 +285,40 @@ and 29.2 s on Thick. A second crew on the same planet prevented capture in
 all three cases. The action-only control fixture also landed the pod,
 rebuilt, reboarded and took off on each profile. These results kept the
 V1 densities and ordinary thrust unchanged.
+
+## Checking wind
+
+In thick air, the same unpowered approach toward an orbiting planet
+landed without damage in calm air and with either sign of 6 m/s wind.
+Reversing that crosswind moved touchdown by 2.72 m along the ground.
+In a separate thick-air trial, the ship fired from rest. After seven
+ticks the round had traveled 10.61 m from the ship's starting position
+into a headwind, 11.24 m in calm air and 11.86 m with a tailwind.
+
+Five bot pairs flew one-minute matches in calm and windy air. Both
+pilots landed in the first minute on seeds 0, 7 and 11. On seeds 2 and
+42, both landed within three minutes under each setting. Wind changed
+some outcomes. For example, on seed 2 the Recovery pilot finished with
+two planets in the windy trial. In the calm trial the pilots held one
+each. None of the 14 matches rejected a drag calculation.
+
+A paired replay uses a Humid planet in seed 18. The first rain falls
+over the lake with Wind off. With Wind on the cloud travels clockwise
+at 4 m/s and rain reaches the other side of the planet. The grass view
+uses seed 94 with a 6 m/s counterclockwise wind. To repeat the flight
+checks and optionally export the paired replay, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib wind
+cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored paired_wind_matches --nocapture
+out=$(mktemp -d)
+SPACEWARS_WIND_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored prevailing_winds_over_lake_and_grass
+```
+
+Use `python3 tools/atmosphere-presets.py --wind "$out/presets"` for the
+[displayed matches](spacewars-atmosphere-qualification.md). Each pair
+holds air and vegetation on and changes only Wind. Existing atmosphere
+and plant presets keep wind off for comparison with their original runs.
 
 ## Qualification (#435)
 

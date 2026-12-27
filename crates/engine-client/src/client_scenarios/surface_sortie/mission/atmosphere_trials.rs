@@ -6,19 +6,28 @@ use engine_common::SpacewarsController::{
 };
 use scenario_spacewars::surface_sortie::LandingPhase;
 
+const PAIRS: &[(usize, u64)] = &[(0, 7), (1, 11), (2, 42), (3, 2), (4, 0)];
+
+#[test]
+#[ignore = "paired wind qualification, including the two longer flights"]
+fn paired_wind_matches() {
+    run_pairs(60, PAIRS, true);
+    run_pairs(180, &[(2, 42), (3, 2)], true);
+}
+
 #[test]
 #[ignore = "paired atmosphere qualification, five one-minute matches per setting"]
 fn paired_atmosphere_matches() {
-    run_pairs(60, &[(0, 7), (1, 11), (2, 42), (3, 2), (4, 0)]);
+    run_pairs(60, PAIRS, false);
 }
 
 #[test]
 #[ignore = "three-minute runs for the two slower pairings"]
 fn paired_atmosphere_matches_extended() {
-    run_pairs(180, &[(2, 42), (3, 2)]);
+    run_pairs(180, &[(2, 42), (3, 2)], false);
 }
 
-fn run_pairs(seconds: u32, pairs: &[(usize, u64)]) {
+fn run_pairs(seconds: u32, pairs: &[(usize, u64)], wind_trial: bool) {
     let controllers = [RuleBot, PlannerBot, DestinationBot, ValueBot, RecoveryBot];
     for &(i, seed) in pairs {
         for enabled in [false, true] {
@@ -26,7 +35,8 @@ fn run_pairs(seconds: u32, pairs: &[(usize, u64)]) {
             settings.spacewars.player_1_controller = controllers[i];
             settings.spacewars.player_2_controller = controllers[(i + 1) % controllers.len()];
             settings.spacewars_match.time_limit_seconds = seconds;
-            settings.spacewars_match.atmospheres = enabled;
+            settings.spacewars_match.atmospheres = wind_trial || enabled;
+            settings.spacewars_match.wind = wind_trial && enabled;
             let mut client = MATCH_REGISTRATION
                 .create(
                     seed,
@@ -68,7 +78,7 @@ fn run_pairs(seconds: u32, pairs: &[(usize, u64)]) {
                     if flown[seat] && p.landing.phase == LandingPhase::Landed {
                         landed[seat] = true;
                     }
-                    assert_eq!(p.atmosphere.is_some(), enabled);
+                    assert_eq!(p.atmosphere.is_some(), settings.spacewars_match.atmospheres);
                     if p.atmosphere.as_ref().is_some_and(|air| air.density > 0.) {
                         in_air[seat] += 1;
                     }
@@ -104,8 +114,9 @@ fn run_pairs(seconds: u32, pairs: &[(usize, u64)]) {
                 )
             });
             println!(
-                "seed={seed} enabled={enabled} profiles={:?} tick={} reason={:?} owned={:?} sense_p95_us={} seats={seats:?}",
+                "seed={seed} enabled={enabled} profiles={:?} winds={:?} tick={} reason={:?} owned={:?} sense_p95_us={} seats={seats:?}",
                 state.atmosphere_profiles(),
+                state.planet_winds(),
                 state.tick(),
                 result.reason,
                 result.owned_planets,

@@ -2770,9 +2770,12 @@ it above the average direction of the liquid, weighted by volume. If
 that would place it over dry ground between lakes, it starts over the
 deepest column. It follows the spinning planet and drifts up to 6 m to
 either side. Its base sits 40% of the way up the atmospheric shell.
-After the first shower the next clouds continue from the previous
-position and travel at 3 m/s while gathering and raining. This lets
-showers reach dry ground without looking up the position of any plants.
+With [Wind](spacewars-atmospheres.md#prevailing-wind-436) on, the cloud
+also travels around the planet at the prevailing speed from the moment
+it starts gathering. Each new cloud continues from the previous position.
+With Wind off the first shower stays near the source and later clouds
+travel at 3 m/s while gathering and raining. Either way, the front can
+reach dry ground without looking up the position of any plants.
 
 Vapor above a climate threshold can condense into the cloud. The threshold
 is a fraction of the smaller of atmospheric capacity and half the starting
@@ -2782,8 +2785,8 @@ It takes at least seven seconds to fill. The cloud grows and darkens as
 it fills, then releases its water over about nine seconds. There is a
 five-second pause before the next cloud can start.
 
-Each parcel inherits the moving planet's velocity at the cloud base. The
-ordinary droplet solver handles gravity, landing and splashes. A short
+Each parcel inherits the moving planet's velocity at the cloud base
+plus the prevailing wind, if enabled. The ordinary droplet solver handles gravity, landing and splashes. A short
 trail shows each falling drop's motion relative to the spinning planet.
 It ends at impact or when drops merge. If there is no free droplet slot,
 the parcel stays in the cloud. The cumulative
@@ -2791,7 +2794,7 @@ the parcel stays in the cloud. The cumulative
 still falling. Adding it to the total would count the same water twice.
 Rain can refill a lake or soak into exposed soil.
 
-In seed 18 with Humid selected, the first cloud begins releasing rain
+In seed 18 with Humid selected and Wind off, the first cloud releases rain
 about 107 seconds into the match. It releases 12 m² over nine seconds.
 The lake rises from 446.3 m² to 454.8 m² while evaporation continues.
 With Arid selected or with no air, the same lake gets no rain in the
@@ -2829,7 +2832,7 @@ air in the same tick. The cumulative `planetary_water_transpiration`
 counter measures the transfer and adds nothing to the water total.
 Detached plants have no access to their former bed.
 
-The paired replay follows a Mild grass bed in seed 94 with and without
+With Wind off, the paired replay follows a Mild bed in seed 94 with and without
 rain. The wet bed holds up to 0.89 m². At 162 seconds the sampled root
 gets no benefit from the shoreline in either run. Its available water
 is 95% with rain and 58% without it. By 210 seconds the soil has dried
