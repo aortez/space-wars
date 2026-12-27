@@ -181,6 +181,12 @@ pub struct MissionObservationV1 {
     /// sight lines. Empty in standard `Start: Ships` matches and labs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub launch_sites: Vec<MissionLaunchSite>,
+    /// Planetary Start non-homeworld planets currently owned by this seat's
+    /// side that carry natural dry golden `ORE` seams (or an existing friendly
+    /// `ForwardOutpost` needing repair/fortification). Empty outside Planetary
+    /// Start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outpost_opportunities: Vec<MissionOutpostOpportunity>,
 }
 
 /// How far from a seat's ship a tank's line of sight is asked, a little
@@ -229,6 +235,25 @@ pub struct MissionLaunchSite {
     pub canopy: Option<MissionDefenseTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turret: Option<MissionDefenseTarget>,
+}
+
+/// A claimed non-homeworld planet eligible for autonomous forward Field Foundry
+/// colonization or outpost repair/fortification in Planetary Start.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct MissionOutpostOpportunity {
+    pub planet: usize,
+    /// True when the observing pilot's starship currently carries an onboard
+    /// Forward Foundry Kit ready to unpack on dry bedrock.
+    pub kit_loaded: bool,
+    /// True when a friendly `ForwardOutpost` already stands on `planet` but
+    /// its hearth is unbolted/cratered or its `DefenseTurret` is missing or
+    /// unanchored (can be repaired/completed without consuming a fresh kit).
+    pub needs_service: bool,
+    /// World coordinates of a dry, clear bedrock landing spot right next to
+    /// the golden `ORE` seam (or beside the existing forward hearth).
+    pub landing_spot: Vec2,
+    /// Outward planetary radial normal at `landing_spot`.
+    pub pad_up: Vec2,
 }
 
 /// A live tank as a seat sees it: where its chassis is and how it moves, the
@@ -837,6 +862,7 @@ impl SurfaceSortieState {
         }
         let tanks = self.mission_tanks(player, &local.combat);
         let launch_sites = self.mission_launch_sites(player, &local.combat);
+        let outpost_opportunities = self.mission_outpost_opportunities(player, &tanks);
         let observer_position = self
             .world
             .physics
@@ -902,6 +928,7 @@ impl SurfaceSortieState {
             allies,
             tanks,
             launch_sites,
+            outpost_opportunities,
         }
     }
 
@@ -1070,6 +1097,104 @@ impl SurfaceSortieState {
                     }),
             )
             .collect()
+    }
+
+    /// Claimed non-homeworld planets eligible for forward Field Foundry
+    /// colonization or service in Planetary Start. Empty in standard matches.
+    fn mission_outpost_opportunities(
+        &self,
+        player: usize,
+        tanks: &[MissionTank],
+    ) -> Vec<MissionOutpostOpportunity> {
+        if !self.is_planetary_start() || player >= self.pilots.len() {
+            return Vec::new();
+        }
+        let Some(heavy) = self.world.terrain.heavy_launch(player) else {
+            return Vec::new();
+        };
+        if !heavy.boarded_once {
+            return Vec::new();
+        }
+        let pilot = &self.pilots[player];
+        if pilot.vitals.is_some_and(|v| !v.alive()) {
+            return Vec::new();
+        }
+        let kit_loaded = pilot.outpost_kit_loaded;
+        let world = &self.world.physics.world;
+        let mut out = Vec::new();
+
+        for planet in 0..self.world.planets.len() {
+            // Skip homeworld launch planets (they already hold homeworld launch pads).
+            if self
+                .world
+                .terrain
+                .heavy_launches
+                .iter()
+                .any(|h| h.planet == planet)
+            {
+                continue;
+            }
+            // Only colonize/service planets currently claimed by our side and uncontested.
+            let Some(claim) = self.claim_observation(planet, player) else {
+                continue;
+            };
+            if !claim
+                .owner
+                .is_some_and(|owner| self.world.same_side(owner.index(), player))
+            {
+                continue;
+            }
+            if tanks.iter().any(|t| t.hostile && t.planet == Some(planet)) {
+                continue;
+            }
+
+            if let Some(outpost) = self
+                .world
+                .terrain
+                .forward_outposts
+                .iter()
+                .find(|o| o.planet == planet && self.world.same_side(o.owner, player))
+            {
+                let foundry_anchored = outpost.foundry.anchored(world);
+                let turret_anchored = outpost.turret.as_ref().is_some_and(|t| t.anchored(world));
+                if foundry_anchored && turret_anchored {
+                    continue;
+                }
+                let Some(hearth_pose) = world.motion(outpost.foundry.hearth.timber.body) else {
+                    continue;
+                };
+                let can_progress = !foundry_anchored
+                    || outpost.turret.is_some()
+                    || !outpost.feedstock.is_empty()
+                    || self
+                        .nearest_ore_cell_on_planet(planet, hearth_pose.position)
+                        .is_some();
+                if !can_progress {
+                    continue;
+                }
+                if let Some((landing_spot, pad_up)) = self.outpost_landing_spot(planet, player) {
+                    out.push(MissionOutpostOpportunity {
+                        planet,
+                        kit_loaded,
+                        needs_service: true,
+                        landing_spot,
+                        pad_up,
+                    });
+                }
+            } else if kit_loaded
+                && self.world.terrain.forward_outposts.len() < heavy_launch::MAX_FORWARD_OUTPOSTS
+                && let Some((landing_spot, pad_up)) = self.outpost_landing_spot(planet, player)
+            {
+                out.push(MissionOutpostOpportunity {
+                    planet,
+                    kit_loaded: true,
+                    needs_service: false,
+                    landing_spot,
+                    pad_up,
+                });
+            }
+        }
+        out
     }
 
     /// The live tanks as seat `player` sees them.

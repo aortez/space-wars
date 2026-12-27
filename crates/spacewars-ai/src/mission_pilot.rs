@@ -117,6 +117,9 @@ pub use raid::{OrbitalRaid, RaidTargetKind};
 #[path = "mission_repair.rs"]
 mod repair;
 pub use repair::FieldRepairSortie;
+#[path = "mission_colonize.rs"]
+mod colonize;
+pub use colonize::ColonizeSortie;
 #[path = "mission_defended_recovery.rs"]
 mod defended_recovery;
 #[path = "mission_disengagement.rs"]
@@ -167,6 +170,7 @@ pub enum MissionGoal {
     Assault,
     Raid,
     Repair,
+    Colonize,
     TankTrip,
 }
 
@@ -187,6 +191,7 @@ impl MissionGoal {
             Self::Assault => "attacking a planet's defender",
             Self::Raid => "raiding rival launch site",
             Self::Repair => "returning to field foundry for repair",
+            Self::Colonize => "colonizing planet with forward foundry",
             Self::TankTrip => "visiting a friendly tank",
         }
     }
@@ -263,6 +268,9 @@ pub struct MissionTelemetry {
     /// The field-repair retreat under way toward a friendly anchored Field Foundry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repair: Option<FieldRepairSortie>,
+    /// The forward-outpost colonization sortie under way toward a claimed planet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colonize: Option<ColonizeSortie>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -387,6 +395,9 @@ pub struct MaterialMissionPilot {
     /// The first tick after a field-repair sortie aborted that the pilot may
     /// start another repair retreat.
     next_repair_tick: u64,
+    /// The first tick after an aborted forward-outpost colonization sortie
+    /// that the pilot may start another colonization attempt.
+    next_colonize_tick: u64,
     /// The tank whose reach the ship is leaving, if any.
     leaving: Option<keep_out::Leaving>,
     /// The hostile defense turret whose anti-air reach the ship is leaving.
@@ -459,6 +470,7 @@ impl MaterialMissionPilot {
                 assault: None,
                 raid: None,
                 repair: None,
+                colonize: None,
             },
             capture: None,
             recovery: None,
@@ -500,6 +512,7 @@ impl MaterialMissionPilot {
             next_assault_tick: 0,
             next_raid_tick: 0,
             next_repair_tick: 0,
+            next_colonize_tick: 0,
             leaving: None,
             leaving_turret: None,
             combat_withheld: None,
@@ -643,6 +656,8 @@ impl MaterialMissionPilot {
             self.telemetry.raid.map(|raid| raid.planet)
         } else if self.telemetry.goal == MissionGoal::Repair {
             self.telemetry.repair.map(|repair| repair.planet)
+        } else if self.telemetry.goal == MissionGoal::Colonize {
+            self.telemetry.colonize.map(|colonize| colonize.planet)
         } else {
             self.telemetry.target
         };
@@ -1059,6 +1074,7 @@ impl MaterialMissionPilot {
         self.end_passed_over_assault(o);
         self.end_passed_over_raid(o);
         self.end_passed_over_repair(o);
+        self.end_passed_over_colonize(o);
         self.finish_escape_travel_frame(o, &mut result);
         crate::multi_seat::suppress_friendly_fire(raw, &mut result);
         self.observe_landing_handoff(o);
@@ -1108,7 +1124,9 @@ impl MaterialMissionPilot {
                 && self.recovery.is_none()
                 && (!p.ship_available
                     || p.ship_form != ShipForm::Ship
-                    || !matches!(p.location, PilotLocation::Aboard(_)) && self.capture.is_none())
+                    || !matches!(p.location, PilotLocation::Aboard(_))
+                        && self.capture.is_none()
+                        && self.telemetry.colonize.is_none())
         {
             self.end_disengagement(p.tick, "recovery required");
             self.end_pursuit(p.tick, "ship or surface recovery required");
@@ -1230,6 +1248,12 @@ impl MaterialMissionPilot {
         if !p.controls_armed {
             return CombatIntent::default();
         }
+        if self.telemetry.colonize.is_some()
+            && !matches!(p.location, PilotLocation::Aboard(_))
+            && let Some(intent) = self.colonize_intent(o, false)
+        {
+            return intent;
+        }
         if let Some(intent) = self.capture_escape_intent(o) {
             return intent;
         }
@@ -1255,6 +1279,9 @@ impl MaterialMissionPilot {
             return intent;
         }
         if let Some(intent) = self.repair_intent(o, self.capture.is_none()) {
+            return intent;
+        }
+        if let Some(intent) = self.colonize_intent(o, self.capture.is_none()) {
             return intent;
         }
         self.telemetry.reason = None;

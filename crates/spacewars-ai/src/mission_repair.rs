@@ -163,6 +163,14 @@ impl MaterialMissionPilot {
 
         let ship = p.ship.position;
         let dist_foundry = ship.distance_to(site.foundry_position);
+        if p.landing.phase == LandingPhase::Settling
+            && p.landing.planet == Some(sortie.planet)
+            && dist_foundry <= FOUNDRY_REPAIR_RANGE
+        {
+            self.telemetry.repair = Some(sortie);
+            self.telemetry.reason = Some("settling landing gear at field foundry");
+            return Some(CombatIntent::default());
+        }
         let landed_at_pad = p.landing.phase == LandingPhase::Landed
             && p.landing.planet == Some(sortie.planet)
             && dist_foundry <= FOUNDRY_REPAIR_RANGE;
