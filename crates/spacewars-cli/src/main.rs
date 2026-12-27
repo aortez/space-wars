@@ -13,9 +13,9 @@ use engine_common::DEFAULT_CONTROL_SOCKET;
 #[cfg(test)]
 use spacewars_control::UI_STATE_SCHEMA_VERSION;
 use spacewars_control::{
-    ControlClient, ControlClientError, ControlFailure, HostPauseRequest, UiAction,
-    UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState, UiStatePredicate,
-    parse_runtime_status,
+    ControlClient, ControlClientError, ControlFailure, HostLaunchRequest, HostPauseRequest,
+    HostScenariosState, UiAction, UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState,
+    UiStatePredicate, parse_runtime_status,
 };
 
 #[derive(Debug, Parser)]
@@ -299,6 +299,27 @@ impl From<UiScreenArg> for UiScreen {
 
 #[derive(Debug, Subcommand)]
 enum HostCommand {
+    /// List available launcher scenarios with category and capability metadata.
+    Scenarios {
+        /// Emit the versioned scenario list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Directly launch a named scenario from any screen and wait until gameplay is active.
+    Launch {
+        /// Scenario ID from `host scenarios` (e.g. `clock`, `spacewars`, `pizza`).
+        scenario: String,
+
+        /// Maximum time to wait for gameplay to start.
+        #[arg(long, default_value = "15s", value_parser = parse_timeout)]
+        timeout: Duration,
+
+        /// Emit success or structured control failures as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Pause active gameplay and wait for the pause menu.
     Pause {
         /// Reject the request unless this exact UI revision is current.
@@ -535,6 +556,18 @@ fn run() -> Result<(), CliError> {
             json,
         )
         .map_err(|error| control_error(error, json)),
+        Command::Host {
+            command: HostCommand::Scenarios { json },
+        } => request_host_scenarios(&client, json).map_err(|error| control_error(error, json)),
+        Command::Host {
+            command:
+                HostCommand::Launch {
+                    scenario,
+                    timeout,
+                    json,
+                },
+        } => request_host_launch(&client, &scenario, timeout, json)
+            .map_err(|error| control_error(error, json)),
         Command::Host {
             command:
                 HostCommand::Pause {
@@ -806,6 +839,81 @@ fn request_ui_wait(
     print_ui_state(&client.wait_for_ui_state(&predicate, timeout)?, json)
 }
 
+fn request_host_scenarios(client: &ControlClient, json: bool) -> Result<(), ControlClientError> {
+    let state = client.host_scenarios()?;
+    if json {
+        println!("{}", state.to_pretty_json()?);
+    } else {
+        println!("{}", format_host_scenarios(&state));
+    }
+    Ok(())
+}
+
+fn format_host_scenarios(state: &HostScenariosState) -> String {
+    let mut lines = Vec::with_capacity(state.scenarios.len() + 2);
+    lines.push(format!(
+        "active={} selected={}",
+        state.active_scenario.as_deref().unwrap_or("none"),
+        state.selected_scenario
+    ));
+    lines.push(format!(
+        "{:<34} {:<6} {:<6} {}",
+        "ID", "CAT", "CLOCK", "NAME"
+    ));
+    for s in &state.scenarios {
+        let marker = if s.active {
+            "*"
+        } else if s.selected {
+            ">"
+        } else {
+            " "
+        };
+        lines.push(format!(
+            "{marker}{:<33} {:<6} {:<6} {}",
+            s.id,
+            s.category,
+            if s.supports_clock_controls {
+                "yes"
+            } else {
+                "-"
+            },
+            s.display_name
+        ));
+    }
+    lines.join("\n")
+}
+
+fn request_host_launch(
+    client: &ControlClient,
+    scenario: &str,
+    timeout: Duration,
+    json: bool,
+) -> Result<(), ControlClientError> {
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        ControlClientError::Failure(Box::new(ControlFailure::new(
+            spacewars_control::ControlFailureCode::Timeout,
+            "host launch timeout is too large",
+            None,
+        )))
+    })?;
+    let initial = client.ui_state_before(deadline)?;
+    let request = HostLaunchRequest::new(scenario);
+    let after = client.host_launch_before(&request, deadline)?;
+    if after.screen == UiScreen::Gameplay
+        && after.active_scenario.as_deref() == Some(scenario)
+        && after.revision > initial.revision
+    {
+        return print_ui_state(&after, json);
+    }
+    let predicate = UiStatePredicate {
+        screen: Some(UiScreen::Gameplay),
+        scenario: Some(scenario.to_owned()),
+        revision_after: Some(initial.revision),
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    print_ui_state(&client.wait_for_ui_state(&predicate, remaining)?, json)
+}
+
 fn request_host_pause(
     client: &ControlClient,
     expected_revision: Option<u64>,
@@ -1034,6 +1142,39 @@ mod tests {
                     json: true,
                 }
             } if timeout == Duration::from_millis(750)
+        ));
+    }
+
+    #[test]
+    fn parses_host_scenarios_and_launch_subcommands() {
+        let scenarios =
+            Args::try_parse_from(["spacewars-cli", "host", "scenarios", "--json"]).unwrap();
+        assert!(matches!(
+            scenarios.command,
+            Command::Host {
+                command: HostCommand::Scenarios { json: true }
+            }
+        ));
+
+        let launch = Args::try_parse_from([
+            "spacewars-cli",
+            "host",
+            "launch",
+            "clock",
+            "--timeout",
+            "20s",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            launch.command,
+            Command::Host {
+                command: HostCommand::Launch {
+                    ref scenario,
+                    timeout,
+                    json: true,
+                }
+            } if scenario == "clock" && timeout == Duration::from_secs(20)
         ));
     }
 
