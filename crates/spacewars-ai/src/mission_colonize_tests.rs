@@ -41,6 +41,7 @@ fn planetary_colonize_fixture() -> (MaterialMissionPilot, MissionObservationV1, 
         planet: target_planet,
         kit_loaded: true,
         needs_service: false,
+        needs_upgrade: false,
         landing_spot: spot,
         pad_up: up,
     }];
@@ -141,6 +142,7 @@ fn standard_ships_match_never_colonizes_and_unit_colonize_lifecycle_completes_cl
         planet: repair_planet,
         kit_loaded: false,
         needs_service: true,
+        needs_upgrade: false,
         landing_spot: p2_pos + Vec2::Y * 50.0,
         pad_up: Vec2::Y,
     });
@@ -158,6 +160,54 @@ fn standard_ships_match_never_colonizes_and_unit_colonize_lifecycle_completes_cl
         repair_planet
     );
     assert!(bot_priority.telemetry.colonize.unwrap().servicing_existing);
+
+    // 3b. Fresh kit colonization outranks optional stronghold/mineral upgrades
+    //     (`needs_upgrade`), while `needs_upgrade` alone still launches a
+    //     service sortie even with `kit_loaded == false`.
+    let mut upgrade_vs_fresh = o.clone();
+    upgrade_vs_fresh.local.combat.recovery.flight.pilot.tick += 1;
+    if let Some(p2) = upgrade_vs_fresh
+        .planets
+        .iter_mut()
+        .find(|pl| pl.index == repair_planet)
+        && let Some(claim) = p2.claim.as_mut()
+    {
+        claim.owner = Some(PlayerId::PLAYER_1);
+        claim.opposition.ground_units = 0;
+    }
+    upgrade_vs_fresh
+        .outpost_opportunities
+        .push(MissionOutpostOpportunity {
+            planet: repair_planet,
+            kit_loaded: false,
+            needs_service: false,
+            needs_upgrade: true,
+            landing_spot: p2_pos + Vec2::Y * 50.0,
+            pad_up: Vec2::Y,
+        });
+    assert_eq!(
+        colonize_candidate(&upgrade_vs_fresh).map(|c| c.planet),
+        Some(target_planet),
+        "fresh kit colonization should outrank optional outpost upgrade"
+    );
+    let mut upgrade_only = upgrade_vs_fresh.clone();
+    upgrade_only
+        .outpost_opportunities
+        .retain(|opp| opp.needs_upgrade);
+    let mut bot_upgrade = MaterialMissionPilot::new(
+        BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        },
+        CombatBreakSettings::default(),
+    );
+    let _ = bot_upgrade.intent(&upgrade_only);
+    assert_eq!(bot_upgrade.telemetry.goal, MissionGoal::Colonize);
+    assert_eq!(
+        bot_upgrade.telemetry.colonize.unwrap().planet,
+        repair_planet
+    );
+    assert!(bot_upgrade.telemetry.colonize.unwrap().servicing_existing);
 
     // 4. Healthy ship enters MissionGoal::Colonize for target_planet.
     o.local.combat.recovery.flight.pilot.tick += 1;
@@ -353,7 +403,11 @@ fn live_planetary_start_orbital_bot_autonomously_claims_colonizes_fortifies_and_
 
         if let Some(seat) = colonizer_seat
             && let Some(outpost) = state.forward_outpost_observations().into_iter().find(|o| {
-                o.owner == seat && o.foundry.anchored && o.turret.is_some_and(|t| t.anchored)
+                o.owner == seat
+                    && o.foundry.anchored
+                    && o.turret.is_some_and(|t| t.anchored)
+                    && o.canopy.is_some_and(|c| c.anchored)
+                    && o.stronghold
             })
         {
             colonized_planet = Some(outpost.planet);
@@ -442,7 +496,8 @@ fn live_planetary_start_orbital_bot_autonomously_claims_colonizes_fortifies_and_
             .any(|opp| opp.planet == planet),
         "fortified planet must no longer advertise a colonization opportunity"
     );
-    // Verify enemy seat 1 honestly sees the newly fortified Forward Outpost!
+    // Verify enemy seat 1 honestly sees the newly fortified Forward Stronghold
+    // (anchored foundry + armed 130 m turret + 140 HP overhead blast canopy)!
     let m1 = state.mission_observation(1, None);
     assert!(
         m1.launch_sites.iter().any(|s| {
@@ -451,7 +506,8 @@ fn live_planetary_start_orbital_bot_autonomously_claims_colonizes_fortifies_and_
                 && s.planet == planet
                 && s.foundry_anchored
                 && s.turret.is_some_and(|t| t.armed)
+                && s.canopy.is_some()
         }),
-        "rival seat must observe the bot's fortified forward outpost in MissionObservationV1::launch_sites"
+        "rival seat must observe the bot's fortified forward stronghold (turret + canopy) in MissionObservationV1::launch_sites"
     );
 }

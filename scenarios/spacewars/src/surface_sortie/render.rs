@@ -625,6 +625,24 @@ pub(super) fn minimap_with_camera(
                 1.8,
             );
         }
+        if outpost.stronghold {
+            circle(
+                &mut map,
+                3,
+                marker,
+                (half * 0.28).max(2.6),
+                RenderColor::rgb(0.35, 1.0, 0.58),
+            );
+        }
+        if outpost.foundry.anchored && outpost.base_waiting_minerals {
+            circle(
+                &mut map,
+                3,
+                marker + across * (half * 1.15) + up * (half * 0.25),
+                (half * 0.26).max(2.4),
+                AMBER,
+            );
+        }
         if let Some(t) = outpost.turret.filter(|t| t.anchored) {
             let flak_color = if t.target_locked {
                 RenderColor::rgba(1.0, 0.30, 0.16, 0.88)

@@ -157,6 +157,8 @@ fn forward_outpost_stage_summary(stage: ForwardOutpostStage) -> &'static str {
         ForwardOutpostStage::HaulOre => "Haul Ore",
         ForwardOutpostStage::SmeltTurret => "Smelt Turret",
         ForwardOutpostStage::DeployTurret => "Deploy Turret",
+        ForwardOutpostStage::SmeltCanopy => "Smelt Canopy",
+        ForwardOutpostStage::SmeltMinerals => "Smelt Minerals",
         ForwardOutpostStage::BoardShip => "Board Ship",
         ForwardOutpostStage::Done => "Standby",
     }
