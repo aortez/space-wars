@@ -123,11 +123,40 @@ without weakening game rules:
     surviving anchored Field Foundry runs at twice normal speed (`4 s` vs.
     `8 s`); cratering the foundry drops rebuild speed back to `8 s` until
     re-anchored.
+  - *Surface defense & raid resilience (`FoundryCanopy` & `DefenseTurret`):*
+    When an opposing seat reaches orbit first—or proactively via manual mold
+    cycling (`Y / T` while standing beside an anchored hearth)—an engineer can
+    forge two `72 kg` defensive structures from `75 kg` mined golden `ORE`
+    boulders:
+    - **`FoundryRecipe::FoundryCanopy` (`140 HP`):** A `2.20 m × 0.22 m`
+      solid alloy blast roof structurally bolted onto twin steel A-frame
+      stanchions `3.90 m` above `FieldFoundry` (`3.79 m` clear headroom so
+      tall `Carry::over_ledge` hops pass freely underneath). Physically stops
+      incoming ship lasers and cannon shells above the hearth, sparks under
+      fire, shatters into real `DebrisKind::Fragment` shards at `0 HP`, and
+      can be re-forged.
+    - **`FoundryRecipe::DefenseTurret` (`100 HP`):** A `0.56 m × 0.44 m`
+      carriable anti-air cannon pod cast loose onto the hearth. The pilot
+      carries it onto surviving planetary bedrock (`-6.92 m` autonomously on
+      the intact rock apron left of the foundry, or anywhere on solid rock
+      manually) and drives a structural `HULL` anchor (`J / RB`, `1.0 s`).
+      Once anchored, it tracks raiding hostile ships within `130 m` above the
+      local horizon with 1st-order lead + gravity compensation, verifies an
+      unobstructed sky corridor (never shooting planet rock, own canopy,
+      friendly pilot, pad, or friendly craft), and fires real Spacewars
+      ground-cannon rounds (`cannon::ROUND_RADIUS`, `cannon::ROUND_MASS`,
+      `cannon::BLAST`) with real recoil. Cratering its bedrock footing
+      releases its `HULL` pin via canonical terrain release and immediately
+      disarms the turret.
+    - *Reactive autonomous fortification:* When `rival_in_orbit` becomes true
+      while a bot seat is still building on the surface, `FoundryLauncher`
+      reactively forges `FoundryCanopy`, deploys and bolts `DefenseTurret`,
+      and then resumes building and launching its scratch starship.
   - *Race HUD & ascent cues:* Pad prompts show concise `[1/6]`–`[6/6]` stage
     titles sized for split-screen legibility, a live `RIVAL IN ORBIT` warning
-    when an opponent reaches space first, live atmospheric climb progress
-    (`Ascent · h/deploy_alt m`), and `[6/6] SPACE CLEAR · Press X / B` when
-    vacuum stage separation is unlocked.
+    plus live armor/turret readiness (`Canopy 100% · Turret armed`), live
+    atmospheric climb progress (`Ascent · h/deploy_alt m`), and
+    `[6/6] SPACE CLEAR · Press X / B` when vacuum stage separation is unlocked.
 
 ## Verified end-to-end results
 
@@ -175,7 +204,8 @@ Uses the standard Spacewars surface-sortie and ship flight controls:
   gantry piers, truss deck, sled lock, tank clamp, fuel press, or crew harness;
   hold `1.5 s` beside the anchored foundry with a staged `75 kg` ore boulder
   to smelt and cast the next hardware mold.
-- **E / RT**: aim & fire mining beam (`T / Y` cycles cut width).
+- **E / RT**: aim & fire mining beam (`T / Y` cycles cut width, or cycles the
+  Field Foundry's active casting mold while standing beside an anchored hearth).
 - **K / X**: fire heavy booster main engine when harnessed and ready.
 - **X / B**: stage-separate and commission your scratch-built Spacewars
   starship once clear of the atmosphere (`[6/6] SPACE CLEAR`).

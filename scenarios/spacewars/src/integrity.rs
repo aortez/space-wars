@@ -182,7 +182,7 @@ impl HealthMap {
     /// its full health, while its region still holds that much of its
     /// capacity.
     pub fn debris(debris: &DebrisState) -> Self {
-        if debris.tank_round.is_some() {
+        if debris.is_ground_round() {
             return Self {
                 material: SHELL,
                 section: cannon::CASING,

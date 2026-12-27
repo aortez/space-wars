@@ -31,9 +31,9 @@ pub use foundry::{FoundryObservation, FoundryRecipe};
 pub(crate) mod heavy_launch;
 pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
 pub use heavy_launch::{
-    FieldRescueLauncher, FieldRescueStage, FoundryLauncher, FoundryStage, HeavyLaunchObservation,
-    IsruRescueLauncher, IsruRescueStage, RendezvousLauncher, RendezvousStage, ScratchPadLauncher,
-    ScratchPadStage,
+    CanopyObservation, FieldRescueLauncher, FieldRescueStage, FoundryLauncher, FoundryStage,
+    HeavyLaunchObservation, IsruRescueLauncher, IsruRescueStage, RendezvousLauncher,
+    RendezvousStage, ScratchPadLauncher, ScratchPadStage, TurretObservation,
 };
 pub(crate) mod launch;
 pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};

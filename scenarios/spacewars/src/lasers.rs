@@ -95,6 +95,7 @@ pub(super) fn fire(
         ships,
         debris,
         physics,
+        terrain,
         ..
     } = state;
     // One view for every beam, so two beams on one body share what it has.
@@ -147,6 +148,13 @@ pub(super) fn fire(
         let Some((entity, point)) = end else {
             continue;
         };
+        let _ = surface_sortie::heavy_launch::defense::record_defense_hit(
+            terrain,
+            entity,
+            pulse.energy * surface_sortie::heavy_launch::defense::LASER_PULSE_ARMOR_SCALE,
+            point,
+            beam.direction,
+        );
         let trace = LaserTrace {
             target: physics::classify_entity(entity),
             point,

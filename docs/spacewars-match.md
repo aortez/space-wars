@@ -50,13 +50,17 @@ blast trench, press `150 kg` of ore propellant, smelt and bolt a `45 kg`
 and press `X / B` once clear of the atmosphere to separate the spent booster
 stage and deploy your live armed Spacewars starship in space. Surface ship
 recovery remains locked until your first launch succeeds, and your anchored
-Field Foundry stays useful all match: it repairs and re-forges hardware
-damaged by orbital raids, refines `75 kg` golden `ORE` boulders into `+25`
-base minerals (`MineralIngot`) for an operational home base, and doubles
-post-launch surface ship rebuild speed (`4 s` vs. `8 s`) while intact.
-Autonomous bot seats run `FoundryLauncher` on foot and hand straight off to
-their configured `MissionBot` on commissioning. See the
-[Planetary Start design note](design/spacewars-planetary-start.md).
+Field Foundry stays useful all match: it forges an armored overhead blast
+canopy (`FoundryCanopy`) and a carriable bedrock-anchored anti-air cannon
+turret (`DefenseTurret`, firing real ground-cannon rounds at raiding ships) to
+protect the pad against early orbital raiders (`Y / T` beside the anchored
+hearth cycles casting recipes), repairs and re-forges hardware damaged by
+orbital raids, refines `75 kg` golden `ORE` boulders into `+25` base minerals
+(`MineralIngot`) for an operational home base, and doubles post-launch surface
+ship rebuild speed (`4 s` vs. `8 s`) while intact. Autonomous bot seats run
+`FoundryLauncher` on foot (reactively fortifying when a rival reaches orbit)
+and hand straight off to their configured `MissionBot` on commissioning. See
+the [Planetary Start design note](design/spacewars-planetary-start.md).
 
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions
 with bounded terrain recovery, precise rebuild approach and supported hatch

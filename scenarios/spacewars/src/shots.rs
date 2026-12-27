@@ -85,8 +85,8 @@ pub(super) fn launch(state: &mut SpacewarsState) {
         let Some(region) = map.region(shell.life) else {
             continue;
         };
-        let (radius, lifetime) = if shell.tank_round.is_some() {
-            // A tank's round flies as long as the shared cannon's does, and
+        let (radius, lifetime) = if shell.is_ground_round() {
+            // A ground cannon round flies as long as the shared cannon's does, and
             // then vanishes. Its shot loses a step's time on each step, so
             // half a step short of its ticks ends it on its last step,
             // however the sum rounds.
@@ -190,6 +190,8 @@ pub(super) fn settle(
     let mut retired = Vec::new();
     let mut centers = BTreeMap::new();
     let mut pushed = BTreeSet::new();
+    let mut defense_stops: Vec<(u64, PhysicsId, Vec2, Vec2)> = Vec::new();
+    let mut defense_direct: BTreeMap<u64, PhysicsId> = BTreeMap::new();
     // Whether an event's source is a tank's round, whose shot has a record
     // to fill.
     let round = |source: u64| {
@@ -231,8 +233,17 @@ pub(super) fn settle(
     };
     for event in events {
         match event {
-            WeaponEvent::Stopped { source, body, .. } if round(source) => {
-                round_ends.entry(source).or_default().stopped = Some(body.entity);
+            WeaponEvent::Stopped { source, body, .. } => {
+                if round(source) {
+                    round_ends.entry(source).or_default().stopped = Some(body.entity);
+                }
+                if let Some(shell) = bodies.debris(source) {
+                    let pos = physics
+                        .world
+                        .motion(body)
+                        .map_or(shell.position, |m| m.position);
+                    defense_stops.push((source, body.entity, pos, shell.velocity));
+                }
             }
             WeaponEvent::Delivered {
                 source,
@@ -358,6 +369,25 @@ pub(super) fn settle(
     }
     if let Some(before) = before {
         carry_pushes(&physics.world, ships, debris, &index, &before, &pushed);
+    }
+    for (source, entity, point, velocity) in defense_stops {
+        if surface_sortie::heavy_launch::defense::record_defense_hit(
+            &mut state.terrain,
+            entity,
+            surface_sortie::heavy_launch::defense::SHELL_ARMOR_DAMAGE,
+            point,
+            velocity,
+        ) {
+            defense_direct.insert(source, entity);
+        }
+    }
+    for (&source, &center) in &centers {
+        surface_sortie::heavy_launch::defense::record_defense_blast(
+            &mut state.terrain,
+            &state.physics.world,
+            center,
+            defense_direct.get(&source).copied(),
+        );
     }
     if let Some(strikes) = strikes {
         terrain::fracture::queue(&mut state.terrain, strikes);

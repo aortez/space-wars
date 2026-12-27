@@ -76,6 +76,9 @@ pub(super) struct TerrainState {
     pub workshop: Option<Box<surface_sortie::workshop::Workshop>>,
     pub launch: Option<Box<surface_sortie::launch::Launch>>,
     pub heavy_launches: Vec<surface_sortie::heavy_launch::HeavyLaunch>,
+    /// Weapon impacts against `FoundryCanopy` and `DefenseTurret` bodies
+    /// recorded during `lasers::fire` and `shots::settle`, applied right after.
+    pub(crate) defense_hits: Vec<surface_sortie::heavy_launch::defense::DefenseHit>,
     pending: Vec<PendingEdit>,
     pending_blasts: Vec<(PhysicsId, RadialImpulse)>,
     pub loose: Option<LooseTerrain>,
@@ -132,6 +135,7 @@ impl Default for TerrainState {
             workshop: None,
             launch: None,
             heavy_launches: Vec::new(),
+            defense_hits: Vec::new(),
             pending: Vec::new(),
             pending_blasts: Vec::new(),
             loose: None,

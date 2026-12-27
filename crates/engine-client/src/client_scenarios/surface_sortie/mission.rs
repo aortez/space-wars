@@ -90,9 +90,24 @@ fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
     match stage {
         FoundryStage::AnchorFoundry => "Anchor Foundry",
         FoundryStage::AnchorLeftSill => "Anchor Left Sill",
+        FoundryStage::MineOreFor(
+            scenario_spacewars::surface_sortie::FoundryRecipe::FoundryCanopy
+            | scenario_spacewars::surface_sortie::FoundryRecipe::DefenseTurret,
+        ) => "Mine Defense Ore",
         FoundryStage::MineOreFor(_) => "Mine Ore",
+        FoundryStage::FeedFoundryFor(
+            scenario_spacewars::surface_sortie::FoundryRecipe::FoundryCanopy
+            | scenario_spacewars::surface_sortie::FoundryRecipe::DefenseTurret,
+        ) => "Feed Defense Ore",
         FoundryStage::FeedFoundryFor(_) => "Feed Foundry",
+        FoundryStage::Smelt(scenario_spacewars::surface_sortie::FoundryRecipe::FoundryCanopy) => {
+            "Forge Blast Canopy"
+        }
+        FoundryStage::Smelt(scenario_spacewars::surface_sortie::FoundryRecipe::DefenseTurret) => {
+            "Forge Defense Turret"
+        }
         FoundryStage::Smelt(_) => "Smelt Hardware",
+        FoundryStage::PlaceTurret => "Deploy Defense Turret",
         FoundryStage::Erect(ScratchPadStage::AnchorRightSill) => "Anchor Right Sill",
         FoundryStage::Erect(ScratchPadStage::PlaceFrontPier | ScratchPadStage::BoltFrontPier) => {
             "Erect Front Pier"

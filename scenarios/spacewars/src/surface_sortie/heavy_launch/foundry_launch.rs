@@ -23,6 +23,7 @@
 //!    orbit, perform microgravity EVA, and board the orbiting Spacewars starship.
 
 use super::super::foundry::{FOUNDRY_X, FoundryRecipe, STARSHIP_CORE_HALF};
+use super::defense::{MAX_AUTO_DEFENSE_CASTS, TURRET_TARGET_X};
 use super::*;
 use crate::surface_sortie::material::SurfaceMiningAction;
 use engine_rapier::{navigation::NavigationGoal, spaceling::jetpack::Carry};
@@ -46,6 +47,7 @@ pub enum FoundryStage {
     MineOreFor(FoundryRecipe),
     FeedFoundryFor(FoundryRecipe),
     Smelt(FoundryRecipe),
+    PlaceTurret,
     Erect(ScratchPadStage),
     AirliftCore,
     MountCore,
@@ -115,6 +117,7 @@ impl FoundryLauncher {
         {
             return Some(me);
         }
+        let need_fortify = Self::fortification_stage(state, player, obs, foundry);
         let need_scratch_core = obs.scratch_ship
             && !obs.boarded
             && !obs.airborne
@@ -126,6 +129,7 @@ impl FoundryLauncher {
             || (foundry.anchored
                 && obs.sills[0].is_some()
                 && obs.sills[1].is_some()
+                && need_fortify.is_none()
                 && obs.piers[0].is_some()
                 && obs.piers[1].is_some()
                 && obs.deck_bolted
@@ -149,6 +153,8 @@ impl FoundryLauncher {
             me.stage = FoundryStage::AnchorLeftSill;
         } else if obs.sills[1].is_none() {
             me.enter_erect(ErectGoal::RightSill, ScratchPadStage::AnchorRightSill);
+        } else if let Some(fortify) = need_fortify {
+            me.stage = fortify;
         } else if obs.piers[0].is_none() {
             if heavy.recipe_part_exists(world, pad_origin, FoundryRecipe::FrontPier, allow_repair) {
                 me.enter_erect(ErectGoal::FrontPier, ScratchPadStage::PlaceFrontPier);
@@ -230,6 +236,60 @@ impl FoundryLauncher {
         }
     }
 
+    /// Return the next surface fortification stage whenever an opposing pilot
+    /// reaches orbit while this Planetary Start seat is still building on the
+    /// surface (capped per defense type so bombardment cannot cause an infinite
+    /// rebuild loop).
+    fn fortification_stage(
+        state: &SurfaceSortieState,
+        player: usize,
+        obs: HeavyLaunchObservation,
+        foundry: FoundryObservation,
+    ) -> Option<FoundryStage> {
+        if !state.combat_enabled()
+            || !obs.rival_in_orbit
+            || obs.boarded
+            || obs.airborne
+            || obs.harnessed
+            || obs.ready
+            || !foundry.anchored
+            || obs.sills[0].is_none()
+            || obs.sills[1].is_none()
+        {
+            return None;
+        }
+        let heavy = state.world.terrain.heavy_launch(player)?;
+        // Always finish bolting a turret that has already been cast.
+        if obs.turret.is_some_and(|t| !t.anchored) {
+            return Some(FoundryStage::PlaceTurret);
+        }
+        // Once the blast trench is open or loose tank/fuel hardware is already
+        // staged atop the gantry deck, press straight on to liftoff rather than
+        // trampling staged hardware back across the deck to start new casts.
+        let launch_staging_active = obs.tank_cast
+            && (obs.trench_depth >= 0.5 || obs.tank_on_gantry || obs.ore_on_gantry > 0);
+        if launch_staging_active {
+            return None;
+        }
+        if obs.canopy.is_none() && heavy.canopy_casts < MAX_AUTO_DEFENSE_CASTS {
+            return Some(Self::foundry_stage_for(
+                state,
+                player,
+                foundry,
+                FoundryRecipe::FoundryCanopy,
+            ));
+        }
+        if obs.turret.is_none() && heavy.turret_casts < MAX_AUTO_DEFENSE_CASTS {
+            return Some(Self::foundry_stage_for(
+                state,
+                player,
+                foundry,
+                FoundryRecipe::DefenseTurret,
+            ));
+        }
+        None
+    }
+
     fn foundry_stage_for(
         state: &SurfaceSortieState,
         player: usize,
@@ -305,6 +365,12 @@ impl FoundryLauncher {
             FoundryRecipe::StarshipCore => {
                 self.enter(FoundryStage::AirliftCore);
             }
+            FoundryRecipe::FoundryCanopy => {
+                self.advance_to_next_missing(state);
+            }
+            FoundryRecipe::DefenseTurret => {
+                self.enter(FoundryStage::PlaceTurret);
+            }
             FoundryRecipe::MineralIngot => {
                 self.advance_to_next_missing(state);
             }
@@ -333,7 +399,39 @@ impl FoundryLauncher {
             return Some(neutral());
         }
 
-        if let FoundryStage::HandOff(_) = self.stage {
+        // If a high jetpack arc ever lands the engineer on top of the solid
+        // overhead FoundryCanopy roof, step straight off the right eave back
+        // down onto flat LEFT_SILL so every downstream stage works underneath.
+        if !obs.airborne
+            && !obs.boarded
+            && !obs.harnessed
+            && let Some(heavy) = state.world.terrain.heavy_launch(player)
+            && let Some(suit) = state.spaceling_snapshot(player)
+            && suit
+                .support
+                .is_some_and(|s| s.collider.entity == heavy.ids.foundry_canopy)
+        {
+            if suit.needs_get_up() {
+                return Some(pack_action(
+                    SurfaceSortieAction {
+                        primary_held: self.stage_ticks % 18 < 6,
+                        ..Default::default()
+                    },
+                    false,
+                    SurfaceMiningAction::default(),
+                ));
+            }
+            return Some(pack_action(
+                SurfaceSortieAction {
+                    horizontal: 0.62,
+                    ..Default::default()
+                },
+                false,
+                SurfaceMiningAction::default(),
+            ));
+        }
+
+        if let FoundryStage::HandOff(isru_stage) = self.stage {
             // In scratch-ship Planetary Start, once the HeavyTank is mounted
             // and fueled to capacity, intercept right before CrewLauncher
             // attempts to board so the engineer forges, airlifts, and bolts
@@ -344,6 +442,20 @@ impl FoundryLauncher {
                 && obs.mounted
                 && obs.tank.fuel >= obs.tank.capacity - 1e-4
                 && !obs.core_mounted
+            {
+                self.advance_to_next_missing(state);
+                return Some(neutral());
+            }
+            // If an opposing seat reaches orbit while we are still excavating
+            // or hauling ore/tank (not already assembling/launching the rocket),
+            // pause to forge the overhead blast canopy and anti-air turret.
+            let not_launching_yet = !matches!(isru_stage, IsruRescueStage::Rendezvous(_));
+            let pilot_empty_handed = pilot
+                .body()
+                .is_none_or(|b| b.grip(&state.world.physics.world).is_none());
+            if not_launching_yet
+                && pilot_empty_handed
+                && Self::fortification_stage(state, player, obs, foundry).is_some()
             {
                 self.advance_to_next_missing(state);
                 return Some(neutral());
@@ -402,7 +514,8 @@ impl FoundryLauncher {
                 }
                 FoundryStage::MineOreFor(_)
                 | FoundryStage::FeedFoundryFor(_)
-                | FoundryStage::Smelt(_) => {
+                | FoundryStage::Smelt(_)
+                | FoundryStage::PlaceTurret => {
                     !foundry.anchored || obs.sills[0].is_none() || obs.sills[1].is_none()
                 }
                 FoundryStage::AirliftCore | FoundryStage::MountCore => {
@@ -440,6 +553,17 @@ impl FoundryLauncher {
                     return Some(neutral());
                 }
                 _ => {}
+            }
+            let pilot_empty_handed = pilot
+                .body()
+                .is_none_or(|b| b.grip(&state.world.physics.world).is_none());
+            if self.erect_goal != Some(ErectGoal::RightSill)
+                && pilot_empty_handed
+                && !obs.bolting_gantry
+                && Self::fortification_stage(state, player, obs, foundry).is_some()
+            {
+                self.advance_to_next_missing(state);
+                return Some(neutral());
             }
             let scratch = self.scratch.as_mut()?;
             let actions = state.scratch_pad_actions(scratch)?;
@@ -497,8 +621,17 @@ impl FoundryLauncher {
             let p = self.stage_ticks % 18 < 6;
             self.prev_jump = p;
             self.unarmed_air_ticks = 0;
+            let wiggle = if matches!(self.stage, FoundryStage::MountCore)
+                && self.stage_ticks > 120
+                && (self.stage_ticks / 90) % 2 == 1
+            {
+                -0.45
+            } else {
+                0.0
+            };
             return Some(pack_action(
                 SurfaceSortieAction {
+                    horizontal: wiggle,
                     primary_held: p,
                     brake_held: holding.is_some() && self.grip_cooldown == 0,
                     ..Default::default()
@@ -653,7 +786,14 @@ impl FoundryLauncher {
                     self.stage = FoundryStage::Stopped;
                     return Some(neutral());
                 };
-                let stand_x = (ore_loc.x + 0.78).clamp(-10.8, -6.55);
+                let min_stand = if obs.turret.is_some() { -15.5 } else { -10.8 };
+                let mut stand_x = (ore_loc.x + 0.78).clamp(min_stand, -6.55);
+                if let Some(t) = obs.turret {
+                    let t_x = to_local(t.position).x;
+                    if (stand_x - t_x).abs() < 0.72 {
+                        stand_x = (t_x - 0.82).clamp(-10.8, -7.45);
+                    }
+                }
 
                 // Navigate cleanly leftward from RIGHT_SILL, gantry deck, or
                 // bolted piers back past FOUNDRY into the golden ORE quarry.
@@ -756,6 +896,17 @@ impl FoundryLauncher {
                         && here.x > -4.85
                         && here.x < -4.15
                         && here.y < SILL_TOP + half_h + 0.28;
+                    let on_turret = suit
+                        .support
+                        .is_some_and(|s| s.collider.entity == ids.defense_turret);
+                    let over_turret = !on_turret
+                        && err.abs() > 0.55
+                        && obs.turret.is_some_and(|t| {
+                            let t_loc = to_local(t.position);
+                            (t_loc.x - here.x) * err > -0.20
+                                && (here.x - t_loc.x).abs() < 0.68
+                                && here.y < t_loc.y + 0.45 + half_h
+                        });
                     let in_notch = !on_foundry
                         && here.x > -4.68
                         && here.x < -4.28
@@ -769,8 +920,10 @@ impl FoundryLauncher {
                             } else {
                                 (err * 2.0).clamp(-0.55, 0.55)
                             },
-                            primary_held: self
-                                .jump_if(gap_hop || hop_out || brake_landing, suit.grounded()),
+                            primary_held: self.jump_if(
+                                gap_hop || over_turret || hop_out || brake_landing,
+                                suit.grounded(),
+                            ),
                             ..Default::default()
                         },
                         false,
@@ -997,6 +1150,17 @@ impl FoundryLauncher {
                         need_climb
                     };
                     let err = (boulder_loc.x + 0.44 * approach_dir) - here.x;
+                    let on_turret = suit
+                        .support
+                        .is_some_and(|s| s.collider.entity == ids.defense_turret);
+                    let over_turret = !on_turret
+                        && err.abs() > 0.55
+                        && obs.turret.is_some_and(|t| {
+                            let t_loc = to_local(t.position);
+                            (t_loc.x - here.x) * err > -0.20
+                                && (here.x - t_loc.x).abs() < 0.68
+                                && here.y < t_loc.y + 0.45 + half_h
+                        });
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: if climbing_out {
@@ -1004,8 +1168,10 @@ impl FoundryLauncher {
                             } else {
                                 (err * 2.2).clamp(-0.50, 0.50)
                             },
-                            primary_held: self
-                                .jump_if(lift_target || brake_landing, suit.grounded()),
+                            primary_held: self.jump_if(
+                                lift_target || over_turret || brake_landing,
+                                suit.grounded(),
+                            ),
                             ..Default::default()
                         },
                         false,
@@ -1088,6 +1254,23 @@ impl FoundryLauncher {
                     if suit.relative_speed.abs() > 0.14 {
                         return Some(neutral());
                     }
+                    // If the foundry mold is set to another recipe, tap Y / T
+                    // while standing beside the hearth to cycle to `recipe`.
+                    if foundry.active_recipe != Some(recipe) {
+                        let cycle = self.cycle_cooldown == 0;
+                        if cycle {
+                            self.cycle_cooldown = 4;
+                        }
+                        return Some(pack_action(
+                            SurfaceSortieAction::default(),
+                            false,
+                            SurfaceMiningAction {
+                                aim: Vec2::ZERO,
+                                held: false,
+                                cycle,
+                            },
+                        ));
+                    }
                     // Recharge briefly if suit induction pool is below 52% before
                     // starting a fresh 1.5 s smelt (`-30%` net draw, `15%` floor).
                     if !foundry.smelting && energy < 0.52 {
@@ -1100,12 +1283,17 @@ impl FoundryLauncher {
                     ));
                 }
                 // Climb out of any quarry pit left of FOUNDRY, hop cleanly over
-                // the staged ore boulder on FOUNDRY, and cross the 34 cm gap.
+                // the staged ore boulder on FOUNDRY (and any deployed turret),
+                // and cross the 34 cm gap.
                 if suit.grounded() && here.x < -6.30 && energy < 0.65 {
                     return Some(neutral());
                 }
                 let climb_out = here.x < -6.30 && here.y < SILL_TOP + 0.55 + half_h;
                 let climbing_pit = here.x < -6.30 && here.y < SILL_TOP + 0.25 + half_h;
+                let over_turret = obs.turret.is_some_and(|t| {
+                    let t_loc = to_local(t.position);
+                    (here.x - t_loc.x).abs() < 0.72 && here.y < t_loc.y + 0.45 + half_h
+                });
                 let over_boulder = here.x < FOUNDRY_X + 0.45 && here.x > -6.55;
                 let gap_hop = !on_left_sill
                     && here.x > -4.85
@@ -1115,8 +1303,10 @@ impl FoundryLauncher {
                     && here.x > -4.68
                     && here.x < -4.28
                     && here.y < SILL_TOP + half_h + 0.14;
-                let need_lift =
-                    climb_out || (over_boulder && here.y < SILL_TOP + 0.65 + half_h) || gap_hop;
+                let need_lift = climb_out
+                    || over_turret
+                    || (over_boulder && here.y < SILL_TOP + 0.65 + half_h)
+                    || gap_hop;
                 let vx = rel_vel.dot(pad_right);
                 let horizontal = if climbing_pit || in_notch {
                     0.0
@@ -1132,6 +1322,355 @@ impl FoundryLauncher {
                     SurfaceSortieAction {
                         horizontal,
                         primary_held: self.jump_if(need_lift, suit.grounded()),
+                        ..Default::default()
+                    },
+                    false,
+                    SurfaceMiningAction::default(),
+                ))
+            }
+
+            FoundryStage::PlaceTurret => {
+                if obs.turret.is_some_and(|t| t.anchored) {
+                    self.advance_to_next_missing(state);
+                    return Some(neutral());
+                }
+                let Some(turret) = heavy.turret.as_ref() else {
+                    self.advance_to_next_missing(state);
+                    return Some(neutral());
+                };
+                let Some(turret_pose) = state.world.physics.world.motion(turret.body.body) else {
+                    self.advance_to_next_missing(state);
+                    return Some(neutral());
+                };
+                if self.stage_ticks > STAGE_TICKS_LIMIT * 2 {
+                    if !self.try_repair_resume(state) {
+                        self.stage = FoundryStage::Stopped;
+                    }
+                    return Some(neutral());
+                }
+                let turret_collider = solid(turret.body);
+                let turret_loc = to_local(turret_pose.position);
+                let turret_rel_vel = turret_pose.linear_velocity
+                    - motion::point_velocity(frame, turret_pose.position);
+                let local_up = (turret_pose.position - frame.position).normalized();
+                let turret_flat =
+                    defense::DefenseTurret::flat_mount_offset(turret_pose.angle, local_up)
+                        .is_some();
+                let touching_foundry = state
+                    .world
+                    .physics
+                    .world
+                    .surface_contacts(turret_collider)
+                    .any(|c| c.collider.entity == ids.foundry);
+                let seated_on_apron =
+                    !touching_foundry && (-10.50..=-6.48).contains(&turret_loc.x) && turret_flat;
+
+                // 1. Turret is already flat on intact planetary bedrock left of
+                //    FOUNDRY: release grip, stand grounded & calm within 1.40 m,
+                //    and hold J / RB for 1.0 s to bolt turret_pin.
+                if seated_on_apron {
+                    if holding.is_some() {
+                        return Some(release_grip(self));
+                    }
+                    if suit.support.is_some_and(|s| s.collider == turret_collider) {
+                        return Some(pack_action(
+                            SurfaceSortieAction {
+                                horizontal: -0.45,
+                                ..Default::default()
+                            },
+                            false,
+                            SurfaceMiningAction::default(),
+                        ));
+                    }
+                    let dist = suit.motion.position.distance_to(turret_pose.position);
+                    if dist <= 1.50 {
+                        if !suit.grounded()
+                            || suit.relative_speed.abs() > 0.16
+                            || turret_rel_vel.length() > 0.26
+                        {
+                            return Some(neutral());
+                        }
+                        return Some(pack_action(
+                            SurfaceSortieAction::default(),
+                            true,
+                            SurfaceMiningAction::default(),
+                        ));
+                    }
+                    let stand_x = if here.x <= turret_loc.x && here.y >= turret_loc.y - 0.35 {
+                        turret_loc.x - 0.58
+                    } else if turret_loc.x >= -7.25 {
+                        -6.15
+                    } else {
+                        (turret_loc.x + 0.68).clamp(-8.80, -6.00)
+                    };
+                    let err = stand_x - here.x;
+                    let climb_pit = here.y < turret_loc.y - 0.35;
+                    let over_turret = (turret_loc.x - here.x) * err > 0.0
+                        && (here.x - turret_loc.x).abs() < 0.72
+                        && here.y < turret_loc.y + 0.55 + half_h;
+                    let step_up = climb_pit
+                        || over_turret
+                        || (!on_foundry
+                            && here.x > -4.85
+                            && here.x < -3.95
+                            && here.y < SILL_TOP + half_h + 0.26);
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: if climb_pit && here.y < turret_loc.y - 0.45 {
+                                0.0
+                            } else {
+                                (err * 2.0).clamp(-0.48, 0.48)
+                            },
+                            primary_held: self.jump_if(step_up, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+
+                // 2. Holding the 72 kg DefenseTurret (gripped from its LEFT
+                //    face, facing RIGHT): use canonical Carry to hop cleanly
+                //    leftward to `-7.42 m` so the trailing turret sets down
+                //    squarely onto the intact bedrock apron around `-6.92 m`.
+                if let Some(g) = holding {
+                    if g.collider != turret_collider {
+                        return Some(release_grip(self));
+                    }
+                    let rock_y = -(TURRET_TARGET_X * TURRET_TARGET_X) / (2.0 * surface_radius);
+                    if !touching_foundry
+                        && turret_loc.x <= -6.64
+                        && turret_loc.x >= -10.40
+                        && (suit.grounded() || turret_loc.y <= rock_y + 0.95)
+                        && turret_rel_vel.length() <= 0.60
+                        && suit.relative_speed.abs() <= 0.35
+                        && self.grip_cooldown == 0
+                    {
+                        return Some(release_grip(self));
+                    }
+                    if suit.grounded()
+                        && !on_foundry
+                        && (touching_foundry || turret_loc.x > -6.68)
+                        && here.x <= -6.40
+                    {
+                        self.carry = None;
+                        return Some(pack_action(
+                            SurfaceSortieAction {
+                                horizontal: -0.42,
+                                ..Default::default()
+                            },
+                            false,
+                            SurfaceMiningAction::default(),
+                        ));
+                    }
+                    let hop = self.carry.get_or_insert_with(|| {
+                        if turret_loc.x < -10.40 {
+                            let tx = -8.20;
+                            CarryHop {
+                                carry: Carry::over_ledge((here.x - tx).min(-0.65)),
+                                target_x: tx,
+                                base_y: rock_y + half_h,
+                                lip_x: -8.60,
+                                lip_boost: 0.90,
+                                to_foundry: true,
+                                cleared: false,
+                            }
+                        } else {
+                            let tx = TURRET_TARGET_X - 0.56;
+                            CarryHop {
+                                carry: Carry::over_ledge((here.x - tx).max(0.65)),
+                                target_x: tx,
+                                base_y: rock_y + half_h,
+                                lip_x: -6.45,
+                                lip_boost: 0.36,
+                                to_foundry: false,
+                                cleared: false,
+                            }
+                        }
+                    });
+                    let crossed = if hop.to_foundry {
+                        here.x >= hop.lip_x
+                    } else {
+                        here.x <= hop.lip_x
+                    };
+                    if crossed {
+                        hop.cleared = true;
+                    }
+                    let ty = if hop.cleared {
+                        hop.base_y
+                    } else {
+                        hop.base_y + hop.lip_boost
+                    };
+                    let goal_pos = pad_origin + pad_right * hop.target_x + pad_up * ty;
+                    let goal_vel = motion::point_velocity(frame, goal_pos);
+                    let Some(pack) = body.jetpack() else {
+                        return Some(neutral());
+                    };
+                    let ctrl = hop.carry.control(
+                        &suit,
+                        pack,
+                        NavigationGoal {
+                            id: 0,
+                            position: goal_pos,
+                            velocity: goal_vel,
+                            arrival: None,
+                            deadline_ticks: None,
+                        },
+                        STEP.as_secs_f32(),
+                    );
+                    if suit.grounded()
+                        && hop.carry.launched()
+                        && self.stage_ticks.is_multiple_of(25)
+                    {
+                        self.carry = None;
+                    }
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: ctrl.walk,
+                            primary_held: ctrl.jump_held,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+
+                // 3. Not holding turret: first navigate back from RIGHT_SILL,
+                //    GANTRY_DECK, or bolted piers to the FOUNDRY bay cleanly.
+                if here.x > 0.35 {
+                    if suit.grounded() && here.x > 2.05 && energy < 0.85 {
+                        return Some(neutral());
+                    }
+                    let over_booster = here.x > 0.40 && here.x < 2.25;
+                    let climbing = over_booster && here.y < 1.75 + half_h && here.x > 1.85;
+                    let brake = !suit.grounded() && here.x <= 0.35 && vy < -2.2;
+                    let need_lift = (over_booster && here.y < 1.95 + half_h) || brake;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: if climbing { 0.0 } else { -0.56 },
+                            primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if on_deck || (obs.deck_bolted && here.x > -3.55 && here.y > gantry_top - 0.15) {
+                    if suit.grounded() && energy < 0.70 {
+                        return Some(neutral());
+                    }
+                    let over_deck = here.x > -3.55;
+                    let climbing = over_deck && here.y < gantry_top + 0.55 + half_h;
+                    let brake = !suit.grounded() && here.x < -3.80 && vy < -2.0;
+                    let need_lift = (over_deck && here.y < gantry_top + 0.75 + half_h) || brake;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: if climbing { 0.0 } else { -0.58 },
+                            primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if here.x > -4.15 {
+                    let in_vent = !on_left_sill
+                        && here.x > -0.35
+                        && here.x < 0.40
+                        && here.y < SILL_TOP + half_h + 0.28;
+                    let over_front_pier = obs.piers[0].is_some()
+                        && here.x > -1.45
+                        && here.x < -0.35
+                        && here.y < 1.08 + half_h;
+                    let over_rear_pier = obs.piers[1].is_some()
+                        && here.x > -3.35
+                        && here.x < -2.18
+                        && here.y < 1.08 + half_h;
+                    let need_lift = in_vent || over_front_pier || over_rear_pier;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: -0.58,
+                            primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+
+                // Step off if standing on the turret itself, then approach from
+                // the LEFT (`turret_loc.x - 0.54`, facing RIGHT `+1.0`) so we
+                // stay clear of the `-4.65..-4.31` notch and trail the 72 kg
+                // turret cleanly behind our hand during the leftward hop.
+                if suit.support.is_some_and(|s| s.collider == turret_collider) {
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: -0.45,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                let approach_x = (turret_loc.x - 0.54).clamp(-10.50, -5.80);
+                if here.x > turret_loc.x - 0.18 {
+                    // Pilot is right of turret (e.g., on LEFT_SILL): hop cleanly
+                    // across the gap and over the turret to its left side.
+                    if suit.grounded() && here.x > turret_loc.x + 0.45 && energy < 0.65 {
+                        return Some(neutral());
+                    }
+                    let climbing =
+                        here.x > turret_loc.x + 0.30 && here.y < turret_loc.y + 0.65 + half_h;
+                    let need_lift = here.y < turret_loc.y + 0.85 + half_h;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: if climbing { 0.0 } else { -0.52 },
+                            primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                let err = approach_x - here.x;
+                if err.abs() > 0.14 {
+                    let step_up = here.y < turret_loc.y - 0.15 + half_h
+                        || (here.x < -6.25 && err > 0.0 && here.y < SILL_TOP + half_h + 0.18);
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: (err * 2.0).clamp(-0.46, 0.46),
+                            primary_held: self.jump_if(step_up, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if pilot.facing < 0.0 {
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: 0.14,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if state.heavy_grip_ready_for(player, turret_collider) && self.grip_cooldown == 0 {
+                    self.grip_cooldown = 14;
+                    self.carry = None;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            brake_held: true,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                Some(pack_action(
+                    SurfaceSortieAction {
+                        horizontal: 0.22,
                         ..Default::default()
                     },
                     false,
@@ -1157,7 +1696,9 @@ impl FoundryLauncher {
                     return Some(neutral());
                 }
                 if self.stage_ticks > STAGE_TICKS_LIMIT * 2 {
-                    self.stage = FoundryStage::Stopped;
+                    if !self.try_repair_resume(state) {
+                        self.stage = FoundryStage::Stopped;
+                    }
                     return Some(neutral());
                 }
                 let core_collider = solid(core);
@@ -1175,20 +1716,41 @@ impl FoundryLauncher {
                         }
                         return Some(neutral());
                     }
-                    // Direct 1-hop Carry from FOUNDRY onto the middle of the
-                    // empty GANTRY_DECK (`-2.15 m`, leaving > 1.2 m of walk
-                    // room on both sides so MountCore never crowds the lip).
+                    // Under an overhead `FoundryCanopy`, ferry the 45 kg core
+                    // across the 34 cm gap onto `LEFT_SILL` (`-3.75 m`) first so
+                    // the vertical climb onto `GANTRY_DECK` clears the canopy eaves.
                     let hop = self.carry.get_or_insert_with(|| {
-                        let tx = -2.15;
-                        let launch_x = (here.x + 0.55).min(-4.65);
-                        CarryHop {
-                            carry: Carry::over_ledge((launch_x - tx).min(-1.0)),
-                            target_x: tx,
-                            base_y: gantry_top + half_h,
-                            lip_x: -3.23,
-                            lip_boost: 0.78,
-                            to_foundry: false,
-                            cleared: false,
+                        if obs.canopy.is_some() && here.x < -4.35 {
+                            let in_gap = here.y < SILL_TOP + half_h - 0.10;
+                            CarryHop {
+                                carry: if in_gap {
+                                    Carry::over_ledge(-0.85)
+                                } else {
+                                    Carry::default()
+                                },
+                                target_x: -3.75,
+                                base_y: SILL_TOP + half_h,
+                                lip_x: if in_gap { -4.25 } else { -99.0 },
+                                lip_boost: if in_gap { 0.55 } else { 0.0 },
+                                to_foundry: false,
+                                cleared: !in_gap,
+                            }
+                        } else {
+                            let tx = -2.15;
+                            let launch_x = if here.x < -4.35 {
+                                (here.x + 0.55).min(-4.65)
+                            } else {
+                                -4.05
+                            };
+                            CarryHop {
+                                carry: Carry::over_ledge((launch_x - tx).min(-1.0)),
+                                target_x: tx,
+                                base_y: gantry_top + half_h,
+                                lip_x: -3.23,
+                                lip_boost: 0.78,
+                                to_foundry: false,
+                                cleared: false,
+                            }
                         }
                     });
                     if here.x >= hop.lip_x || here.y >= hop.base_y + 0.42 {
@@ -1315,7 +1877,9 @@ impl FoundryLauncher {
                     return Some(neutral());
                 };
                 if self.stage_ticks > STAGE_TICKS_LIMIT * 2 {
-                    self.stage = FoundryStage::Stopped;
+                    if !self.try_repair_resume(state) {
+                        self.stage = FoundryStage::Stopped;
+                    }
                     return Some(neutral());
                 }
                 let core_collider = solid(core);
@@ -1474,7 +2038,10 @@ impl FoundryLauncher {
                         },
                         STEP.as_secs_f32(),
                     );
-                    if suit.grounded() && hop.carry.launched() && self.stage_ticks % 25 == 0 {
+                    if suit.grounded()
+                        && hop.carry.launched()
+                        && self.stage_ticks.is_multiple_of(25)
+                    {
                         self.carry = None;
                     }
                     return Some(pack_action(
@@ -1504,13 +2071,42 @@ impl FoundryLauncher {
                     ));
                 }
                 if !on_deck && core_loc.x <= -0.25 && core_loc.y >= gantry_top {
-                    // Climb back onto GANTRY_DECK from the left or right.
+                    // Climb back onto GANTRY_DECK from the left or right,
+                    // staying below any FoundryCanopy eaves (`-4.15 m`) until
+                    // clear on `LEFT_SILL` (`-3.85 m`) before climbing vertically
+                    // over the `-3.38 m` gantry lip.
+                    if here.x < -4.15 {
+                        let err = -3.85 - here.x;
+                        let in_notch = !on_foundry
+                            && here.x > -4.72
+                            && here.x < -4.25
+                            && here.y < SILL_TOP + half_h + 0.28;
+                        let need_lift = in_notch || here.y < SILL_TOP + half_h + 0.16;
+                        return Some(pack_action(
+                            SurfaceSortieAction {
+                                horizontal: if in_notch && here.y < SILL_TOP + half_h + 0.08 {
+                                    0.0
+                                } else {
+                                    (err * 2.0).clamp(-0.50, 0.50)
+                                },
+                                primary_held: self.jump_if(need_lift, suit.grounded()),
+                                ..Default::default()
+                            },
+                            false,
+                            SurfaceMiningAction::default(),
+                        ));
+                    }
                     let target_x = (core_loc.x - 0.50).clamp(-3.10, -0.75);
                     let err = target_x - here.x;
-                    let need_lift = here.y < gantry_top + half_h + 0.22;
+                    let climbing_lip = here.x < -3.42 && here.y < gantry_top + half_h + 0.12;
+                    let need_lift = here.y < gantry_top + half_h + 0.28;
                     return Some(pack_action(
                         SurfaceSortieAction {
-                            horizontal: (err * 1.8).clamp(-0.50, 0.50),
+                            horizontal: if climbing_lip {
+                                0.0
+                            } else {
+                                (err * 1.8).clamp(-0.50, 0.50)
+                            },
                             primary_held: self.jump_if(need_lift, suit.grounded()),
                             ..Default::default()
                         },
@@ -1919,7 +2515,8 @@ fn quarry_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(Loos
             let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
             let on_foundry = (loc.x - FOUNDRY_X).abs() <= 0.78 && loc.y >= SILL_TOP + 0.08;
             let on_deck = loc.x >= -3.45 && loc.y >= 0.85;
-            (!on_foundry && !on_deck && loc.x >= -13.5).then_some((piece, loc))
+            let min_x = if heavy.turret.is_some() { -17.0 } else { -13.5 };
+            (!on_foundry && !on_deck && loc.x >= min_x).then_some((piece, loc))
         })
         .max_by(|(a, la), (b, lb)| {
             la.x.total_cmp(&lb.x)

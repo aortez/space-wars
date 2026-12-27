@@ -12,7 +12,10 @@
 //! - Verifies the casting bed above the hearth is physically unobstructed via
 //!   `current_cuboid_is_clear` before completing any pour.
 
-use super::heavy_launch::{SCRATCH_PIER_HALF, SILL_TOP};
+use super::heavy_launch::{
+    SCRATCH_PIER_HALF, SILL_TOP,
+    defense::{CANOPY_ELEVATION, CANOPY_HALF, TURRET_HALF},
+};
 use super::*;
 use engine_material::{Beam, Connection, HULL};
 use engine_rapier::{
@@ -50,28 +53,44 @@ pub enum FoundryRecipe {
     TrussDeck,
     HeavyTank,
     StarshipCore,
+    FoundryCanopy,
+    DefenseTurret,
     MineralIngot,
 }
 
 impl FoundryRecipe {
-    pub const fn all() -> [Self; 6] {
+    pub const fn all() -> [Self; 8] {
         [
             Self::FrontPier,
             Self::RearPier,
             Self::TrussDeck,
             Self::HeavyTank,
             Self::StarshipCore,
+            Self::FoundryCanopy,
+            Self::DefenseTurret,
             Self::MineralIngot,
         ]
     }
 
     pub const fn next(self) -> Self {
+        self.next_for(true)
+    }
+
+    pub const fn next_for(self, combat: bool) -> Self {
         match self {
             Self::FrontPier => Self::RearPier,
             Self::RearPier => Self::TrussDeck,
             Self::TrussDeck => Self::HeavyTank,
             Self::HeavyTank => Self::StarshipCore,
-            Self::StarshipCore => Self::MineralIngot,
+            Self::StarshipCore => {
+                if combat {
+                    Self::FoundryCanopy
+                } else {
+                    Self::MineralIngot
+                }
+            }
+            Self::FoundryCanopy => Self::DefenseTurret,
+            Self::DefenseTurret => Self::MineralIngot,
             Self::MineralIngot => Self::FrontPier,
         }
     }
@@ -84,7 +103,11 @@ impl FoundryRecipe {
     /// Cast hardware mass in tonnes (strictly `<= input_mass`, remainder slag).
     pub const fn output_mass(self) -> f32 {
         match self {
-            Self::FrontPier | Self::RearPier | Self::TrussDeck => 0.072,
+            Self::FrontPier
+            | Self::RearPier
+            | Self::TrussDeck
+            | Self::FoundryCanopy
+            | Self::DefenseTurret => 0.072,
             Self::HeavyTank | Self::StarshipCore => TankSpec::HEAVY.dry_mass,
             Self::MineralIngot => 0.025,
         }
@@ -97,6 +120,8 @@ impl FoundryRecipe {
             Self::TrussDeck => "3.1 m alloy truss deck (72 kg)",
             Self::HeavyTank => "Heavy propellant tank (45 kg)",
             Self::StarshipCore => "Starship core capsule (45 kg)",
+            Self::FoundryCanopy => "Foundry blast canopy (72 kg)",
+            Self::DefenseTurret => "Anti-air defense turret (72 kg)",
             Self::MineralIngot => "Base mineral ingot (+25 minerals)",
         }
     }
@@ -108,6 +133,8 @@ impl FoundryRecipe {
             Self::TrussDeck => "truss deck",
             Self::HeavyTank => "heavy tank",
             Self::StarshipCore => "starship core",
+            Self::FoundryCanopy => "foundry canopy",
+            Self::DefenseTurret => "defense turret",
             Self::MineralIngot => "base minerals",
         }
     }
@@ -188,8 +215,12 @@ impl FieldFoundry {
         self.cast_flash_ticks = self.cast_flash_ticks.saturating_sub(1);
     }
 
-    pub(crate) fn cycle_recipe(&mut self, fallback: FoundryRecipe) -> FoundryRecipe {
-        let next = self.selected_recipe.unwrap_or(fallback).next();
+    pub(crate) fn cycle_recipe_for(
+        &mut self,
+        fallback: FoundryRecipe,
+        combat: bool,
+    ) -> FoundryRecipe {
+        let next = self.selected_recipe.unwrap_or(fallback).next_for(combat);
         self.selected_recipe = Some(next);
         self.smelt_elapsed = 0.0;
         self.smelt_boulder = None;
@@ -240,6 +271,16 @@ impl FieldFoundry {
                     + pad_up * (SILL_TOP + STARSHIP_CORE_HALF.y + 0.015),
                 pad_angle,
                 STARSHIP_CORE_HALF,
+            ),
+            FoundryRecipe::FoundryCanopy => (
+                pad_origin + pad_right * FOUNDRY_X + pad_up * (SILL_TOP + CANOPY_ELEVATION),
+                pad_angle,
+                CANOPY_HALF,
+            ),
+            FoundryRecipe::DefenseTurret => (
+                pad_origin + pad_right * FOUNDRY_X + pad_up * (SILL_TOP + TURRET_HALF.y + 0.015),
+                pad_angle,
+                TURRET_HALF,
             ),
             FoundryRecipe::MineralIngot => (
                 pad_origin + pad_right * FOUNDRY_X + pad_up * (SILL_TOP + 0.16),

@@ -2194,3 +2194,654 @@ fn planetary_start_scratch_deploy_refuses_ground_or_atmosphere_and_reforges_lost
     assert!(state.world.ships[1].weapon_supply().is_some());
     assert!(!state.world.ships[1].dead && !state.world.ships[1].fragmented);
 }
+
+#[test]
+fn planetary_start_foundry_canopy_intercepts_orbital_fire_and_shatters_when_destroyed() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    assert!(state.enable_planetary_start());
+    let home = state.world.terrain.heavy_launch(0).unwrap().planet;
+
+    // Anchor seat 0's Field Foundry and left rail sill so the pilot can stand
+    // cleanly on `LEFT_SILL` while pouring the overhead canopy.
+    let mut launcher = state.foundry_controller_for(0).unwrap();
+    for _ in 0..1_200 {
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if obs.foundry.unwrap().anchored && obs.sills[0].is_some() {
+            break;
+        }
+    }
+    assert!(state.heavy_launch(0).unwrap().foundry.unwrap().anchored);
+    assert!(state.heavy_launch(0).unwrap().sills[0].is_some());
+
+    // Stage a real 75 kg golden ORE boulder atop the anchored hearth and select
+    // `FoundryRecipe::FoundryCanopy`.
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(0).unwrap();
+    let frame = state.planet_frame(home);
+    let boulder_pos = pad_origin
+        + pad_right * super::super::foundry::FOUNDRY_X
+        + pad_up * (SILL_TOP + ORE_BOULDER_HALF + 0.04);
+    let boulder_id = PhysicsId::new(44_096);
+    let wood = insert_gantry_part(
+        &mut state,
+        boulder_id,
+        Vec2::splat(ORE_BOULDER_HALF),
+        0.075,
+        0.85,
+        boulder_pos,
+        rotation_for_direction(pad_up),
+        frame,
+    )
+    .expect("stage 75 kg ore boulder");
+    {
+        let heavy = state.world.terrain.heavy_launch_mut(0).unwrap();
+        heavy.feedstock.push(wood);
+        heavy.ore_boulders.insert(boulder_id);
+        heavy.foundry.as_mut().unwrap().selected_recipe = Some(FoundryRecipe::FoundryCanopy);
+    }
+    for _ in 0..25 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let before = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        before.foundry.unwrap().active_recipe,
+        Some(FoundryRecipe::FoundryCanopy)
+    );
+    assert!(before.foundry.unwrap().ore_ready);
+    assert!(before.foundry.unwrap().bed_clear);
+
+    // Hold RB / J for 1.6 s to pour the 72 kg alloy blast canopy overhead.
+    for _ in 0..105 {
+        let actions = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if state.heavy_launch(0).unwrap().canopy.is_some() {
+            break;
+        }
+    }
+    let after_cast = state.heavy_launch(0).unwrap();
+    let canopy = after_cast
+        .canopy
+        .expect("FoundryCanopy must be cast and structurally mounted");
+    assert!(canopy.anchored, "canopy must bolt structurally to foundry");
+    assert!((canopy.health - defense::CANOPY_MAX_HEALTH).abs() < 1e-4);
+    let canopy_mass = state
+        .world
+        .physics
+        .world
+        .body_mass(physics::primary_body(
+            state
+                .world
+                .terrain
+                .heavy_launch(0)
+                .unwrap()
+                .ids
+                .foundry_canopy,
+        ))
+        .expect("canopy rigid body mass");
+    assert!(
+        (canopy_mass - 0.072).abs() < 0.002,
+        "canopy mass must be 72 kg, got {canopy_mass:.4} t"
+    );
+    let hud_note = state.player_hud_for_viewer(0).note;
+    assert!(
+        hud_note.contains("Canopy 100%"),
+        "HUD should report intact canopy armor, got {hud_note:?}"
+    );
+
+    // Move seat 0 pilot directly underneath the canopy atop the foundry hearth
+    // so an unobstructed downward beam/shell would otherwise hit the pilot.
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(0).unwrap();
+    let frame = state.planet_frame(home);
+    let under_pos = pad_origin
+        + pad_right * super::super::foundry::FOUNDRY_X
+        + pad_up * (SILL_TOP + SurfaceSortieState::spec().half_height() + 0.03);
+    let pilot_body = state.pilots[0].body().unwrap().body();
+    assert!(state.world.physics.world.set_pose(
+        pilot_body,
+        under_pos,
+        rotation_for_direction(pad_up),
+        true
+    ));
+    state.world.physics.world.set_velocity(
+        pilot_body,
+        motion::point_velocity(frame, under_pos),
+        frame.angular_velocity,
+        true,
+    );
+
+    // Position hostile seat 1's live ship 26 m straight above the foundry roof,
+    // pointing straight down through the canopy toward the pilot underneath.
+    let canopy_pos = state.heavy_launch(0).unwrap().canopy.unwrap().position;
+    let ship_center = canopy_pos + pad_up * 26.0;
+    let down = -pad_up;
+    {
+        let _ = state.pilots[1].board(Occupancy::Ship);
+        state
+            .world
+            .physics
+            .world
+            .remove_entity(pilot_physics_id(PlayerId::PLAYER_2));
+        let ship = &mut state.world.ships[1];
+        ship.dead = false;
+        ship.fragmented = false;
+        ship.life = ship.life_max;
+        ship.form = ShipForm::Ship;
+        ship.position = ship_center - SHIP_PIVOT;
+        ship.velocity = frame.linear_velocity;
+        ship.direction = down;
+        ship.rotation_radians = rotation_for_direction(down);
+        ship.omega = 0.0;
+    }
+    state
+        .world
+        .physics
+        .reconcile_surface_vehicle(1, &state.world.ships[1]);
+    state.pilots[1].controls_armed = true;
+
+    let pilot_health_before = state.observation(0).pilot_vitals.unwrap().health;
+
+    // 1. Fire hostile ship laser straight down for 20 ticks: the beam must
+    //    terminate on the canopy roof, damage the canopy's armor, and leave
+    //    the sheltered pilot underneath completely unharmed.
+    let fire_laser = [combat::SurfaceWeaponAction {
+        laser: true,
+        cannon: false,
+    }
+    .encode(PlayerId::PLAYER_2)];
+    for _ in 0..20 {
+        // Keep the raider aimed straight down above the rotating canopy.
+        let c_pos = state.heavy_launch(0).unwrap().canopy.unwrap().position;
+        let (_, up, _) = state.heavy_pad_pose_for(0).unwrap();
+        let f = state.planet_frame(home);
+        let s = &mut state.world.ships[1];
+        s.position = c_pos + up * 26.0 - SHIP_PIVOT;
+        s.velocity = f.linear_velocity;
+        s.direction = -up;
+        s.rotation_radians = rotation_for_direction(-up);
+        s.omega = 0.0;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+        SurfaceSortieScenario::step(&mut state, &fire_laser, STEP);
+    }
+    let after_laser = state.heavy_launch(0).unwrap().canopy.unwrap();
+    assert!(
+        after_laser.health < defense::CANOPY_MAX_HEALTH - 1.0,
+        "canopy must absorb real laser armor damage: {:.2}/{:.2}",
+        after_laser.health,
+        after_laser.max_health
+    );
+    assert_eq!(
+        state.observation(0).pilot_vitals.unwrap().health,
+        pilot_health_before,
+        "sheltered pilot underneath FoundryCanopy must take zero laser damage"
+    );
+
+    // Turn off seat 1's laser and park its ship clear before firing direct shells
+    // (otherwise the still-active beam intercepts its own shell in midair).
+    let cease_fire = [combat::SurfaceWeaponAction {
+        laser: false,
+        cannon: false,
+    }
+    .encode(PlayerId::PLAYER_2)];
+    {
+        let (_, up, _) = state.heavy_pad_pose_for(0).unwrap();
+        let c_pos = state.heavy_launch(0).unwrap().canopy.unwrap().position;
+        state.world.ships[1].position = c_pos + up * 90.0 - SHIP_PIVOT;
+        state.world.ships[1].set_laser(false);
+        state.world.ships[1].laser_beam = None;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+    }
+    SurfaceSortieScenario::step(&mut state, &cease_fire, STEP);
+
+    // 2. Fire direct Spacewars cannon shells straight down onto the canopy roof:
+    //    first shell damages canopy and stops dead above the pilot; repeated
+    //    direct shells shatter the canopy into real DebrisKind::Fragment shards.
+    let mut shattered = false;
+    let mut fragments_spawned = 0usize;
+    for shot in 0..5 {
+        let Some(c) = state.heavy_launch(0).unwrap().canopy else {
+            shattered = true;
+            break;
+        };
+        let (_, up, _) = state.heavy_pad_pose_for(0).unwrap();
+        let canopy_vel = state
+            .world
+            .physics
+            .world
+            .motion(physics::primary_body(
+                state
+                    .world
+                    .terrain
+                    .heavy_launch(0)
+                    .unwrap()
+                    .ids
+                    .foundry_canopy,
+            ))
+            .map_or_else(
+                || motion::point_velocity(state.planet_frame(home), c.position),
+                |m| m.linear_velocity,
+            );
+        let mut shell = DebrisState::new_shell(
+            1,
+            state.tick(),
+            c.position + up * 10.0,
+            canopy_vel - up * 220.0,
+            0.0,
+        );
+        shell.inertial_mass = Some(crate::weapons::ROUND_MASS);
+        let frags_before = state
+            .world
+            .debris
+            .iter()
+            .filter(|d| d.kind == DebrisKind::Fragment)
+            .count();
+        state.world.debris.push(shell);
+        for _ in 0..10 {
+            SurfaceSortieScenario::step(&mut state, &cease_fire, STEP);
+        }
+        let frags_after = state
+            .world
+            .debris
+            .iter()
+            .filter(|d| d.kind == DebrisKind::Fragment)
+            .count();
+        if shot == 0 {
+            let mid = state
+                .heavy_launch(0)
+                .unwrap()
+                .canopy
+                .expect("canopy must survive the first direct cannon shell");
+            assert!(
+                mid.health < after_laser.health - 40.0,
+                "direct shell must deal ~45 HP armor damage: {:.1} -> {:.1}",
+                after_laser.health,
+                mid.health
+            );
+            assert_eq!(
+                state.observation(0).pilot_vitals.unwrap().health,
+                pilot_health_before,
+                "canopy must stop the direct cannon shell above the sheltered pilot"
+            );
+        }
+        if state.heavy_launch(0).unwrap().canopy.is_none() {
+            shattered = true;
+            fragments_spawned = frags_after.saturating_sub(frags_before);
+            break;
+        }
+    }
+    assert!(
+        shattered,
+        "sustained direct orbital fire must shatter FoundryCanopy at 0 HP: canopy={:?}",
+        state.heavy_launch(0).and_then(|o| o.canopy)
+    );
+    assert!(
+        fragments_spawned >= 2,
+        "shattering FoundryCanopy must burst real DebrisKind::Fragment shards, got {fragments_spawned}"
+    );
+    assert!(
+        state
+            .world
+            .physics
+            .world
+            .motion(physics::primary_body(
+                state
+                    .world
+                    .terrain
+                    .heavy_launch(0)
+                    .unwrap()
+                    .ids
+                    .foundry_canopy,
+            ))
+            .is_none(),
+        "shattered canopy body must be removed so a replacement can be forged"
+    );
+}
+
+#[test]
+fn planetary_start_defense_turret_anchors_tracks_fires_real_shells_and_disarms_if_cratered() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    assert!(state.enable_planetary_start());
+    let home = state.world.terrain.heavy_launch(0).unwrap().planet;
+
+    // Anchor seat 0's Field Foundry and left rail sill.
+    let mut launcher = state.foundry_controller_for(0).unwrap();
+    for _ in 0..1_200 {
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if obs.foundry.unwrap().anchored && obs.sills[0].is_some() {
+            break;
+        }
+    }
+
+    // Stage a real 75 kg golden ORE boulder and smelt `DefenseTurret`.
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(0).unwrap();
+    let frame = state.planet_frame(home);
+    let boulder_pos = pad_origin
+        + pad_right * super::super::foundry::FOUNDRY_X
+        + pad_up * (SILL_TOP + ORE_BOULDER_HALF + 0.04);
+    let boulder_id = PhysicsId::new(44_097);
+    let wood = insert_gantry_part(
+        &mut state,
+        boulder_id,
+        Vec2::splat(ORE_BOULDER_HALF),
+        0.075,
+        0.85,
+        boulder_pos,
+        rotation_for_direction(pad_up),
+        frame,
+    )
+    .expect("stage 75 kg ore boulder");
+    {
+        let heavy = state.world.terrain.heavy_launch_mut(0).unwrap();
+        heavy.feedstock.push(wood);
+        heavy.ore_boulders.insert(boulder_id);
+        heavy.foundry.as_mut().unwrap().selected_recipe = Some(FoundryRecipe::DefenseTurret);
+    }
+    for _ in 0..25 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    for _ in 0..105 {
+        let actions = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if state.heavy_launch(0).unwrap().turret.is_some() {
+            break;
+        }
+    }
+    let cast_turret = state
+        .heavy_launch(0)
+        .unwrap()
+        .turret
+        .expect("DefenseTurret must be cast onto hearth");
+    assert!(
+        !cast_turret.anchored,
+        "freshly cast turret on hearth must start unanchored"
+    );
+
+    // Put hostile seat 1's live ship 36 m directly overhead: unanchored turret
+    // MUST refuse to fire!
+    let place_raider = |state: &mut SurfaceSortieState, offset_up: f32, offset_right: f32| {
+        let (_, up, right) = state.heavy_pad_pose_for(0).unwrap();
+        let f = state.planet_frame(home);
+        let t_pos = state.heavy_launch(0).unwrap().turret.unwrap().position;
+        if state.pilots[1].on_foot() {
+            let _ = state.pilots[1].board(Occupancy::Ship);
+            state
+                .world
+                .physics
+                .world
+                .remove_entity(pilot_physics_id(PlayerId::PLAYER_2));
+        }
+        let s = &mut state.world.ships[1];
+        s.dead = false;
+        s.fragmented = false;
+        s.form = ShipForm::Ship;
+        s.position = t_pos + up * offset_up + right * offset_right - SHIP_PIVOT;
+        s.velocity = f.linear_velocity;
+        s.direction = -up;
+        s.rotation_radians = rotation_for_direction(-up);
+        s.omega = 0.0;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+    };
+    state.world.ships[1].life = state.world.ships[1].life_max;
+    place_raider(&mut state, 36.0, 0.0);
+    for _ in 0..90 {
+        place_raider(&mut state, 36.0, 0.0);
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    assert_eq!(
+        state.heavy_launch(0).unwrap().turret.unwrap().shots_fired,
+        0,
+        "unanchored turret must NEVER fire"
+    );
+
+    // Park hostile raider safely in orbit around planet 2 (keeping
+    // `rival_in_orbit` true without falling into the Sun or ending the match)
+    // while FoundryLauncher carries the 72 kg turret onto bedrock and bolts it.
+    state
+        .world
+        .terrain
+        .heavy_launch_mut(0)
+        .unwrap()
+        .canopy_casts = defense::MAX_AUTO_DEFENSE_CASTS;
+    let park_raider_safe = |state: &mut SurfaceSortieState| {
+        let p2 = state.world.planets[2];
+        let f2 = state.planet_frame(2);
+        let s = &mut state.world.ships[1];
+        s.dead = false;
+        s.fragmented = false;
+        s.life = s.life_max;
+        s.form = ShipForm::Ship;
+        s.position = p2.position + Vec2::Y * (p2.radius + 70.0) - SHIP_PIVOT;
+        s.velocity = f2.linear_velocity;
+        s.omega = 0.0;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+    };
+    park_raider_safe(&mut state);
+    let mut deploy_bot = state.foundry_controller_for(0).unwrap();
+    for _ in 0..3_600 {
+        park_raider_safe(&mut state);
+        let actions = state.foundry_actions(&mut deploy_bot).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if state
+            .heavy_launch(0)
+            .unwrap()
+            .turret
+            .is_some_and(|t| t.anchored)
+        {
+            break;
+        }
+    }
+    let bolted = state.heavy_launch(0).unwrap().turret.unwrap();
+    assert!(
+        bolted.anchored && bolted.pin.is_some(),
+        "FoundryLauncher must carry and bedrock-anchor DefenseTurret: stage={:?}, turret={bolted:?}",
+        deploy_bot.stage(),
+    );
+    assert!(
+        state.player_hud_for_viewer(0).note.contains("Turret armed"),
+        "HUD must show Turret armed once bolted: {:?}",
+        state.player_hud_for_viewer(0).note
+    );
+
+    // Test horizon / terrain occlusion refusal: hostile ship tucked below the
+    // planet horizon behind rock must NEVER be fired at.
+    let shots_before_occluded = state.heavy_launch(0).unwrap().turret.unwrap().shots_fired;
+    for _ in 0..60 {
+        place_raider(&mut state, -25.0, -35.0);
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    assert_eq!(
+        state.heavy_launch(0).unwrap().turret.unwrap().shots_fired,
+        shots_before_occluded,
+        "turret must hold fire when target is below horizon / occluded by terrain"
+    );
+
+    // Now hover hostile seat 1's ship 34 m directly overhead in clear sky:
+    // turret must track, fire real ground cannon rounds, and damage the ship!
+    state.world.ships[1].life = state.world.ships[1].life_max;
+    let ship_life_before = state.world.ships[1].life;
+    let mut saw_turret_shell = false;
+    for _ in 0..200 {
+        place_raider(&mut state, 34.0, 2.0);
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        if state
+            .world
+            .debris
+            .iter()
+            .any(|d| d.kind == DebrisKind::Shell && d.turret_round && !d.dead)
+        {
+            saw_turret_shell = true;
+        }
+    }
+    let after_fire = state.heavy_launch(0).unwrap().turret.unwrap();
+    assert!(
+        after_fire.shots_fired >= 2,
+        "anchored turret must fire multiple cannon rounds at overhead raider, got {}",
+        after_fire.shots_fired
+    );
+    assert!(
+        saw_turret_shell,
+        "turret must spawn real DebrisKind::Shell ground cannon rounds"
+    );
+    assert!(
+        state.world.ships[1].life < ship_life_before,
+        "turret shells must deal real kinetic/blast damage to raiding ship: {:.1} -> {:.1}",
+        ship_life_before,
+        state.world.ships[1].life
+    );
+
+    // Crater the bedrock directly beneath `turret.pin`: canonical terrain
+    // release must sever the HULL bolt and immediately disarm the turret.
+    let pin_world = after_fire.pin.expect("anchored turret pin");
+    let frame = state.planet_frame(home);
+    let pin_local = (pin_world - frame.position).rotate_radians(-frame.angle);
+    let cell = state
+        .world
+        .terrain
+        .planets
+        .get(&home)
+        .unwrap()
+        .field
+        .local_to_cell(pin_local)
+        .expect("bedrock cell beneath turret pin");
+    state
+        .world
+        .queue_planet_edit(
+            home,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: cell,
+                    radius: 2,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .expect("queue crater under turret");
+    for _ in 0..5 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let disarmed = state.heavy_launch(0).unwrap().turret.unwrap();
+    assert!(
+        !disarmed.anchored,
+        "cratering bedrock under turret must release its HULL pin via canonical terrain release"
+    );
+    let shots_after_crater = disarmed.shots_fired;
+    for _ in 0..110 {
+        place_raider(&mut state, 34.0, 0.0);
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    assert_eq!(
+        state.heavy_launch(0).unwrap().turret.unwrap().shots_fired,
+        shots_after_crater,
+        "cratered unbolted turret must stay completely disarmed"
+    );
+}
+
+#[test]
+fn planetary_start_engineer_reactively_fortifies_when_rival_reaches_orbit() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    // Place hostile seat 1 aboard a live ship in orbit near planet 2 so
+    // `rival_in_orbit` is true for seat 0 from early in its build.
+    let p2 = state.world.planets[2];
+    let p2_vel = state.planet_frame(2).linear_velocity;
+    let _ = state.pilots[1].board(Occupancy::Ship);
+    state
+        .world
+        .physics
+        .world
+        .remove_entity(pilot_physics_id(PlayerId::PLAYER_2));
+    {
+        let ship = &mut state.world.ships[1];
+        ship.dead = false;
+        ship.fragmented = false;
+        ship.life = ship.life_max;
+        ship.form = ShipForm::Ship;
+        ship.position = p2.position + Vec2::Y * (p2.radius + 70.0) - SHIP_PIVOT;
+        ship.velocity = p2_vel;
+    }
+    state
+        .world
+        .physics
+        .reconcile_surface_vehicle(1, &state.world.ships[1]);
+
+    let mut launcher = state
+        .foundry_controller_for(0)
+        .expect("seat 0 foundry launcher");
+    let mut saw_canopy = false;
+    let mut saw_turret_anchored = false;
+    let mut deployed = false;
+
+    for tick in 0..54_000 {
+        // Keep rival seat 1 safely parked in orbit around planet 2.
+        let p2_now = state.world.planets[2];
+        let f2 = state.planet_frame(2);
+        state.world.ships[1].position =
+            p2_now.position + Vec2::Y * (p2_now.radius + 70.0) - SHIP_PIVOT;
+        state.world.ships[1].velocity = f2.linear_velocity;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        saw_canopy |= obs.canopy.is_some_and(|c| c.anchored);
+        saw_turret_anchored |= obs.turret.is_some_and(|t| t.anchored);
+        if obs.boarded {
+            deployed = true;
+            break;
+        }
+        assert_ne!(
+            launcher.stage(),
+            FoundryStage::Stopped,
+            "seat 0 halted at tick {tick} while fortifying & launching: t_loc={:?}, p_loc={:?}, obs={obs:?}",
+            obs.turret
+                .and_then(|t| state.heavy_pad_pose_for(0).map(|(o, u, r)| {
+                    let d = t.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                })),
+            state
+                .spaceling_snapshot(0)
+                .and_then(|s| state.heavy_pad_pose_for(0).map(|(o, u, r)| {
+                    let d = s.motion.position - o;
+                    (
+                        Vec2::new(d.dot(r), d.dot(u)),
+                        s.grounded(),
+                        s.support.map(|x| x.collider.entity),
+                    )
+                })),
+        );
+    }
+    assert!(
+        saw_canopy,
+        "engineer must reactively forge and mount FoundryCanopy when rival reaches orbit"
+    );
+    assert!(
+        saw_turret_anchored,
+        "engineer must reactively forge, carry, and bedrock-anchor DefenseTurret when rival reaches orbit"
+    );
+    assert!(
+        deployed,
+        "fortified engineer must still complete its scratch-built StarshipCore launch and commission its starship: stage={:?}, obs={:?}",
+        launcher.stage(),
+        state.heavy_launch(0)
+    );
+}

@@ -1539,9 +1539,8 @@ impl SpacewarsPhysics {
                 // with terrain/debris/opponent vehicles during breakup grace.
                 tick.saturating_sub(item.spawn_tick) >= RECOVERY_BREAKUP_GRACE_TICKS
             } else {
-                // A tank's round is armed from launch. Its clearance keeps
-                // it off the tank that fired it.
-                item.tank_round.is_some() || item.spawn_tick < tick
+                // A ground cannon round is armed from launch.
+                item.is_ground_round() || item.spawn_tick < tick
             },
             kind: item.kind,
         }
@@ -1765,7 +1764,7 @@ impl SpacewarsPhysics {
                     ])
                     .to_vec(),
             ),
-            DebrisKind::Shell if debris.tank_round.is_some() => {
+            DebrisKind::Shell if debris.is_ground_round() => {
                 ColliderSpec::ball(collider_id(entity, DEBRIS_ROLE, 0), cannon::ROUND_RADIUS)
             }
             DebrisKind::Shell => ColliderSpec::convex_polygon(
@@ -1776,7 +1775,7 @@ impl SpacewarsPhysics {
         let area = match debris.kind {
             DebrisKind::Asteroid => core::f32::consts::PI * debris.radius * debris.radius,
             DebrisKind::Fragment => triangle_area(debris.fragment_shape.unwrap_or(SHELL_BODY)),
-            DebrisKind::Shell if debris.tank_round.is_some() => {
+            DebrisKind::Shell if debris.is_ground_round() => {
                 core::f32::consts::PI * cannon::ROUND_RADIUS * cannon::ROUND_RADIUS
             }
             DebrisKind::Shell => triangle_area(SHELL_BODY),
