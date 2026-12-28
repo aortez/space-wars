@@ -2716,6 +2716,10 @@ pub struct ClockSpaceportMonument {
     /// True while both trestle floor anchors and the cantilevered gantry
     /// structure remain intact and rooted to the floor.
     pub intact: bool,
+    /// True when at least one trestle floor anchor sheared off while the
+    /// trestles and gantry remain upright over solid floor and can be re-bolted.
+    #[serde(default)]
+    pub repairable: bool,
     /// True while the Field Foundry hearth remains bolted to the left trestle.
     pub foundry_anchored: bool,
     /// True while the overhead Field Foundry alloy blast canopy remains bolted above the hearth.

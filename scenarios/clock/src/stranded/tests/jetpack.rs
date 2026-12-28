@@ -185,7 +185,7 @@ fn a_solid_ceiling_stops_the_pack_and_removing_it_allows_the_climb() {
     for _ in 0..SECOND / 2 {
         pilot.drive(world, nowhere);
         world.step(DT);
-        assert_eq!(pilot.step(world, nowhere, &mut flag), None);
+        assert_eq!(pilot.step(world, nowhere, &mut flag, None), None);
         let suit = pilot.spaceling.snapshot(world).unwrap();
         assert_eq!(world.body_kind(body()), Some(BodyKind::Dynamic));
         // Contact is resolved on the following step. Even at maximum
@@ -201,7 +201,7 @@ fn a_solid_ceiling_stops_the_pack_and_removing_it_allows_the_climb() {
     for _ in 0..2 * SECOND {
         pilot.drive(world, nowhere);
         world.step(DT);
-        assert_eq!(pilot.step(world, nowhere, &mut flag), None);
+        assert_eq!(pilot.step(world, nowhere, &mut flag, None), None);
         if pilot.phase == Phase::Hovering {
             assert!(pilot.feet.distance_to(goal) < 0.2);
             return;
@@ -233,7 +233,7 @@ fn losing_a_departure_ledge_stops_the_recharge_even_if_the_landing_is_still_ther
     for _ in 0..3 {
         pilot.drive(world, changed);
         world.step(DT);
-        assert_eq!(pilot.step(world, changed, &mut None), None);
+        assert_eq!(pilot.step(world, changed, &mut None, None), None);
         assert!(!pilot.spaceling.snapshot(world).unwrap().grounded());
     }
     assert!(pilot.spaceling.energy() < energy);

@@ -3191,9 +3191,10 @@ impl ClientScenario for ClockClientScenario {
             }
             if let Some(monument) = state.monument {
                 diag.push_str(&format!(
-                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_foundry_anchored={}\nclock_monument_canopy_intact={}\nclock_monument_sled_locked={}",
+                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_repairable={}\nclock_monument_foundry_anchored={}\nclock_monument_canopy_intact={}\nclock_monument_sled_locked={}",
                     monument.launches_completed,
                     monument.intact,
+                    monument.repairable,
                     monument.foundry_anchored,
                     monument.canopy_intact,
                     monument.sled_locked,

@@ -1627,6 +1627,7 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
         .expect("standing spaceport monument after 2nd escape");
     assert_eq!(diag2.launches_completed, 2);
     assert!(diag2.intact);
+    assert!(!diag2.repairable);
     assert!(diag2.foundry_anchored);
     assert!(diag2.canopy_intact);
     assert!(diag2.sled_locked);
@@ -1684,20 +1685,34 @@ fn living_clock_spaceport_reanchors_broken_foundry_and_refuses_broken_trestle() 
     assert_eq!(fixed_diag.launches_completed, 2);
     assert!(fixed_diag.foundry_anchored);
 
-    // Part B: If a trestle floor anchor breaks, the spaceport is no longer
-    // intact — Spaceling #2 must refuse to call resupply or launch off it.
+    // Part B: If a trestle floor anchor breaks AND the bent tilts/collapses
+    // out of plumb (or the gantry pier shears), the monument is truly ruined
+    // (`!intact && !repairable`) — Spaceling #2 must refuse to bolt it back,
+    // call resupply, or launch off it.
     let mut broken = run_first_crewed_escape(4.0 / 3.0, 42);
-    let trestle_pin = broken.stranded.monument.as_ref().unwrap().trestle_pins[0];
+    let (trestle_pin, trestle_body) = {
+        let monument = broken.stranded.monument.as_ref().unwrap();
+        (monument.trestle_pins[0], monument.trestles[0])
+    };
+    {
+        let world = broken.arena.world_mut().unwrap();
+        assert!(world.remove_connection(trestle_pin));
+        let pose = world.motion(trestle_body).unwrap();
+        assert!(world.set_pose(
+            trestle_body,
+            pose.position + Vec2::new(-0.35, 0.20),
+            0.45,
+            true
+        ));
+    }
+    let ruined_diag = broken.stranded_state().unwrap().monument.unwrap();
     assert!(
-        broken
-            .arena
-            .world_mut()
-            .unwrap()
-            .remove_connection(trestle_pin)
+        !ruined_diag.intact,
+        "collapsed trestle must mark monument not intact"
     );
     assert!(
-        !broken.stranded_state().unwrap().monument.unwrap().intact,
-        "broken trestle floor pin must mark monument not intact"
+        !ruined_diag.repairable,
+        "tipped/displaced trestle must NOT be reported repairable"
     );
     broken.start_spaceling_preview();
     for _ in 0..(launch::MONUMENT_SURVEY_DELAY + 6 * SECOND) {
@@ -1705,7 +1720,7 @@ fn living_clock_spaceport_reanchors_broken_foundry_and_refuses_broken_trestle() 
     }
     assert!(
         broken.stranded.recovery_drop.is_none(),
-        "must not dispatch resupply pod onto a broken trestle"
+        "must not dispatch resupply pod onto a collapsed trestle"
     );
     assert!(
         broken
@@ -1713,12 +1728,30 @@ fn living_clock_spaceport_reanchors_broken_foundry_and_refuses_broken_trestle() 
             .spaceling
             .as_ref()
             .is_none_or(|p| p.heavy_launch.is_none()),
-        "must not recommission a broken trestle"
+        "must not recommission a collapsed trestle"
     );
     assert!(
         broken.stranded.monument.is_some(),
         "compromised monument remains preserved as a ruin"
     );
+    let after_diag = broken.stranded_state().unwrap().monument.unwrap();
+    assert!(!after_diag.intact);
+    assert!(!after_diag.repairable);
+
+    // Part C: Even if both trestle floor pins stay bolted, a sheared gantry
+    // pier joint is NOT a trestle floor repair and must report `!intact && !repairable`.
+    let mut broken_gantry = run_first_crewed_escape(4.0 / 3.0, 42);
+    let pier_joint = broken_gantry.stranded.monument.as_ref().unwrap().pier_joint;
+    assert!(
+        broken_gantry
+            .arena
+            .world_mut()
+            .unwrap()
+            .remove_connection(pier_joint)
+    );
+    let gantry_diag = broken_gantry.stranded_state().unwrap().monument.unwrap();
+    assert!(!gantry_diag.intact);
+    assert!(!gantry_diag.repairable);
 }
 
 #[test]
@@ -2054,6 +2087,166 @@ fn living_clock_second_spaceling_reforges_sheared_canopy_on_monument() {
     let restored = state.stranded_state().unwrap().monument.unwrap();
     assert_eq!(restored.launches_completed, 2);
     assert!(restored.intact);
+    assert!(!restored.repairable);
+    assert!(restored.foundry_anchored);
+    assert!(restored.canopy_intact);
+    assert!(restored.sled_locked);
+}
+
+#[test]
+fn living_clock_second_spaceling_repairs_sheared_trestle_pins_and_launches() {
+    let mut state = run_first_crewed_escape(4.0 / 3.0, 42);
+    let (pins, trestles, foundry_body, canopy_body, sled_body) = {
+        let monument = state.stranded.monument.as_ref().unwrap();
+        (
+            monument.trestle_pins,
+            monument.trestles,
+            monument.foundry.body,
+            monument.canopy.expect("canopy on monument").body.body,
+            monument.sled.body(),
+        )
+    };
+    {
+        let world = state.arena.world_mut().unwrap();
+        assert!(world.remove_connection(pins[0]));
+        assert!(world.remove_connection(pins[1]));
+    }
+    let damaged = state.stranded_state().unwrap().monument.unwrap();
+    assert!(
+        !damaged.intact,
+        "sheared trestle floor pins must mark monument not intact"
+    );
+    assert!(
+        damaged.repairable,
+        "upright settled trestles with sheared floor pins must report repairable"
+    );
+
+    // Admit Spaceling #2 into the living Clock: it must physically travel to
+    // both outer pier footings, drive 1.0 s HULL floor anchors into ARENA_FLOOR
+    // before any resupply pod is dispatched, and then recommission and launch
+    // from the exact same physical spaceport.
+    state.start_spaceling_preview();
+    let mut saw_repair_hand = false;
+    let mut saw_bent0_rooted = false;
+    let mut saw_both_repaired = false;
+    let mut saw_recommissioned = false;
+    let mut last_pilot = None;
+    for step in 0..280 * SECOND {
+        advance_clock(&mut state);
+        if let Some(p) = &state.stranded.spaceling {
+            last_pilot = Some((step, p.feet, p.phase, p.place, p.spaceling.energy()));
+        }
+        if let Some(monument) = &state.stranded.monument {
+            let world = state.arena.world().unwrap();
+            let intact = monument.intact(world);
+            if !intact {
+                assert!(
+                    state.stranded.recovery_drop.is_none(),
+                    "must NOT dispatch SpaceportResupply while trestles are still unbolted (tick {step})"
+                );
+            }
+            if monument.repair_hand.is_some() {
+                if !saw_repair_hand {
+                    let frame = crate::ClockScenario::render_frame(&state);
+                    assert!(
+                        !frame.layers.is_empty(),
+                        "Clock renderer must draw live trestle repair frame cleanly"
+                    );
+                }
+                saw_repair_hand = true;
+            }
+            if monument.trestle_rooted(world, 0) {
+                saw_bent0_rooted = true;
+            }
+            if intact {
+                saw_both_repaired = true;
+            }
+        }
+        if let Some(pilot) = &state.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_recommissioned {
+                saw_recommissioned = true;
+                assert_eq!(heavy.trestles, trestles);
+                assert_eq!(heavy.foundry.hearth.body, foundry_body);
+                assert_eq!(heavy.canopy.expect("reused canopy").body.body, canopy_body);
+                assert_eq!(heavy.pad.sled.body(), sled_body);
+            }
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Spaceling #2 halted after trestle repair at tick {step}: {diag:?}"
+            );
+        }
+        if state.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+
+    assert!(
+        saw_repair_hand,
+        "expected visible 1.0 s trestle repair fastening indicator"
+    );
+    assert!(
+        saw_bent0_rooted,
+        "expected left trestle bent to be re-bolted"
+    );
+    assert!(
+        saw_both_repaired,
+        "expected both trestle floor anchors to be restored before resupply: accounting={:?}, last_pilot={:?}, monument_diag={:?}, bent1_pose={:?}",
+        state.stranded.accounting,
+        last_pilot,
+        state.stranded_state().and_then(|s| s.monument),
+        state.stranded.monument.as_ref().and_then(|m| {
+            let w = state.arena.world()?;
+            Some((
+                m.pad_x,
+                m.repair_stand_spot(1),
+                m.trestle_rooted(w, 0),
+                m.trestle_rooted(w, 1),
+                m.trestle_repairable(w, 1),
+                m.gantry_intact(w),
+                w.motion(m.trestles[1]),
+            ))
+        }),
+    );
+    assert!(
+        saw_recommissioned,
+        "expected repaired monument to be recommissioned"
+    );
+    assert_eq!(
+        state.stranded.accounting.escaped_by_rocket,
+        2,
+        "accounting={:?}, active_event={:?}, last_pilot={:?}, heavy={:?}, support={:?}, core_pose={:?}",
+        state.stranded.accounting,
+        state.active_event.as_ref().map(|e| e.kind()),
+        last_pilot,
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .and_then(|p| p
+                .heavy_launch
+                .as_ref()
+                .map(|h| (h.paused, h.ascent, h.diagnostics()))),
+        state.stranded.spaceling.as_ref().and_then(|p| {
+            let w = state.arena.world()?;
+            p.spaceling
+                .snapshot(w)
+                .map(|s| (s.grounded(), s.support, p.spaceling.grip(w)))
+        }),
+        state.stranded.spaceling.as_ref().and_then(|p| {
+            let w = state.arena.world()?;
+            let c = p.heavy_launch.as_ref()?.starship_core?;
+            w.motion(c.body)
+        }),
+    );
+    assert_eq!(state.stranded.accounting.rockets_launched, 2);
+    let restored = state.stranded_state().unwrap().monument.unwrap();
+    assert_eq!(restored.launches_completed, 2);
+    assert!(restored.intact);
+    assert!(!restored.repairable);
     assert!(restored.foundry_anchored);
     assert!(restored.canopy_intact);
     assert!(restored.sled_locked);
