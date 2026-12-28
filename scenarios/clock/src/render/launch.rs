@@ -1076,6 +1076,17 @@ fn render_monument(
             AMBER,
         );
     }
+    if let Some(hand) = monument.salvage.hand {
+        let progress = monument.salvage.unclamp_progress();
+        disc(
+            frame,
+            CREATURE_LAYER,
+            hand,
+            0.07 + 0.06 * progress,
+            bounds,
+            AMBER,
+        );
+    }
 }
 
 /// Render scene-level heavy launch hardware that lives independently of an

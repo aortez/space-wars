@@ -1476,6 +1476,7 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
         deck1,
         sled1,
         sled_lock1,
+        tank1,
     ) = {
         let m = state.stranded.monument.as_ref().unwrap();
         (
@@ -1488,6 +1489,10 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
             m.gantry_deck.body,
             m.sled.body(),
             m.sled_lock,
+            m.tank
+                .as_ref()
+                .expect("Spaceling #1 returned Stage-1 tank")
+                .body(),
         )
     };
 
@@ -1515,6 +1520,8 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
         "Spaceling #2 should arrive in rival suit colors"
     );
 
+    let mut saw_unclamp_hand = false;
+    let mut saw_tank_salvaged = false;
     let mut saw_resupply = false;
     let mut saw_recommissioned = false;
     let mut saw_anchor_foundry = false;
@@ -1527,10 +1534,48 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
 
     let mut last_stage = None;
     let mut stage_trace = Vec::new();
-    for step in 0..220 * SECOND {
+    for step in 0..260 * SECOND {
         advance_clock(&mut state);
+        if let Some(monument) = &state.stranded.monument {
+            let world = state.arena.world().unwrap();
+            if monument.salvage.hand.is_some() {
+                if !saw_unclamp_hand {
+                    let frame = crate::ClockScenario::render_frame(&state);
+                    assert!(
+                        !frame.layers.is_empty(),
+                        "Clock renderer must draw live Stage-1 tank unbolting frame cleanly"
+                    );
+                }
+                saw_unclamp_hand = true;
+            }
+            if monument.tank_salvaged(world) {
+                saw_tank_salvaged = true;
+            }
+        }
         if let Some(drop) = &state.stranded.recovery_drop {
             assert_eq!(drop.kind, launch::RecoveryDropKind::SpaceportResupply);
+            assert!(
+                saw_tank_salvaged,
+                "must salvage returned Stage-1 HeavyTank onto spaceport before dispatching resupply (tick={step}, saw_unclamp={saw_unclamp_hand}, mon={:?}, pilot={:?})",
+                state.stranded.monument.as_ref().map(|m| {
+                    let w = state.arena.world().unwrap();
+                    (
+                        m.stage_removed,
+                        m.salvage.abandoned,
+                        m.salvage.elapsed_ticks,
+                        m.tank_clamped(w),
+                        m.tank_salvageable(w),
+                        m.tank_salvaged(w),
+                        m.floor_span,
+                        m.tank.as_ref().and_then(|t| w.motion(t.body())),
+                    )
+                }),
+                state
+                    .stranded
+                    .spaceling
+                    .as_ref()
+                    .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+            );
             saw_resupply = true;
         }
         if let Some(pilot) = &state.stranded.spaceling
@@ -1549,7 +1594,16 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
                     .expect("Spaceling #2 must inherit Spaceling #1's intact blast canopy");
                 assert_eq!(reused_canopy.body.body, canopy1.body.body);
                 assert_eq!(reused_canopy.joint, canopy1.joint);
-                assert_eq!(heavy.ore_ingots.len(), 2);
+                let reused_tank = heavy
+                    .tank
+                    .as_ref()
+                    .expect("Spaceling #2 must inherit Spaceling #1's salvaged HeavyTank");
+                assert_eq!(reused_tank.body(), tank1);
+                assert_eq!(
+                    heavy.ore_ingots.len(),
+                    1,
+                    "salvaged tank + intact canopy needs only 1 alloy ingot (for StarshipCore)"
+                );
                 assert_eq!(heavy.pier.body, pier1);
                 assert_eq!(heavy.pad.gantry_deck.body, deck1);
                 assert_eq!(heavy.pad.sled.body(), sled1);
@@ -1595,6 +1649,31 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
         }
     }
 
+    assert!(
+        saw_unclamp_hand,
+        "expected visible 1.0 s clamp unbolting indicator on returned Stage-1 booster"
+    );
+    assert!(
+        saw_tank_salvaged,
+        "expected Spaceling #2 to physically salvage and stage Spaceling #1's empty HeavyTank: acc={:?} pilot={:?} mon={:?}",
+        state.stranded.accounting,
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+        state.stranded.monument.as_ref().map(|m| {
+            let w = state.arena.world().unwrap();
+            (
+                m.tank_clamped(w),
+                m.tank_salvageable(w),
+                m.tank_salvaged(w),
+                m.salvage.abandoned,
+                m.salvage.elapsed_ticks,
+                m.tank.as_ref().and_then(|t| w.motion(t.body())),
+            )
+        }),
+    );
     assert!(saw_resupply, "expected orbital SpaceportResupply capsule");
     assert!(saw_recommissioned, "expected monument recommissioning");
     assert!(
@@ -1609,10 +1688,19 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
         !saw_roll_or_lock_sled,
         "Spaceling #2 must skip RollSled/LockSled because Spaceling #1's sled lock is still bolted"
     );
-    assert!(saw_smelt_tank, "Spaceling #2 must smelt a fresh HeavyTank");
+    assert!(
+        !saw_smelt_tank,
+        "Spaceling #2 must skip SmeltTank because Spaceling #1's returned HeavyTank was salvaged"
+    );
     assert!(
         saw_smelt_core,
-        "Spaceling #2 must smelt a fresh StarshipCore"
+        "Spaceling #2 must smelt a fresh StarshipCore: acc={:?}, pilot={:?}, trace={stage_trace:?}",
+        state.stranded.accounting,
+        state.stranded.spaceling.as_ref().map(|p| (
+            p.feet,
+            p.phase,
+            p.heavy_launch.as_ref().map(|h| (h.paused, h.diagnostics()))
+        )),
     );
     assert!(saw_booster_burn, "expected 2nd Stage-1 booster burn");
     assert!(saw_starship_climb, "expected 2nd Stage-2 starship climb");
@@ -1678,7 +1766,14 @@ fn living_clock_spaceport_reanchors_broken_foundry_and_refuses_broken_trestle() 
     }
     assert!(
         saw_reanchor,
-        "Spaceling #2 must honestly enter AnchorFoundry when Spaceling #1's foundry pin broke"
+        "Spaceling #2 must honestly enter AnchorFoundry when Spaceling #1's foundry pin broke: acc={:?}, pilot={:?}, mon={:?}",
+        repair.stranded.accounting,
+        repair.stranded.spaceling.as_ref().map(|p| (
+            p.feet,
+            p.phase,
+            p.heavy_launch.as_ref().map(|h| (h.paused, h.diagnostics()))
+        )),
+        repair.stranded_state().and_then(|s| s.monument),
     );
     assert_eq!(repair.stranded.accounting.escaped_by_rocket, 2);
     let fixed_diag = repair.stranded_state().unwrap().monument.unwrap();
@@ -2054,7 +2149,24 @@ fn living_clock_second_spaceling_reforges_sheared_canopy_on_monument() {
             assert_ne!(
                 diag.stage,
                 ClockCrewLaunchStage::Stopped,
-                "Spaceling #2 halted while re-forging sheared canopy at tick {step}: {diag:?}"
+                "Spaceling #2 halted while re-forging sheared canopy at tick {step}: {diag:?}, foundry_phase={:?}, feet={:?}, grip={:?}, tank={:?}, ingots={:?}",
+                heavy.foundry_driver.phase,
+                pilot.feet,
+                pilot.spaceling.grip(state.arena.world().unwrap()),
+                heavy
+                    .tank
+                    .as_ref()
+                    .and_then(|t| state.arena.world().unwrap().motion(t.body())),
+                heavy
+                    .ore_ingots
+                    .iter()
+                    .filter_map(|i| state
+                        .arena
+                        .world()
+                        .unwrap()
+                        .motion(i.body)
+                        .map(|m| m.position))
+                    .collect::<Vec<_>>(),
             );
             if !heavy.paused {
                 match diag.stage {
@@ -2250,4 +2362,175 @@ fn living_clock_second_spaceling_repairs_sheared_trestle_pins_and_launches() {
     assert!(restored.foundry_anchored);
     assert!(restored.canopy_intact);
     assert!(restored.sled_locked);
+}
+
+#[test]
+fn living_clock_second_spaceling_salvages_left_side_tank_and_falls_back_when_tank_lost() {
+    // Part A: On 5:3 widescreen, Spaceling #1's spent Stage-1 lands far LEFT
+    // of the spaceport on ARENA_FLOOR. Spaceling #2 must physically unbolt
+    // `monument.clamp`, relay-carry the 45 kg HeavyTank across ARENA_FLOOR and
+    // up onto the gantry loading bay, receive a 1-ingot resupply, skip
+    // SmeltTank, and launch riding Spaceling #1's exact reused tank body.
+    let mut left_salvage = run_first_crewed_escape(800.0 / 480.0, 42);
+    let tank1 = left_salvage
+        .stranded
+        .monument
+        .as_ref()
+        .unwrap()
+        .tank
+        .as_ref()
+        .expect("returned Stage-1 tank on 5:3")
+        .body();
+    left_salvage.start_spaceling_preview();
+    let mut saw_unclamp_hand = false;
+    let mut saw_salvaged = false;
+    let mut saw_recommissioned = false;
+    let mut saw_smelt_tank = false;
+    let mut saw_smelt_core = false;
+    for step in 0..300 * SECOND {
+        advance_clock(&mut left_salvage);
+        if let Some(monument) = &left_salvage.stranded.monument {
+            let world = left_salvage.arena.world().unwrap();
+            if monument.salvage.hand.is_some() {
+                saw_unclamp_hand = true;
+            }
+            if monument.tank_salvaged(world) {
+                saw_salvaged = true;
+            }
+        }
+        if let Some(pilot) = &left_salvage.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_recommissioned {
+                saw_recommissioned = true;
+                assert!(
+                    saw_salvaged,
+                    "5:3: recommissioned before salvage (tick={step}, saw_unclamp={saw_unclamp_hand}, pilot={:?}, tank={:?})",
+                    (pilot.feet, pilot.phase),
+                    heavy.tank.as_ref().and_then(|t| left_salvage
+                        .arena
+                        .world()
+                        .unwrap()
+                        .motion(t.body())),
+                );
+                assert_eq!(
+                    heavy
+                        .tank
+                        .as_ref()
+                        .expect("5:3 Spaceling #2 must inherit salvaged HeavyTank")
+                        .body(),
+                    tank1
+                );
+                assert_eq!(heavy.ore_ingots.len(), 1);
+            }
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "5:3 Spaceling #2 halted after left-side tank salvage at tick {step}: {diag:?}, foundry_phase={:?}, crew_stage={:?}, feet={:?}, grip={:?}, tank={:?}, feedstock={:?}",
+                heavy.foundry_driver.phase,
+                heavy.launcher.stage(),
+                pilot.feet,
+                pilot.spaceling.grip(left_salvage.arena.world().unwrap()),
+                heavy.tank.as_ref().and_then(|t| left_salvage
+                    .arena
+                    .world()
+                    .unwrap()
+                    .motion(t.body())),
+                heavy
+                    .feedstock
+                    .iter()
+                    .filter_map(|f| left_salvage
+                        .arena
+                        .world()
+                        .unwrap()
+                        .motion(f.body)
+                        .map(|m| m.position))
+                    .collect::<Vec<_>>(),
+            );
+            if !heavy.paused {
+                match diag.stage {
+                    ClockCrewLaunchStage::SmeltTank => saw_smelt_tank = true,
+                    ClockCrewLaunchStage::SmeltCore => saw_smelt_core = true,
+                    _ => {}
+                }
+            }
+        }
+        if left_salvage.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(saw_unclamp_hand, "5:3: expected Stage-1 clamp unbolting");
+    assert!(
+        saw_salvaged,
+        "5:3: expected left-side Stage-1 tank to be carried onto the spaceport"
+    );
+    assert!(saw_recommissioned);
+    assert!(
+        !saw_smelt_tank,
+        "5:3: Spaceling #2 must skip SmeltTank when salvaged tank is staged"
+    );
+    assert!(saw_smelt_core);
+    assert_eq!(left_salvage.stranded.accounting.escaped_by_rocket, 2);
+
+    // Part B: If Spaceling #1's Stage-1 tank is lost/gone before Spaceling #2
+    // arrives, the monument reports `!tank_salvageable && !tank_salvaged`,
+    // resupply packs 2 alloy ingots, and Spaceling #2 honestly enters SmeltTank.
+    let mut lost_tank = run_first_crewed_escape(4.0 / 3.0, 42);
+    let lost_body = lost_tank
+        .stranded
+        .monument
+        .as_ref()
+        .unwrap()
+        .tank
+        .as_ref()
+        .unwrap()
+        .body();
+    assert!(
+        lost_tank
+            .arena
+            .world_mut()
+            .unwrap()
+            .remove_entity(lost_body.entity)
+    );
+    let lost_diag = lost_tank.stranded_state().unwrap().monument.unwrap();
+    assert!(!lost_diag.tank_salvageable);
+    assert!(!lost_diag.tank_salvaged);
+
+    lost_tank.start_spaceling_preview();
+    let mut saw_fallback_recommission = false;
+    let mut saw_fallback_smelt_tank = false;
+    for step in 0..240 * SECOND {
+        advance_clock(&mut lost_tank);
+        if let Some(pilot) = &lost_tank.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_fallback_recommission {
+                saw_fallback_recommission = true;
+                assert!(
+                    heavy.tank.is_none(),
+                    "lost Stage-1 tank must not be fabricated on recommission"
+                );
+                assert_eq!(heavy.ore_ingots.len(), 2);
+            }
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "fallback Spaceling #2 halted at tick {step}: {diag:?}"
+            );
+            if !heavy.paused && diag.stage == ClockCrewLaunchStage::SmeltTank {
+                saw_fallback_smelt_tank = true;
+            }
+        }
+        if lost_tank.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(saw_fallback_recommission);
+    assert!(
+        saw_fallback_smelt_tank,
+        "Spaceling #2 must honestly smelt a fresh HeavyTank when Spaceling #1's tank was lost"
+    );
+    assert_eq!(lost_tank.stranded.accounting.escaped_by_rocket, 2);
 }

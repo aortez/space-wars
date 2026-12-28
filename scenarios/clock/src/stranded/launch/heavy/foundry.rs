@@ -664,6 +664,7 @@ impl ClockFoundryDriver {
         world: &PhysicsWorld,
         origin: Vec2,
         feedstock: &[LooseWood],
+        tank: Option<&PropellantTank>,
         here: Vec2,
         vy: f32,
         half_h: f32,
@@ -679,11 +680,20 @@ impl ClockFoundryDriver {
                     && here.y < loc.y + 0.45 + half_h
             })
         });
+        let tank_ahead = tank.is_some_and(|t| {
+            world.motion(t.body()).is_some_and(|m| {
+                let loc = m.position - origin;
+                loc.y >= gantry_top - 0.10
+                    && here.x > loc.x - 0.35
+                    && here.x < loc.x + 0.88
+                    && here.y < loc.y + 0.56 + half_h
+            })
+        });
         let brake = !grounded && here.x < -4.35 && vy < -2.2;
         FoundryStep {
             control: SpacelingControl {
                 walk: -0.58,
-                jump_held: self.jump_if(block_ahead || brake, grounded),
+                jump_held: self.jump_if(block_ahead || tank_ahead || brake, grounded),
             },
             ..Default::default()
         }
@@ -876,6 +886,7 @@ impl ClockFoundryDriver {
                         world,
                         origin,
                         feedstock,
+                        tank,
                         here,
                         vy,
                         half_h,
@@ -947,6 +958,7 @@ impl ClockFoundryDriver {
                         world,
                         origin,
                         feedstock,
+                        tank,
                         here,
                         vy,
                         half_h,
@@ -1048,11 +1060,23 @@ impl ClockFoundryDriver {
                             || (err < 0.0
                                 && here.x > CLOCK_FOUNDRY_X + 0.50
                                 && here.x < CLOCK_FOUNDRY_X + 1.25));
+                    let tank_ahead = tank.is_some_and(|t| {
+                        world.motion(t.body()).is_some_and(|m| {
+                            let loc = m.position - origin;
+                            loc.y < gantry_top - 0.10
+                                && here.y < loc.y + 0.56 + half_h
+                                && ((err < 0.0 && here.x > loc.x - 0.25 && here.x < loc.x + 0.85)
+                                    || (err > 0.0
+                                        && here.x < loc.x + 0.25
+                                        && here.x > loc.x - 0.85))
+                        })
+                    });
                     let brake = !suit.grounded() && vy < -2.2;
                     return FoundryStep {
                         control: SpacelingControl {
                             walk: (err * 2.2).clamp(-0.52, 0.52),
-                            jump_held: self.jump_if(step_up || brake, suit.grounded()),
+                            jump_held: self
+                                .jump_if(step_up || tank_ahead || brake, suit.grounded()),
                         },
                         ..Default::default()
                     };
@@ -1124,6 +1148,7 @@ impl ClockFoundryDriver {
                         world,
                         origin,
                         feedstock,
+                        tank,
                         here,
                         vy,
                         half_h,
