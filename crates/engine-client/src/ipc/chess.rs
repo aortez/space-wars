@@ -169,6 +169,7 @@ mod tests {
                 ControlRequest {
                     command,
                     response: ResponseWriter { stream },
+                    received_at: std::time::Instant::now(),
                 },
                 &mut self.tracker,
                 &self.controls,

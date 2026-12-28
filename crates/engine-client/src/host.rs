@@ -1422,7 +1422,7 @@ pub fn start_scenario_loop(
             } else {
                 match request {
                     SceneMutationRequest::Brain(swap) => {
-                        match scenario.inner.swap_scene_brain(&swap) {
+                        match scenario.inner.swap_scene_brain_before(&swap, Some(deadline)) {
                             Ok(mut result) => {
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
@@ -1436,7 +1436,7 @@ pub fn start_scenario_loop(
                         }
                     }
                     SceneMutationRequest::Direct(direct) => {
-                        match scenario.inner.direct_scene(&direct) {
+                        match scenario.inner.direct_scene_before(&direct, Some(deadline)) {
                             Ok(mut result) => {
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
@@ -1450,7 +1450,10 @@ pub fn start_scenario_loop(
                         }
                     }
                     SceneMutationRequest::Clear(clear) => {
-                        match scenario.inner.clear_scene_leases(&clear) {
+                        match scenario
+                            .inner
+                            .clear_scene_leases_before(&clear, Some(deadline))
+                        {
                             Ok(mut result) => {
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;

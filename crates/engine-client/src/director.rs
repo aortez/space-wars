@@ -46,6 +46,8 @@ pub(crate) struct ActiveLease {
     pub goal: DirectorGoal,
     pub remaining_ticks: u64,
     pub latched_self_pos: Option<[f32; 2]>,
+    /// Per-member latched `self` origins for flock-wide directives (e.g. `clock.crow`).
+    pub per_member_self_pos: BTreeMap<usize, [f32; 2]>,
     pub status: LeaseEvalStatus,
     /// True after emitting one `interact_held` pulse for `board_ship`/`exit_ship`
     /// so the next tick releases cleanly and honors the transfer edge detector.
@@ -59,6 +61,7 @@ impl ActiveLease {
             goal,
             remaining_ticks: ticks,
             latched_self_pos: self_pos,
+            per_member_self_pos: BTreeMap::new(),
             status: LeaseEvalStatus::Active,
             transfer_edge_sent: false,
         }
@@ -232,9 +235,13 @@ pub(crate) fn scripted_duck_controls(
 
 /// Scripted testbed Clock Tank controller translating a world-space move goal
 /// and optional fire target into ordinary [`TankControls`].
+///
+/// Uses the Scorched Earth turret convention (`barrel_dir = (facing * cos(elev), sin(elev))`
+/// where positive `aim_milli` increases `elevation` regardless of `facing`).
 pub(crate) fn scripted_tank_controls(
     pos: Vec2,
-    aim_angle: f32,
+    elevation: f32,
+    facing: f32,
     goal_pos: Option<Vec2>,
     fire_target: Option<Vec2>,
     weapons_free: bool,
@@ -253,19 +260,27 @@ pub(crate) fn scripted_tank_controls(
 
     let (aim_milli, power_milli, fire) = if weapons_free && let Some(target) = fire_target {
         let delta = target - pos;
+        let dx_forward = delta.x * facing;
         let dist = delta.length().max(1.0);
-        // Simple ballistic lob: loft slightly above direct line of sight.
-        let desired_angle = (delta.y + 0.28 * dist).atan2(delta.x);
-        let diff = wrap_angle(desired_angle - aim_angle);
-        let aim_cmd = (diff * 2.5).clamp(-1.0, 1.0);
-        let desired_power = (dist / 85.0).clamp(0.25, 1.0);
-        let power_cmd = ((desired_power - 0.5) * 2.0).clamp(-1.0, 1.0);
-        let aligned = diff.abs() < 0.14;
-        (
-            (aim_cmd * 1000.0).round() as i16,
-            (power_cmd * 1000.0).round() as i16,
-            aligned,
-        )
+        if dx_forward > 0.5 {
+            // Simple ballistic lob along the tank's firing hemisphere:
+            // loft slightly above direct line of sight, clamped to valid barrel elevation.
+            let desired_elev = (delta.y + 0.28 * dist)
+                .atan2(dx_forward)
+                .clamp(6.0_f32.to_radians(), 84.0_f32.to_radians());
+            let elev_err = desired_elev - elevation;
+            let aim_cmd = (elev_err * 3.0).clamp(-1.0, 1.0);
+            let desired_power = (dist / 85.0).clamp(0.25, 1.0);
+            let power_cmd = ((desired_power - 0.5) * 2.0).clamp(-1.0, 1.0);
+            let aligned = elev_err.abs() < 0.14;
+            (
+                (aim_cmd * 1000.0).round() as i16,
+                (power_cmd * 1000.0).round() as i16,
+                aligned,
+            )
+        } else {
+            (0, 0, false)
+        }
     } else {
         (0, 0, false)
     };
@@ -276,6 +291,14 @@ pub(crate) fn scripted_tank_controls(
         power_milli,
         fire,
     }
+}
+
+/// Spacewars ship steering law matching `ship_training::steer_toward_direction`:
+/// positive `horizontal` (`turn_milli > 0`) steers clockwise (decreasing `angle`).
+fn steer_ship_toward(angle: f32, spin: f32, desired_angle: f32, kp: f32, kd: f32) -> (f32, f32) {
+    let err = wrap_angle(desired_angle - angle);
+    let turn = (-err * kp + spin * kd).clamp(-1.0, 1.0);
+    (turn, err)
 }
 
 /// Scripted testbed Spacewars ship controller translating [`ShipOrders`] into
@@ -301,8 +324,7 @@ pub(crate) fn scripted_ship_controls(
         let lead = target.position + (target.velocity - vel) * (dist / 160.0).clamp(0.0, 1.2);
         let to_lead = lead - pos;
         let desired_angle = (-to_lead.x).atan2(to_lead.y);
-        let err = wrap_angle(desired_angle - angle);
-        let turn = (err * 2.2 - spin * 0.45).clamp(-1.0, 1.0);
+        let (turn, err) = steer_ship_toward(angle, spin, desired_angle, 2.2, 0.45);
         let aligned = err.abs() < 0.14;
         let thrust: f32 = if dist > 90.0 && err.abs() < 0.5 {
             0.75
@@ -328,7 +350,7 @@ pub(crate) fn scripted_ship_controls(
 
     if !orders.has_nav_goal {
         let brake: f32 = if vel.length() > 0.5 { 0.8 } else { 0.0 };
-        let turn = (-spin * 0.6).clamp(-1.0, 1.0);
+        let turn = (spin * 0.6).clamp(-1.0, 1.0);
         return ShipControls {
             turn_milli: (turn * 1000.0).round() as i16,
             thrust_milli: 0,
@@ -343,9 +365,12 @@ pub(crate) fn scripted_ship_controls(
     let rel_vel = vel - orders.nav_goal_velocity;
     let dist = rel_pos.length();
 
-    // Landing mode: align nose radially outward once near the surface and gently
-    // cancel lateral/downward speed onto the landing gear.
-    if orders.want_land && flight.landing.phase == LandingPhase::Landed {
+    // Landing mode: hold landed brake ONLY when already parked at the requested
+    // destination (not when taking off from another planet to fly elsewhere).
+    if orders.want_land
+        && flight.landing.phase == LandingPhase::Landed
+        && dist <= arrival_radius.max(24.0)
+    {
         return ShipControls {
             turn_milli: 0,
             thrust_milli: 0,
@@ -363,8 +388,7 @@ pub(crate) fn scripted_ship_controls(
             Vec2::Y
         };
         let desired_angle = (-outward.x).atan2(outward.y);
-        let err = wrap_angle(desired_angle - angle);
-        let turn = (err * 2.4 - spin * 0.55).clamp(-1.0, 1.0);
+        let (turn, err) = steer_ship_toward(angle, spin, desired_angle, 2.4, 0.55);
         let radial_speed = rel_vel.dot(outward);
         let thrust: f32 = if err.abs() < 0.35 && radial_speed < -2.2 {
             ((-radial_speed - 1.5) * 0.35).clamp(0.15, 0.85)
@@ -397,11 +421,10 @@ pub(crate) fn scripted_ship_controls(
     let accel_mag = accel_cmd.length();
     let (turn, thrust, brake): (f32, f32, f32) =
         if dist <= arrival_radius && rel_vel.length() <= 2.0 {
-            ((-spin * 0.6).clamp(-1.0, 1.0), 0.0, 0.9)
+            ((spin * 0.6).clamp(-1.0, 1.0), 0.0, 0.9)
         } else if accel_mag > 0.5 {
             let desired_angle = (-accel_cmd.x).atan2(accel_cmd.y);
-            let err = wrap_angle(desired_angle - angle);
-            let turn = (err * 2.2 - spin * 0.5).clamp(-1.0, 1.0);
+            let (turn, _) = steer_ship_toward(angle, spin, desired_angle, 2.4, 0.55);
             let alignment = nose.dot(accel_cmd / accel_mag);
             let thrust = if alignment > 0.45 {
                 (accel_mag / 26.0).clamp(0.15, 1.0) * alignment
@@ -415,7 +438,7 @@ pub(crate) fn scripted_ship_controls(
             };
             (turn, thrust, brake)
         } else {
-            ((-spin * 0.6).clamp(-1.0, 1.0), 0.0, 0.6)
+            ((spin * 0.6).clamp(-1.0, 1.0), 0.0, 0.6)
         };
 
     let (laser, cannon) = if orders.weapons_free
@@ -522,5 +545,134 @@ mod tests {
         let cleared_all = table.clear(None);
         assert_eq!(cleared_all, vec!["clock.duck".to_owned()]);
         assert!(table.is_empty());
+    }
+
+    #[test]
+    fn scripted_ship_steering_turns_toward_left_and_right_targets_and_damps_spin() {
+        use engine_common::Scenario;
+        use scenario_spacewars::surface_sortie::SurfaceSortieScenario;
+        use std::time::Duration;
+
+        let mut state = SurfaceSortieScenario::init_open_space_flight(1, 1, &[]);
+        SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        let base_flight = state.free_flight_observation(0).expect("open space flight");
+
+        let make_flight = |angle: f32, spin: f32, landed: bool| {
+            let mut f = base_flight.clone();
+            f.ship.position = Vec2::ZERO;
+            f.ship.velocity = Vec2::ZERO;
+            f.ship.angle = angle;
+            f.ship.spin = spin;
+            f.gravity = Vec2::ZERO;
+            if landed {
+                f.landing.phase = LandingPhase::Landed;
+            }
+            f
+        };
+
+        // B5: Positive horizontal steers clockwise (decreasing angle).
+        // Target to the right (+X) from upright (angle = 0) needs clockwise turn (> 0).
+        let right_orders = ShipOrders {
+            has_nav_goal: true,
+            nav_goal: Vec2::new(60.0, 0.0),
+            nav_goal_velocity: Vec2::ZERO,
+            want_land: false,
+            weapons_free: false,
+            fire_target: None,
+        };
+        let right_ctrl = scripted_ship_controls(&make_flight(0.0, 0.0, false), &right_orders, 8.0);
+        assert!(
+            right_ctrl.turn_milli > 500,
+            "target to the right must command positive (clockwise) turn, got {}",
+            right_ctrl.turn_milli
+        );
+
+        // Target to the left (-X) from upright needs counter-clockwise turn (< 0).
+        let left_orders = ShipOrders {
+            nav_goal: Vec2::new(-60.0, 0.0),
+            ..right_orders
+        };
+        let left_ctrl = scripted_ship_controls(&make_flight(0.0, 0.0, false), &left_orders, 8.0);
+        assert!(
+            left_ctrl.turn_milli < -500,
+            "target to the left must command negative (CCW) turn, got {}",
+            left_ctrl.turn_milli
+        );
+
+        // Idle spin damping: positive CCW spin needs positive clockwise counter-torque (> 0).
+        let idle = ShipOrders::default();
+        let damp_ccw = scripted_ship_controls(&make_flight(0.0, 1.5, false), &idle, 8.0);
+        assert!(damp_ccw.turn_milli > 0);
+        let damp_cw = scripted_ship_controls(&make_flight(0.0, -1.5, false), &idle, 8.0);
+        assert!(damp_cw.turn_milli < 0);
+
+        // B4: When landed on Planet A and ordered to land on distant Planet B, do NOT park with brake=1000.
+        let far_land = ShipOrders {
+            has_nav_goal: true,
+            nav_goal: Vec2::new(0.0, 200.0),
+            nav_goal_velocity: Vec2::ZERO,
+            want_land: true,
+            weapons_free: false,
+            fire_target: None,
+        };
+        let takeoff = scripted_ship_controls(&make_flight(0.0, 0.0, true), &far_land, 8.0);
+        assert!(
+            takeoff.thrust_milli > 0 && takeoff.brake_milli < 1000,
+            "land_on distant planet from landed ship must thrust for takeoff, got {takeoff:?}"
+        );
+    }
+
+    #[test]
+    fn scripted_tank_controls_aims_and_fires_for_both_left_and_right_facing_tanks() {
+        // Right-facing tank (slot 0, facing +1) engaging target to its right.
+        let right_low = scripted_tank_controls(
+            Vec2::new(-20.0, -30.0),
+            0.1,
+            1.0,
+            None,
+            Some(Vec2::new(20.0, -30.0)),
+            true,
+            2.5,
+        );
+        assert!(right_low.aim_milli > 0, "must elevate toward higher arc");
+
+        // Left-facing tank (slot 1, facing -1) engaging target to its left (B9).
+        let left_low = scripted_tank_controls(
+            Vec2::new(20.0, -30.0),
+            0.1,
+            -1.0,
+            None,
+            Some(Vec2::new(-20.0, -30.0)),
+            true,
+            2.5,
+        );
+        assert!(
+            left_low.aim_milli > 0,
+            "left-facing tank must elevate positively in local elevation convention, got {}",
+            left_low.aim_milli
+        );
+        assert_eq!(left_low.aim_milli, right_low.aim_milli);
+
+        // When aligned in elevation, both facing directions fire.
+        let desired_elev = (0.28_f32 * 40.0).atan2(40.0);
+        let right_aligned = scripted_tank_controls(
+            Vec2::new(-20.0, -30.0),
+            desired_elev,
+            1.0,
+            None,
+            Some(Vec2::new(20.0, -30.0)),
+            true,
+            2.5,
+        );
+        let left_aligned = scripted_tank_controls(
+            Vec2::new(20.0, -30.0),
+            desired_elev,
+            -1.0,
+            None,
+            Some(Vec2::new(-20.0, -30.0)),
+            true,
+            2.5,
+        );
+        assert!(right_aligned.fire && left_aligned.fire);
     }
 }

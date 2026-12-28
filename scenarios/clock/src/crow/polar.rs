@@ -151,9 +151,14 @@ pub(crate) struct NeuralCrowMember {
     last_pecks: u32,
     ground_visits: u32,
     perch_key: Option<[u8; 3]>,
+    directed_goal: Option<(StageKind, Vec2)>,
 }
 
 impl NeuralCrowMember {
+    pub(crate) fn set_directed_goal(&mut self, goal: Option<(StageKind, Vec2)>) {
+        self.directed_goal = goal;
+    }
+
     fn current_stage(&self) -> StageGoal {
         let idx = self.stage_index.min(self.stages.len() - 1);
         self.stages[idx]
@@ -185,6 +190,13 @@ impl NeuralCrowMember {
 
         let pecked = self.crow.pecks > self.last_pecks;
         self.last_pecks = self.crow.pecks;
+
+        if let Some((kind, target)) = self.directed_goal {
+            return match kind {
+                StageKind::Exit => (center - target).length() <= EXIT_REACH_PITCHES * pitch,
+                StageKind::Perch | StageKind::Peck => false,
+            };
+        }
 
         let stage = self.current_stage();
         match stage.kind {
@@ -256,7 +268,8 @@ impl NeuralCrowMember {
         water_tolerance: ClockCrowWaterTolerance,
     ) -> ClockCrowState {
         let stage = self.current_stage();
-        let phase = if stage.kind == StageKind::Exit && !self.crow.grounded {
+        let active_kind = self.directed_goal.map_or(stage.kind, |(k, _)| k);
+        let phase = if active_kind == StageKind::Exit && !self.crow.grounded {
             Phase::Leaving
         } else {
             self.crow.phase
@@ -366,6 +379,7 @@ impl NeuralCrowFlock {
                 last_pecks: 0,
                 ground_visits: 0,
                 perch_key: first_key,
+                directed_goal: None,
             });
         }
 
@@ -701,13 +715,29 @@ impl crate::ClockState {
     }
 
     /// Steers a live scripted crow member toward `point` in canonical meters.
-    pub fn direct_scripted_crow(&mut self, member: usize, point: Vec2) -> bool {
+    /// `peck` distinguishes `Perch` (`Phase::Perched`) from `Peck` (`Phase::Pecking`).
+    pub fn direct_scripted_crow(&mut self, member: usize, point: Vec2, peck: bool) -> bool {
         if self.player_crow.is_some() {
             return false;
         }
         self.crow_visit
             .as_mut()
-            .is_some_and(|visit| visit.direct_scripted_member(member, point))
+            .is_some_and(|visit| visit.direct_scripted_member(member, point, peck))
+    }
+
+    /// Records or clears an executive directed goal on live neural crow `member`
+    /// so exit completion and posture diagnostics track the directed goal.
+    pub fn set_neural_crow_directed_goal(
+        &mut self,
+        member: usize,
+        goal: Option<(StageKind, Vec2)>,
+    ) {
+        if self.player_crow.is_some() {
+            return;
+        }
+        if let Some(visit) = self.crow_visit.as_mut() {
+            visit.set_neural_member_directed_goal(member, goal);
+        }
     }
 
     /// Directs a live scripted crow member to exit to the left or right.

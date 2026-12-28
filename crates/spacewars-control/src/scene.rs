@@ -226,7 +226,7 @@ impl fmt::Display for DirectorExitSide {
 
 /// Semantic or world-coordinate target resolved every 60 Hz tick by the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DirectorTarget {
     Point {
         pos: [f32; 2],
@@ -372,14 +372,16 @@ impl fmt::Display for DirectorTarget {
 }
 
 fn strip_func_or_colon<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
-    if raw.len() > prefix.len() + 1 && raw[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        let rest = &raw[prefix.len()..];
-        if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            return Some(inner);
-        }
-        if let Some(inner) = rest.strip_prefix(':') {
-            return Some(inner);
-        }
+    let head = raw.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = raw.get(prefix.len()..)?;
+    if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        return Some(inner);
+    }
+    if let Some(inner) = rest.strip_prefix(':') {
+        return Some(inner);
     }
     None
 }
@@ -404,6 +406,7 @@ fn parse_xy(raw: &str) -> Result<[f32; 2], String> {
 
 /// Leased high-level executive goal sent to an actor's 60 Hz controller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirectorGoal {
     pub directive: DirectorDirective,
     pub target: DirectorTarget,
@@ -602,6 +605,7 @@ impl SceneState {
 
 /// Request to hot-swap an actor's live brain without restarting the scenario.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneBrainRequest {
     pub schema_version: u32,
     pub actor: String,
@@ -683,6 +687,7 @@ impl SceneBrainResult {
 
 /// Request to install or renew a bounded TTL [`DirectorGoal`] lease on an actor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneDirectRequest {
     pub schema_version: u32,
     pub actor: String,
@@ -751,6 +756,7 @@ impl SceneDirectResult {
 
 /// Request to cancel one actor's lease or all active leases (`actor = None`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneClearRequest {
     pub schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1532,6 +1538,30 @@ mod tests {
         assert_eq!(
             SceneClearRequest::from_json(&clear_req.to_json().unwrap()).unwrap(),
             clear_req
+        );
+
+        // N5: Malformed multi-byte UTF-8 targets never panic; unknown fields on
+        // mutation requests are rejected instead of silently defaulting.
+        assert!(DirectorTarget::parse("abcdéghi").is_err());
+        assert!(DirectorTarget::parse("é(1,2)").is_err());
+        assert!(
+            SceneClearRequest::from_json(r#"{"schema_version":1,"actro":"clock.duck"}"#).is_err()
+        );
+        assert!(
+            SceneClearRequest::from_json(r#"{"schema_version":1,"expected_scenario_revison":3}"#)
+                .is_err()
+        );
+        assert!(
+            SceneBrainRequest::from_json(
+                r#"{"schema_version":1,"actor":"clock.duck","brain":"scripted","extra":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            SceneDirectRequest::from_json(
+                r#"{"schema_version":1,"actor":"clock.duck","goal":{"directive":"hold","target":{"kind":"self_pos"},"ttl_ms":1000,"typo":true}}"#
+            )
+            .is_err()
         );
 
         let spacewars = sample_spacewars_scene();

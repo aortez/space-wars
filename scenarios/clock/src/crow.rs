@@ -238,6 +238,13 @@ fn perches(
 
 /// One crow of a visit: where it is, what it is doing, and its own random
 /// stream, temperament and wetness.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectedCrowMode {
+    Perch,
+    Peck,
+    Exit,
+}
+
 pub(crate) struct Crow {
     layout: Layout,
     visit_id: u64,
@@ -269,8 +276,8 @@ pub(crate) struct Crow {
     water_tolerance: WaterTolerance,
     wet_departures: u32,
     on_snow: bool,
-    /// True while an external director lease steers this scripted crow.
-    directed: bool,
+    /// Active executive director override for this scripted crow, if any.
+    directed_mode: Option<DirectedCrowMode>,
 }
 
 impl Crow {
@@ -325,7 +332,7 @@ impl Crow {
             water_tolerance: WaterTolerance::new(water_tolerance, seed),
             wet_departures: 0,
             on_snow: false,
-            directed: false,
+            directed_mode: None,
         };
         let target = visit.choose(candidates, false, environment);
         if let Some(target) = target {
@@ -456,12 +463,19 @@ impl Crow {
     }
 
     /// Steers a scripted crow toward an arbitrary world-space point `point`
-    /// without respawning or disturbing sibling birds.
-    pub(crate) fn direct_to_point(&mut self, point: Vec2) {
-        self.directed = true;
+    /// without respawning or disturbing sibling birds. `peck` distinguishes
+    /// `Perch` (`Phase::Perched`) from `Peck` (`Phase::Pecking`).
+    pub(crate) fn direct_to_point(&mut self, point: Vec2, peck: bool) {
+        let mode = if peck {
+            DirectedCrowMode::Peck
+        } else {
+            DirectedCrowMode::Perch
+        };
+        self.directed_mode = Some(mode);
+        let desired_landed_phase = if peck { Phase::Pecking } else { Phase::Perched };
         let same_target = (self.to - point).length_squared() <= 0.25;
-        let already_there = matches!(self.phase, Phase::Perched | Phase::Pecking)
-            && (self.position - point).length_squared() <= 1.0;
+        let already_there =
+            self.phase == desired_landed_phase && (self.position - point).length_squared() <= 1.0;
         let retarget =
             (!same_target || self.phase != Phase::Flying) && !(same_target && already_there);
         let grounded = matches!(self.phase, Phase::Perched | Phase::Pecking);
@@ -477,15 +491,25 @@ impl Crow {
     }
 
     pub(crate) fn direct_exit(&mut self, right: bool) {
-        self.directed = true;
-        if self.phase != Phase::Leaving {
+        self.directed_mode = Some(DirectedCrowMode::Exit);
+        if self.phase != Phase::Leaving || self.facing_right != right {
             self.facing_right = right;
             self.leave();
         }
     }
 
+    /// Releases an external director override and clears its synthetic target
+    /// so the next `synchronize` immediately replans an autonomous perch.
     pub(crate) fn clear_directed(&mut self) {
-        self.directed = false;
+        if self.directed_mode.take().is_some() {
+            let grounded = matches!(self.phase, Phase::Perched | Phase::Pecking);
+            self.target = None;
+            self.phase = Phase::Flying;
+            self.phase_tick = 0;
+            self.to = self.position;
+            self.from = self.position;
+            self.flight.retarget(self.position, grounded, self.layout);
+        }
     }
 
     fn leave(&mut self) {
@@ -522,7 +546,7 @@ impl Crow {
         event: Option<ClockEventKind>,
         environment: Environment<'_>,
     ) {
-        if self.phase == Phase::Leaving || self.directed {
+        if self.phase == Phase::Leaving || self.directed_mode.is_some() {
             return;
         }
         let candidates = perches(self.layout, segments, event);
@@ -938,7 +962,12 @@ impl Crow {
     fn land(&mut self) {
         self.flight = Flight::default();
         self.phase_tick = 0;
-        if matches!(self.target, Some(Target::Ground(_))) {
+        let should_peck = match self.directed_mode {
+            Some(DirectedCrowMode::Peck) => true,
+            Some(DirectedCrowMode::Perch) => false,
+            Some(DirectedCrowMode::Exit) | None => matches!(self.target, Some(Target::Ground(_))),
+        };
+        if should_peck {
             self.phase = Phase::Pecking;
             self.ground_visits += 1;
             self.duration = PECK_TICKS;
@@ -1160,15 +1189,32 @@ impl CrowVisit {
         )
     }
 
-    pub(crate) fn direct_scripted_member(&mut self, member: usize, point: Vec2) -> bool {
+    pub(crate) fn direct_scripted_member(
+        &mut self,
+        member: usize,
+        point: Vec2,
+        peck: bool,
+    ) -> bool {
         let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
             return false;
         };
         let Some(crow) = crows.get_mut(member).and_then(Option::as_mut) else {
             return false;
         };
-        crow.direct_to_point(point);
+        crow.direct_to_point(point, peck);
         true
+    }
+
+    pub(crate) fn set_neural_member_directed_goal(
+        &mut self,
+        member: usize,
+        goal: Option<(episode::StageKind, Vec2)>,
+    ) {
+        if let CrowVisitMode::Neural(flock) = &mut self.mode
+            && let Some(m) = flock.member_mut(member)
+        {
+            m.set_directed_goal(goal);
+        }
     }
 
     pub(crate) fn direct_scripted_member_exit(&mut self, member: usize, right: bool) -> bool {

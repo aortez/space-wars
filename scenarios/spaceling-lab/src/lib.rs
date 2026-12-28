@@ -145,6 +145,15 @@ impl SpacelingLabState {
         matches!(self.ground, Ground::Launch(_))
     }
 
+    /// Cancels autonomous launch demonstrations and shelter builder routines so
+    /// an active director lease (including a neutral `hold`) retains control.
+    pub fn suppress_autonomous_demo(&mut self) {
+        if let Ground::Launch(course) = &mut self.ground {
+            course.demo = false;
+        }
+        self.builder = None;
+    }
+
     pub fn is_construction_trial(&self) -> bool {
         self.is_launch_trial() || matches!(&self.ground, Ground::Bank(t) if t.layout.is_build())
     }

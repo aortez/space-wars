@@ -1013,9 +1013,9 @@ impl ClientScenario for MaterialMissionClientScenario {
         };
         let started = Instant::now();
         let mut sample = sensed.sample;
-        // Human seats first, then the bots in seat order.
-        let mut actions = human_seat_actions(actions, &self.bots);
-        actions.extend(sensed.actions);
+        // Keep human-sourced actions separate from MissionBot actions so human
+        // override detection never misclassifies autonomous bots (N1).
+        let human = human_seat_actions(actions, &self.bots);
         let clock = Instant::now();
         #[cfg(feature = "plant-qualification")]
         if self.registration.id == MATCH_REGISTRATION.id
@@ -1029,7 +1029,9 @@ impl ClientScenario for MaterialMissionClientScenario {
                 .queue_qualification_cut()
                 .expect("plant qualification fixture");
         }
-        let result = self.sortie.step(&actions, dt);
+        let result = self
+            .sortie
+            .step_with_provenance(&human, &sensed.actions, dt);
         sample.scenario = clock.elapsed();
         sample.total = sensed.elapsed + started.elapsed();
         sample.world = self.sortie.state.last_step_metrics();

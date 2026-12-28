@@ -66,6 +66,7 @@ impl SceneMutationPending {
     pub(super) fn ask(
         &mut self,
         request: host::SceneMutationRequest,
+        received_at: Instant,
         response: ResponseWriter,
         window: &MainWindow,
         controls: &host::SharedScenarioControls,
@@ -114,7 +115,17 @@ impl SceneMutationPending {
             .timeout_ms()
             .map(|ms| Duration::from_millis(ms.max(1)).min(WAIT))
             .unwrap_or(WAIT);
-        let deadline = Instant::now() + budget;
+        // N4: Anchor the deadline to socket receipt time so queueing latency is
+        // counted against the caller's budget and expired requests never queue.
+        let deadline = received_at + budget;
+        if Instant::now() >= deadline {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::Timeout,
+                format!("{label} expired while queued (budget {budget:?})"),
+                Some(ui),
+            ));
+            return;
+        }
         let serial = if self.waiting.is_none() {
             controls
                 .borrow_mut()
@@ -279,6 +290,7 @@ mod tests {
             ControlRequest {
                 command: cmd,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
@@ -305,6 +317,7 @@ mod tests {
             ControlRequest {
                 command: cmd,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
@@ -370,6 +383,7 @@ mod tests {
             ControlRequest {
                 command: cmd,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
@@ -424,6 +438,7 @@ mod tests {
             ControlRequest {
                 command: cmd,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
@@ -472,6 +487,7 @@ mod tests {
             ControlRequest {
                 command: ControlCommand::SceneState,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
@@ -498,6 +514,7 @@ mod tests {
             ControlRequest {
                 command: ControlCommand::SceneBrain(req),
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
@@ -522,6 +539,7 @@ mod tests {
             ControlRequest {
                 command: ControlCommand::SceneDirect(bad_direct),
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
@@ -533,5 +551,29 @@ mod tests {
         let failure =
             ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
         assert_eq!(failure.code, ControlFailureCode::InvalidRequest);
+
+        // N4: Request whose queueing time already exceeded `timeout_ms` fails immediately
+        // with Timeout instead of receiving a fresh budget.
+        let mut stale_clear = SceneClearRequest::new(None);
+        stale_clear.timeout_ms = Some(10);
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: ControlCommand::SceneClear(stale_clear),
+                response: ResponseWriter { stream },
+                received_at: Instant::now() - Duration::from_millis(40),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        let reply = read_reply(&mut reader);
+        let failure =
+            ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
+        assert_eq!(failure.code, ControlFailureCode::Timeout);
     }
 }

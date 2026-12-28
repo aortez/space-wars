@@ -242,6 +242,9 @@ impl ClientScenario for SpacelingLabClientScenario {
             }
         } else if !incoming.switch_held && !incoming.counterweight_held {
             if let Some(lease) = self.leases.get("spaceling_lab.spaceling").cloned() {
+                // Active director lease strictly outranks autonomous demo/builder
+                // routines, even when emitting neutral controls (e.g. `hold self`).
+                self.state.suppress_autonomous_demo();
                 let snap = self.state.spaceling_snapshot();
                 if let Some(raw_target) = self.resolve_spaceling_target(&lease) {
                     let goal_pos = match lease.goal.directive {
@@ -323,6 +326,10 @@ impl ClientScenario for SpacelingLabClientScenario {
                         "spaceling_lab.spaceling",
                         crate::director::LeaseEvalStatus::TargetLost,
                     );
+                    incoming.walk = 0.0;
+                    incoming.jump_held = false;
+                    incoming.grip_held = false;
+                    injected = true;
                 }
             } else if let Some(brain) = &mut self.brain
                 && brain.active
@@ -594,6 +601,7 @@ impl ClientScenario for SpacelingLabClientScenario {
             )));
         }
         let pos = self.state.spaceling_snapshot().motion.position;
+        self.state.suppress_autonomous_demo();
         if let Some(brain) = &mut self.brain {
             brain.active = true;
         }
@@ -1507,5 +1515,85 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.cleared, vec!["spaceling_lab.spaceling".to_owned()]);
         assert!(c3_lab.scene_state().unwrap().actors[0].lease.is_none());
+    }
+
+    #[test]
+    fn director_hold_lease_overrides_spaceling_launch_demo_and_neutralizes_lost_target() {
+        use spacewars_control::{
+            DirectorDirective, DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        // B10: `hold self` in `spaceling-launch` must suppress the autonomous launch demo.
+        let mut launch = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::vertical_launch(Default::default(), true),
+            brain: None,
+            leases: crate::director::LeaseTable::default(),
+        };
+        for _ in 0..20 {
+            launch.step(&[], dt);
+        }
+        let start_y = launch.state.spaceling_snapshot().motion.position.y;
+        let held = launch
+            .direct_scene(&SceneDirectRequest::new(
+                "spaceling_lab.spaceling",
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 4_000),
+            ))
+            .unwrap();
+        assert_eq!(held.lease.status, "arrived");
+        for _ in 0..120 {
+            launch.step(&[], dt);
+        }
+        let end_y = launch.state.spaceling_snapshot().motion.position.y;
+        assert!(
+            (end_y - start_y).abs() < 0.8,
+            "hold self lease must suppress spaceling-launch demo (start_y={start_y}, end_y={end_y})"
+        );
+        assert_eq!(launch.state.control.walk, 0.0);
+        assert!(!launch.state.control.jump_held);
+
+        // B2: TargetLost neutralizes previous walk controls instead of leaving them latched.
+        let mut lab = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
+            leases: crate::director::LeaseTable::default(),
+        };
+        let pos = lab.state.spaceling_snapshot().motion.position;
+        lab.direct_scene(&SceneDirectRequest::new(
+            "spaceling_lab.spaceling",
+            DirectorGoal::new(
+                DirectorDirective::GoTo,
+                DirectorTarget::Point {
+                    pos: [pos.x + 5.0, pos.y],
+                },
+                2_000,
+            ),
+        ))
+        .unwrap();
+        for _ in 0..5 {
+            lab.step(&[], dt);
+        }
+        lab.direct_scene(&SceneDirectRequest::new(
+            "spaceling_lab.spaceling",
+            DirectorGoal::new(
+                DirectorDirective::GoTo,
+                DirectorTarget::Actor {
+                    id: "nonexistent".into(),
+                },
+                2_000,
+            ),
+        ))
+        .unwrap();
+        lab.step(&[], dt);
+        assert_eq!(
+            lab.scene_state().unwrap().actors[0]
+                .lease
+                .as_ref()
+                .unwrap()
+                .status,
+            "target_lost"
+        );
+        assert_eq!(lab.state.control.walk, 0.0);
+        assert!(!lab.state.control.jump_held);
     }
 }

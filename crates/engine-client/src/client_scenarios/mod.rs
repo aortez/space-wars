@@ -535,6 +535,21 @@ pub trait ClientScenario {
         )))
     }
 
+    /// Hot-swaps an actor's live brain without restarting the scenario, honoring
+    /// an optional end-to-end deadline (N4).
+    fn swap_scene_brain_before(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<spacewars_control::SceneBrainResult, SceneBrainError> {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err(SceneBrainError::Timeout(
+                "scene brain swap expired before it was applied".into(),
+            ));
+        }
+        self.swap_scene_brain(request)
+    }
+
     /// Installs or renews a bounded-TTL [`DirectorGoal`] lease on an actor.
     fn direct_scene(
         &mut self,
@@ -544,6 +559,21 @@ pub trait ClientScenario {
             "scenario {:?} does not accept leased director goals",
             self.registration().id
         )))
+    }
+
+    /// Installs or renews a bounded-TTL [`DirectorGoal`] lease, honoring an
+    /// optional end-to-end deadline (N4).
+    fn direct_scene_before(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<spacewars_control::SceneDirectResult, SceneBrainError> {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err(SceneBrainError::Timeout(
+                "scene direct expired before it was applied".into(),
+            ));
+        }
+        self.direct_scene(request)
     }
 
     /// Cancels one actor's lease (`actor = Some(...)`) or all active leases
@@ -556,6 +586,20 @@ pub trait ClientScenario {
             "scenario {:?} does not accept leased director goals",
             self.registration().id
         )))
+    }
+
+    /// Cancels leases while honoring an optional end-to-end deadline (N4).
+    fn clear_scene_leases_before(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<spacewars_control::SceneClearResult, SceneBrainError> {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err(SceneBrainError::Timeout(
+                "scene clear expired before it was applied".into(),
+            ));
+        }
+        self.clear_scene_leases(request)
     }
 
     #[cfg(test)]
@@ -571,6 +615,7 @@ pub(crate) enum SceneBrainError {
     InvalidRequest(String),
     ActionUnavailable(String),
     ControlUnavailable(String),
+    Timeout(String),
 }
 
 impl SceneBrainError {
@@ -581,6 +626,7 @@ impl SceneBrainError {
             Self::ControlUnavailable(_) => {
                 spacewars_control::ControlFailureCode::ControlUnavailable
             }
+            Self::Timeout(_) => spacewars_control::ControlFailureCode::Timeout,
         }
     }
 
@@ -588,7 +634,8 @@ impl SceneBrainError {
         match self {
             Self::InvalidRequest(msg)
             | Self::ActionUnavailable(msg)
-            | Self::ControlUnavailable(msg) => msg,
+            | Self::ControlUnavailable(msg)
+            | Self::Timeout(msg) => msg,
         }
     }
 }

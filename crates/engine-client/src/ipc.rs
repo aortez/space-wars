@@ -10,7 +10,7 @@ use std::sync::mpsc;
 #[cfg(unix)]
 use std::thread;
 #[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine_common::DEFAULT_CONTROL_SOCKET;
 use slint::Timer;
@@ -57,6 +57,7 @@ use spacewars_control::{INPUT_PRESS_COMMAND, InputPressRequest};
 struct ControlRequest {
     command: ControlCommand,
     response: ResponseWriter,
+    received_at: Instant,
 }
 
 #[cfg(unix)]
@@ -317,6 +318,7 @@ fn handle_stream(mut stream: std::os::unix::net::UnixStream, tx: &mpsc::Sender<C
         return;
     }
 
+    let received_at = Instant::now();
     let response = ResponseWriter { stream };
     let command = match parse_command(&body) {
         Ok(command) => command,
@@ -330,7 +332,11 @@ fn handle_stream(mut stream: std::os::unix::net::UnixStream, tx: &mpsc::Sender<C
         }
     };
 
-    if let Err(err) = tx.send(ControlRequest { command, response }) {
+    if let Err(err) = tx.send(ControlRequest {
+        command,
+        response,
+        received_at,
+    }) {
         err.0
             .response
             .error("control socket request dropped because UI loop is unavailable");
@@ -885,6 +891,7 @@ fn handle_request(
         ),
         ControlCommand::SceneBrain(swap) => scene_mutation_pending.ask(
             host::SceneMutationRequest::Brain(swap),
+            request.received_at,
             request.response,
             window,
             scenario_controls,
@@ -892,6 +899,7 @@ fn handle_request(
         ),
         ControlCommand::SceneDirect(direct) => scene_mutation_pending.ask(
             host::SceneMutationRequest::Direct(direct),
+            request.received_at,
             request.response,
             window,
             scenario_controls,
@@ -899,6 +907,7 @@ fn handle_request(
         ),
         ControlCommand::SceneClear(clear) => scene_mutation_pending.ask(
             host::SceneMutationRequest::Clear(clear),
+            request.received_at,
             request.response,
             window,
             scenario_controls,
@@ -2688,6 +2697,7 @@ mod tests {
                 ControlRequest {
                     command,
                     response: ResponseWriter { stream },
+                    received_at: Instant::now(),
                 },
                 &mut tracker,
                 &controls,
