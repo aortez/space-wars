@@ -10,7 +10,7 @@ use engine_agent::{
         RemoteRunState, RunCardSummary, RunSeedSource, ServeOptions, WatchServeOptions,
         WatchServer, format_slice_duration, normalize_remote_addr,
     },
-    trainer::{GenerationBehavior, GenerationSummary, Phase, RunSeedMode, Trainer, TrainerConfig},
+    trainer::{GenerationSummary, Phase, RunSeedMode, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
 use engine_common::{CoursePattern, CreatureTask};
@@ -1987,7 +1987,7 @@ struct InspectGenSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     champion_review_terms: Option<BTreeMap<String, f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    behavior: Option<GenerationBehavior>,
+    behavior: Option<BTreeMap<String, f64>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2172,7 +2172,9 @@ fn snapshot_from_gen(g: &GenerationSummary, labels: &[&str; 6]) -> InspectGenSna
             .fitness
             .review
             .map(|r| labeled_terms(labels, r.worse.terms())),
-        behavior: g.behavior,
+        behavior: g
+            .behavior
+            .map(|b| creature_task::labeled_behavior(g.config.task, b)),
     }
 }
 
@@ -2337,19 +2339,20 @@ fn print_remote_inspect(
                 "  Champion terms (gen {}): {:?}",
                 report.champion_generation, report.champion_generation_summary.champion_terms
             )?;
-            if let Some(b) = report.latest_generation.behavior {
-                writeln!(
-                    out,
-                    "  Behavior: run={:.0}% jump={:.0}% ({:.2}Hz) air={:.0}% fall={:.0}% goal_push={:.0}% exits=L:{:.0}%/R:{:.0}%",
-                    b.run_fraction * 100.0,
-                    b.jump_fraction * 100.0,
-                    b.jump_press_hz,
-                    b.airborne_fraction * 100.0,
-                    b.fall_fraction * 100.0,
-                    b.goal_push_fraction * 100.0,
-                    b.left_exit_fraction * 100.0,
-                    b.right_exit_fraction * 100.0,
-                )?;
+            if let Some(b) = &report.latest_generation.behavior {
+                let parts: Vec<String> = b
+                    .iter()
+                    .map(|(k, v)| {
+                        if let Some(stem) = k.strip_suffix("_fraction") {
+                            format!("{stem}={:.0}%", v * 100.0)
+                        } else if let Some(stem) = k.strip_suffix("_hz") {
+                            format!("{stem}={v:.2}Hz")
+                        } else {
+                            format!("{k}={v:.2}")
+                        }
+                    })
+                    .collect();
+                writeln!(out, "  Behavior: {}", parts.join(" "))?;
             }
         }
     }
@@ -3164,7 +3167,7 @@ mod tests {
     }
 
     #[test]
-    fn scoring_contract_explains_lexicographic_resets_and_inactive_ship_terms() {
+    fn scoring_contract_explains_lexicographic_resets_and_ship_dwell_terms() {
         let ship_t0 = creature_task::scoring_contract(
             CreatureTask::SpacewarsShip,
             true,
@@ -3173,8 +3176,12 @@ mod tests {
             )],
         );
         assert_eq!(ship_t0.order, "lexicographic");
-        assert_eq!(ship_t0.inactive_terms, vec!["Hits"]);
-        assert!(ship_t0.tier_focus.contains("Hits is structurally 0"));
+        assert!(ship_t0.inactive_terms.is_empty());
+        assert!(ship_t0.tier_focus.contains("dwell-started episodes"));
+        assert!(ship_t0.tier_focus.contains("800/1000"));
+        assert!(ship_t0.tier_focus.contains("in-zone stabilization"));
+        assert!(ship_t0.resetting_residual_terms.contains(&"Milestones"));
+        assert!(ship_t0.resetting_residual_terms.contains(&"Hits"));
 
         let ship_t3 = creature_task::scoring_contract(
             CreatureTask::SpacewarsShip,
@@ -3184,6 +3191,7 @@ mod tests {
             )],
         );
         assert!(ship_t3.inactive_terms.is_empty());
+        assert!(ship_t3.tier_focus.contains("damage quarters"));
 
         let smb = creature_task::scoring_contract(
             CreatureTask::NesSmb,
@@ -3194,5 +3202,81 @@ mod tests {
         );
         assert!(smb.resetting_residual_terms.contains(&"Distance"));
         assert!(smb.note.contains("reset to 0"));
+    }
+
+    #[test]
+    fn labeled_behavior_uses_task_specific_fields_without_duck_leakage() {
+        let sample = engine_agent::trainer::GenerationBehavior {
+            run_fraction: 0.72,
+            jump_fraction: 0.896,
+            jump_press_hz: 1.42,
+            grounded_jump_fraction: 0.5,
+            dive_fraction: 0.03,
+            ledge_fraction: 0.54,
+            airborne_fraction: 1.0,
+            fall_fraction: 0.12,
+            goal_push_fraction: 0.88,
+            left_exit_fraction: 0.25,
+            right_exit_fraction: 0.5,
+            wall_jumps_per_visit: 0.0,
+            wall_slide_fraction: 0.0,
+        };
+
+        let ship = creature_task::labeled_behavior(CreatureTask::SpacewarsShip, sample);
+        assert_eq!(ship.get("thrust_fraction"), Some(&0.896));
+        assert_eq!(ship.get("thrust_pulse_hz"), Some(&1.42));
+        assert_eq!(ship.get("brake_or_wings_fraction"), Some(&0.72));
+        assert_eq!(ship.get("weapon_fire_fraction"), Some(&0.03));
+        assert_eq!(ship.get("wings_swept_fraction"), Some(&0.54));
+        assert_eq!(ship.get("in_flight_fraction"), Some(&1.0));
+        assert_eq!(ship.get("crash_fraction"), Some(&0.12));
+        for forbidden in [
+            "jump_fraction",
+            "jump_press_hz",
+            "run_fraction",
+            "dive_fraction",
+            "ledge_fraction",
+            "wall_jumps_per_visit",
+            "wall_slide_fraction",
+            "goal_push_fraction",
+        ] {
+            assert!(
+                !ship.contains_key(forbidden),
+                "SpacewarsShip behavior leaked duck key '{forbidden}'"
+            );
+        }
+
+        let tank = creature_task::labeled_behavior(CreatureTask::ClockTank, sample);
+        assert_eq!(tank.get("fire_held_fraction"), Some(&0.896));
+        assert_eq!(tank.get("reload_ready_fraction"), Some(&0.54));
+        assert_eq!(tank.get("destroyed_fraction"), Some(&0.12));
+        assert!(!tank.contains_key("jump_fraction"));
+        assert!(!tank.contains_key("ledge_fraction"));
+        assert!(!tank.contains_key("wall_slide_fraction"));
+
+        let smb = creature_task::labeled_behavior(CreatureTask::NesSmb, sample);
+        assert_eq!(smb.get("run_b_fraction"), Some(&0.72));
+        assert_eq!(smb.get("powered_up_fraction"), Some(&0.54));
+        assert_eq!(smb.get("death_fraction"), Some(&0.12));
+        assert!(!smb.contains_key("ledge_fraction"));
+        assert!(!smb.contains_key("wall_slide_fraction"));
+
+        let bb = creature_task::labeled_behavior(CreatureTask::NesBubbleBobble, sample);
+        assert_eq!(bb.get("bubble_fire_fraction"), Some(&0.72));
+        assert!(!bb.contains_key("dive_fraction"));
+        assert!(!bb.contains_key("ledge_fraction"));
+
+        let lf = creature_task::labeled_behavior(CreatureTask::NesLifeForce, sample);
+        assert_eq!(lf.get("fire_fraction"), Some(&0.896));
+        assert_eq!(lf.get("power_up_fraction"), Some(&0.72));
+        assert_eq!(lf.get("upgraded_fraction"), Some(&0.54));
+        assert!(!lf.contains_key("jump_fraction"));
+        assert!(!lf.contains_key("ledge_fraction"));
+        assert!(!lf.contains_key("airborne_fraction"));
+
+        let duck = creature_task::labeled_behavior(CreatureTask::ClockDuck, sample);
+        assert!(duck.contains_key("ledge_fraction"));
+        assert!(duck.contains_key("wall_jumps_per_visit"));
+        assert!(duck.contains_key("wall_slide_fraction"));
     }
 }

@@ -23,6 +23,9 @@ use std::sync::Arc;
 pub const VISIT_TICKS: u64 = 1200;
 
 const HIT_RECENCY_DECAY: f32 = 0.96;
+/// Smoothing factor for sustained in-zone stabilization shaping (`~10` ticks),
+/// preventing 1-tick spin zero-crossings from farming stabilization credit.
+const STABILIZE_EMA_ALPHA: f32 = 0.10;
 const TERRAIN_ARRIVAL_RADIUS: f32 = 4.5;
 const TERRAIN_ARRIVAL_SPEED: f32 = 1.8;
 const TERRAIN_ARRIVAL_SPIN: f32 = 0.40;
@@ -193,6 +196,8 @@ pub struct ShipTrainingEpisode {
     initial_goal_distance: f32,
     best_goal_distance: f32,
     final_goal_distance: f32,
+    stabilize_ema: f32,
+    best_stabilize_ema: f32,
     unauthorized_shots: u64,
     unauthorized_laser_ticks: u32,
     combat_ticks: u32,
@@ -539,6 +544,8 @@ impl ShipTrainingEpisode {
             initial_goal_distance: initial_dist.max(1.0),
             best_goal_distance: initial_dist,
             final_goal_distance: initial_dist,
+            stabilize_ema: 0.0,
+            best_stabilize_ema: 0.0,
             unauthorized_shots: 0,
             unauthorized_laser_ticks: 0,
             combat_ticks: 0,
@@ -832,9 +839,53 @@ impl ShipTrainingEpisode {
                 }
             }
 
+            let inst_stabilize = if self.orders.want_land {
+                let zone_r = LANDING_PAD_RADIUS + 12.0;
+                if dist <= zone_r {
+                    let prox = (1.0 - (dist - LANDING_PAD_RADIUS).max(0.0) / 12.0).clamp(0.0, 1.0);
+                    let speed_match = (1.0 - (rel_speed - 1.5).max(0.0) / 12.0).clamp(0.0, 1.0);
+                    let spin_match =
+                        (1.0 - (flight.ship.spin.abs() - 0.35).max(0.0) / 1.5).clamp(0.0, 1.0);
+                    let upright_match = (1.0
+                        - (flight.landing.angle_degrees - 15.0).max(0.0) / 45.0)
+                        .clamp(0.0, 1.0);
+                    let feet_match = (flight.landing.supported_feet.min(2) as f32 * 0.5)
+                        * f32::from(dist <= LANDING_PAD_RADIUS);
+                    prox * (0.25 * speed_match
+                        + 0.20 * spin_match
+                        + 0.25 * upright_match
+                        + 0.30 * feet_match)
+                } else {
+                    0.0
+                }
+            } else {
+                const NAV_NEAR_RADIUS: f32 = 12.0;
+                if dist <= NAV_NEAR_RADIUS {
+                    let prox =
+                        (1.0 - (dist - arr_r).max(0.0) / (NAV_NEAR_RADIUS - arr_r)).clamp(0.0, 1.0);
+                    let speed_match = (1.0 - (rel_speed - arr_v).max(0.0) / 14.0).clamp(0.0, 1.0);
+                    let spin_match =
+                        (1.0 - (flight.ship.spin.abs() - arr_s).max(0.0) / 1.5).clamp(0.0, 1.0);
+                    prox * (0.40 * speed_match
+                        + 0.40 * spin_match
+                        + 0.20 * speed_match * spin_match)
+                } else {
+                    0.0
+                }
+            };
+            self.stabilize_ema += STABILIZE_EMA_ALPHA * (inst_stabilize - self.stabilize_ema);
+
             if self.disciplined() {
-                let approach =
-                    (1.0 - self.best_goal_distance / self.initial_goal_distance).clamp(0.0, 1.0);
+                self.best_stabilize_ema = self.best_stabilize_ema.max(self.stabilize_ema);
+                let arr_r_eff = if self.orders.want_land {
+                    LANDING_PAD_RADIUS
+                } else {
+                    arr_r
+                };
+                let approach = (1.0
+                    - (self.best_goal_distance - arr_r_eff).max(0.0)
+                        / (self.initial_goal_distance - arr_r_eff).max(1.0))
+                .clamp(0.0, 1.0);
                 let settle_target = if self.orders.want_land {
                     DEFAULT_LANDING_SETTLE_TICKS
                 } else {
@@ -842,7 +893,10 @@ impl ShipTrainingEpisode {
                 };
                 let settle_frac =
                     (self.best_settle_ticks as f32 / settle_target as f32).clamp(0.0, 1.0);
-                let milli = ((approach * 0.72 + settle_frac * 0.28) * 1000.0).round() as u32;
+                let milli =
+                    ((approach * 0.55 + self.best_stabilize_ema * 0.25 + settle_frac * 0.20)
+                        * 1000.0)
+                        .round() as u32;
                 self.best_progress_milli = self.best_progress_milli.max(milli.min(999));
             }
         } else if self.orders.weapons_free && self.seats.len() > 1 {
@@ -889,8 +943,17 @@ impl ShipTrainingEpisode {
     pub fn progress(&self) -> ShipProgress {
         if self.orders.has_nav_goal {
             let disciplined = self.disciplined();
-            let approach =
-                (1.0 - self.best_goal_distance / self.initial_goal_distance).clamp(0.0, 1.0);
+            let arr_r_eff = if self.orders.want_land {
+                LANDING_PAD_RADIUS
+            } else if self.case.pattern == SpacewarsShipCoursePattern::ShipFlight {
+                DEFAULT_ARRIVAL_RADIUS
+            } else {
+                TERRAIN_ARRIVAL_RADIUS
+            };
+            let approach = (1.0
+                - (self.best_goal_distance - arr_r_eff).max(0.0)
+                    / (self.initial_goal_distance - arr_r_eff).max(1.0))
+            .clamp(0.0, 1.0);
             let near_radius = if self.orders.want_land {
                 LANDING_PAD_RADIUS
             } else {
@@ -1772,6 +1835,85 @@ mod tests {
             "sustained target tracking ({:?}) must outscore blind spinning ({:?})",
             track_prog,
             spin_prog
+        );
+    }
+
+    #[test]
+    fn t0_nav_stabilization_rewards_braking_and_spin_damping_over_pinwheel() {
+        // Even seed => stationary open-space waypoint, so a full-left pinwheel easily
+        // reaches dead-center while keeping |spin| ≈ 1.8 rad/s (reproducing the trap).
+        let case = ShipCase::seeded(16, SpacewarsShipCoursePattern::ShipFlight, false);
+
+        // Policy A: spinning pinwheel hovering right over the waypoint at full left turn
+        // (matching the gen 1854 trap: turn=-1.0, brake=0.22, pulsing thrust when nose sweeps goal).
+        let mut pinwheel = ShipTrainingEpisode::new(case, ShipDriver::External).unwrap();
+        for _ in 0..VISIT_TICKS {
+            let Some(flight) = pinwheel.state.free_flight_observation(0) else {
+                break;
+            };
+            let body = pinwheel.state.world.physics.ship_body(flight.vehicle.0);
+            let com = pinwheel
+                .state
+                .world
+                .physics
+                .world
+                .center_of_mass(body)
+                .unwrap_or(flight.ship.position);
+            let to_goal = pinwheel.orders.nav_goal - com;
+            let dist = to_goal.length();
+            let nose = Vec2::Y.rotate_radians(flight.ship.angle);
+            let aligned = dist > 0.5 && nose.dot(to_goal / dist) > 0.15;
+            let ctrl = ShipControls {
+                turn_milli: -980,
+                thrust_milli: if aligned { 850 } else { 0 },
+                brake_milli: 220,
+                wings: false,
+                cannon: false,
+                laser: false,
+            };
+            if pinwheel.step(ctrl).outcome.is_some() {
+                break;
+            }
+        }
+        let pin_prog = pinwheel.progress();
+        assert!(
+            pin_prog.gap_reached && pinwheel.best_goal_distance <= DEFAULT_ARRIVAL_RADIUS,
+            "pinwheel fixture should reach inside the 4m arrival ring (got {:?}, best_dist={:.2})",
+            pin_prog,
+            pinwheel.best_goal_distance
+        );
+        assert_eq!(
+            pin_prog.crossing_cleared, 0,
+            "full-spin pinwheel must not earn dwell starts"
+        );
+        assert!(
+            pin_prog.crossing_milli < 710,
+            "full-spin pinwheel must not saturate stabilization progress (got {})",
+            pin_prog.crossing_milli
+        );
+
+        // Policy B: scripted approach stopped right before dwell completes (calm, low-spin,
+        // braking inside the arrival ring) must strictly outscore the spinning pinwheel even
+        // before Exited/dwell kicks in.
+        let mut calm = ShipTrainingEpisode::new(case, ShipDriver::Scripted).unwrap();
+        let mut calm_before_dwell = calm.progress();
+        for _ in 0..VISIT_TICKS {
+            let p = calm.step(ShipControls::default());
+            if p.crossing_cleared > 0 || p.outcome.is_some() {
+                break;
+            }
+            calm_before_dwell = p;
+        }
+        assert!(
+            calm.progress().crossing_cleared > 0
+                || calm.progress().outcome == Some(ClockDuckOutcome::Exited),
+            "scripted calm approach should initiate dwell or exit"
+        );
+        assert!(
+            calm_before_dwell.crossing_milli > pin_prog.crossing_milli,
+            "calm braking/non-spinning approach before dwell ({}) must strictly outscore spinning pinwheel ({})",
+            calm_before_dwell.crossing_milli,
+            pin_prog.crossing_milli
         );
     }
 }

@@ -41,7 +41,7 @@ use scenario_spacewars::surface_sortie::ship_training::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spacewars_ai::c3::{CreatureObservation, PolarSensor};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v2";
@@ -49,7 +49,7 @@ pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
-pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v2";
+pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v3";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v1";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
@@ -1541,43 +1541,44 @@ pub fn scoring_contract(
                     CoursePattern::SpacewarsShip(P::ShipGunnery | P::ShipDogfight)
                 )
             });
-            let inactive = if has_combat { Vec::new() } else { vec!["Hits"] };
             let focus = if case_mix
                 .iter()
                 .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipFlight)))
                 && !case_mix.is_empty()
             {
-                "T0 open-space waypoint flight, braking dwell, and hold-fire discipline (no enemies or gunnery targets; Hits is structurally 0 on this tier).".to_owned()
+                "T0 open-space waypoint flight, braking dwell, and hold-fire discipline (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts dwell-started episodes (best_settle_ticks > 0), not weapon hits. Milestones (0..=3/ep): approach >= 50%, inside 12m zone, dwell started. Progress is 55% approach (saturating at the 4m arrival ring) + 25% sustained in-zone stabilization (speed & spin damping) + 20% dwell (800/1000 max per episode while dwell == 0). Success requires holding inside the arrival ring below speed and spin limits for full dwell ticks without firing.".to_owned()
             } else if case_mix
                 .iter()
                 .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipTerrain)))
                 && !case_mix.is_empty()
             {
-                "T1 planetary terrain navigation and gravity transfers (no enemies; Hits is structurally 0 on this tier).".to_owned()
+                "T1 planetary terrain navigation and gravity transfers (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts dwell-started episodes (best_settle_ticks > 0), not weapon hits. Progress is 55% approach (saturating at the 4.5m arrival ring) + 25% sustained in-zone stabilization (speed & spin damping) + 20% dwell (800/1000 max per episode while dwell == 0).".to_owned()
             } else if case_mix
                 .iter()
                 .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipLanding)))
                 && !case_mix.is_empty()
             {
-                "T2 upright low-impact pad landing and tilted lift-off (no enemies; Hits is structurally 0 on this tier).".to_owned()
+                "T2 upright low-impact pad landing and tilted lift-off (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts pad-settle-started episodes (best_settle_ticks > 0), not weapon hits. Progress is 55% approach + 25% sustained in-zone stabilization (speed, spin, upright attitude, foot contact) + 20% pad settle (800/1000 max per episode while settle == 0).".to_owned()
             } else if case_mix
                 .iter()
                 .any(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipDogfight)))
             {
                 format!(
-                    "Armed 1v1 combat around a destructible planet ({mix_list}); Success, Milestones, and Hits are all active."
+                    "Armed 1v1 combat around a destructible planet ({mix_list}); Success = opponent destroyed, Milestones = damage quarters (0..=4/ep), Hits/Zone = episodes with >= 1 weapon hit, Progress = 80% damage + 20% aim/range shaping."
                 )
             } else if has_combat {
                 format!(
-                    "Armed gunnery target destruction ({mix_list}); Success, Milestones, and Hits are all active."
+                    "Armed gunnery target destruction ({mix_list}); Success = target destroyed, Milestones = damage quarters (0..=4/ep), Hits/Zone = episodes with >= 1 weapon hit, Progress = 80% damage + 20% aim/range shaping."
                 )
             } else {
-                format!("Spacewars ship curriculum ({mix_list}).")
+                format!(
+                    "Spacewars ship curriculum ({mix_list}); on navigation tiers (T0-T2) term #2 ('Hits') counts dwell/settle-started episodes, and on combat tiers (T3-T4) it counts weapon-hit episodes."
+                )
             };
             (
-                vec!["Zone", "Progress"],
-                inactive,
-                "Terms are compared lexicographically left-to-right (Success > Milestones > Hits > Zone > Progress > Tick score). Zone and Progress measure residual approach to the next milestone and reset whenever Milestones increments. When champion_review_terms is present, primary tier progress ranks ahead of review retention.",
+                vec!["Milestones", "Hits", "Zone", "Progress"],
+                Vec::new(),
+                "Terms are compared lexicographically left-to-right (Success > Milestones > Hits > Zone > Progress > Tick score). Milestones, Hits, Zone, and Progress track residual progress on non-Success episodes and reset to 0 on episodes that achieve Success. On navigation tiers (T0-T2), 'Hits' counts dwell/settle-started episodes (not weapon hits) and Progress caps at 800/1000 per episode (550 approach + 250 sustained in-zone stabilization) until dwell starts. When champion_review_terms is present, primary tier progress ranks ahead of review retention.",
                 focus,
             )
         }
@@ -1632,6 +1633,174 @@ pub fn scoring_contract(
         note,
         tier_focus,
     }
+}
+
+/// Projects shared checkpoint `GenerationBehavior` slots into task-authentic
+/// metric names matching `CreatureAction::as_telemetry_controls` and
+/// `CreatureEpisode::secondary_posture`, omitting slots that are structurally
+/// inapplicable for `task` so Clock Duck field names never leak onto ships,
+/// tanks, crows, spacelings, or NES runs.
+pub fn labeled_behavior(
+    task: CreatureTask,
+    b: crate::trainer::GenerationBehavior,
+) -> BTreeMap<String, f64> {
+    let r = |v: f32| (f64::from(v) * 10_000.0).round() / 10_000.0;
+    let mut m = BTreeMap::new();
+    match task {
+        CreatureTask::ClockDuck => {
+            m.insert("run_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("dive_fraction".into(), r(b.dive_fraction));
+            m.insert("ledge_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("fall_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("left_exit_fraction".into(), r(b.left_exit_fraction));
+            m.insert("right_exit_fraction".into(), r(b.right_exit_fraction));
+            m.insert("wall_jumps_per_visit".into(), r(b.wall_jumps_per_visit));
+            m.insert("wall_slide_fraction".into(), r(b.wall_slide_fraction));
+        }
+        CreatureTask::SpacewarsShip => {
+            m.insert("thrust_fraction".into(), r(b.jump_fraction));
+            m.insert("thrust_pulse_hz".into(), r(b.jump_press_hz));
+            m.insert("brake_or_wings_fraction".into(), r(b.run_fraction));
+            m.insert("weapon_fire_fraction".into(), r(b.dive_fraction));
+            m.insert("wings_swept_fraction".into(), r(b.ledge_fraction));
+            m.insert("in_flight_fraction".into(), r(b.airborne_fraction));
+            m.insert("crash_fraction".into(), r(b.fall_fraction));
+            m.insert("mirror_a_success_fraction".into(), r(b.left_exit_fraction));
+            m.insert("mirror_b_success_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::ClockTank => {
+            m.insert("aim_adjust_fraction".into(), r(b.run_fraction));
+            m.insert("fire_held_fraction".into(), r(b.jump_fraction));
+            m.insert("fire_press_hz".into(), r(b.jump_press_hz));
+            m.insert("power_adjust_fraction".into(), r(b.dive_fraction));
+            m.insert("reload_ready_fraction".into(), r(b.ledge_fraction));
+            m.insert("unsupported_fraction".into(), r(b.airborne_fraction));
+            m.insert("destroyed_fraction".into(), r(b.fall_fraction));
+            m.insert("drive_toward_goal_fraction".into(), r(b.goal_push_fraction));
+            m.insert("left_victory_fraction".into(), r(b.left_exit_fraction));
+            m.insert("right_victory_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::ClockCrow => {
+            m.insert("vertical_flap_input_fraction".into(), r(b.run_fraction));
+            m.insert("flap_held_fraction".into(), r(b.jump_fraction));
+            m.insert("flap_press_hz".into(), r(b.jump_press_hz));
+            m.insert("takeoff_flap_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("peck_fraction".into(), r(b.dive_fraction));
+            m.insert("wings_open_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("failure_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("left_visit_fraction".into(), r(b.left_exit_fraction));
+            m.insert("right_visit_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::Spaceling => {
+            m.insert("grip_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("tool_fraction".into(), r(b.dive_fraction));
+            m.insert("knocked_down_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("fall_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("left_exit_fraction".into(), r(b.left_exit_fraction));
+            m.insert("right_exit_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesFalling => {
+            m.insert("run_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("dive_fraction".into(), r(b.dive_fraction));
+            m.insert("invulnerable_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_survive_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_survive_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesSmb => {
+            m.insert("run_b_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("crouch_down_fraction".into(), r(b.dive_fraction));
+            m.insert("powered_up_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_clear_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesContra => {
+            m.insert("fire_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("vertical_aim_fraction".into(), r(b.dive_fraction));
+            m.insert("upgraded_weapon_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_clear_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesSmb2 => {
+            m.insert("action_b_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("crouch_charge_fraction".into(), r(b.dive_fraction));
+            m.insert("carrying_item_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_clear_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesBubbleBobble => {
+            m.insert("bubble_fire_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("bubble_special_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_clear_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesSmb3 => {
+            m.insert("action_b_fraction".into(), r(b.run_fraction));
+            m.insert("jump_fraction".into(), r(b.jump_fraction));
+            m.insert("jump_press_hz".into(), r(b.jump_press_hz));
+            m.insert("grounded_jump_fraction".into(), r(b.grounded_jump_fraction));
+            m.insert("crouch_down_fraction".into(), r(b.dive_fraction));
+            m.insert("powered_up_fraction".into(), r(b.ledge_fraction));
+            m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_clear_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesLifeForce => {
+            m.insert("power_up_fraction".into(), r(b.run_fraction));
+            m.insert("fire_fraction".into(), r(b.jump_fraction));
+            m.insert("fire_press_hz".into(), r(b.jump_press_hz));
+            m.insert("move_down_fraction".into(), r(b.dive_fraction));
+            m.insert("upgraded_fraction".into(), r(b.ledge_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_clear_fraction".into(), r(b.right_exit_fraction));
+        }
+    }
+    m
 }
 
 // Disjoint seed streams for training, robust check, and held-out qualification.
