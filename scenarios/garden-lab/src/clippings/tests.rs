@@ -274,6 +274,18 @@ fn cut_crush_capacity_sweep_and_reset() {
             .phase,
         Phase::Refused(plants::Rejection::TissueLimit)
     );
+    // The intact turf buys its shoot before the two ready clippings.
+    // With two free slots only one clipping can then buy a root.
+    let mut one_slot = fixture();
+    let first = checked_step(&mut one_slot);
+    one_slot.grass.traits.max_tissues = first.tissues.len() + 2;
+    let admitted = checked_step(&mut one_slot);
+    assert_eq!(admitted.ledger.growth, [10; 3]);
+    assert_eq!(admitted.tissues.len(), one_slot.grass.traits.max_tissues);
+    assert_eq!(
+        one_slot.clippings.as_ref().unwrap().established,
+        [1, 0, 0, 0, 0]
+    );
     s.command(Command::Sweep);
     for _ in 0..3 {
         checked_step(&mut s);

@@ -76,12 +76,12 @@ desktop. The former vector setting has been removed.
 
 On the development workstation the moving trial used seed 42, full light
 and both supplies, 1× speed, and the optimized Cargo `ci` profile. The
-source was based on `d207bb7d` with Git blobs `6262daeb` for the shared
+source was based on `db4e285c` with Git blobs `6af38792` for the shared
 rule and `e1338a60` for the lab driver. Each of ten 30-second runs of
 `measured_moving_trial_is_bounded_and_replayable` sampled 2,720 loose
 points and peaked at 21 tissues. The busiest light publication used seven
 rays, 91 footprint tests and seven collider records. Median elapsed time
-for 30 steps and their observations was 21.7 ms (18.6 to 35.8 ms).
+for 30 steps and their observations was 14.1 ms (13.9 to 15.1 ms).
 Timing excludes setup and rendering. The desktop checks make no prediction
 about Pi frame rates or the three gameplay integrations.
 

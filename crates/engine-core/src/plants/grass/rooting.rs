@@ -261,6 +261,7 @@ impl Recovery {
         e
     }
 
+    /// Run one bed with a single tissue limit, including all loose pieces.
     /// Run normal physiology and ordinary attached growth first. Re-read
     /// living components after deaths and cuts, then spend remaining intent
     /// slots in stable component order. The host consumes the returned
@@ -302,7 +303,8 @@ impl Recovery {
 
     /// Normal physiology uses the host's attached supply, and the integrated
     /// contact interval for loose roots. Only the selected parent may spend
-    /// this turn, and only if still alive after upkeep.
+    /// this turn, and only if still alive after upkeep. The traits limit
+    /// covers its destination support. The runtime caps the whole world.
     pub fn tick_on(
         &mut self,
         plants: &mut Plants,
@@ -351,7 +353,13 @@ impl Recovery {
             let result = if plants.ledger.results.len() >= plants.config.max_intents {
                 Err(Phase::Refused(Rejection::WorkLimit))
             } else {
-                let result = establish(plants, traits, env, points, &group, parent, a);
+                // In a single bed every loose piece already takes a slot.
+                // Recount after each purchase, including ordinary growth.
+                let result = if chosen.is_none() && plants.tissues.len() >= traits.max_tissues {
+                    Err(Phase::Refused(Rejection::TissueLimit))
+                } else {
+                    establish(plants, traits, env, points, &group, parent, a)
+                };
                 plants
                     .ledger
                     .results

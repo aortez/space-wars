@@ -548,6 +548,33 @@ mod tests {
     }
 
     #[test]
+    fn a_landed_clipping_takes_a_vehicle_press_before_its_root_is_paid() {
+        let mut game = super::super::tests::recovery::falling();
+        super::super::tests::advance(&mut game, 110);
+        assert!(game.grass_observation().unwrap().rooting[0].settled_ms > 0);
+        let bed = game.grass.as_mut().unwrap();
+        bed.prepare_damage(&mut game.world);
+        let damage = game.world.grass_damage.as_mut().unwrap();
+        let b = damage.footprints.iter().find(|b| b.id == 1).unwrap();
+        let patch = Patch {
+            actor: physics::ship_entity(0),
+            ground: b.body.unwrap(),
+            point: b.foot,
+            normal: (b.center - b.foot).normalized(),
+            force: 20.,
+            width: 0.2,
+        };
+        damage.press([patch], 1. / 60.);
+        assert!(damage.material.region(1).unwrap().failed());
+        bed.apply_failures(&mut game.world);
+        assert!(game.grass_observation().unwrap().rooting.is_empty());
+        super::super::tests::advance(&mut game, 90);
+        let o = game.grass_observation().unwrap();
+        assert!(o.damage.crush_work > 0.);
+        assert_eq!(o.recovered, 0);
+    }
+
+    #[test]
     fn exhausted_search_skips_the_whole_press_and_excludes_unverified_tissue() {
         let mut game = grown();
         let physics = &game.world.physics.world;

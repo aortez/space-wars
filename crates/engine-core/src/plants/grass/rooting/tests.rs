@@ -178,6 +178,38 @@ fn each_shortage_and_each_limit_keeps_the_old_fragment_and_charges_only_upkeep()
 }
 
 #[test]
+fn an_unrelated_loose_piece_uses_a_bed_slot_but_no_slot_on_a_landing_site() {
+    let mut bed = Trial::new(Role::Runner, [10; 3]);
+    let other = bed
+        .plants
+        .seed(POLICY, Role::Shoot, 1, [9, 1], Some(GROUND), [5; 3], &Soil)
+        .unwrap();
+    bed.plants.transfer_ground_plants(|_| Destination::Free);
+    bed.traits.max_tissues = 2;
+    bed.second();
+    bed.advance(1000, 1);
+    let mut world = bed.clone();
+    assert!(bed.tick().is_empty());
+    assert_eq!(bed.attempt().phase, Phase::Refused(Rejection::TissueLimit));
+    assert_eq!(bed.plants.ledger.growth, [0; 3]);
+
+    let attached = world
+        .recovery
+        .tick_on(
+            &mut world.plants,
+            &world.traits,
+            &[],
+            &Soil,
+            &world.points,
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(attached, [vec![1]]);
+    assert_eq!(world.plants.ledger.growth, [6; 3]);
+    assert!(world.plants.tissues[&other].support.is_none());
+}
+
+#[test]
 fn accelerated_time_never_buys_settling_or_carries_an_attempt_across_a_gap() {
     let mut s = Trial::new(Role::Root, [18; 3]);
     s.advance(250, 4);

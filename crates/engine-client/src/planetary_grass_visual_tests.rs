@@ -428,3 +428,62 @@ fn dense_match_cut_is_visible_in_both_camera_paths() {
         }
     }
 }
+
+#[cfg(feature = "plant-qualification")]
+#[test]
+fn recovering_clipping_keeps_one_pose_and_clock_in_both_views() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    state.enable_dirt_mode(engine_common::DirtMode::Angular);
+    state.enable_match_plants_with_climate(engine_common::MatchClimate::Mild);
+    state.queue_recovery_cut().unwrap();
+    let frames = std::env::var_os("SPACEWARS_RECOVERY_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut pool = engine_common::RenderPointPool::new(1 << 20);
+    for tick in 0..=300 {
+        if tick != 0 {
+            SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        let checkpoint = matches!(tick, 0 | 65 | 105 | 165 | 180 | 300);
+        if !checkpoint && frames.is_none() {
+            continue;
+        }
+        let bed = state.grass_observation().unwrap();
+        let pose = |id| bed.tissues.iter().find(|t| t.id == id).unwrap().pose;
+        let up = pose(3).up;
+        let center = (pose(3).position + pose(1).position) * 0.5 + up * 0.7;
+        let camera = Camera2::with_rotation(
+            RenderPoint::new(center.x, center.y),
+            6.8,
+            Camera2::rotation_for_up(up.x, up.y),
+        );
+        let view = Some(RenderPoint::new(960., 540.));
+        for player in 0..=usize::from(checkpoint) {
+            let frame =
+                SurfaceSortieScenario::player_frame_with_camera(&state, player, camera, view);
+            if checkpoint {
+                let mut retained = SurfaceSortieScenario::player_frame_deferred(
+                    &state, player, camera, view, &mut pool,
+                );
+                retained.materialize_retained_groups();
+                assert!(frame.layers == retained.layers, "step {tick} seat {player}");
+            }
+            if player == 0
+                && let Some(dir) = &frames
+            {
+                write_png(
+                    &dir.join(format!("{tick:03}.png")),
+                    &raster(&frame, Viewport::new(960., 540.)),
+                );
+            }
+        }
+        if tick == 165 {
+            assert!(bed.rooting[0].growth_ms > 0);
+        }
+        assert_eq!(bed.recovered, u64::from(tick >= 180));
+        assert_eq!(Some(bed), state.grass_observation());
+    }
+}

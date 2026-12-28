@@ -52,9 +52,15 @@ the [moss](plants.md#moss-in-material-matches-336) can keep growing on
 the moving rock. You can shoot it or crush it with a tank. Claiming a
 planet leaves both plants in place.
 
+A blast can send a blade flying with its root or runner. If that piece
+settles on dirt with room below, look for gold dots under it as a new
+root grows. The clipping spends its own reserves and can still be shot
+or crushed. A lone blade withers. [Recovery](plants.md#recovering-clippings-in-spacewars-352)
+happens automatically with Plants on.
+
 Look for a short strip of brown soil on a planet with no grass or moss.
 It can soak up rain and darken just like the ground under a meadow.
-Even in a warm, wet climate it stays bare until you [bring a seed](#collect-a-grass-seed)
+Warmth and rain alone cannot start a meadow. You can [bring a seed](#collect-a-grass-seed)
 and [plant it](#plant-grass). Try a ship start on world seed 7 with **Mild**,
 **Atmospheres** and **Water** on, and **Wind** off. Look for a meadow on
 the first planet and bare soil on the third.

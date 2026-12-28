@@ -6,7 +6,7 @@ use engine_terrain::{Brush, Cell, CellDeposit, EditMode, TerrainEdit};
 
 const DT: Duration = Duration::from_nanos(16_666_667);
 
-fn advance(state: &mut SurfaceSortieState, frames: usize) {
+pub(super) fn advance(state: &mut SurfaceSortieState, frames: usize) {
     for _ in 0..frames {
         SurfaceSortieScenario::step(state, &[], DT);
     }
@@ -390,6 +390,7 @@ mod habitats;
 mod matches;
 pub(super) mod mixed;
 mod pocket;
+pub(super) mod recovery;
 mod shoreline;
 mod sunlight;
 mod transfer;
