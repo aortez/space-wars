@@ -468,13 +468,40 @@ presses in seat order.
 `Plants::take_grass_seed` removes the paid seed from its bed. Its parent ID
 and remaining stores move into the pilot’s `carried_seed`. The loose seed’s
 clock and moisture count end there. The pilot keeps the pocket through
-vehicle transfers and a new match starts with empty pockets. Planting from
-a pocket is still to come.
+vehicle transfers and a new match starts with empty pockets.
+
+To [plant a seed](spacewars-match.md#plant-grass), a balanced pilot uses
+the same button on another clear spot. The match finds the soil cell from
+the live contact underfoot and derives up from local gravity. Exposed
+soil, room for the blade and an unoccupied site are required. The pilot
+can stand over the seed to plant it and must then clear the site. A
+submerged site or a failed grip on rock leaves the seed in the pocket.
+
+A hand-planted seed starts its own 96-tick lifetime and three-tick soak
+on the new surface. It keeps the original lineage and reserves. A new
+windblown seed can land elsewhere during the trip. Every seed checks its
+own conditions each second. If several are ready, deliveries take turns
+in planting order before the loose seed. At most one root or other growth
+action is admitted per tick. The observation lists each delivery in
+`sown_seeds` until it takes root or expires.
+
+Carried and sown seeds count toward the two offspring allowed in a bed.
+While a pilot is away, the established patches leave room for a root
+and a shoot for each delivery within the 42-tissue limit. A lost carrier
+or expired seed releases that space and records the remaining stores as
+a loss. No extra sunlight or starting resources go to the new patch.
 
 In the [paired match test](../scenarios/spacewars/src/surface_sortie/grass/tests/pocket.rs)
 a ship settles beside a seed on world 6. The pilot gets out and boards again.
 Leaving the seed lets it take root. Collecting it keeps all 18 units of each
 reserve with the pilot through takeoff and leaves no seedling at the hatch.
+
+The delivery test stages two approaches, lets the ship settle under
+gravity and runs the match for another 24 seconds after takeoff. On
+world 7 with Mild climate, the seed planted on the third planet grows
+a root on the third plant tick and spreads to four shoots within 30
+seconds. The same soil stays bare when the pilot keeps the seed. On world
+6 the airless destination stays bare even after planting.
 
 ## Grass on a Spacewars planet (#299)
 
@@ -702,8 +729,9 @@ when excavated. A favorable climate alone never creates a plant.
 In the [seed 17 comparison](../scenarios/spacewars/src/surface_sortie/grass/tests/barren.rs)
 the third planet has air, a lake and an empty strip. Under Mild conditions,
 placing a single root with a seed’s reserves in a copy of that match lets
-the plant grow a shoot. The untouched copy stays bare. This is a test
-planting. Spacelings can carry a seed to this planet, but cannot plant it yet.
+the plant grow a shoot. The untouched copy stays bare. The
+[delivery test](#carrying-a-grass-seed-in-spacewars-1150) covers planting
+through the pilot’s controls.
 
 Each patch starts with three size-two roots, two size-one runners and three
 size-two shoots. Each tissue starts at 100 health with six units of each

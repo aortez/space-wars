@@ -204,15 +204,18 @@ impl SurfacePilot {
             // Solid grips and releases always win. A loose seed goes straight
             // into the pilot's pocket, leaving the hand available next press.
             let missed = !releasing && body.grip(&physics.world).is_none();
-            if missed
-                && self.carried_seed.is_none()
-                && let Some(bed) = bed
-                && self.seed_in_reach(world, bed)
-            {
-                self.carried_seed = bed.collect_seed();
-                self.missed_grip = None;
-            } else {
-                self.missed_grip = missed.then_some(world.tick);
+            self.missed_grip = missed.then_some(world.tick);
+            if missed && let Some(bed) = bed {
+                if self.seed_in_reach(world, bed) {
+                    if self.carried_seed.is_none() {
+                        self.carried_seed = bed.collect_seed();
+                        self.missed_grip = None;
+                    }
+                } else if bed.sow(world, self) {
+                    self.carried_seed = None;
+                    self.last_sowing_tick = Some(world.tick);
+                    self.missed_grip = None;
+                }
             }
         }
     }

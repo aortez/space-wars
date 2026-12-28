@@ -21,6 +21,10 @@ const RESERVES: Resources = [18; 3];
 pub struct Seeds {
     pub head: Option<SeedHead>,
     pub pending: Option<Seed>,
+    /// Delivered seeds stay on their own soil. Only the wind seed can be picked up.
+    pub sown: Vec<Seed>,
+    // Reserve the offspring identity for each paid seed still in a pocket.
+    in_transit: Vec<OrganismId>,
     pub sprouted: u64,
     pub expired: u64,
     checked_at: u64,
@@ -38,10 +42,25 @@ pub struct SeedHead {
 pub struct Seed {
     pub parent: OrganismId,
     pub from: [i32; 2],
+    /// A hand-sown seed starts on the ground without a flowering shoot.
     pub shoot_size: u16,
     pub released: u64,
     pub moist_ticks: u8,
     pub grass: Grass,
+}
+
+impl Seeds {
+    fn leave_pocket(&mut self, parent: OrganismId) -> bool {
+        let Some(i) = self.in_transit.iter().position(|id| *id == parent) else {
+            return false;
+        };
+        self.in_transit.swap_remove(i);
+        true
+    }
+
+    pub fn deliveries(&self) -> usize {
+        self.in_transit.len() + self.sown.len()
+    }
 }
 
 impl SeedHead {
@@ -56,6 +75,9 @@ impl SeedHead {
 
 impl Seed {
     pub fn flight(&self, tick: u64, fraction: f32) -> f32 {
+        if self.shoot_size == 0 {
+            return 1.;
+        }
         ((tick.saturating_sub(self.released) as f32 + fraction) / FLIGHT as f32).min(1.)
     }
 
@@ -79,7 +101,61 @@ impl Plants {
     /// Transfer the parent's paid seed out of the bed. It can no longer
     /// germinate or expire here. Harvesting never charges the parent again.
     pub fn take_grass_seed(&mut self) -> Option<Seed> {
-        self.grass_seeds.pending.take()
+        let seed = self.grass_seeds.pending.take()?;
+        self.grass_seeds.in_transit.push(seed.parent);
+        Some(seed)
+    }
+
+    /// A carrier lost during play no longer reserves a place for offspring.
+    pub fn lose_carried_grass_seed(&mut self, parent: OrganismId) {
+        if self.grass_seeds.leave_pocket(parent) {
+            add(&mut self.ledger.loss, RESERVES);
+        }
+    }
+
+    /// Check the actual soil and space for a blade before relinquishing a seed.
+    /// Moisture and light are survival conditions, checked after planting.
+    pub fn can_sow_grass(
+        &self,
+        parent: OrganismId,
+        grass: &Grass,
+        env: &impl Environment,
+        support_limit: usize,
+    ) -> bool {
+        self.grass_seeds.in_transit.contains(&parent)
+            && grass.traits.starting_reserves == RESERVES
+            && !self
+                .grass_seeds
+                .sown
+                .iter()
+                .chain(&self.grass_seeds.pending)
+                .any(|seed| {
+                    seed.grass.support == grass.support && seed.grass.origin == grass.origin
+                })
+            && self.grass_site(grass, env, support_limit).is_some()
+    }
+
+    /// Move an already paid seed onto a new support with a fresh soak and lifetime.
+    pub fn sow_grass(
+        &mut self,
+        parent: OrganismId,
+        grass: Grass,
+        env: &impl Environment,
+        support_limit: usize,
+    ) -> bool {
+        if !self.can_sow_grass(parent, &grass, env, support_limit) {
+            return false;
+        }
+        self.grass_seeds.leave_pocket(parent);
+        self.grass_seeds.sown.push(Seed {
+            parent,
+            from: grass.origin,
+            shoot_size: 0,
+            released: self.tick,
+            moist_ticks: 0,
+            grass,
+        });
+        true
     }
 
     /// Once after upkeep and ordinary growth. The host supplies the parent's
@@ -90,70 +166,111 @@ impl Plants {
         support_limit: usize,
         policy: impl Fn(&Tissue) -> Option<(Grass, f32)>,
     ) -> Option<(OrganismId, Grass)> {
+        self.reproduce_grass_at(|_| env, support_limit, policy)
+    }
+
+    /// A multi-planet bed evaluates each seed in its own local environment.
+    /// Test deliveries in planting order, then the loose seed. All can soak
+    /// and expire on the same tick, but only one can take root.
+    pub fn reproduce_grass_at<E: Environment>(
+        &mut self,
+        landing: impl Fn(&Grass) -> E,
+        support_limit: usize,
+        policy: impl Fn(&Tissue) -> Option<(Grass, f32)>,
+    ) -> Option<(OrganismId, Grass)> {
         if self.grass_seeds.checked_at == self.tick {
             return None;
         }
         self.grass_seeds.checked_at = self.tick;
-        let child = self.advance_grass_seed(env, support_limit);
+        let mut sown = std::mem::take(&mut self.grass_seeds.sown);
+        let mut pending = self.grass_seeds.pending.take();
+        let mut child = None;
+        let mut waiting = |seed: &mut Seed| {
+            if self.tick - seed.released >= LIFETIME {
+                add(&mut self.ledger.loss, seed.grass.traits.starting_reserves);
+                self.grass_seeds.expired += 1;
+                return false;
+            }
+            let env = landing(&seed.grass);
+            let Some(root) = self.grass_seedling(seed, &env, support_limit, self.tick) else {
+                seed.moist_ticks = 0;
+                return true;
+            };
+            seed.moist_ticks = (seed.moist_ticks + 1).min(SOAK);
+            if seed.moist_ticks < SOAK || child.is_some() {
+                return true;
+            }
+            let id = root.organism;
+            if self.place_seed(root, &env).is_err() {
+                return true;
+            }
+            self.parents.insert(id, seed.parent);
+            self.grass_seeds.sprouted += 1;
+            child = Some((id, seed.grass.clone()));
+            false
+        };
+        sown.retain_mut(&mut waiting);
+        self.grass_seeds.pending = pending.take_if(waiting);
+        self.grass_seeds.sown = sown;
         self.advance_grass_head(support_limit, policy);
         child
     }
 
-    fn advance_grass_seed(
-        &mut self,
-        env: &impl Environment,
-        support_limit: usize,
-    ) -> Option<(OrganismId, Grass)> {
-        let seed = self.grass_seeds.pending.as_ref()?;
-        if self.tick - seed.released >= LIFETIME {
-            add(&mut self.ledger.loss, seed.grass.traits.starting_reserves);
-            self.grass_seeds.pending = None;
-            self.grass_seeds.expired += 1;
-            return None;
-        }
-        let root = self.grass_seedling(env, support_limit, self.tick);
-        let seed = self.grass_seeds.pending.as_mut().unwrap();
-        let Some(root) = root else {
-            seed.moist_ticks = 0;
-            return None;
-        };
-        seed.moist_ticks += 1;
-        if seed.moist_ticks < SOAK {
-            return None;
-        }
-        let child = root.organism;
-        self.place_seed(root, env).ok()?;
-        let seed = self.grass_seeds.pending.take().unwrap();
-        self.parents.insert(child, seed.parent);
-        self.grass_seeds.sprouted += 1;
-        Some((child, seed.grass))
-    }
-
     /// A host with a shared growth slot reserves only the germination tick.
     pub fn grass_seed_ready(&self, env: &impl Environment, support_limit: usize) -> bool {
+        self.grass_seed_ready_at(|_| env, support_limit)
+    }
+
+    pub fn grass_seed_ready_at<E: Environment>(
+        &self,
+        landing: impl Fn(&Grass) -> E,
+        support_limit: usize,
+    ) -> bool {
         self.grass_seeds
-            .pending
-            .as_ref()
-            .is_some_and(|seed| seed.moist_ticks + 1 >= SOAK)
-            && self
-                .grass_seedling(env, support_limit, self.tick.saturating_add(1))
-                .is_some()
+            .sown
+            .iter()
+            .chain(&self.grass_seeds.pending)
+            .any(|seed| {
+                seed.moist_ticks + 1 >= SOAK
+                    && self
+                        .grass_seedling(
+                            seed,
+                            &landing(&seed.grass),
+                            support_limit,
+                            self.tick.saturating_add(1),
+                        )
+                        .is_some()
+            })
     }
 
     // Reserves support germination. Light and nutrients become important
     // through the new organism's normal intake, upkeep and stress rules.
     fn grass_seedling(
         &self,
+        seed: &Seed,
         env: &impl Environment,
         support_limit: usize,
         tick: u64,
     ) -> Option<Tissue> {
-        let seed = self.grass_seeds.pending.as_ref()?;
-        if !(FLIGHT..LIFETIME).contains(&(tick - seed.released)) {
+        let age = tick - seed.released;
+        if (seed.shoot_size > 0 && age < FLIGHT) || age >= LIFETIME {
             return None;
         }
-        let g = &seed.grass;
-        let blade = std::array::from_fn(|i| g.origin[i] + g.up[i]);
+        let root = self.grass_site(&seed.grass, env, support_limit)?;
+        let e = env.exposure(&root);
+        (e.dirt_contact && (1..=1000).contains(&e.water)).then_some(root)
+    }
+
+    fn grass_site(
+        &self,
+        g: &Grass,
+        env: &impl Environment,
+        support_limit: usize,
+    ) -> Option<Tissue> {
+        let blade = [
+            g.origin[0].checked_add(g.up[0])?,
+            g.origin[1].checked_add(g.up[1])?,
+        ];
         if !self.grass_room(g, support_limit) {
             return None;
         }
@@ -173,10 +290,6 @@ impl Plants {
             Some(g.support),
             g.traits.starting_reserves,
         );
-        let e = env.exposure(&root);
-        if !e.dirt_contact || !(1..=1000).contains(&e.water) {
-            return None;
-        }
         self.validate_site(root.role, root.size, root.cell, root.support, env)
             .ok()?;
         Some(root)
@@ -278,6 +391,7 @@ impl Plants {
                         .any(|t| t.organism == **id && t.policy == POLICY)
                 })
                 .count()
+                + self.grass_seeds.deliveries()
                 >= MAX_OFFSPRING
         {
             return None;

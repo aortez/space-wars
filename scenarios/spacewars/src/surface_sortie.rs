@@ -305,6 +305,7 @@ pub(super) struct SurfacePilot {
     missed_grip: Option<u64>,
     /// Belongs to the pilot through transfers, even when the suit has no body.
     carried_seed: Option<grass::CarriedSeed>,
+    last_sowing_tick: Option<u64>,
     fastening: Option<engine_rapier::spaceling::shelter::build::Fastening>,
     pub(crate) controls_armed: bool,
     tank_input: tank_control::TankInputSource,
@@ -381,6 +382,7 @@ impl SurfacePilot {
             brake_was_held: false,
             missed_grip: None,
             carried_seed: None,
+            last_sowing_tick: None,
             fastening: None,
             controls_armed: false,
             tank_input: tank_control::TankInputSource::default(),

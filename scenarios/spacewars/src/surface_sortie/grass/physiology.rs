@@ -2,12 +2,13 @@
 //! growth site is local to one support. Intake is always local to each tissue.
 use super::*;
 
+#[derive(Clone, Copy)]
 struct Patch<'a> {
     world: &'a SpacewarsState,
     availability: [u16; 2],
     light: &'a Sunlight,
     habitat: &'a [HabitatSample],
-    sites: Option<climate::Sites<'a>>,
+    sites: Option<&'a climate::Sites<'a>>,
     grass_up: Option<[i32; 2]>,
     target: Option<Support>,
     moss: Option<&'a moss::HabitatState>,
@@ -15,7 +16,7 @@ struct Patch<'a> {
 
 // Follow the interpolated terrain just as the renderer does. Test both
 // the center and the contact, including the diagonal feet of corner moss.
-fn exposed_point(
+pub(super) fn exposed_point(
     world: &SpacewarsState,
     r: &RootUptake<'_>,
     cell: [i32; 2],
@@ -159,13 +160,6 @@ impl Bed {
         let before = self.plants.observe();
         #[cfg(feature = "plant-qualification")]
         let start = std::time::Instant::now();
-        let pending = before.grass_seeds.pending.as_ref();
-        let landing = pending.and_then(|seed| {
-            let g = &seed.grass;
-            let r = field(world, g.support.body, self.availability)?;
-            (r.assembly.plant_support() == g.support && biological_up(world, &r, g.origin)? == g.up)
-                .then_some(g.support)
-        });
         let light = self.sunlight.insert(Sunlight::measure(
             world,
             &self.poses,
@@ -185,22 +179,63 @@ impl Bed {
         let claims = sites
             .as_ref()
             .map(|sites| sites.sample(self.moss.as_deref(), &mut self.habitat));
-        let mut env = Patch {
-            sites,
-            grass_up: pending.map(|seed| seed.grass.up),
+        let base = Patch {
+            sites: sites.as_ref(),
+            grass_up: None,
             habitat: &self.habitat,
             world,
             availability: self.availability,
             light,
-            target: landing,
+            target: None,
             moss: self.moss.as_deref(),
         };
+        let landing = |g: &Grass| {
+            let target = field(world, g.support.body, self.availability).and_then(|r| {
+                (r.assembly.plant_support() == g.support
+                    && biological_up(world, &r, g.origin)? == g.up)
+                    .then_some(g.support)
+            });
+            Patch {
+                target,
+                grass_up: Some(g.up),
+                ..base
+            }
+        };
+        let mut env = base;
         // A viable landing takes this second's one growth opportunity.
         // A dry or soaking seed leaves the turn to the rooted plants.
-        let allow_growth = valid_light && !self.plants.grass_seed_ready(&env, self.support_limit);
+        let allow_growth =
+            valid_light && !self.plants.grass_seed_ready_at(landing, self.support_limit);
+        // A crossing can outlast the entire founding growth burst. Keep a
+        // root and a blade free per delivery within the existing world cap.
+        // A loose seed may still take root on the way over.
+        let deliveries = before.grass_seeds.deliveries();
+        let reserved =
+            2 * deliveries + usize::from(deliveries != 0 && before.grass_seeds.pending.is_some());
+        let free = before
+            .config
+            .max_tissues
+            .saturating_sub(before.tissues.len());
+        let seedlings: BTreeSet<_> = before
+            .parents
+            .keys()
+            .copied()
+            .filter(|id| {
+                let mut members = before.tissues.iter().filter(|t| t.organism == *id);
+                members
+                    .next()
+                    .is_some_and(|t| t.role == Role::Root && t.health > 0)
+                    && members.next().is_none()
+            })
+            .collect();
         // Each policy already counts its own cells. Reserve the space
         // occupied by the other species on the same moving surface too.
-        let limit = |support, policy| {
+        let limit = |support, policy, organism: Option<plants::OrganismId>| {
+            if free <= reserved + seedlings.len()
+                && !organism.is_some_and(|id| seedlings.contains(&id))
+            {
+                return 0;
+            }
             let other = before
                 .tissues
                 .iter()
@@ -234,7 +269,7 @@ impl Bed {
                 };
                 policy.up = up;
             }
-            policy.traits.max_tissues = limit(support, plants::grass::POLICY);
+            policy.traits.max_tissues = limit(support, plants::grass::POLICY, Some(organism));
             env.target = Some(support);
             env.grass_up = Some(policy.up);
             plan = policy.plan_for(organism, &before, &env);
@@ -282,7 +317,7 @@ impl Bed {
             for i in 0..carriers.len() {
                 let mut local = policy.clone();
                 local.support = carriers[(turn as usize + i) % carriers.len()];
-                local.traits.max_tissues = limit(local.support, plants::moss::POLICY);
+                local.traits.max_tissues = limit(local.support, plants::moss::POLICY, None);
                 env.target = Some(local.support);
                 let spread = local.plan_with_light(&before, &env, |id| {
                     !m.anchors[&id].buried
@@ -306,19 +341,18 @@ impl Bed {
             let anchor = *self.policies.first_key_value().unwrap().0;
             self.policies
                 .retain(|id, _| *id == anchor || before.tissues.iter().any(|t| t.organism == *id));
-            if let Some(seed) = pending {
-                env.target = landing;
-                env.grass_up = Some(seed.grass.up);
-            }
-            if let Some((id, grass)) = self.plants.reproduce_grass(&env, self.support_limit, |t| {
-                let grass = self.policies.get(&t.organism)?.clone();
-                let wind = env
-                    .sites
-                    .as_ref()
-                    .and_then(|s| s.air.as_ref())
-                    .map_or(0., |air| crosswind(air, t.support, self.poses[&t.id]));
-                Some((grass, wind))
-            }) {
+            if let Some((id, grass)) =
+                self.plants
+                    .reproduce_grass_at(landing, self.support_limit, |t| {
+                        let grass = self.policies.get(&t.organism)?.clone();
+                        let wind = env
+                            .sites
+                            .as_ref()
+                            .and_then(|s| s.air.as_ref())
+                            .map_or(0., |air| crosswind(air, t.support, self.poses[&t.id]));
+                        Some((grass, wind))
+                    })
+            {
                 self.policies.insert(id, grass);
             }
         }

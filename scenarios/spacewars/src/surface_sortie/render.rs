@@ -1237,6 +1237,18 @@ fn draw_actor(
                 for dir in [-1.0, 1.0] {
                     line(frame, -1, tip, tip + (up + side * dir) * 0.18, CYAN, 3.0);
                 }
+            } else if state.planting.is_some() {
+                // A pilot can sow at the hatch. Keep the site visible as
+                // the kernel turns into a shoot.
+                frame.push_primitive(
+                    -1,
+                    RenderPrimitive::Circle(RenderCircle {
+                        center: render_point(point + up * 0.12),
+                        radius: 0.38,
+                        fill: None,
+                        stroke: Some(Stroke::new(CYAN, 2.0)),
+                    }),
+                );
             } else {
                 circle(frame, -1, point + up * 0.12, 0.38, CYAN);
             }

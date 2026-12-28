@@ -54,9 +54,10 @@ planet leaves both plants in place.
 
 Look for a short strip of brown soil on a planet with no grass or moss.
 It can soak up rain and darken just like the ground under a meadow.
-Even in a warm, wet climate it stays bare without a seed. Choose **Mild**
-with world seed 17 for an example on the third planet. You can
-[collect a seed](#collect-a-grass-seed) on a grassy planet and bring it along.
+Even in a warm, wet climate it stays bare until you [bring a seed](#collect-a-grass-seed)
+and [plant it](#plant-grass). Try a ship start on world seed 7 with **Mild**,
+**Atmospheres** and **Water** on, and **Wind** off. Look for a meadow on
+the first planet and bare soil on the third.
 
 **Options → Wildlife (next match)** defaults to **On**. Turn on **Water**
 and fly close to a deep lake. Look for six fish with bright blue stripes
@@ -217,7 +218,20 @@ reach takes priority.
 
 A gold badge on the suit and **Seed** in the readout mean your pocket is
 full. You can still use your hand. Board and fly away with the seed, then
-step out again. Each pilot can carry one seed. Planting comes later.
+step out again. Each pilot can carry one seed.
+
+### Plant grass
+
+Stand on exposed brown soil with your hand free. When **Plant grass**
+appears, tap **D-pad Down**, **S** or **Numpad 5** again. A small gold
+kernel replaces the badge. If you see **Seed kept**, try a clear spot
+away from rocks, other plants and the water.
+
+**Step aside or board your ship.** The shoot needs room above the seed.
+The kernel turns green as it soaks. Three consecutive seconds of suitable
+conditions let it take root. Watch for the first blades, then runners that
+can spread the patch. Light, water and climate decide how long it lives.
+A seed that never takes root expires after 96 seconds in the ground.
 
 ### Build a base and heal
 
@@ -376,7 +390,7 @@ the check. Original settings and the running Clock were restored afterward.
 | --- | --- | --- | --- |
 | Turn aboard / walk or steer on foot | Left/right | A/D | Numpad 4/6 |
 | Thrust / jump or get up | A | Space | Numpad 8 |
-| Brake aboard / grip, release or collect a seed on foot | D-pad Down | S | Numpad 5 |
+| Brake aboard / grip, release, collect or plant a seed on foot | D-pad Down | S | Numpad 5 |
 | Exit / board own settled vehicle | B | X | Numpad 2 |
 | Sweep wings for cruise | Hold RB | Hold J | Hold PageDown |
 | Laser aboard / mining on foot | RT or LB | E | End |
