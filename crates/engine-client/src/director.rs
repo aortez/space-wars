@@ -8,13 +8,20 @@
 
 use std::collections::BTreeMap;
 
-use engine_common::brain_controls::{CreatureControls, ShipControls, TankControls};
+use engine_common::{
+    RenderColor, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive, RenderText, TextAnchor,
+    brain_controls::{CreatureControls, ShipControls, TankControls},
+};
 use engine_core::Vec2;
 use engine_rapier::spaceling::SpacelingSnapshot;
 use scenario_spacewars::surface_sortie::{
     LandingPhase, free_flight::FreeFlightObservation, ship_episode::ShipOrders,
 };
-use spacewars_control::{DirectorDirective, DirectorGoal, SceneLeaseStatus};
+use spacewars_control::{
+    DirectorDirective, DirectorEmote, DirectorGoal, SceneLeaseStatus, SceneState, SpeechBubbleStyle,
+};
+
+use crate::render::Viewport;
 
 pub(crate) const SIM_HZ: u64 = 60;
 /// Continuous settled ticks inside `arrival_radius` required for `dwell` on
@@ -80,6 +87,11 @@ pub(crate) struct ActiveLease {
     pub transfer_edge_sent: bool,
     /// Previous tick's jump output for scripted edge-triggered jumpers (Clock Duck).
     pub prev_jump_held: bool,
+    /// Ticks elapsed while executing an `emote` beat.
+    pub emote_tick: u32,
+    /// True once a one-shot emote (such as a crow hop/flap) has been triggered
+    /// for this lease.
+    pub emote_dispatched: bool,
 }
 
 impl ActiveLease {
@@ -97,6 +109,8 @@ impl ActiveLease {
             dwell_ticks: 0,
             transfer_edge_sent: false,
             prev_jump_held: false,
+            emote_tick: 0,
+            emote_dispatched: false,
         }
     }
 
@@ -301,20 +315,70 @@ pub(crate) fn standoff_point(actor_pos: Vec2, target_pos: Vec2, stand_off: f32) 
     }
 }
 
-/// Scripted testbed duck controller translating a world-space goal into
-/// ordinary [`CreatureControls`].
+/// Scripted testbed duck controller translating a world-space goal (plus
+/// optional facing target and expressive beat) into ordinary [`CreatureControls`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scripted_duck_controls(
     pos: Vec2,
     vel: Vec2,
+    energy: f32,
     grounded: bool,
+    current_facing: f32,
     prev_jump_held: bool,
     goal_pos: Vec2,
     arrival_radius: f32,
+    face_dir: Option<f32>,
+    emote: Option<DirectorEmote>,
+    emote_tick: u32,
 ) -> CreatureControls {
     let dx = goal_pos.x - pos.x;
     let dy = goal_pos.y - pos.y;
     let dist = dx.hypot(dy);
     if dist <= arrival_radius {
+        if let Some(beat) = emote {
+            match beat {
+                DirectorEmote::Hop => {
+                    let want_jump = !prev_jump_held && grounded && emote_tick.is_multiple_of(40);
+                    let turn = face_dir
+                        .filter(|dir| *dir * current_facing < 0.0)
+                        .map_or(0, |dir| (dir.signum() * 140.0) as i16);
+                    return CreatureControls {
+                        move_milli: turn,
+                        jump: want_jump,
+                        run: false,
+                        dive: false,
+                    };
+                }
+                DirectorEmote::Dive => {
+                    let dir = face_dir.unwrap_or(current_facing).signum();
+                    let active_beat = emote_tick % 90 < 28;
+                    return CreatureControls {
+                        move_milli: if active_beat {
+                            (dir * 650.0) as i16
+                        } else {
+                            (-vel.x * 200.0).clamp(-350.0, 350.0) as i16
+                        },
+                        jump: false,
+                        run: false,
+                        dive: active_beat,
+                    };
+                }
+                DirectorEmote::Flap | DirectorEmote::Look => {}
+            }
+        }
+        // Turn cleanly toward an optional facing target via a gentle movement nudge.
+        if let Some(want_face) = face_dir
+            && want_face.abs() > 1e-3
+            && want_face * current_facing < 0.0
+            && vel.x.abs() < 2.0
+        {
+            return CreatureControls {
+                move_milli: (want_face.signum() * 160.0) as i16,
+                jump: false,
+                run: false,
+                dive: false,
+            };
+        }
         // Gentle counter-braking to settle inside the arrival envelope.
         let brake = (-vel.x * 0.25).clamp(-0.5, 0.5);
         return CreatureControls {
@@ -325,7 +389,8 @@ pub(crate) fn scripted_duck_controls(
         };
     }
     let desired_dir = (dx / arrival_radius.max(1.0)).clamp(-1.0, 1.0);
-    let want_run = dx.abs() > arrival_radius * 2.5;
+    // Conserve stamina on long stage walks: only sprint when far and energy > 25%.
+    let want_run = dx.abs() > arrival_radius * 4.0 && energy > 0.25;
     // Duck jump is strictly rising-edge triggered: release for one tick before
     // tapping again when climbing steps or clearing obstacles.
     let want_jump =
@@ -336,6 +401,294 @@ pub(crate) fn scripted_duck_controls(
         jump: want_jump,
         run: want_run,
         dive: want_dive,
+    }
+}
+
+/// Active ephemeral in-world speech bubble anchored to a live actor ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveSpeechBubble {
+    pub text: String,
+    pub style: SpeechBubbleStyle,
+    pub remaining_ticks: u64,
+}
+
+/// Per-hosted-scenario table of bounded-TTL in-world speech/thought bubbles.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct SpeechBubbleTable {
+    bubbles: BTreeMap<String, ActiveSpeechBubble>,
+}
+
+impl SpeechBubbleTable {
+    pub(crate) fn set(
+        &mut self,
+        actor: impl Into<String>,
+        text: &str,
+        style: SpeechBubbleStyle,
+        ttl_ms: u32,
+    ) -> Option<String> {
+        let key = actor.into();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            self.bubbles.remove(&key);
+            return None;
+        }
+        let ticks = (u64::from(ttl_ms) * SIM_HZ).div_ceil(1000).max(1);
+        let owned = trimmed.to_owned();
+        self.bubbles.insert(
+            key,
+            ActiveSpeechBubble {
+                text: owned.clone(),
+                style,
+                remaining_ticks: ticks,
+            },
+        );
+        Some(owned)
+    }
+
+    pub(crate) fn clear(&mut self, actor: Option<&str>) {
+        match actor {
+            Some(id) => {
+                self.bubbles.remove(id);
+                let prefix = format!("{id}:");
+                self.bubbles.retain(|k, _| !k.starts_with(&prefix));
+            }
+            None => self.bubbles.clear(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bubbles.is_empty()
+    }
+
+    pub(crate) fn tick_all(&mut self) {
+        self.bubbles.retain(|_, bubble| {
+            bubble.remaining_ticks = bubble.remaining_ticks.saturating_sub(1);
+            bubble.remaining_ticks > 0
+        });
+    }
+
+    pub(crate) fn annotate_scene(&self, state: &mut SceneState) {
+        if self.bubbles.is_empty() {
+            return;
+        }
+        for actor in &mut state.actors {
+            if let Some(bubble) = self.bubbles.get(&actor.id) {
+                actor.saying = Some(bubble.text.clone());
+            }
+        }
+    }
+}
+
+/// High z-layer placing ephemeral comic bubbles cleanly above stage art.
+const SPEECH_BUBBLE_LAYER: i32 = 220;
+const SPEECH_FONT_PX: f32 = 16.0;
+const SPEECH_WRAP_COLS: usize = 26;
+
+fn wrap_speech_lines(text: &str, max_cols: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if current.is_empty() {
+            if word_len <= max_cols {
+                current.push_str(word);
+            } else {
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    if chunk.chars().count() >= max_cols {
+                        lines.push(std::mem::take(&mut chunk));
+                    }
+                    chunk.push(ch);
+                }
+                current = chunk;
+            }
+        } else if current.chars().count() + 1 + word_len <= max_cols {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+        if lines.len() >= 4 {
+            break;
+        }
+    }
+    if !current.is_empty() && lines.len() < 4 {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(text.trim().to_owned());
+    }
+    lines
+}
+
+fn rounded_rect_points(cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> Vec<RenderPoint> {
+    let r = r.min(hw * 0.45).min(hh * 0.45).max(0.0);
+    let mut pts = Vec::with_capacity(16);
+    let corners = [
+        (cx + hw - r, cy + hh - r, 0.0_f32),
+        (cx - hw + r, cy + hh - r, std::f32::consts::FRAC_PI_2),
+        (cx - hw + r, cy - hh + r, std::f32::consts::PI),
+        (
+            cx + hw - r,
+            cy - hh + r,
+            std::f32::consts::PI + std::f32::consts::FRAC_PI_2,
+        ),
+    ];
+    for (ox, oy, start) in corners {
+        for step in 0..=3 {
+            let a = start + (step as f32 / 3.0) * std::f32::consts::FRAC_PI_2;
+            pts.push(RenderPoint::new(ox + r * a.cos(), oy + r * a.sin()));
+        }
+    }
+    pts
+}
+
+fn circle_points(cx: f32, cy: f32, r: f32) -> Vec<RenderPoint> {
+    (0..10)
+        .map(|i| {
+            let a = (i as f32 / 10.0) * std::f32::consts::TAU;
+            RenderPoint::new(cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
+/// Draws active comic speech/thought/shout bubbles above speaking actors in
+/// world space so both software and GPU + Slint text overlays present them cleanly.
+pub(crate) fn overlay_speech_bubbles(
+    frames: &mut [RenderFrame],
+    viewport: Viewport,
+    state: &SceneState,
+    bubbles: &SpeechBubbleTable,
+) {
+    if bubbles.is_empty() || frames.is_empty() {
+        return;
+    }
+    let aspect = viewport.aspect_ratio().max(0.1);
+    let vp_height = viewport.height.max(120.0);
+    for frame in frames.iter_mut() {
+        let bounds = frame.camera.world_bounds(aspect);
+        let world_h = (bounds.max.y - bounds.min.y).max(1.0);
+        let world_per_px = world_h / vp_height;
+        let font_px = SPEECH_FONT_PX;
+        let line_h = font_px * 1.28 * world_per_px;
+        let char_w = font_px * 0.56 * world_per_px;
+        let pad_x = font_px * 0.7 * world_per_px;
+        let pad_y = font_px * 0.55 * world_per_px;
+        let margin = font_px * 0.9 * world_per_px;
+        let head_lift = world_h * 0.11;
+
+        for actor in &state.actors {
+            let Some(bubble) = bubbles.bubbles.get(&actor.id) else {
+                continue;
+            };
+            let anchor_x = actor.pos[0];
+            let anchor_y = actor.pos[1];
+            if anchor_x < bounds.min.x - 10.0
+                || anchor_x > bounds.max.x + 10.0
+                || anchor_y < bounds.min.y - 10.0
+                || anchor_y > bounds.max.y + 10.0
+            {
+                continue;
+            }
+            let lines = wrap_speech_lines(&bubble.text, SPEECH_WRAP_COLS);
+            let max_chars = lines
+                .iter()
+                .map(|l| l.chars().count())
+                .max()
+                .unwrap_or(1)
+                .max(3) as f32;
+            let hw = (max_chars * char_w * 0.5 + pad_x).min((bounds.max.x - bounds.min.x) * 0.42);
+            let hh = (lines.len() as f32 * line_h * 0.5 + pad_y).max(line_h * 0.8);
+
+            let desired_cx = anchor_x;
+            let desired_cy = anchor_y + head_lift + hh;
+            let cx = desired_cx.clamp(bounds.min.x + margin + hw, bounds.max.x - margin - hw);
+            let cy = desired_cy.clamp(bounds.min.y + margin + hh, bounds.max.y - margin - hh);
+
+            let (fill, border, text_color) = match bubble.style {
+                SpeechBubbleStyle::Speech => (
+                    RenderColor::rgba(252.0 / 255.0, 249.0 / 255.0, 238.0 / 255.0, 0.94),
+                    RenderColor::rgba(30.0 / 255.0, 32.0 / 255.0, 42.0 / 255.0, 0.96),
+                    RenderColor::rgba(22.0 / 255.0, 24.0 / 255.0, 34.0 / 255.0, 1.0),
+                ),
+                SpeechBubbleStyle::Thought => (
+                    RenderColor::rgba(232.0 / 255.0, 244.0 / 255.0, 1.0, 0.92),
+                    RenderColor::rgba(66.0 / 255.0, 98.0 / 255.0, 146.0 / 255.0, 0.92),
+                    RenderColor::rgba(28.0 / 255.0, 44.0 / 255.0, 72.0 / 255.0, 1.0),
+                ),
+                SpeechBubbleStyle::Shout => (
+                    RenderColor::rgba(1.0, 242.0 / 255.0, 186.0 / 255.0, 0.96),
+                    RenderColor::rgba(196.0 / 255.0, 48.0 / 255.0, 32.0 / 255.0, 1.0),
+                    RenderColor::rgba(42.0 / 255.0, 18.0 / 255.0, 12.0 / 255.0, 1.0),
+                ),
+            };
+
+            let corner_r = match bubble.style {
+                SpeechBubbleStyle::Shout => 0.25 * line_h,
+                SpeechBubbleStyle::Thought => 0.7 * line_h,
+                SpeechBubbleStyle::Speech => 0.45 * line_h,
+            };
+            let stroke_w = (match bubble.style {
+                SpeechBubbleStyle::Shout => 2.5,
+                _ => 1.6,
+            }) * world_per_px;
+
+            // Pointer tail (triangle for speech/shout, stepping dots for thought).
+            let tip_x = anchor_x.clamp(cx - hw * 0.85, cx + hw * 0.85);
+            let tip_y = (anchor_y + head_lift * 0.35).min(cy - hh - 0.1 * line_h);
+            match bubble.style {
+                SpeechBubbleStyle::Thought => {
+                    let mid_x = (cx + tip_x) * 0.5;
+                    let mid_y = (cy - hh + tip_y) * 0.5;
+                    for (px, py, r) in [
+                        (mid_x, mid_y + 0.18 * line_h, 0.24 * line_h),
+                        (tip_x, tip_y + 0.12 * line_h, 0.15 * line_h),
+                    ] {
+                        let mut dot = RenderPolygon::filled(circle_points(px, py, r), fill);
+                        dot.stroke = Some(engine_common::Stroke::new(border, stroke_w));
+                        frame.push_primitive(SPEECH_BUBBLE_LAYER, RenderPrimitive::Polygon(dot));
+                    }
+                }
+                SpeechBubbleStyle::Speech | SpeechBubbleStyle::Shout => {
+                    let base_x = anchor_x.clamp(cx - hw * 0.55, cx + hw * 0.55);
+                    let tail_hw = (0.35 * line_h).min(hw * 0.3);
+                    let mut tail = RenderPolygon::filled(
+                        vec![
+                            RenderPoint::new(base_x - tail_hw, cy - hh + stroke_w),
+                            RenderPoint::new(base_x + tail_hw, cy - hh + stroke_w),
+                            RenderPoint::new(tip_x, tip_y),
+                        ],
+                        fill,
+                    );
+                    tail.stroke = Some(engine_common::Stroke::new(border, stroke_w));
+                    frame.push_primitive(SPEECH_BUBBLE_LAYER, RenderPrimitive::Polygon(tail));
+                }
+            }
+
+            // Main comic bubble body.
+            let mut body =
+                RenderPolygon::filled(rounded_rect_points(cx, cy, hw, hh, corner_r), fill);
+            body.stroke = Some(engine_common::Stroke::new(border, stroke_w));
+            frame.push_primitive(SPEECH_BUBBLE_LAYER, RenderPrimitive::Polygon(body));
+
+            // Centered lines of text inside the bubble.
+            let total_text_h = lines.len() as f32 * line_h;
+            let top_y = cy + total_text_h * 0.5 - line_h * 0.5;
+            for (idx, line) in lines.iter().enumerate() {
+                let ly = top_y - idx as f32 * line_h;
+                frame.push_primitive(
+                    SPEECH_BUBBLE_LAYER + 1,
+                    RenderPrimitive::Text(RenderText {
+                        position: RenderPoint::new(cx, ly),
+                        text: line.clone(),
+                        color: text_color,
+                        size: font_px,
+                        anchor: TextAnchor::Center,
+                    }),
+                );
+            }
+        }
     }
 }
 
@@ -813,5 +1166,198 @@ mod tests {
             2.5,
         );
         assert!(right_aligned.fire && left_aligned.fire);
+    }
+
+    #[test]
+    fn scripted_duck_conserves_stamina_faces_target_and_performs_emotes() {
+        // Low stamina suppresses sprint on long runs.
+        let low_energy = scripted_duck_controls(
+            Vec2::new(0.0, -50.0),
+            Vec2::ZERO,
+            0.15,
+            true,
+            1.0,
+            false,
+            Vec2::new(40.0, -50.0),
+            2.0,
+            None,
+            None,
+            0,
+        );
+        assert!(low_energy.move_milli > 500 && !low_energy.run);
+
+        let full_energy = scripted_duck_controls(
+            Vec2::new(0.0, -50.0),
+            Vec2::ZERO,
+            0.9,
+            true,
+            1.0,
+            false,
+            Vec2::new(40.0, -50.0),
+            2.0,
+            None,
+            None,
+            0,
+        );
+        assert!(full_energy.run);
+
+        // Settled duck turns gently toward a face target on the opposite side.
+        let turn_left = scripted_duck_controls(
+            Vec2::new(0.0, -50.0),
+            Vec2::ZERO,
+            1.0,
+            true,
+            1.0,
+            false,
+            Vec2::new(0.0, -50.0),
+            2.0,
+            Some(-10.0),
+            None,
+            0,
+        );
+        assert!(turn_left.move_milli < 0 && !turn_left.jump);
+
+        // Emote::Hop pulses rising-edge jump; Emote::Dive pulses dive.
+        let hop = scripted_duck_controls(
+            Vec2::new(0.0, -50.0),
+            Vec2::ZERO,
+            1.0,
+            true,
+            1.0,
+            false,
+            Vec2::new(0.0, -50.0),
+            2.0,
+            None,
+            Some(DirectorEmote::Hop),
+            0,
+        );
+        assert!(hop.jump);
+        let dive = scripted_duck_controls(
+            Vec2::new(0.0, -50.0),
+            Vec2::ZERO,
+            1.0,
+            true,
+            1.0,
+            false,
+            Vec2::new(0.0, -50.0),
+            2.0,
+            None,
+            Some(DirectorEmote::Dive),
+            5,
+        );
+        assert!(dive.dive);
+    }
+
+    #[test]
+    fn speech_bubble_table_ttl_and_world_overlay_render_and_clamp() {
+        use spacewars_control::{
+            SCENE_STATE_SCHEMA_VERSION, SceneActor, SceneActorController, SceneActorKind,
+        };
+        let mut bubbles = SpeechBubbleTable::default();
+        assert_eq!(
+            bubbles.set(
+                "clock.duck",
+                "Wait, did you just steal my spotlight?",
+                SpeechBubbleStyle::Shout,
+                500,
+            ),
+            Some("Wait, did you just steal my spotlight?".into())
+        );
+        assert_eq!(
+            bubbles.set("clock.crow:0", "Caw.", SpeechBubbleStyle::Thought, 500),
+            Some("Caw.".into())
+        );
+        let mut state = SceneState {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            scenario: "clock".into(),
+            scenario_revision: 1,
+            tick: 10,
+            paused: false,
+            game_over: false,
+            clock: None,
+            spacewars: None,
+            actors: vec![
+                SceneActor {
+                    id: "clock.duck".into(),
+                    kind: SceneActorKind::Duck,
+                    seat: None,
+                    pos: [-65.0, -50.0],
+                    vel: [0.0, 0.0],
+                    posture: "grounded".into(),
+                    health: None,
+                    energy: Some(1.0),
+                    controller: SceneActorController::Scripted,
+                    brain: Some("scripted".into()),
+                    facing: Some("right".into()),
+                    saying: None,
+                    current_goal: None,
+                    lease: None,
+                },
+                SceneActor {
+                    id: "clock.crow:0".into(),
+                    kind: SceneActorKind::Crow,
+                    seat: None,
+                    pos: [10.0, 18.0],
+                    vel: [0.0, 0.0],
+                    posture: "perched".into(),
+                    health: None,
+                    energy: None,
+                    controller: SceneActorController::Scripted,
+                    brain: Some("scripted".into()),
+                    facing: Some("left".into()),
+                    saying: None,
+                    current_goal: None,
+                    lease: None,
+                },
+            ],
+        };
+        bubbles.annotate_scene(&mut state);
+        assert_eq!(
+            state.actors[0].saying.as_deref(),
+            Some("Wait, did you just steal my spotlight?")
+        );
+        assert_eq!(state.actors[1].saying.as_deref(), Some("Caw."));
+
+        let mut frame = RenderFrame::default();
+        frame.camera = engine_common::Camera2::new(RenderPoint::ZERO, 120.0);
+        let mut frames = vec![frame];
+        overlay_speech_bubbles(&mut frames, Viewport::new(800.0, 480.0), &state, &bubbles);
+
+        let text_lines: Vec<String> = frames[0]
+            .layers
+            .iter()
+            .flat_map(|l| &l.primitives)
+            .filter_map(|p| match p {
+                RenderPrimitive::Text(t) => Some(t.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            text_lines.len() >= 3,
+            "expected wrapped duck + crow lines, got {text_lines:?}"
+        );
+        assert!(text_lines.iter().any(|l| l == "Caw."));
+
+        // Bubble polygons near the left wall stay clamped inside camera bounds.
+        let bounds = frames[0].camera.world_bounds(800.0 / 480.0);
+        let bubble_layer = frames[0]
+            .layers
+            .iter()
+            .find(|l| l.z == SPEECH_BUBBLE_LAYER)
+            .expect("speech bubble polygon layer");
+        assert!(!bubble_layer.primitives.is_empty());
+        for prim in &bubble_layer.primitives {
+            if let RenderPrimitive::Polygon(poly) = prim {
+                for pt in &poly.points {
+                    assert!(pt.x >= bounds.min.x - 1.0 && pt.x <= bounds.max.x + 1.0);
+                }
+            }
+        }
+
+        // TTL expires after 30 ticks (500ms at 60 Hz).
+        for _ in 0..30 {
+            bubbles.tick_all();
+        }
+        assert!(bubbles.is_empty());
     }
 }

@@ -527,6 +527,19 @@ impl Course {
         )
     }
 
+    /// Continuous flat floor across the full room width with no pits or raised
+    /// obstacles, suited for staged co-actor performances.
+    pub fn flat_stage(width: f32, radius: f32) -> Self {
+        Self {
+            surfaces: vec![Surface::column(-radius * 8.0, width + radius * 8.0, 0.0)],
+            pattern: ClockDuckCoursePattern::Platforms,
+            attempts: 0,
+            fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
+        }
+    }
+
     pub fn varied(
         width: f32,
         radius: f32,

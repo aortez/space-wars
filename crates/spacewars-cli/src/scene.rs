@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use clap::{ArgGroup, Subcommand, ValueEnum};
 use spacewars_control::{
-    ControlClient, DirectorDirective, DirectorGoal, DirectorTarget, SceneActorController,
-    SceneBrainRequest, SceneBrainResult, SceneClearRequest, SceneClearResult, SceneDirectRequest,
-    SceneDirectResult, SceneState, SceneStatePredicate,
+    ControlClient, DirectorDirective, DirectorEmote, DirectorGoal, DirectorTarget,
+    SceneActorController, SceneBrainRequest, SceneBrainResult, SceneClearRequest, SceneClearResult,
+    SceneDirectRequest, SceneDirectResult, SceneSayRequest, SceneSayResult, SceneState,
+    SceneStatePredicate, SpeechBubbleStyle,
 };
 
 use super::{CliError, control_error, human_error, parse_timeout};
@@ -62,14 +63,14 @@ pub enum SceneCommand {
     /// Lease a bounded-TTL high-level executive goal to a live actor.
     Direct {
         /// Stable actor ID (e.g. clock.duck, clock.crow, clock.crow:0,
-        /// clock.tank:0, spacewars.ship:0, spacewars.pilot:0,
-        /// spaceling_lab.spaceling).
+        /// clock.tank:0, clock.lamp:left, clock.lamp:right, spacewars.ship:0,
+        /// spacewars.pilot:0, spaceling_lab.spaceling).
         actor: String,
         /// Executive directive (go_to, follow, hold, engage, land_on, escort,
-        /// perch, peck, exit, dwell, grip, board_ship, exit_ship).
+        /// perch, peck, exit, dwell, grip, board_ship, exit_ship, emote).
         directive: String,
         /// Optional semantic or coordinate target: point(x,y), actor(id),
-        /// planet(id), nearest_unowned, digit(slot), exit(left|right), self.
+        /// planet(id), nearest_unowned, digit(slot), exit(left|right|auto), self.
         target: Option<String>,
         /// Lease time-to-live (bounded between 100ms and 300s).
         #[arg(long, default_value = "5s", value_parser = parse_timeout)]
@@ -83,13 +84,51 @@ pub enum SceneCommand {
         /// Arrival tolerance in canonical Spacewars meters.
         #[arg(long)]
         arrival_radius: Option<f32>,
-        /// Standoff distance in canonical Spacewars meters (for follow/escort).
+        /// Standoff distance in canonical Spacewars meters (for follow/escort/perch).
         #[arg(long)]
         stand_off: Option<f32>,
+        /// Optional target to face while holding, dwelling, perching, pecking, or emoting.
+        #[arg(long)]
+        face: Option<String>,
+        /// Optional physical emote beat (`hop`, `dive`, `flap`, `look`) for `emote`.
+        #[arg(long)]
+        emote: Option<String>,
+        /// Optional spotlight narrow factor (`0.0..=1.0`, for `clock.lamp:left|right`).
+        #[arg(long)]
+        narrow: Option<f32>,
+        /// Optional spotlight brightness (`0.0..=1.2`, for `clock.lamp:left|right`).
+        #[arg(long)]
+        brightness: Option<f32>,
         /// Reject the directive if the active scenario instance changed.
         #[arg(long)]
         expect_scenario_revision: Option<u64>,
         /// Maximum time to wait for the host to apply the directive.
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        /// Emit the result or structured failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Display (or clear) an ephemeral speech or thought bubble above a live actor.
+    Say {
+        /// Stable actor ID (e.g. clock.duck, clock.crow:0, spacewars.pilot:0).
+        actor: String,
+        /// Speech text (up to 120 chars). Omit or pass `--clear` to dismiss the bubble.
+        text: Option<String>,
+        /// Bubble duration (bounded between 300ms and 30s).
+        #[arg(long, default_value = "4s", value_parser = parse_timeout)]
+        ttl: Duration,
+        /// Visual bubble style (`speech`, `thought`, `shout`).
+        #[arg(long, default_value = "speech")]
+        style: String,
+        /// Clear any active bubble on this actor.
+        #[arg(long)]
+        clear: bool,
+        /// Reject the request if the active scenario instance changed.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
+        /// Maximum time to wait for the host to apply the bubble.
         #[arg(long, default_value = "3s", value_parser = parse_timeout)]
         timeout: Duration,
         /// Emit the result or structured failure as JSON.
@@ -243,6 +282,10 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             weapons_hold,
             arrival_radius,
             stand_off,
+            face,
+            emote,
+            narrow,
+            brightness,
             expect_scenario_revision,
             timeout,
             json,
@@ -269,6 +312,18 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             };
             goal.arrival_radius = arrival_radius;
             goal.stand_off = stand_off;
+            goal.face = face
+                .as_deref()
+                .map(DirectorTarget::parse)
+                .transpose()
+                .map_err(human_error)?;
+            goal.emote = emote
+                .as_deref()
+                .map(DirectorEmote::parse)
+                .transpose()
+                .map_err(human_error)?;
+            goal.narrow = narrow;
+            goal.brightness = brightness;
             goal.validate().map_err(human_error)?;
             let deadline = deadline(timeout)?;
             let mut request = SceneDirectRequest::new(actor, goal);
@@ -277,6 +332,34 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 .scene_direct_before(&request, deadline)
                 .map_err(|e| control_error(e, json))?;
             print_direct_result(&result, json)
+        }
+        SceneCommand::Say {
+            actor,
+            text,
+            ttl,
+            style,
+            clear,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let parsed_style = SpeechBubbleStyle::parse(&style).map_err(human_error)?;
+            let final_text = if clear {
+                String::new()
+            } else {
+                text.unwrap_or_default()
+            };
+            let ttl_ms = u32::try_from(ttl.as_millis())
+                .map_err(|_| human_error("ttl exceeds maximum supported duration"))?;
+            let mut request = SceneSayRequest::new(actor, final_text, ttl_ms);
+            request.style = parsed_style;
+            request.expected_scenario_revision = expect_scenario_revision;
+            request.validate().map_err(human_error)?;
+            let deadline = deadline(timeout)?;
+            let result = client
+                .scene_say_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_say_result(&result, json)
         }
         SceneCommand::Clear {
             actor,
@@ -393,6 +476,21 @@ fn print_clear_result(result: &SceneClearResult, json: bool) -> Result<(), CliEr
     Ok(())
 }
 
+fn print_say_result(result: &SceneSayResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    match &result.text {
+        Some(text) => println!(
+            "Speech on {} [{} {}ms]: {:?}",
+            result.actor, result.style, result.ttl_ms, text
+        ),
+        None => println!("Cleared speech bubble on {}", result.actor),
+    }
+    Ok(())
+}
+
 fn format_state_human(state: &SceneState) -> String {
     use std::fmt::Write;
     let mut out = String::new();
@@ -418,6 +516,26 @@ fn format_state_human(state: &SceneState) -> String {
             clock.configured_brains.crow,
             clock.configured_brains.tank,
         );
+        if clock.floor_y.is_some() || clock.duck_exit_side.is_some() {
+            let mut stage_parts = Vec::new();
+            if let Some(floor_y) = clock.floor_y {
+                stage_parts.push(format!("floor_y={floor_y:.1}"));
+            }
+            if let Some(exit_side) = &clock.duck_exit_side {
+                stage_parts.push(format!("duck_exit={exit_side}"));
+            }
+            if let Some(perches) = &clock.digit_perches
+                && !perches.is_empty()
+            {
+                let summary: Vec<String> = perches
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| format!("d{i}=({:.1},{:.1})", p[0], p[1]))
+                    .collect();
+                stage_parts.push(format!("perches=[{}]", summary.join(" ")));
+            }
+            let _ = writeln!(out, "Stage: {}", stage_parts.join(" "));
+        }
     }
     if let Some(sw) = &state.spacewars {
         let score_parts: Vec<String> = sw
@@ -462,6 +580,12 @@ fn format_state_human(state: &SceneState) -> String {
             );
             if let Some(brain) = &actor.brain {
                 let _ = write!(details, " brain={brain}");
+            }
+            if let Some(facing) = &actor.facing {
+                let _ = write!(details, " facing={facing}");
+            }
+            if let Some(saying) = &actor.saying {
+                let _ = write!(details, " saying={saying:?}");
             }
             if let Some(health) = actor.health {
                 let _ = write!(details, " hp={:.0}%", health * 100.0);
@@ -647,6 +771,65 @@ mod tests {
                 }
             } if actor.as_deref() == Some("clock.crow")
         ));
+        let args = Args::try_parse_from([
+            "spacewars-cli",
+            "scene",
+            "say",
+            "clock.duck",
+            "Hey crow!",
+            "--ttl",
+            "3s",
+            "--style",
+            "shout",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.command,
+            Command::Scene {
+                command: SceneCommand::Say {
+                    ref actor,
+                    ref text,
+                    ref style,
+                    clear: false,
+                    json: true,
+                    ..
+                }
+            } if actor == "clock.duck" && text.as_deref() == Some("Hey crow!") && style == "shout"
+        ));
+
+        let args = Args::try_parse_from([
+            "spacewars-cli",
+            "scene",
+            "direct",
+            "clock.lamp:left",
+            "follow",
+            "actor(clock.duck)",
+            "--narrow",
+            "0.9",
+            "--brightness",
+            "1.1",
+            "--face",
+            "actor(clock.crow:0)",
+            "--emote",
+            "hop",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.command,
+            Command::Scene {
+                command: SceneCommand::Direct {
+                    ref actor,
+                    narrow: Some(0.9),
+                    brightness: Some(1.1),
+                    ref face,
+                    ref emote,
+                    ..
+                }
+            } if actor == "clock.lamp:left"
+                && face.as_deref() == Some("actor(clock.crow:0)")
+                && emote.as_deref() == Some("hop")
+        ));
     }
 
     #[test]
@@ -665,6 +848,9 @@ mod tests {
                 event_kind: Some("duck".into()),
                 phase: Some("running".into()),
                 arena_bounds: [-70.0, -40.0, 70.0, 40.0],
+                floor_y: Some(-40.0),
+                duck_exit_side: Some("right".into()),
+                digit_perches: Some(vec![[-48.0, 17.6]]),
                 digits: Vec::new(),
                 active_visitors: vec!["duck".into()],
                 configured_brains: SceneClockBrainConfig {
@@ -685,14 +871,19 @@ mod tests {
                 energy: Some(0.85),
                 controller: SceneActorController::C3,
                 brain: Some("duck-champion".into()),
+                facing: Some("right".into()),
+                saying: Some("Quack!".into()),
                 current_goal: None,
                 lease: None,
             }],
         };
         let rendered = format_state_human(&state);
         assert!(rendered.contains("Scenario: clock (rev 3, tick 240"));
+        assert!(rendered.contains("Stage: floor_y=-40.0 duck_exit=right"));
         assert!(rendered.contains("clock.duck [duck]"));
         assert!(rendered.contains("brain=duck-champion"));
+        assert!(rendered.contains("facing=right"));
+        assert!(rendered.contains("saying=\"Quack!\""));
         assert!(rendered.contains("energy=85%"));
     }
 }

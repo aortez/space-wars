@@ -94,6 +94,7 @@ impl Session {
         session.scenario = HostedScenario {
             inner: Box::new(worker),
             asset: ScenarioAsset::None,
+            speech: crate::director::SpeechBubbleTable::default(),
         };
         session
     }

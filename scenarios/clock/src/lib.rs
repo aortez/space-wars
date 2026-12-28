@@ -798,9 +798,16 @@ pub struct ClockState {
     spider_accounting: spider::SpiderAccounting,
     crow_visit: Option<crow::CrowVisit>,
     player_crow: Option<crow::PlayerCrow>,
-    // How many crows the next crow visit brings, when `preview_crows` asks
-    // for a number. Otherwise the admission draws it from the visit's seed.
+    // How many crows the next crow visit brings, when `preview_crows` or a
+    // staged trigger asks for a number. Otherwise the admission draws it from
+    // the visit's seed.
     crow_visit_size: Option<usize>,
+    /// One-shot staging overrides consumed when a staged Duck visit starts.
+    duck_flat_stage_next: bool,
+    duck_entry_right_next: Option<bool>,
+    /// While true, automatic background Clock events pause so a directed
+    /// performance isn't interrupted mid-scene. Explicit triggers still run.
+    director_auto_events_held: bool,
     // The match the crow and the duck play over their visits, kept for the
     // run.
     last_snow: Option<engine_common::ClockSnowState>,
@@ -1460,6 +1467,64 @@ impl ClockState {
             let origin = layout.digit_origin(slot);
             [origin.x, origin.y, origin.x + width, origin.y + height]
         })
+    }
+
+    /// Top lit anchored perch foot positions for digit `slot` (left to right),
+    /// matching the physical perch colliders built by [`crow::CrowVisit`].
+    pub fn scene_digit_perches(&self, slot: usize) -> Vec<engine_core::Vec2> {
+        let layout = Layout::new(self.config.aspect_ratio);
+        crow::digit_perches(layout, &self.segments, self.event_kind(), slot)
+    }
+
+    /// Canonical stage floor surface height in meters.
+    pub fn scene_floor_y(&self) -> f32 {
+        Layout::new(self.config.aspect_ratio).floor_y
+    }
+
+    /// Holds or releases automatic background Clock event starts while a
+    /// director lease is active.
+    pub fn set_director_auto_events_hold(&mut self, hold: bool) {
+        self.director_auto_events_held = hold;
+    }
+
+    /// Aims ceiling lamp `lamp` (`0` = left, `1` = right) at `target_world` in
+    /// canonical meters with the requested `narrow` (`0..=1`) and `brightness`
+    /// (`0..=1.2`).
+    pub fn set_lamp_director_look(
+        &mut self,
+        lamp: usize,
+        target_world: engine_core::Vec2,
+        narrow: f32,
+        brightness: f32,
+    ) {
+        let layout = Layout::new(self.config.aspect_ratio);
+        self.lamps
+            .set_director_look(lamp, target_world, narrow, brightness, &layout);
+    }
+
+    /// Returns ceiling lamp `lamp` (`0` = left, `1` = right) to its autonomous
+    /// lamp brain.
+    pub fn clear_lamp_director_look(&mut self, lamp: usize) {
+        self.lamps.clear_director_look(lamp);
+    }
+
+    /// Compact scene state for ceiling lamp `lamp` (`0` = left, `1` = right):
+    /// `(head_world, target_world, narrow, brightness, directed)`.
+    pub fn scene_lamp_state(
+        &self,
+        lamp: usize,
+    ) -> (engine_core::Vec2, engine_core::Vec2, f32, f32, bool) {
+        let layout = Layout::new(self.config.aspect_ratio);
+        let head = lamps::head(lamp, &layout);
+        let look = self.lamps.look(lamp);
+        let beam = lamps::beam(lamp, look, &layout);
+        (
+            head,
+            beam.target,
+            look.narrow,
+            look.brightness,
+            self.lamps.director_active(lamp),
+        )
     }
 
     pub fn floor_mode(&self) -> engine_common::ClockFloorMode {
@@ -3179,6 +3244,57 @@ impl ClockState {
         self.heard_the_time() && self.lifecycle() == EventLifecycle::Idle
     }
 
+    /// Whether `kind` can be triggered right now, honoring Clock's co-staging
+    /// contract (`Crow` comes beside active events/visits; `Duck` can enter
+    /// beside an active `Crow` even during the brief post-admission cooldown).
+    pub fn can_trigger_event_kind(&self, kind: ClockEventKind) -> bool {
+        if !self.heard_the_time() || self.event_blocked(kind) {
+            return false;
+        }
+        if kind == ClockEventKind::Crow {
+            return true;
+        }
+        if kind == ClockEventKind::Duck {
+            return matches!(
+                self.lifecycle(),
+                EventLifecycle::Idle | EventLifecycle::Cooldown
+            );
+        }
+        self.lifecycle() == EventLifecycle::Idle
+    }
+
+    /// Triggers an event with optional director staging parameters (`crow_count`
+    /// for `Crow`, `flat_stage` and `entry_right` for `Duck`).
+    pub fn trigger_staged_event(
+        &mut self,
+        kind: ClockEventKind,
+        crow_count: Option<u8>,
+        flat_stage: bool,
+        entry_right: Option<bool>,
+    ) -> bool {
+        if !self.can_trigger_event_kind(kind) {
+            self.trigger_event(kind);
+            return false;
+        }
+        self.crow_visit_size = (kind == ClockEventKind::Crow)
+            .then_some(crow_count)
+            .flatten()
+            .map(|n| usize::from(n).clamp(1, crow::MAX_CROWS));
+        self.duck_flat_stage_next = kind == ClockEventKind::Duck && flat_stage;
+        self.duck_entry_right_next = (kind == ClockEventKind::Duck)
+            .then_some(entry_right)
+            .flatten();
+        if matches!(kind, ClockEventKind::Santa | ClockEventKind::NewYear) {
+            self.start_preview(kind);
+        } else {
+            self.start_event(kind);
+        }
+        self.crow_visit_size = None;
+        self.duck_flat_stage_next = false;
+        self.duck_entry_right_next = None;
+        true
+    }
+
     /// The live ledger, or the last one closed by completion or interruption.
     pub fn snow_state(&self) -> Option<engine_common::ClockSnowState> {
         match &self.active_event {
@@ -3621,8 +3737,16 @@ impl ClockState {
             return;
         }
         if kind == ClockEventKind::Duck {
-            let mut duck =
-                events::duck::DuckEvent::new_course(layout, seed, self.config.duck_course_pattern);
+            let mut duck = if self.duck_flat_stage_next {
+                events::duck::DuckEvent::new_flat_stage(layout, seed)
+            } else {
+                events::duck::DuckEvent::new_course(layout, seed, self.config.duck_course_pattern)
+            };
+            if let Some(entry_right) = self.duck_entry_right_next {
+                // Entering from the right means travelling left (`direction = -1.0`);
+                // entering from the left means travelling right (`direction = +1.0`).
+                duck.face(if entry_right { -1.0 } else { 1.0 });
+            }
             duck.select_jump_profile(self.config.duck_jump_profile);
             duck.select_direct_flap_landing(self.config.duck_direct_flap_landing);
             assert!(
@@ -4033,6 +4157,7 @@ impl ClockState {
             } else if santa_year.is_some() {
                 self.start_event(ClockEventKind::Santa);
             } else if !holiday_hush
+                && !self.director_auto_events_held
                 && self.chess_invite_pending_until.is_none()
                 && let Some(kind) = self.schedule.due_event_at(
                     self.heard_the_time(),
@@ -4878,6 +5003,9 @@ impl Scenario for ClockScenario {
             crow_visit: None,
             player_crow: None,
             crow_visit_size: None,
+            duck_flat_stage_next: false,
+            duck_entry_right_next: None,
+            director_auto_events_held: false,
             last_snow: None,
             last_sheep: None,
             chess: chess::Exhibition::with_fixture(

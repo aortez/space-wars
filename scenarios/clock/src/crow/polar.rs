@@ -750,6 +750,32 @@ impl crate::ClockState {
             .is_some_and(|visit| visit.direct_scripted_member_exit(member, right))
     }
 
+    /// Sets or clears a facing override on a live scripted crow member while landed.
+    pub fn direct_scripted_crow_face(&mut self, member: usize, right: Option<bool>) {
+        if self.player_crow.is_some() {
+            return;
+        }
+        if let Some(visit) = self.crow_visit.as_mut() {
+            visit.direct_scripted_member_face(member, right);
+        }
+    }
+
+    /// Triggers an expressive landed beat (`hop` if `true`, else wing `flap`) on
+    /// a live scripted crow member.
+    pub fn direct_scripted_crow_emote(&mut self, member: usize, hop: bool) -> bool {
+        if self.player_crow.is_some() {
+            return false;
+        }
+        let emote = if hop {
+            super::DirectedCrowEmote::Hop
+        } else {
+            super::DirectedCrowEmote::Flap
+        };
+        self.crow_visit
+            .as_mut()
+            .is_some_and(|visit| visit.direct_scripted_member_emote(member, emote))
+    }
+
     /// Releases a scripted crow member back to its autonomous itinerary.
     pub fn clear_scripted_crow_direct(&mut self, member: usize) {
         if let Some(visit) = self.crow_visit.as_mut() {

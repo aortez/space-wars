@@ -2582,6 +2582,8 @@ impl SurfaceSortieClientScenario {
                 energy: None,
                 controller: ship_controller,
                 brain: ship_brain,
+                facing: None,
+                saying: None,
                 current_goal: ship_goal,
                 lease: self.leases.status(&ship_id),
             });
@@ -2663,6 +2665,8 @@ impl SurfaceSortieClientScenario {
                 energy: None,
                 controller: pilot_controller,
                 brain: pilot_brain,
+                facing: None,
+                saying: None,
                 current_goal: pilot_goal,
                 lease: self.leases.status(&pilot_id),
             });

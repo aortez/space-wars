@@ -196,6 +196,15 @@ pub struct ClockTriggerRequest {
     pub event: ClockEventKind,
     pub expected_scenario_revision: u64,
     pub expected_event_id: u64,
+    /// Optional explicit flock size (`1..=4`) when triggering `ClockEventKind::Crow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crow_count: Option<u8>,
+    /// Optional flat stage floor (no pits or raised obstacles) when triggering `ClockEventKind::Duck`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flat_stage: Option<bool>,
+    /// Optional entry side (`left` or `right`) when triggering `ClockEventKind::Duck`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_side: Option<crate::DirectorExitSide>,
 }
 
 impl ClockTriggerRequest {
@@ -223,16 +232,37 @@ impl ClockTriggerRequest {
             event,
             expected_scenario_revision: state.scenario_revision,
             expected_event_id: state.event_id,
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
         }
     }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_version(self.schema_version)?;
+        if let Some(count) = self.crow_count
+            && !(1..=4).contains(&count)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "crow_count {count} out of range (expected 1..=4)"
+            )));
+        }
+        if matches!(self.entry_side, Some(crate::DirectorExitSide::Auto)) {
+            return Err(ProtocolError::InvalidInput(
+                "entry_side must be left or right".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
         validate_json_version(json)?;
         let request: Self = serde_json::from_str(json)?;
-        validate_version(request.schema_version)?;
+        request.validate()?;
         Ok(request)
     }
     pub fn to_json(&self) -> Result<String, ProtocolError> {
-        validate_version(self.schema_version)?;
+        self.validate()?;
         Ok(serde_json::to_string(self)?)
     }
 }
@@ -1499,11 +1529,43 @@ mod tests {
             event: ClockEventKind::Falling,
             expected_scenario_revision: 7,
             expected_event_id: 3,
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
         };
         assert_eq!(
             ClockTriggerRequest::from_json(&request.to_json().unwrap()).unwrap(),
             request
         );
+        let staged_crow = ClockTriggerRequest {
+            crow_count: Some(3),
+            event: ClockEventKind::Crow,
+            ..request.clone()
+        };
+        assert_eq!(
+            ClockTriggerRequest::from_json(&staged_crow.to_json().unwrap()).unwrap(),
+            staged_crow
+        );
+        let bad_crow = ClockTriggerRequest {
+            crow_count: Some(5),
+            ..staged_crow
+        };
+        assert!(bad_crow.validate().is_err());
+        let staged_duck = ClockTriggerRequest {
+            event: ClockEventKind::Duck,
+            flat_stage: Some(true),
+            entry_side: Some(crate::DirectorExitSide::Left),
+            ..request.clone()
+        };
+        assert_eq!(
+            ClockTriggerRequest::from_json(&staged_duck.to_json().unwrap()).unwrap(),
+            staged_duck
+        );
+        let bad_entry = ClockTriggerRequest {
+            entry_side: Some(crate::DirectorExitSide::Auto),
+            ..staged_duck
+        };
+        assert!(bad_entry.validate().is_err());
         for json in [
             r#"{"schema_version":1}"#,
             r#"{"schema_version":2,"expected_scenario_revision":7,"expected_event_id":3}"#,

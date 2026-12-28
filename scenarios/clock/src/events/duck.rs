@@ -203,6 +203,9 @@ pub(crate) struct DuckEvent {
     ledge: ledge::Ledge,
     visitor: Option<DuckVisitor>,
     departure_reported: bool,
+    /// Active executive director lease holds the automatic visit timeout open
+    /// until the director clears/expires leases or commands `exit`.
+    director_hold: bool,
 }
 
 impl DuckEvent {
@@ -465,6 +468,28 @@ impl DuckEvent {
         event
     }
 
+    pub fn new_flat_stage(layout: Layout, seed: u64) -> Self {
+        let mut event = Self::new(layout, seed);
+        event.terrain.course = Some(planner::Course::flat_stage(event.width, event.radius));
+        event
+    }
+
+    pub fn exit_side_right(&self) -> bool {
+        self.direction >= 0.0
+    }
+
+    pub fn set_director_hold(&mut self, hold: bool) {
+        if self.director_hold && !hold {
+            // Give a newly released duck a few graceful autonomous seconds
+            // instead of expiring on the very next tick if the stage ran long.
+            let grace_cap = DUCK_TICKS.saturating_sub(RESET_TICKS + 180);
+            if self.tick > grace_cap {
+                self.tick = grace_cap;
+            }
+        }
+        self.director_hold = hold;
+    }
+
     /// Move as a duck of this frame does. A player's duck, new to it, has a
     /// full dive at its pace.
     fn fit_movement(&mut self) {
@@ -530,6 +555,7 @@ impl DuckEvent {
             ledge: ledge::Ledge::default(),
             visitor: None,
             departure_reported: false,
+            director_hold: false,
         }
     }
 
@@ -1452,15 +1478,18 @@ impl DuckEvent {
         }
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
-            // Open the far doorway under its lintel so both human players and
-            // brains exit through the open door while the solid wooden rail
-            // above the doorway stays touchable. Portal courses keep room walls closed.
-            if self.player.is_some()
-                && !self.uses_portals()
-                && let Some(world) = arena.held_mut(Owner::Visit)
-            {
-                self.open_far_doorway(world);
-            }
+        }
+        // Open the far doorway under its lintel so both human players and brains
+        // exit through the open door while the solid wooden rail above stays
+        // touchable. Re-sync while `Exiting` too so releasing and re-claiming a
+        // brain lease never leaves an invisible wall behind the open door flap.
+        if self.phase == EventPhase::Exiting
+            && self.exit_visible()
+            && self.player.is_some()
+            && !self.uses_portals()
+            && let Some(world) = arena.held_mut(Owner::Visit)
+        {
+            self.open_far_doorway(world);
         }
         if self.uses_portals() {
             self.advance_portals();
@@ -1522,6 +1551,7 @@ impl DuckEvent {
                     if exited {
                         self.reset(Some(world), ClockDuckOutcome::Exited);
                     } else if self.player_session().is_none()
+                        && !self.director_hold
                         && self.tick >= DUCK_TICKS - RESET_TICKS
                     {
                         self.reset(Some(world), ClockDuckOutcome::TimedOut);
@@ -1537,7 +1567,10 @@ impl DuckEvent {
                                 }
                 {
                     self.reset(Some(world), ClockDuckOutcome::Exited);
-                } else if self.player_session().is_none() && self.tick >= DUCK_TICKS - RESET_TICKS {
+                } else if self.player_session().is_none()
+                    && !self.director_hold
+                    && self.tick >= DUCK_TICKS - RESET_TICKS
+                {
                     self.reset(Some(world), ClockDuckOutcome::TimedOut);
                 }
             }

@@ -32,12 +32,14 @@ pub use input::{
 };
 pub use scene::{
     DIRECTOR_DEFAULT_TTL_MS, DIRECTOR_MAX_TTL_MS, DIRECTOR_MIN_TTL_MS, DirectorDirective,
-    DirectorExitSide, DirectorGoal, DirectorTarget, SCENE_BRAIN_COMMAND, SCENE_CLEAR_COMMAND,
-    SCENE_DIRECT_COMMAND, SCENE_STATE_COMMAND, SCENE_STATE_SCHEMA_VERSION, SceneActor,
-    SceneActorController, SceneActorKind, SceneBrainRequest, SceneBrainResult, SceneClearRequest,
-    SceneClearResult, SceneClockBrainConfig, SceneClockDigit, SceneClockSummary,
-    SceneDirectRequest, SceneDirectResult, SceneGoalSummary, SceneLeaseStatus, ScenePlanetSummary,
-    SceneSeatScore, SceneSpacewarsSummary, SceneState, SceneStatePredicate,
+    DirectorEmote, DirectorExitSide, DirectorGoal, DirectorTarget, SCENE_BRAIN_COMMAND,
+    SCENE_CLEAR_COMMAND, SCENE_DIRECT_COMMAND, SCENE_SAY_COMMAND, SCENE_STATE_COMMAND,
+    SCENE_STATE_SCHEMA_VERSION, SPEECH_DEFAULT_TTL_MS, SPEECH_MAX_CHARS, SPEECH_MAX_TTL_MS,
+    SPEECH_MIN_TTL_MS, SceneActor, SceneActorController, SceneActorKind, SceneBrainRequest,
+    SceneBrainResult, SceneClearRequest, SceneClearResult, SceneClockBrainConfig, SceneClockDigit,
+    SceneClockSummary, SceneDirectRequest, SceneDirectResult, SceneGoalSummary, SceneLeaseStatus,
+    ScenePlanetSummary, SceneSayRequest, SceneSayResult, SceneSeatScore, SceneSpacewarsSummary,
+    SceneState, SceneStatePredicate, SpeechBubbleStyle,
 };
 
 pub use client::{ControlClient, ControlClientError, UiStatePredicate};

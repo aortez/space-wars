@@ -199,6 +199,25 @@ impl crate::ClockState {
         Some(self.duck_visit.as_ref()?.navigation_goal(false))
     }
 
+    /// Holds or releases the automatic visit timeout for an active duck visit
+    /// while an executive director lease keeps the duck on stage.
+    pub fn set_duck_director_hold(&mut self, hold: bool) {
+        if let Some(duck) = self.duck_visit.as_mut() {
+            duck.set_director_hold(hold);
+        }
+    }
+
+    /// Which side the active duck visit's exit door opens on (`Some(true)` =
+    /// right exit, `Some(false)` = left exit, `None` when no duck is visiting).
+    pub fn duck_exit_side_right(&self) -> Option<bool> {
+        self.duck_visit.as_ref().map(|duck| duck.exit_side_right())
+    }
+
+    /// Current facing direction of the active duck visit (`Some(true)` = right).
+    pub fn duck_facing_right(&self) -> Option<bool> {
+        self.duck_visit.as_ref().map(|duck| duck.facing() >= 0.0)
+    }
+
     /// Applies ordinary creature controls to a brain-controlled live duck visit.
     /// Returns `false` if no visit is active or a human has taken over.
     pub fn set_brain_duck_controls(

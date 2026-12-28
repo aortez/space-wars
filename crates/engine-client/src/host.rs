@@ -134,6 +134,7 @@ pub(crate) enum SceneMutationRequest {
     Brain(spacewars_control::SceneBrainRequest),
     Direct(spacewars_control::SceneDirectRequest),
     Clear(spacewars_control::SceneClearRequest),
+    Say(spacewars_control::SceneSayRequest),
 }
 
 impl SceneMutationRequest {
@@ -142,6 +143,7 @@ impl SceneMutationRequest {
             Self::Brain(_) => "scene brain swap",
             Self::Direct(_) => "scene direct",
             Self::Clear(_) => "scene clear",
+            Self::Say(_) => "scene say",
         }
     }
 
@@ -150,6 +152,7 @@ impl SceneMutationRequest {
             Self::Brain(request) => request.expected_scenario_revision,
             Self::Direct(request) => request.expected_scenario_revision,
             Self::Clear(request) => request.expected_scenario_revision,
+            Self::Say(request) => request.expected_scenario_revision,
         }
     }
 
@@ -158,6 +161,7 @@ impl SceneMutationRequest {
             Self::Brain(request) => request.timeout_ms,
             Self::Direct(request) => request.timeout_ms,
             Self::Clear(request) => request.timeout_ms,
+            Self::Say(request) => request.timeout_ms,
         }
     }
 }
@@ -167,6 +171,7 @@ pub(crate) enum SceneMutationReply {
     Brain(spacewars_control::SceneBrainResult),
     Direct(spacewars_control::SceneDirectResult),
     Clear(spacewars_control::SceneClearResult),
+    Say(spacewars_control::SceneSayResult),
 }
 
 impl SceneMutationReply {
@@ -175,6 +180,7 @@ impl SceneMutationReply {
             Self::Brain(result) => result.to_json(),
             Self::Direct(result) => result.to_json(),
             Self::Clear(result) => result.to_json(),
+            Self::Say(result) => result.to_json(),
         }
     }
 
@@ -184,6 +190,36 @@ impl SceneMutationReply {
             Self::Brain(result) => &result.state,
             Self::Direct(result) => &result.state,
             Self::Clear(result) => &result.state,
+            Self::Say(result) => &result.state,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClockStagedTrigger {
+    pub event: engine_common::ClockEventKind,
+    pub crow_count: Option<u8>,
+    pub flat_stage: bool,
+    pub entry_side: Option<spacewars_control::DirectorExitSide>,
+}
+
+impl ClockStagedTrigger {
+    #[cfg(test)]
+    pub(crate) fn plain(event: engine_common::ClockEventKind) -> Self {
+        Self {
+            event,
+            crow_count: None,
+            flat_stage: false,
+            entry_side: None,
+        }
+    }
+
+    pub(crate) fn from_request(request: &spacewars_control::ClockTriggerRequest) -> Self {
+        Self {
+            event: request.event,
+            crow_count: request.crow_count,
+            flat_stage: request.flat_stage.unwrap_or(false),
+            entry_side: request.entry_side,
         }
     }
 }
@@ -199,7 +235,7 @@ enum ScenarioControlRequest {
     NewMatch,
     Benchmark,
     ClockBenchmark(client_scenarios::ClockBenchmarkConfig),
-    ClockEvent(engine_common::ClockEventKind),
+    ClockEvent(ClockStagedTrigger),
     ClockPresents(engine_common::ClockPresentsAction),
     ClockSettings(engine_common::ClockSettings),
     /// A Clock activity chosen while the run numbered `revision` was paused.
@@ -498,9 +534,25 @@ impl ScenarioControls {
         })
     }
 
+    #[cfg(test)]
     pub fn request_clock_event(&mut self, event: engine_common::ClockEventKind) -> bool {
+        self.request_clock_trigger(ClockStagedTrigger::plain(event))
+    }
+
+    pub(crate) fn request_clock_trigger(&mut self, trigger: ClockStagedTrigger) -> bool {
+        let event = trigger.event;
         if !self.clock_state().is_some_and(|state| {
-            state.can_trigger
+            let co_staged_ok = match event {
+                engine_common::ClockEventKind::Crow => !state.paused && self.request.is_none(),
+                engine_common::ClockEventKind::Duck => {
+                    !state.paused
+                        && self.request.is_none()
+                        && matches!(state.lifecycle.as_str(), "idle" | "cooldown")
+                        && state.event_kind.is_none()
+                }
+                _ => state.can_trigger,
+            };
+            co_staged_ok
                 && state.events.iter().any(|entry| {
                     entry.kind == event
                         && !entry.blocked_by_duck
@@ -510,12 +562,13 @@ impl ScenarioControls {
                         && !entry.blocked_by_spider
                         && !entry.blocked_by_chess
                         && !entry.blocked_by_life
+                        && !entry.blocked_by_sheep
                         && !entry.blocked_by_unknown_time
                 })
         }) {
             return false;
         }
-        self.request = Some(ScenarioControlRequest::ClockEvent(event));
+        self.request = Some(ScenarioControlRequest::ClockEvent(trigger));
         true
     }
 
@@ -575,25 +628,7 @@ impl ScenarioControls {
     }
 
     fn publish_scene_state(&mut self, scenario: &HostedScenario, revision: u64, paused: bool) {
-        let mut state =
-            scenario
-                .inner
-                .scene_state()
-                .unwrap_or_else(|| spacewars_control::SceneState {
-                    schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
-                    scenario: scenario.registration().id.into(),
-                    scenario_revision: revision,
-                    tick: 0,
-                    paused,
-                    game_over: scenario.is_game_over(),
-                    clock: None,
-                    spacewars: None,
-                    actors: Vec::new(),
-                });
-        state.scenario_revision = revision;
-        state.paused = paused;
-        state.game_over |= scenario.is_game_over();
-        self.scene_state = Some(state);
+        self.scene_state = Some(scenario.scene_state_snapshot(revision, paused));
     }
 
     pub(crate) fn request_scene_mutation(
@@ -1424,6 +1459,7 @@ pub fn start_scenario_loop(
                     SceneMutationRequest::Brain(swap) => {
                         match scenario.inner.swap_scene_brain_before(&swap, Some(deadline)) {
                             Ok(mut result) => {
+                                scenario.speech.annotate_scene(&mut result.state);
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
                                 result.state.game_over |= scenario.is_game_over();
@@ -1438,6 +1474,7 @@ pub fn start_scenario_loop(
                     SceneMutationRequest::Direct(direct) => {
                         match scenario.inner.direct_scene_before(&direct, Some(deadline)) {
                             Ok(mut result) => {
+                                scenario.speech.annotate_scene(&mut result.state);
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
                                 result.state.game_over |= scenario.is_game_over();
@@ -1455,6 +1492,8 @@ pub fn start_scenario_loop(
                             .clear_scene_leases_before(&clear, Some(deadline))
                         {
                             Ok(mut result) => {
+                                scenario.speech.clear(clear.actor.as_deref());
+                                scenario.speech.annotate_scene(&mut result.state);
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
                                 result.state.game_over |= scenario.is_game_over();
@@ -1465,6 +1504,10 @@ pub fn start_scenario_loop(
                                 message: error.into_message(),
                             }),
                         }
+                    }
+                    SceneMutationRequest::Say(say) => {
+                        let result = scenario.apply_say(&say, scenario_revision, paused);
+                        Ok(SceneMutationReply::Say(result))
                     }
                 }
             };
@@ -1884,9 +1927,18 @@ fn step_scenario_inner(
                     ..HostStepResult::default()
                 };
             }
-            ScenarioControlRequest::ClockEvent(event) => {
+            ScenarioControlRequest::ClockEvent(trigger) => {
                 if !*paused {
-                    scenario.inner.trigger_clock_event(event);
+                    let wire = spacewars_control::ClockTriggerRequest {
+                        schema_version: spacewars_control::CLOCK_STATE_SCHEMA_VERSION,
+                        event: trigger.event,
+                        expected_scenario_revision: 0,
+                        expected_event_id: 0,
+                        crow_count: trigger.crow_count,
+                        flat_stage: trigger.flat_stage.then_some(true),
+                        entry_side: trigger.entry_side,
+                    };
+                    scenario.inner.trigger_clock_event_staged(&wire);
                 }
                 return HostStepResult::default();
             }
@@ -3280,6 +3332,7 @@ fn duration_ms(duration: Duration) -> f64 {
 pub(crate) struct HostedScenario {
     inner: Box<dyn ClientScenario>,
     asset: ScenarioAsset,
+    speech: crate::director::SpeechBubbleTable,
 }
 
 impl HostedScenario {
@@ -3317,7 +3370,55 @@ impl HostedScenario {
         Ok(Self {
             inner,
             asset: asset.clone(),
+            speech: crate::director::SpeechBubbleTable::default(),
         })
+    }
+
+    pub(crate) fn scene_state_snapshot(
+        &self,
+        revision: u64,
+        paused: bool,
+    ) -> spacewars_control::SceneState {
+        let mut state = self
+            .inner
+            .scene_state()
+            .unwrap_or_else(|| spacewars_control::SceneState {
+                schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+                scenario: self.registration().id.into(),
+                scenario_revision: revision,
+                tick: 0,
+                paused,
+                game_over: self.is_game_over(),
+                clock: None,
+                spacewars: None,
+                actors: Vec::new(),
+            });
+        self.speech.annotate_scene(&mut state);
+        state.scenario_revision = revision;
+        state.paused = paused;
+        state.game_over |= self.is_game_over();
+        state
+    }
+
+    pub(crate) fn apply_say(
+        &mut self,
+        request: &spacewars_control::SceneSayRequest,
+        revision: u64,
+        paused: bool,
+    ) -> spacewars_control::SceneSayResult {
+        let actor = request.actor.trim().to_owned();
+        let text = self
+            .speech
+            .set(actor.clone(), &request.text, request.style, request.ttl_ms);
+        let state = self.scene_state_snapshot(revision, paused);
+        spacewars_control::SceneSayResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor,
+            text,
+            style: request.style,
+            ttl_ms: request.ttl_ms,
+            state,
+        }
     }
 
     pub(crate) fn registration(&self) -> &'static ScenarioRegistration {
@@ -3329,7 +3430,11 @@ impl HostedScenario {
     }
 
     pub(crate) fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
-        self.inner.step(actions, dt)
+        let result = self.inner.step(actions, dt);
+        if !dt.is_zero() {
+            self.speech.tick_all();
+        }
+        result
     }
 
     pub(crate) fn zoom_player_in(&mut self, player: usize) {
@@ -3392,14 +3497,20 @@ impl HostedScenario {
     }
 
     pub(crate) fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        if crate::gpu_scene::requested()
+        let mut frames = if crate::gpu_scene::requested()
             && let Some(frames) = crate::gpu_scene::source_control::render(|points| {
                 self.inner.render_frames_pooled(viewport, points)
-            })
+            }) {
+            frames
+        } else {
+            self.inner.render_frames(viewport)
+        };
+        if !self.speech.is_empty()
+            && let Some(state) = self.inner.scene_state()
         {
-            return frames;
+            crate::director::overlay_speech_bubbles(&mut frames, viewport, &state, &self.speech);
         }
-        self.inner.render_frames(viewport)
+        frames
     }
 
     /// Hands back a picture the GPU scene has drawn: to the scenario, whose
@@ -4153,6 +4264,7 @@ mod tests {
                 holds_audio: true,
             }),
             asset: ScenarioAsset::None,
+            speech: crate::director::SpeechBubbleTable::default(),
         };
 
         let failed = replace_scenario(&mut current, || {
@@ -4181,6 +4293,7 @@ mod tests {
                     holds_audio: true,
                 }),
                 asset: ScenarioAsset::None,
+                speech: crate::director::SpeechBubbleTable::default(),
             })
         })
         .unwrap();

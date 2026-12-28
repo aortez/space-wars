@@ -8,6 +8,7 @@ use engine_common::{
 use spacewars_control::{
     ClockEventKind, ClockMarqueeMessage, ClockMessageRequest, ClockPresentsAction,
     ClockPresentsRequest, ClockState, ClockStatePredicate, ClockTriggerRequest, ControlClient,
+    DirectorExitSide,
 };
 use std::time::{Duration, Instant};
 
@@ -36,10 +37,19 @@ pub enum ClockCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Preview an event from idle, including with Off or that event disabled.
+    /// Preview an event from idle (or co-stage `crow`/`duck`), including with Off or that event disabled.
     Trigger {
         #[arg(value_parser = parse_event, help = format!("Event ID ({})", event_names()))]
         event: ClockEventKind,
+        /// Explicit crow flock count (`1..=4`) when triggering `crow`.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=4))]
+        crow_count: Option<u8>,
+        /// Spawn `duck` on a continuous flat floor stage with no pits or obstacles.
+        #[arg(long)]
+        flat_stage: bool,
+        /// Explicit entry side (`left` or `right`) when triggering `duck`.
+        #[arg(long, value_parser = parse_entry_side)]
+        entry_side: Option<DirectorExitSide>,
         /// Reject a stale Clock instance; defaults to the current instance.
         #[arg(long)]
         expect_scenario_revision: Option<u64>,
@@ -91,6 +101,16 @@ pub enum ClockCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+fn parse_entry_side(raw: &str) -> Result<DirectorExitSide, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "left" => Ok(DirectorExitSide::Left),
+        "right" => Ok(DirectorExitSide::Right),
+        other => Err(format!(
+            "invalid entry side {other:?}; expected left or right"
+        )),
+    }
 }
 
 fn event_names() -> String {
@@ -173,6 +193,9 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
         }
         ClockCommand::Trigger {
             event,
+            crow_count,
+            flat_stage,
+            entry_side,
             expect_scenario_revision,
             expect_event_id,
             timeout,
@@ -186,6 +209,9 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
                 expected_scenario_revision: expect_scenario_revision
                     .unwrap_or(state.scenario_revision),
                 expected_event_id: expect_event_id.unwrap_or(state.event_id),
+                crow_count,
+                flat_stage: flat_stage.then_some(true),
+                entry_side,
                 ..ClockTriggerRequest::new(&state, event)
             };
             client
