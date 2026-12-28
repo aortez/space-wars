@@ -458,6 +458,19 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
         {
             if let Some(points) = crate::grass::residents::shoot_polygon(tissue, &observation, soil)
             {
+                let flower = observation.grass_seeds.flower(
+                    tissue,
+                    observation.tick,
+                    state.plants.pending_ns() as f32 / 1e9,
+                );
+                if let Some(head) = flower
+                    && let Some(surface) = soil.surface_at(tissue.cell[0])
+                {
+                    let up = Vec2::Y.rotate_radians(surface.angle) * soil.cell();
+                    let sway =
+                        libm::sinf(state.schedule.tick as f32 * 0.042 + tissue.id as f32) * 0.08;
+                    head.draw(frame, ARENA_LAYER, points[2], up, sway);
+                }
                 let points = points
                     .into_iter()
                     .map(|p| RenderPoint::new(p.x, p.y))
@@ -474,7 +487,8 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
                                 let health = f32::from(tissue.health) / 100.0;
                                 RenderColor::rgb(0.45 - 0.23 * health, 0.32 + 0.33 * health, 0.12)
                             } else {
-                                RenderColor::rgb(0.22, 0.65, 0.16)
+                                let green = RenderColor::rgb(0.22, 0.65, 0.16);
+                                flower.map_or(green, |head| head.blade(green))
                             },
                         ),
                     )),

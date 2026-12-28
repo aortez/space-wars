@@ -44,6 +44,20 @@ const HALF_WIDTH: i32 = 3;
 const MAX_TISSUES: usize = 3 * (2 * HALF_WIDTH as usize + 1);
 const TICKS_PER_SECOND: u64 = 60;
 
+// Both blade flex and seed drift follow the same signed flow along the slope.
+fn crosswind(air: &atmosphere::AtmosphereField, support: Option<Support>, pose: Pose) -> f32 {
+    if let Some(support) = support
+        && let Some(planet) = physics::planet_index(PhysicsId::new(support.body))
+        && let Some(layer) = air.layers().iter().find(|l| l.planet.index() == planet)
+        && layer.wind_m_s != 0.
+    {
+        let foot = pose.position - pose.up * 0.5;
+        let radial = (foot - layer.center).normalized();
+        return -radial.dot(pose.up) * layer.flow_at(radial) / atmosphere::MAX_WIND_M_S;
+    }
+    0.
+}
+
 // Local +X is the ship's landing site and contains the three service footings.
 // The other three faces of this 60 m fixture have a flat strip at the rim.
 const FACES: [[i32; 2]; 3] = [[-1, 0], [0, 1], [0, -1]];

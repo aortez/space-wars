@@ -410,32 +410,51 @@ A runner extends a connected patch. A seed can cross a gap and start an
 independent patch with its own growth origin. Both use the same fixed grass
 policy, `0x6772617373000002`. The parent and offspring never share stores.
 
-Every sixth physiology tick, after upkeep and growth, a bed can choose one
-healthy, lit blade of size two or larger. It must have a connected root in
-dirt, room in the bed and enough stores. A separate random stream keyed by
-the bed seed and tick picks the blade and a direction along the surface.
-The seed hops three cells on its original support over four ticks. Camera
-motion and the number of frames drawn have no effect on its destination.
+### One flowering shoot
 
-With the shared grass profile the parent pays 24 units each of nutrients,
-water and energy. Six pay for the size-two root up front and appear in
-`growth`. The seed holds the other 18 of each in `Observation::grass_seeds`.
-Only its own bed can transfer those reserves into a root. Losing the parent
-after release leaves the seed intact. A bed holds at most one loose seed
-and two seed-grown organisms at once. Existing tissue limits still apply.
+Once every six plant ticks, a bed without a loose seed or head can choose
+a healthy, lit shoot of size two or larger. It must have finished its current
+size increase and still have a connection to a root in dirt. A separate
+random stream keyed by the bed seed and tick picks the shoot and which side
+sheds first. Weather, actors and the camera keep their own random streams.
 
-At ages 4 through 11 the host measures sunlight at the prospective blade
-alongside its existing plants. The seed needs at least 250 light, a vacant
-root site in real dirt, positive water and nutrient supply, a free blade
-site and a current support. Clock also checks its lit floor windows.
-Spacewars checks local up, actor clearance, submersion and the same climate
-and soil moisture limits as runners. A viable landing uses that second's
-one growth opportunity in the match. Otherwise ordinary growth continues.
+The shoot stops growing taller. Its head rises, turns gold and can release
+one seed at age five and another on the opposite side at age eleven. Each
+release needs a healthy shoot, a connected root, room and sufficient stores.
+Cutting the head stops further releases. After the second opportunity the
+stem browns and bends. At age 21 the shoot retires and its stores count as
+a loss. Surviving roots and runners can pay for a fresh shoot in its place.
+After a shoot retires, the next cycle can start no sooner than 60 plant
+ticks after the previous one began.
 
-A sprout gets a fresh organism ID. Its first upkeep and intake are due on
-the next tick. If it still has no place to grow at age 12, the loose seed
-expires and its entire reserve goes to `loss` once. Full beds never create
-extra soil or tissue slots. Seeds stay local to their support.
+### Dispersal and survival
+
+A seed falls for two ticks, travelling three or four cells along its original
+support according to the shoot's size. In Spacewars the same wind that bends
+the blades can shift that landing by up to three cells either way. The host
+keeps both ends of the flight in the rotating surface's coordinates.
+
+With the shared grass profile each release costs the parent 24 units each
+of nutrients, water and energy. Six pay for the size-two root up front and
+appear in `growth`. The seed holds the other 18 of each in
+`Observation::grass_seeds`. Only its own bed can transfer those reserves into
+a root. Losing the parent after release leaves the seed intact. A bed holds
+at most one loose seed and two seed-grown organisms at once. Existing tissue
+limits still apply.
+
+A seed needs three consecutive ticks of moist dirt, space for the root and
+future blade, and a valid support. A dry spell resets that count. Clock
+checks its floor windows. Spacewars also checks local up, actor clearance,
+submersion and the same climate and soil moisture limits as runners.
+Only germination takes the match's shared growth opportunity. While a seed
+waits, rooted plants can continue to grow.
+
+Stored reserves let the seed germinate in shade or nutrient-poor dirt.
+The new organism gets a fresh ID and starts normal upkeep and intake on the
+next tick. A shoot that never finds enough light declines and dies under
+the ordinary shade rules. A seed that never germinates expires at age 96.
+Its remaining reserves go to `loss` once. These rules cover grass alone.
+There is no animal transport, mutation or transfer between bodies.
 
 ## Grass on a Spacewars planet (#299)
 

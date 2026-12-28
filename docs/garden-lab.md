@@ -18,18 +18,24 @@ gamepad button. **Grass seed trial** starts a fresh bed at 4× with the
 runner radius set to one cell. The parent has room to send seeds beyond
 its runners. The trial leaves **Water on/off** selected.
 
-- Let the first run play. A gold seed hops from a green blade. Watch for
-  a separate white root and a mint shoot, with no cyan link to the parent.
-- Start the trial again. When the first gold seed lifts off, press **Space**
-  once to turn water off. The seed waits on the soil. Restore water before
-  it expires to give it another chance.
-- With world seed 42 the first hop starts at lab second 36 and the first
-  root appears at 40. The watered bed has two offspring by second 48.
-  Keeping the water off from launch makes the first seed expire at 48.
+- Watch one shoot lift a green head that ripens to gold. It can shed two
+  seeds before the stalk browns, bends and gives way to new growth. Look
+  for the white root and mint shoot of each new plant. No cyan link joins
+  them to the parent.
+- Start the trial again. Press **Space** as the first seed falls to turn
+  water off. The seed can outlast the stem. Restore water to watch the
+  seed soak for three ticks and sprout, or leave it dry until it expires.
+- Try shading the landing spot. The seed can send out a root on its own
+  reserves. The new shoot needs light to survive.
 
-The trial shows sprout and expiry counts. **Reset** returns to the ordinary
-grass bed. The [seed rules](plants.md#grass-seeds-218) also run in Clock
-and in Spacewars matches with plants.
+With world seed 42 the head appears at lab second 37. Seeds fall at 42
+and 48, taking root at 46 and 52 in wet soil. The first stem retires at
+58. If you turn water off at 42 and back on at 61, the first seed takes
+root at 64. If the bed stays dry, the seed expires at 138.
+
+The trial shows the head's stage, seed status and sprout and expiry counts.
+**Reset** returns to the ordinary bed. The [seed rules](plants.md#grass-seeds-218)
+also run in Clock and in Spacewars matches with plants.
 
 ## Grass controls
 

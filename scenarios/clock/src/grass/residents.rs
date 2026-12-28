@@ -433,21 +433,6 @@ impl ClockPlants {
             "shoots and mats share the receiver budget: {}",
             receivers.len()
         );
-        // A prospective blade reads its own patch of light. If the batch
-        // is full, living tissue keeps priority and the seed waits in shade.
-        if receivers.len() < lighting::MAX_RECEIVERS
-            && let Some(cell) = before
-                .grass_seeds
-                .pending
-                .as_ref()
-                .and_then(|seed| seed.probe(before.tick))
-            && let Some(position) = soil.world_point(cell)
-        {
-            receivers.push(Receiver {
-                position,
-                surface: None,
-            });
-        }
         let samples = if optical_overflow {
             Err(lighting::LightingError::Capacity)
         } else {
@@ -471,9 +456,6 @@ impl ClockPlants {
             self.optical_refusals += 1;
         }
         let samples = samples.unwrap_or_default();
-        let seed_light = samples
-            .get(sampled.len())
-            .map_or(0, |e| e.intensity.floor() as u16);
         let light = sampled
             .into_iter()
             .zip(samples)
@@ -534,15 +516,12 @@ impl ClockPlants {
         self.plants
             .tick(before.tick, false, 1, &intents, &env)
             .expect("shared paid Clock physiology");
-        if let Some((child, grass)) =
-            self.plants
-                .reproduce_grass(&env, seed_light, MAX_PLANT_TISSUES, |t| {
-                    match self.policies.get(&t.organism)? {
-                        Policy::Grass(g) => Some(g.clone()),
-                        Policy::Moss(_) => None,
-                    }
-                })
-        {
+        if let Some((child, grass)) = self.plants.reproduce_grass(&env, MAX_PLANT_TISSUES, |t| {
+            match self.policies.get(&t.organism)? {
+                Policy::Grass(g) => Some((g.clone(), 0.)),
+                Policy::Moss(_) => None,
+            }
+        }) {
             self.admitted_at.insert(child, before.tick + 1);
             self.policies.insert(child, Policy::Grass(grass));
         }

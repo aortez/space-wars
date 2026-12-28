@@ -160,23 +160,17 @@ impl Bed {
         #[cfg(feature = "plant-qualification")]
         let start = std::time::Instant::now();
         let pending = before.grass_seeds.pending.as_ref();
-        let probe = pending.and_then(|seed| {
-            let cell = seed.probe(before.tick)?;
+        let landing = pending.and_then(|seed| {
             let g = &seed.grass;
             let r = field(world, g.support.body, self.availability)?;
-            if r.assembly.plant_support() != g.support
-                || biological_up(world, &r, g.origin)? != g.up
-            {
-                return None;
-            }
-            exposed_point(world, &r, cell, g.up)
+            (r.assembly.plant_support() == g.support && biological_up(world, &r, g.origin)? == g.up)
+                .then_some(g.support)
         });
         let light = self.sunlight.insert(Sunlight::measure(
             world,
             &self.poses,
             &before.tissues,
             before.config.max_tissues,
-            probe,
         ));
         #[cfg(feature = "plant-qualification")]
         self.profile.record_light(light, start.elapsed());
@@ -198,15 +192,12 @@ impl Bed {
             world,
             availability: self.availability,
             light,
-            target: pending.map(|seed| seed.grass.support),
+            target: landing,
             moss: self.moss.as_deref(),
         };
         // A viable landing takes this second's one growth opportunity.
-        // A dry or shaded seed leaves the turn to the rooted plants.
-        let allow_growth = valid_light
-            && !self
-                .plants
-                .grass_seed_ready(&env, light.seed_light, self.support_limit);
+        // A dry or soaking seed leaves the turn to the rooted plants.
+        let allow_growth = valid_light && !self.plants.grass_seed_ready(&env, self.support_limit);
         // Each policy already counts its own cells. Reserve the space
         // occupied by the other species on the same moving surface too.
         let limit = |support, policy| {
@@ -316,15 +307,18 @@ impl Bed {
             self.policies
                 .retain(|id, _| *id == anchor || before.tissues.iter().any(|t| t.organism == *id));
             if let Some(seed) = pending {
-                env.target = Some(seed.grass.support);
+                env.target = landing;
                 env.grass_up = Some(seed.grass.up);
             }
-            if let Some((id, grass)) =
-                self.plants
-                    .reproduce_grass(&env, light.seed_light, self.support_limit, |t| {
-                        self.policies.get(&t.organism).cloned()
-                    })
-            {
+            if let Some((id, grass)) = self.plants.reproduce_grass(&env, self.support_limit, |t| {
+                let grass = self.policies.get(&t.organism)?.clone();
+                let wind = env
+                    .sites
+                    .as_ref()
+                    .and_then(|s| s.air.as_ref())
+                    .map_or(0., |air| crosswind(air, t.support, self.poses[&t.id]));
+                Some((grass, wind))
+            }) {
                 self.policies.insert(id, grass);
             }
         }
@@ -332,7 +326,14 @@ impl Bed {
             m.report.neighbor_checks = checks;
             m.report.simultaneous += u64::from(simultaneous);
         }
-        let ledger = self.plants.observe().ledger;
+        let after = self.plants.observe();
+        if let Some(head) = &before.grass_seeds.head
+            && !after.tissues.iter().any(|t| t.id == head.shoot)
+        {
+            self.poses.remove(&head.shoot);
+            self.retired += 1;
+        }
+        let ledger = after.ledger;
         if let Some(claims) = claims {
             claims.settle(world, &ledger);
         }

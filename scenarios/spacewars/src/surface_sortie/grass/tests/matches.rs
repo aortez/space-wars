@@ -595,7 +595,7 @@ fn wind_flexes_shoot_tips_but_keeps_their_feet_and_plant_state() {
 }
 
 #[test]
-fn grass_seed_receives_local_light_and_roots_on_the_rotating_planet() {
+fn grass_seed_soaks_and_roots_on_the_rotating_planet() {
     let mut game = ordinary(6);
     game.enable_match_plants_with_climate(MatchClimate::Mild);
     advance(&mut game, 6 * 60);
@@ -608,6 +608,26 @@ fn grass_seed_receives_local_light_and_roots_on_the_rotating_planet() {
         .grass_seeds
         .pending
         .unwrap();
+    let mut frame = RenderFrame::new(SurfaceSortieScenario::player_frame(&game, 0).camera);
+    let bed = game.grass.as_ref().unwrap();
+    bed.draw(
+        &mut frame,
+        false,
+        &game.world,
+        &game.atmosphere_field().unwrap(),
+        game.world.tick,
+    );
+    let gold = RenderColor::rgb(1., 0.78, 0.15);
+    let mut head = false;
+    let mut loose = false;
+    for primitive in frame.layers.iter().flat_map(|l| &l.primitives) {
+        match primitive {
+            RenderPrimitive::Polygon(p) if p.fill.is_some_and(|f| f.color == gold) => head = true,
+            RenderPrimitive::Circle(c) if c.fill.is_some_and(|f| f.color == gold) => loose = true,
+            _ => (),
+        }
+    }
+    assert!(head && loose);
     let mut replay = game.clone();
     for second in 7..=15 {
         let before = game.grass_observation().unwrap();
@@ -617,7 +637,6 @@ fn grass_seed_receives_local_light_and_roots_on_the_rotating_planet() {
         assert_eq!(after, replay.grass_observation().unwrap());
         assert!(after.tissues.len() <= before.tissues.len() + 1 && after.tissues.len() <= 42);
         if second == 10 {
-            assert!(after.sunlight.unwrap().seed_light >= 250);
             let t = after
                 .tissues
                 .iter()
@@ -637,5 +656,44 @@ fn grass_seed_receives_local_light_and_roots_on_the_rotating_planet() {
         o.tissues
             .iter()
             .any(|t| t.parent.is_some() && t.role == Role::Shoot)
+    );
+}
+
+#[test]
+fn grass_seed_drift_follows_the_same_wind_as_the_blades() {
+    let mut calm = ordinary(6);
+    calm.enable_match_plants_with_climate(MatchClimate::Mild);
+    advance(&mut calm, 5 * 60);
+    let mut windy = calm.clone();
+    windy.enable_seeded_wind(6);
+    advance(&mut calm, 60);
+    advance(&mut windy, 60);
+    let launch = |game: &SurfaceSortieState| {
+        let bed = game.grass.as_ref().unwrap();
+        let o = bed.plants.observe();
+        let head = o.grass_seeds.head.unwrap();
+        let seed = o.grass_seeds.pending.unwrap();
+        let flow = crosswind(
+            &game.atmosphere_field().unwrap(),
+            Some(seed.grass.support),
+            bed.poses[&head.shoot],
+        );
+        (seed, flow)
+    };
+    let (base, still) = launch(&calm);
+    let (blown, flow) = launch(&windy);
+    assert_eq!(still, 0.);
+    assert_ne!(flow, 0.);
+    assert_eq!(base.from, blown.from);
+    assert_eq!(base.parent, blown.parent);
+    let [x, y] = base.grass.up;
+    let drift = (flow * 3.).round() as i32;
+    assert_ne!(drift, 0);
+    assert_eq!(
+        blown.grass.origin,
+        [
+            base.grass.origin[0] + y * drift,
+            base.grass.origin[1] - x * drift
+        ]
     );
 }

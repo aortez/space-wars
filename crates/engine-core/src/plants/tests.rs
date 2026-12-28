@@ -1241,6 +1241,7 @@ fn flowering_grass() -> (Plants, grass::Grass) {
         }],
     );
     for _ in 1..6 {
+        p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
         step(&mut p, &env, &[]);
     }
     assert_eq!(p.tissues.len(), 2);
@@ -1253,7 +1254,7 @@ fn grass_seed_has_one_paid_endowment_and_retains_lineage_after_the_parent_is_gon
     let env = Env::default();
     let before = sum(&p);
     let parent = p.tissues[&1].organism;
-    p.reproduce_grass(&env, 1000, 32, |_| Some(g.clone()));
+    p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
     let seed = p.grass_seeds.pending.clone().unwrap();
     assert_eq!(seed.parent, parent);
     assert_eq!(seed.grass.origin[0], 0);
@@ -1262,16 +1263,16 @@ fn grass_seed_has_one_paid_endowment_and_retains_lineage_after_the_parent_is_gon
     assert_eq!(sum(&p), before.map(|x| x - 24));
     assert_eq!(seed.grass.traits.starting_reserves, [18; 3]);
     let paid = p.clone();
-    p.reproduce_grass(&env, 1000, 32, |_| Some(g.clone()));
+    p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
     assert_eq!(p, paid);
     p.remove_many(&[1, 2]).unwrap();
     for _ in 0..3 {
         step(&mut p, &env, &[]);
-        assert_eq!(p.reproduce_grass(&env, 1000, 32, |_| None), None);
+        assert_eq!(p.reproduce_grass(&env, 32, |_| None), None);
     }
-    assert!(p.grass_seed_ready(&env, 1000, 32));
+    assert!(p.grass_seed_ready(&env, 32));
     step(&mut p, &env, &[]);
-    let (child, patch) = p.reproduce_grass(&env, 1000, 32, |_| None).unwrap();
+    let (child, patch) = p.reproduce_grass(&env, 32, |_| None).unwrap();
     assert_eq!(patch, seed.grass);
     assert_ne!(child, parent);
     assert_eq!(p.parents[&child], parent);
@@ -1287,7 +1288,7 @@ fn grass_seed_has_one_paid_endowment_and_retains_lineage_after_the_parent_is_gon
     assert_eq!(patch.plan_for(child, &p.observe(), &env).intents.len(), 1);
     p.remove(root.id).unwrap();
     assert!(p.parents.is_empty());
-    assert!(p.reproduce_grass(&env, 1000, 32, |_| None).is_none());
+    assert!(p.reproduce_grass(&env, 32, |_| None).is_none());
     assert!(p.tissues.is_empty());
 }
 
@@ -1300,14 +1301,14 @@ fn grass_seed_cannot_spend_detached_or_insufficient_stores() {
         let mut pool = [40; 3];
         pool[i] = 23;
         short.distribute(&[1, 2], pool);
-        short.reproduce_grass(&env, 1000, 32, |_| Some(g.clone()));
+        short.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
         assert_eq!(sum(&short), pool);
         assert_eq!(short.ledger.growth, [0; 3]);
         assert!(short.grass_seeds.pending.is_none());
     }
     p.sever(1, 2).unwrap();
     let before = sum(&p);
-    p.reproduce_grass(&env, 1000, 32, |_| Some(g.clone()));
+    p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
     assert_eq!(sum(&p), before);
     assert!(p.grass_seeds.pending.is_none());
 }
@@ -1316,19 +1317,17 @@ fn grass_seed_cannot_spend_detached_or_insufficient_stores() {
 fn grass_seed_rechecks_the_site_until_its_single_loss_on_expiry() {
     let (mut p, g) = flowering_grass();
     let env = Env::default();
-    p.reproduce_grass(&env, 1000, 32, |_| Some(g.clone()));
+    p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
     let site = p.grass_seeds.pending.as_ref().unwrap().grass.origin;
     p.remove_many(&[1, 2]).unwrap();
     for _ in 0..3 {
         step(&mut p, &env, &[]);
+        p.reproduce_grass(&env, 32, |_| None);
     }
+    assert!(p.grass_seed_ready(&env, 32));
     for obstacle in [
         Env {
             water: 0,
-            ..env.clone()
-        },
-        Env {
-            nutrients: 0,
             ..env.clone()
         },
         Env {
@@ -1343,35 +1342,72 @@ fn grass_seed_rechecks_the_site_until_its_single_loss_on_expiry() {
             space: false,
             ..env.clone()
         },
-        Env {
-            light: 249,
-            ..env.clone()
-        },
     ] {
-        assert!(!p.grass_seed_ready(&obstacle, obstacle.light, 32));
+        assert!(!p.grass_seed_ready(&obstacle, 32));
         step(&mut p, &obstacle, &[]);
-        assert!(
-            p.reproduce_grass(&obstacle, obstacle.light, 32, |_| None)
-                .is_none()
-        );
+        assert!(p.reproduce_grass(&obstacle, 32, |_| None).is_none());
         assert!(p.tissues.is_empty());
         assert_eq!(p.ledger.loss, [0; 3]);
     }
-    assert!(!p.grass_seed_ready(&env, 1000, 0));
-    assert!(p.grass_seed_ready(&env, 1000, 32));
+    assert_eq!(p.grass_seeds.pending.as_ref().unwrap().moist_ticks, 0);
     let mut recovered = p.clone();
-    step(&mut recovered, &env, &[]);
-    assert!(
-        recovered
-            .reproduce_grass(&env, 1000, 32, |_| None)
-            .is_some()
-    );
-    for age in 10..=13 {
-        step(&mut p, &env, &[]);
-        p.reproduce_grass(&env, 0, 32, |_| None);
-        assert_eq!(p.ledger.loss, if age == 12 { [18; 3] } else { [0; 3] });
+    let shade = Env {
+        light: 0,
+        nutrients: 0,
+        ..env.clone()
+    };
+    for _ in 0..2 {
+        assert!(!recovered.grass_seed_ready(&shade, 32));
+        step(&mut recovered, &shade, &[]);
+        assert!(recovered.reproduce_grass(&shade, 32, |_| None).is_none());
+    }
+    assert!(!recovered.grass_seed_ready(&shade, 0));
+    assert!(recovered.grass_seed_ready(&shade, 32));
+    step(&mut recovered, &shade, &[]);
+    assert!(recovered.reproduce_grass(&shade, 32, |_| None).is_some());
+    let dry = Env { water: 0, ..env };
+    for age in 8..=97 {
+        step(&mut p, &dry, &[]);
+        p.reproduce_grass(&dry, 32, |_| None);
+        assert_eq!(p.ledger.loss, if age == 96 { [18; 3] } else { [0; 3] });
     }
     assert!(p.grass_seeds.pending.is_none());
     assert_eq!(p.grass_seeds.expired, 1);
     assert!(p.tissues.is_empty());
+}
+
+#[test]
+fn grass_seed_head_can_be_cut_before_shedding_without_charging_for_a_seed() {
+    let (mut p, g) = flowering_grass();
+    let head = p.grass_seeds.head.as_ref().unwrap();
+    assert_eq!(head.started, 1);
+    assert_eq!(head.stage(5), "flowering");
+    assert!(p.grass_seeds.pending.is_none());
+    p.remove(head.shoot).unwrap();
+    assert!(p.grass_seeds.head.is_none());
+    let before = sum(&p);
+    p.reproduce_grass(&Env::default(), 32, |_| Some((g.clone(), 0.)));
+    assert_eq!(sum(&p), before);
+    assert!(p.grass_seeds.pending.is_none());
+    assert_eq!(p.ledger.growth, [0; 3]);
+}
+
+#[test]
+fn grass_seed_wind_shifts_a_falling_seed_along_the_support_only() {
+    let (p, g) = flowering_grass();
+    let launch = |wind| {
+        let mut bed = p.clone();
+        bed.reproduce_grass(&Env::default(), 32, |_| Some((g.clone(), wind)));
+        bed.grass_seeds.pending.unwrap()
+    };
+    let calm = launch(0.);
+    for wind in [-1., 1.] {
+        let blown = launch(wind);
+        assert_eq!(blown.grass.support, calm.grass.support);
+        assert_eq!(
+            blown.grass.origin,
+            [0, calm.grass.origin[1] - (3. * wind) as i32]
+        );
+        assert_eq!(blown, launch(wind * 10.));
+    }
 }

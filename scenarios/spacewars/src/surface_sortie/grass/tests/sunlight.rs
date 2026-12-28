@@ -319,7 +319,6 @@ fn missing_sun_and_invalid_source_never_reuse_last_seconds_intake() {
         &game.grass.as_ref().unwrap().poses,
         &tissues,
         MAX_TISSUES,
-        None,
     );
     assert_eq!(bad.status, SunStatus::Invalid);
     assert!(bad.samples.is_empty());
@@ -337,7 +336,7 @@ fn excessive_tissue_or_geometry_rejects_the_entire_batch_before_traversal() {
     advance(&mut game, 120);
     let tissues = game.grass.as_ref().unwrap().plants.observe().tissues;
     let check = |world: &SpacewarsState, tissues: &[Tissue]| {
-        let report = Sunlight::measure(world, &BTreeMap::new(), tissues, MAX_TISSUES, None);
+        let report = Sunlight::measure(world, &BTreeMap::new(), tissues, MAX_TISSUES);
         assert_eq!(report.status, SunStatus::Capacity);
         assert_eq!(report.collider_records + report.footprint_tests, 0);
         assert!(report.samples.is_empty());

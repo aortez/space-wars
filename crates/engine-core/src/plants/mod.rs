@@ -1180,6 +1180,14 @@ impl Plants {
     fn prune(&mut self) {
         let present: BTreeSet<OrganismId> = self.tissues.values().map(|t| t.organism).collect();
         self.parents.retain(|child, _| present.contains(child));
+        if self
+            .grass_seeds
+            .head
+            .as_ref()
+            .is_some_and(|h| !self.tissues.contains_key(&h.shoot))
+        {
+            self.grass_seeds.head = None;
+        }
     }
     pub fn resize_storage(&mut self, id: u64, size: u16) -> Result<(), Rejection> {
         if size == 0 || size > self.config.max_size {

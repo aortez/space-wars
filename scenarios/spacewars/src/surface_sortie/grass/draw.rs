@@ -192,19 +192,21 @@ impl Bed {
             let lean = (t.id % 7) as f32 * 0.025 - 0.075;
             // Rooted blades flex only above the foot. Detached clippings
             // retain their own motion, and sway never shifts damage geometry.
-            let mut sway = 0.;
-            if t.health > 0
-                && let Some(support) = t.support
-                && let Some(planet) = physics::planet_index(PhysicsId::new(support.body))
-                && let Some(layer) = air.layers().iter().find(|l| l.planet.index() == planet)
-                && layer.wind_m_s != 0.
-            {
-                // Light blades reveal the prevailing direction even where
-                // the surface slows the air. Project it onto the local slope.
-                let radial = (p - layer.center).normalized();
-                let flow = -radial.dot(up) * layer.flow_at(radial) / atmosphere::MAX_WIND_M_S;
-                let phase = tick as f32 * 0.057 + t.id as f32 * 0.17;
-                sway = flow * (0.24 + 0.10 * libm::sinf(phase) + 0.045 * libm::sinf(phase * 2.3));
+            let flow = if t.health > 0 {
+                crosswind(air, t.support, self.poses[&t.id])
+            } else {
+                0.
+            };
+            let phase = tick as f32 * 0.057 + t.id as f32 * 0.17;
+            let sway = flow * (0.24 + 0.10 * libm::sinf(phase) + 0.045 * libm::sinf(phase * 2.3));
+            let flower = o.grass_seeds.flower(
+                t,
+                o.tick,
+                (tick % TICKS_PER_SECOND) as f32 / TICKS_PER_SECOND as f32,
+            );
+            if let Some(head) = flower {
+                let tip = p + up * h + right * (lean + sway - 0.13);
+                head.draw(frame, layer, tip, up, sway);
             }
             for (offset, length, color) in [
                 (-0.38, 0.61, RenderColor::rgb(0.15, 0.59, 0.30)),
@@ -237,7 +239,7 @@ impl Bed {
                             point(x * 0.32 + 0.05, y * 0.57),
                             point(0.07, 0.),
                         ],
-                        fill,
+                        flower.map_or(fill, |head| head.blade(fill)),
                     )),
                 );
             }

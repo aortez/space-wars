@@ -504,13 +504,7 @@ impl GardenLabState {
             .expect("rock disks"),
             None => Vec::new(),
         };
-        let probe = before
-            .grass_seeds
-            .pending
-            .as_ref()
-            .and_then(|seed| seed.probe(before.tick))
-            .filter(|[x, y]| self.terrain.cell(CellCoord::new(*x, *y)).is_some());
-        let light = PlantLight::publish_with_probes(
+        let light = PlantLight::publish_with_occluders(
             &mut self.publisher,
             before.tick,
             before.tick,
@@ -524,9 +518,6 @@ impl GardenLabState {
                 footprints: &rock_disks,
                 transparent: &[],
             },
-            probe.as_slice(),
-            &|_| 0.,
-            &|_| None,
         )
         .expect("bounded garden light");
         self.work = light.work;
@@ -549,12 +540,9 @@ impl GardenLabState {
             .tick(before.tick, false, 1, &intents, &env)
             .unwrap();
         if self.seed_trial {
-            let sunlight = probe.map_or(0, |cell| {
-                light.probe(cell, before.tick).unwrap().intensity.floor() as u16
-            });
             self.plants
-                .reproduce_grass(&env, sunlight, self.grass.traits.max_tissues, |_| {
-                    Some(self.grass.clone())
+                .reproduce_grass(&env, self.grass.traits.max_tissues, |_| {
+                    Some((self.grass.clone(), 0.))
                 });
         }
         if let Some(rock) = self.rock.as_mut().filter(|r| !r.removed) {
@@ -1131,6 +1119,15 @@ impl Scenario for GardenLabScenario {
             } else {
                 0.18
             };
+            let color =
+                if let Some(head) = o.grass_seeds.flower(t, o.tick, s.pending_ns as f32 / 1e9) {
+                    let time = o.tick as f32 + s.pending_ns as f32 / 1e9;
+                    let sway = 0.07 * libm::sinf(time * 1.55 + t.id as f32);
+                    head.draw(&mut f, 3, Vec2::new(end.x, end.y), Vec2::Y, sway);
+                    head.blade(color)
+                } else {
+                    color
+                };
             f.push_primitive(2, garden_segment(start, end, width, color));
         }
         if let Some(seed) = &o.grass_seeds.pending {
@@ -1296,14 +1293,17 @@ impl Scenario for GardenLabScenario {
                 Some(seed) if seed.flight(o.tick, 0.) < 1. => {
                     format!("in flight from #{}", seed.parent)
                 }
-                Some(_) => "waiting for open, moist, sunlit soil".into(),
+                Some(seed) if seed.moist_ticks > 0 => "soaking".into(),
+                Some(_) => "waiting for moist, open soil".into(),
                 None => "no loose seed".into(),
             };
             lines.insert(
                 3,
                 format!(
-                    "Seeds | {phase} | sprouted {} (mint) | expired {}",
-                    seeds.sprouted, seeds.expired
+                    "{} | {phase} | sprouted {} (mint) | expired {}",
+                    seeds.head.as_ref().map_or("Grass", |h| h.stage(o.tick)),
+                    seeds.sprouted,
+                    seeds.expired
                 ),
             );
         }
@@ -2714,21 +2714,111 @@ mod grass_seed_trial {
     }
 
     #[test]
-    fn an_opaque_shade_at_the_destination_delays_the_first_root() {
+    fn a_seed_sprouts_in_shade_but_the_new_shoot_needs_light_to_survive() {
         let mut bed = trial();
-        for _ in 0..36 {
+        for _ in 0..60 {
             bed.tick();
+            if bed.plants.observe().grass_seeds.pending.is_some() {
+                break;
+            }
         }
         let seed = bed.plants.observe().grass_seeds.pending.unwrap();
-        assert_eq!(bed.shade_x, seed.grass.origin[0]);
+        bed.shade_x = seed.grass.origin[0];
         bed.command(Command::Shade);
-        for _ in 0..6 {
+        for _ in 0..12 {
             bed.tick();
         }
-        assert_eq!(bed.plants.observe().grass_seeds.pending, Some(seed));
-        bed.command(Command::Shade);
-        bed.tick();
-        assert_eq!(bed.plants.observe().grass_seeds.sprouted, 1);
+        let o = bed.plants.observe();
+        let child = *o.parents.first_key_value().unwrap().0;
+        let shoot = o
+            .tissues
+            .iter()
+            .find(|t| t.organism == child && t.role == Role::Shoot)
+            .unwrap();
+        assert!(shoot.health > 0 && shoot.shade_ticks > 0);
+        for _ in 0..170 {
+            bed.tick();
+        }
+        assert!(
+            bed.plants
+                .observe()
+                .tissues
+                .iter()
+                .all(|t| t.id != shoot.id || t.health == 0)
+        );
+    }
+
+    #[test]
+    fn one_head_sheds_twice_then_only_that_shoot_withers_and_regrows() {
+        let mut bed = trial();
+        for _ in 0..37 {
+            bed.tick();
+        }
+        let before = bed.plants.observe();
+        let shoot = before.grass_seeds.head.as_ref().unwrap().shoot;
+        let parent = before.tissues.iter().find(|t| t.id == shoot).unwrap();
+        let mut releases = Vec::new();
+        for tick in 38..=66 {
+            let prior = bed.plants.observe();
+            bed.tick();
+            let o = bed.plants.observe();
+            assert_conserved(&prior, &o);
+            if let Some(seed) = &o.grass_seeds.pending
+                && seed.released == tick
+            {
+                assert_eq!(seed.parent, parent.organism);
+                releases.push((tick, seed.grass.origin));
+            }
+            if tick < 58 {
+                let h = o.grass_seeds.head.as_ref().unwrap();
+                assert_eq!(h.shoot, shoot);
+                if tick > 48 {
+                    assert_eq!(h.stage(tick), "withering");
+                }
+            } else {
+                assert!(o.grass_seeds.head.is_none());
+                assert!(o.tissues.iter().all(|t| t.id != shoot));
+            }
+        }
+        assert_eq!(releases, [(42, [6, 3]), (48, [12, 3])]);
+        let o = bed.plants.observe();
+        assert_eq!(o.parents.len(), 2);
+        assert!(o.tissues.iter().any(|t| t.cell == parent.cell
+            && t.role == Role::Shoot
+            && t.organism == parent.organism
+            && t.health == 100));
+        for t in before.tissues.iter().filter(|t| t.id != shoot) {
+            assert!(o.tissues.iter().any(|alive| alive.id == t.id));
+        }
+    }
+
+    #[test]
+    fn rain_can_wake_the_same_seed_after_the_head_is_gone() {
+        let mut bed = trial();
+        for _ in 0..42 {
+            bed.tick();
+        }
+        bed.command(Command::Water);
+        let seed = bed.plants.observe().grass_seeds.pending.unwrap();
+        for _ in 0..19 {
+            bed.tick();
+        }
+        let waiting = bed.plants.observe();
+        assert!(waiting.grass_seeds.head.is_none());
+        assert_eq!(waiting.grass_seeds.pending.as_ref(), Some(&seed));
+        bed.command(Command::Water);
+        for _ in 0..3 {
+            bed.tick();
+        }
+        let awake = bed.plants.observe();
+        assert_eq!(awake.grass_seeds.sprouted, 1);
+        let root = awake
+            .tissues
+            .iter()
+            .find(|t| t.cell == seed.grass.origin)
+            .unwrap();
+        assert_eq!(awake.parents[&root.organism], seed.parent);
+        assert_eq!(root.stores, seed.grass.traits.starting_reserves);
     }
 
     #[test]
@@ -2746,13 +2836,13 @@ mod grass_seed_trial {
             }
         }
         let seed = wet.plants.observe().grass_seeds.pending.unwrap();
-        assert_eq!((seed.released, seed.grass.origin), (36, [11, 3]));
+        assert_eq!((seed.released, seed.grass.origin), (42, [6, 3]));
         dry.command(Command::Activate);
         dry.command(Command::Pause);
         let paused = dry.plants.clone();
         dry.advance(Duration::from_secs(2));
         assert_eq!(dry.plants, paused);
-        for age in 1..=12 {
+        for age in 1..=96 {
             let a = wet.plants.observe();
             let b = dry.plants.observe();
             wet.tick();

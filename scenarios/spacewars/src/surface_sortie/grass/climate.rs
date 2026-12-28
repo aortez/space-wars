@@ -83,7 +83,7 @@ fn conditions(
 pub(super) struct Sites<'a> {
     world: &'a SpacewarsState,
     setup: &'a MatchPlanting,
-    air: Option<crate::atmosphere::AtmosphereField>,
+    pub(super) air: Option<crate::atmosphere::AtmosphereField>,
     before: &'a plants::Observation,
     poses: &'a BTreeMap<u64, Pose>,
     light: &'a Sunlight,

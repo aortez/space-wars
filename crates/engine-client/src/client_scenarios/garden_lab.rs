@@ -23,7 +23,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Garden Lab: up/down chooses a control; Space or gamepad bottom face activates it. Left/right moves the opaque shade. Controls include pause/step, speed, light, nutrients, water, shade, inspection, cutting, fresh planting, tissue limits 1–128 and spread 0–8 cells. Limits apply in place; full supplies do not guarantee affordable growth. R restarts; Esc/Start opens host pause. Green living, amber stressed, grey dead; cyan lines show real connections. A pink outline identifies the selected tissue. Physiology ticks are 1000ms, default viewing is 1x, maximum 16x, run limit 480 ticks. Moss controls place deliberate patches on dirt and a movable rock, turn the rock, break its edge, remove it or scrape a strip; olive moss tolerates the dim room, while darkness and the rock's shaded underside still kill it. Light also cycles to dark. Choose Grass seed trial to start a fresh bed at 4x. Gold seeds can sprout into mint green patches. Switch Water off during a hop to watch a seed expire. The last control shows the tree bed, a conifer beside grass with its own controls and clock (16x to start, up to 64x, 2000-tick run): its sun shines a little from the left, from overhead or a little from the right, its tree's wood and needles let part of the light through, bids show yellow when won, red when refused and grey when outbid, and a control cuts the selected or lowest branch. Physical wood hangs the trees' wood on hinges under gravity as they grow: light or heavy snow lands on the selected wood or else the lowest branch's tip, a branch that breaks, is cut or is shed falls to the dirt as grey dead wood, and a tree that dies stands as dead wood until the bed's 256 dead segments are full and the oldest are cleared.",
+    controls_help: "Garden Lab: up/down chooses a control; Space or gamepad bottom face activates it. Left/right moves the opaque shade. Controls include pause/step, speed, light, nutrients, water, shade, inspection, cutting, fresh planting, tissue limits 1–128 and spread 0–8 cells. Limits apply in place; full supplies do not guarantee affordable growth. R restarts; Esc/Start opens host pause. Green living, amber stressed, grey dead; cyan lines show real connections. A pink outline identifies the selected tissue. Physiology ticks are 1000ms, default viewing is 1x, maximum 16x, run limit 480 ticks. Moss controls place deliberate patches on dirt and a movable rock, turn the rock, break its edge, remove it or scrape a strip; olive moss tolerates the dim room, while darkness and the rock's shaded underside still kill it. Light also cycles to dark. Choose Grass seed trial to start a fresh bed at 4x. Green seed heads ripen to gold, shed seeds and wither. Mint shoots mark new patches. Turn Water off as a seed falls, then back on to wake it before it expires. Shade lets a seed sprout but starves its shoot. The last control shows the tree bed, a conifer beside grass with its own controls and clock (16x to start, up to 64x, 2000-tick run): its sun shines a little from the left, from overhead or a little from the right, its tree's wood and needles let part of the light through, bids show yellow when won, red when refused and grey when outbid, and a control cuts the selected or lowest branch. Physical wood hangs the trees' wood on hinges under gravity as they grow: light or heavy snow lands on the selected wood or else the lowest branch's tip, a branch that breaks, is cut or is shed falls to the dirt as grey dead wood, and a tree that dies stands as dead wood until the bed's 256 dead segments are full and the oldest are cleared.",
     create,
 };
 
@@ -361,7 +361,7 @@ impl ClientScenario for GardenLabClientScenario {
             "garden_lab={}",
             serde_json::json!({
                 "biological_state":format!("{:?}",o),"current_decisions":format!("{:?}",s.current_plan()),
-                "seed_trial":s.seed_trial,"seeds":{"pending":o.grass_seeds.pending.is_some(),"sprouted":o.grass_seeds.sprouted,"expired":o.grass_seeds.expired,"parents":o.parents},
+                "seed_trial":s.seed_trial,"seeds":{"head":o.grass_seeds.head.as_ref().map(|h| (h.shoot,h.stage(o.tick))),"pending":o.grass_seeds.pending.is_some(),"moist_ticks":o.grass_seeds.pending.as_ref().map(|s|s.moist_ticks),"sprouted":o.grass_seeds.sprouted,"expired":o.grass_seeds.expired,"parents":o.parents},
                 "run_state":if o.tick >= scenario_garden_lab::MAX_TICKS { "complete" } else if s.paused { "lab_paused" } else { "running" },
                 "tissue_limit":s.grass.traits.max_tissues,"spread_radius":s.grass.traits.radius,
                 "pending_ns":s.pending_ns(),"growth_summary":s.growth_summary(),"admission_summary":s.admission_summary(),"admission_tick":o.ledger.tick,"admission":format!("{:?}",o.ledger.results),
@@ -587,27 +587,41 @@ mod tests {
     fn garden_render_contract_grass_seed_and_new_patch_are_visible() {
         let mut s = GardenLabScenario::init((), 42);
         s.command(Command::SeedTrial);
-        for _ in 0..38 {
+        for _ in 0..42 {
             s.tick();
         }
-        let flight = GardenLabScenario::render_frame(&s);
+        let ripe = s.plants.observe();
+        assert!(ripe.grass_seeds.head.is_some() && ripe.grass_seeds.pending.is_some());
+        // Isolate the two gold objects so the head cannot hide a missing seed.
+        let mut head = GardenLabScenario::render_frame(&s);
+        head.layers.retain(|l| l.z == 3);
+        s.tick();
+        let mut flight = GardenLabScenario::render_frame(&s);
+        flight.layers.retain(|l| l.z == 4);
         for _ in 0..4 {
             s.tick();
         }
         let sprout = GardenLabScenario::render_frame(&s);
         for (w, h) in [(800., 480.), (1280., 720.)] {
             let viewport = Viewport::new(w, h);
-            let gold = raster(&flight, viewport)
-                .as_slice()
-                .iter()
-                .filter(|p| p.r > 245 && (190..=205).contains(&p.g) && p.b < 55)
-                .count();
+            let gold = |frame: &RenderFrame| {
+                raster(frame, viewport)
+                    .as_slice()
+                    .iter()
+                    .filter(|p| p.r > 245 && (190..=205).contains(&p.g) && p.b < 55)
+                    .count()
+            };
+            let grains = gold(&head);
+            let seed = gold(&flight);
             let mint = raster(&sprout, viewport)
                 .as_slice()
                 .iter()
                 .filter(|p| p.r < 45 && p.g > 230 && (180..=205).contains(&p.b))
                 .count();
-            assert!(gold > 8 && mint > 20, "{w}x{h} seed {gold} sprout {mint}");
+            assert!(
+                grains > 20 && seed > 8 && mint > 20,
+                "{w}x{h} grains {grains} seed {seed} sprout {mint}"
+            );
         }
     }
 

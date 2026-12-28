@@ -1,7 +1,9 @@
 //! Versioned, deterministic grass policy. Physiology remains owned by `Plants`.
 use super::*;
+mod flower;
+pub use flower::Flower;
 mod seeds;
-pub use seeds::{MAX_OFFSPRING, Seed, Seeds};
+pub use seeds::{MAX_OFFSPRING, Seed, SeedHead, Seeds};
 pub mod transfer;
 
 pub const POLICY: u64 = 0x6772_6173_7300_0002;
@@ -221,7 +223,12 @@ impl Grass {
         let mut shoots: Vec<_> = o
             .tissues
             .iter()
-            .filter(|t| ours(t) && t.role == Role::Shoot && t.size < 3)
+            .filter(|t| {
+                ours(t)
+                    && t.role == Role::Shoot
+                    && t.size < 3
+                    && o.grass_seeds.head.as_ref().is_none_or(|h| h.shoot != t.id)
+            })
             .collect();
         shoots.sort_by_key(|t| (t.invested.iter().sum::<u64>(), t.id));
         for t in shoots {
