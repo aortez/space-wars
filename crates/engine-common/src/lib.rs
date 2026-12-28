@@ -5963,6 +5963,8 @@ pub enum SpacewarsController {
     RecoveryBot,
     /// The recovery bot with its transfer legs flown by the learned flight stack.
     LearnedFlightBot,
+    /// Strategic `MissionBot` executive paired with a unified C3 ship brain.
+    C3ShipBot,
 }
 impl SpacewarsController {
     /// Automatic matches fill human seats but retain an explicitly chosen bot.

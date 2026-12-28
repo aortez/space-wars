@@ -582,6 +582,32 @@ pub fn save_unique(
     Err(error("creature brain library is full"))
 }
 
+/// Builds a validated [`CreatureBrainEntry`] directly from an in-memory
+/// [`C3Genome`] and provenance metadata (used by both local and `--remote`
+/// promotion) without writing it to disk.
+pub fn build_entry_from_genome(
+    name: &str,
+    task: CreatureTask,
+    genome: C3Genome,
+    generation: Option<u32>,
+    source_run_id: Option<String>,
+    notes: Option<String>,
+) -> Result<CreatureBrainEntry, EvolutionError> {
+    let slug = slug_from_name(name)?;
+    let source_run_id = source_run_id
+        .map(|s| s.trim().chars().take(MAX_RUN_ID_LEN).collect::<String>())
+        .filter(|s| !s.is_empty());
+    let origin = CreatureBrainOrigin {
+        name: name.trim().to_owned(),
+        task,
+        source_run_id,
+        generation,
+        recipe: Some(crate::creature_task::recipe_id(task).to_owned()),
+        notes: notes.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
+    };
+    CreatureBrainEntry::new(slug, origin, genome)
+}
+
 /// Builds a validated [`CreatureBrainEntry`] from a saved training run
 /// directory without writing it to disk.
 pub fn build_entry_from_run(
@@ -590,7 +616,6 @@ pub fn build_entry_from_run(
     genome_spec: Option<&str>,
     notes: Option<String>,
 ) -> Result<CreatureBrainEntry, EvolutionError> {
-    let slug = slug_from_name(name)?;
     let config = Trainer::read_config(run_dir).map_err(error)?;
     let snapshot = Trainer::read_snapshot(run_dir).ok();
     let (genome, generation) = match genome_spec {
@@ -628,16 +653,8 @@ pub fn build_entry_from_run(
     let source_run_id = run_dir
         .file_name()
         .and_then(|n| n.to_str())
-        .map(|s| s.chars().take(MAX_RUN_ID_LEN).collect());
-    let origin = CreatureBrainOrigin {
-        name: name.trim().to_owned(),
-        task: config.task,
-        source_run_id,
-        generation,
-        recipe: Some(crate::creature_task::recipe_id(config.task).to_owned()),
-        notes: notes.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
-    };
-    CreatureBrainEntry::new(slug, origin, genome)
+        .map(str::to_owned);
+    build_entry_from_genome(name, config.task, genome, generation, source_run_id, notes)
 }
 
 /// Promotes the latest champion (or a specific genome file/ID) from a saved
@@ -1581,5 +1598,38 @@ mod tests {
         assert!((-1000..=1000).contains(&controls.power_milli));
         driver.reset();
         assert_eq!(driver.last_tank_controls(), TankControls::default());
+    }
+
+    #[test]
+    fn build_entry_from_genome_roundtrips_spacewars_ship_brain() {
+        let dir = tempfile::tempdir().unwrap();
+        let genome = C3Genome::random_for_binding(42, 0, BrainBinding::ship());
+        let entry = build_entry_from_genome(
+            "Ship V5",
+            CreatureTask::SpacewarsShip,
+            genome,
+            Some(1186),
+            Some("run-ship-v5-1798374830".into()),
+            Some("promoted remotely".into()),
+        )
+        .unwrap();
+        assert_eq!(entry.slug, "ship-v5");
+        assert_eq!(entry.origin.task, CreatureTask::SpacewarsShip);
+        assert_eq!(entry.origin.generation, Some(1186));
+        assert_eq!(
+            entry.origin.source_run_id.as_deref(),
+            Some("run-ship-v5-1798374830")
+        );
+        assert_eq!(entry.origin.notes.as_deref(), Some("promoted remotely"));
+        assert_eq!(
+            entry.origin.recipe.as_deref(),
+            Some(crate::creature_task::recipe_id(CreatureTask::SpacewarsShip))
+        );
+
+        save(dir.path(), &entry, false).unwrap();
+        let loaded = load(dir.path(), "ship-v5").unwrap();
+        assert_eq!(loaded, entry);
+        let driver = LiveCreatureDriver::from_entry(&loaded, BodyProfile::ship()).unwrap();
+        assert_eq!(driver.slug(), "ship-v5");
     }
 }

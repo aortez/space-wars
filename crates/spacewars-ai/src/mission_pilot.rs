@@ -128,6 +128,8 @@ mod disengagement;
 mod keep_out;
 #[path = "mission_pod_survival.rs"]
 mod pod_survival;
+#[path = "mission_ship_orders.rs"]
+mod ship_orders;
 pub use disengagement::{
     ContinuationReport, DisengagementAttempt, MissionDisengagement, Successor, SuccessorComparison,
     SuccessorComparisonJob, SuccessorContinuation,
@@ -382,6 +384,7 @@ pub struct MaterialMissionPilot {
     landing_reference: Option<crate::mission_evaluation::CostedLandingReference>,
     learned_transfer: bool,
     leg: Option<FlightLeg>,
+    ship_orders: Option<scenario_spacewars::surface_sortie::ship_episode::ShipOrders>,
     climb: Option<Climb>,
     learned_bearing: Option<transfer_approach::LearnedBearing>,
     pod_departure: Option<defended_recovery::PodDeparture>,
@@ -505,6 +508,7 @@ impl MaterialMissionPilot {
             landing_reference: None,
             learned_transfer: false,
             leg: None,
+            ship_orders: None,
             climb: None,
             learned_bearing: None,
             pod_departure: None,
@@ -712,6 +716,15 @@ impl MaterialMissionPilot {
     /// to a learned host.
     pub fn flight_leg(&self) -> Option<FlightLeg> {
         self.leg
+    }
+    /// Orthogonal executive [`ShipOrders`] derived from the last mission tick
+    /// for a unified C3 ship brain (`ship_polar_v1` / `ship_controls_v1`), or
+    /// `None` when the tick belongs to scripted on-foot, escape-pod, tank, or
+    /// hatch-exit control.
+    pub fn ship_orders(
+        &self,
+    ) -> Option<scenario_spacewars::surface_sortie::ship_episode::ShipOrders> {
+        self.ship_orders
     }
     /// Whether a leg may be published this tick: the binding is on and the
     /// pilot is aboard an armed, flyable ship with its feet off the ground.
@@ -1014,6 +1027,7 @@ impl MaterialMissionPilot {
             if let Some(probe) = probe {
                 probe.reason = Some("observation version or actor mismatch");
             }
+            self.ship_orders = None;
             return CombatIntent::default();
         }
         if self.previous_tick == Some(p.tick) {
@@ -1027,6 +1041,7 @@ impl MaterialMissionPilot {
             .is_some_and(|m| m.seats.is_some() && !crate::multi_seat::seat_alive(m, p.owner))
         {
             self.leg = None;
+            self.ship_orders = None;
             self.capture = None;
             self.recovery = None;
             self.telemetry.target = None;
@@ -1047,6 +1062,7 @@ impl MaterialMissionPilot {
         self.telemetry.rival = self.multi_seat.rival();
         if let Some(intent) = self.tank_trip_intent(o) {
             self.leg = None;
+            self.ship_orders = None;
             self.previous_tick = Some(p.tick);
             self.previous_intent = intent;
             return intent;
@@ -1080,6 +1096,7 @@ impl MaterialMissionPilot {
         self.observe_landing_handoff(o);
         self.telemetry.capture = self.capture.as_ref().map(|c| c.telemetry().clone());
         self.telemetry.recovery = self.recovery.as_ref().map(|r| r.telemetry().clone());
+        self.ship_orders = self.derive_ship_orders(o, result);
         self.previous_tick = Some(p.tick);
         self.previous_intent = result;
         if let Some(trial) = continuation {
@@ -1106,6 +1123,7 @@ impl MaterialMissionPilot {
         self.telemetry.combat = None;
         self.telemetry.reason = None;
         self.leg = None;
+        self.ship_orders = None;
         let c = &o.local.combat;
         let p = &c.recovery.flight.pilot;
         self.update_capture_escape(o);
