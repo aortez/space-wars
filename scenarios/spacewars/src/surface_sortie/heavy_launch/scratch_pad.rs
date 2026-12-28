@@ -1043,6 +1043,14 @@ impl ScratchPadLauncher {
                 && here.x > -8.50
                 && here.x < -6.30
                 && here.y < SILL_TOP + half_h + 0.12;
+            let wall_blocked = state.combat_enabled()
+                && state.has_foundry_for(self.player)
+                && !on_left_sill
+                && here.x < -4.85
+                && suit.grounded()
+                && err.abs() > 0.35
+                && suit.relative_speed.abs() < 0.14
+                && self.stage_ticks > 300;
             let climbing_wall = climb_pit && here.x > -6.75 && here.y < -0.05 + half_h;
             return pack_action(SurfaceSortieAction {
                 horizontal: if climbing_wall || in_foundry_notch {
@@ -1050,8 +1058,10 @@ impl ScratchPadLauncher {
                 } else {
                     (err * 2.2).clamp(-0.56, 0.56)
                 },
-                primary_held: self
-                    .jump_if(step_onto_sill || foundry_gap || climb_pit, suit.grounded()),
+                primary_held: self.jump_if(
+                    step_onto_sill || foundry_gap || climb_pit || wall_blocked,
+                    suit.grounded(),
+                ),
                 ..Default::default()
             });
         }

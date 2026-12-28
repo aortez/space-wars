@@ -247,12 +247,50 @@ impl FieldFoundry {
     pub(crate) fn casting_geometry(
         recipe: FoundryRecipe,
         pad_origin: Vec2,
+        shifted_hearth_top: Option<Vec2>,
         pad_up: Vec2,
         pad_right: Vec2,
         deck_half: Vec2,
     ) -> (Vec2, f32, Vec2) {
         let pad_angle = rotation_for_direction(pad_up);
         let upright_angle = libm::atan2f(pad_up.y, pad_up.x);
+        if let Some(hearth_top) = shifted_hearth_top {
+            return match recipe {
+                FoundryRecipe::FrontPier | FoundryRecipe::RearPier => (
+                    hearth_top + pad_up * (SCRATCH_PIER_HALF.y + 0.015),
+                    pad_angle,
+                    SCRATCH_PIER_HALF,
+                ),
+                FoundryRecipe::TrussDeck => (
+                    hearth_top - pad_right * 0.55 + pad_up * (deck_half.y + 0.025),
+                    pad_angle,
+                    deck_half,
+                ),
+                FoundryRecipe::HeavyTank => (
+                    hearth_top + pad_up * (TankSpec::HEAVY.half.x + 0.015),
+                    upright_angle,
+                    TankSpec::HEAVY.half,
+                ),
+                FoundryRecipe::StarshipCore => (
+                    hearth_top + pad_up * (STARSHIP_CORE_HALF.y + 0.015),
+                    pad_angle,
+                    STARSHIP_CORE_HALF,
+                ),
+                FoundryRecipe::FoundryCanopy => (
+                    hearth_top + pad_up * CANOPY_ELEVATION,
+                    pad_angle,
+                    CANOPY_HALF,
+                ),
+                FoundryRecipe::DefenseTurret => (
+                    hearth_top + pad_up * (TURRET_HALF.y + 0.015),
+                    pad_angle,
+                    TURRET_HALF,
+                ),
+                FoundryRecipe::MineralIngot => {
+                    (hearth_top + pad_up * 0.16, pad_angle, Vec2::new(0.20, 0.12))
+                }
+            };
+        }
         match recipe {
             FoundryRecipe::FrontPier | FoundryRecipe::RearPier => (
                 pad_origin
@@ -304,6 +342,22 @@ impl FieldFoundry {
         }
     }
 
+    fn shifted_hearth_top(
+        world: &PhysicsWorld,
+        foundry_id: PhysicsId,
+        pad_origin: Vec2,
+        pad_up: Vec2,
+        pad_right: Vec2,
+    ) -> Option<Vec2> {
+        let nominal = pad_origin + pad_right * FOUNDRY_X + pad_up * SILL_TOP;
+        world
+            .motion(physics::primary_body(foundry_id))
+            .and_then(|m| {
+                let live = m.position + pad_up * FOUNDRY_HALF.y;
+                ((live - nominal).dot(pad_right).abs() > 0.35).then_some(live)
+            })
+    }
+
     /// Verify that the physical volume where the cast part will appear is free
     /// of obstructions (excluding only the hearth itself and the consumed ore
     /// boulder — never excluding the pilot or previously cast hardware).
@@ -321,8 +375,9 @@ impl FieldFoundry {
         if recipe == FoundryRecipe::MineralIngot {
             return true;
         }
+        let shifted = Self::shifted_hearth_top(world, foundry_id, pad_origin, pad_up, pad_right);
         let (pos, angle, half) =
-            Self::casting_geometry(recipe, pad_origin, pad_up, pad_right, deck_half);
+            Self::casting_geometry(recipe, pad_origin, shifted, pad_up, pad_right, deck_half);
         let shrink = Vec2::new((half.x - 0.012).max(0.05), (half.y - 0.012).max(0.05));
         if let Some(id) = boulder {
             world.current_cuboid_is_clear(
@@ -682,8 +737,10 @@ impl FieldFoundry {
         self.hand = Some(hearth_pose.position + pad_up * (FOUNDRY_HALF.y + 0.24));
 
         if self.smelt_elapsed >= FOUNDRY_SMELT_SECONDS {
+            let shifted =
+                Self::shifted_hearth_top(&physics.world, foundry_id, pad_origin, pad_up, pad_right);
             let (position, angle, _) =
-                Self::casting_geometry(recipe, pad_origin, pad_up, pad_right, deck_half);
+                Self::casting_geometry(recipe, pad_origin, shifted, pad_up, pad_right, deck_half);
             self.reset_work();
             self.casts_completed = self.casts_completed.saturating_add(1);
             self.cast_flash_ticks = 30;

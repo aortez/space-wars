@@ -292,9 +292,53 @@ atmospheres and seeded lakes:
 | `7` | `1` | Planet 2 (`78.5 m`, Thick) | `19,774` (`329.6 s`) | `60.2 m` (`>= 55.0 m`) | `16.5 m/s` |
 
 Initialization tests also verify 3-planet seeds `[0, 1, 7, 42]` and 4-seat
-5-planet rosters (`seed = 42`) start with zero pre-placed orbiting ships,
-refuse premature recovery or ground/atmospheric deployment, and remain dry
-and intact over 10 seconds idle.
+5-planet rosters (`seed = 42`, `seed = 7`) start with zero pre-placed orbiting
+ships, refuse premature recovery or ground/atmospheric deployment, and remain
+dry and intact over 10 seconds idle.
+
+### Full 4-seat, 5-planet all-bot matches (FFA & 2v2)
+
+End-to-end 4-seat, 5-planet multi-bot qualification tests
+(`four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly`
+and
+`four_seat_five_planet_two_vs_two_planetary_start_bots_launch_and_cooperate_cleanly`)
+run all four seats autonomously for `36,000` ticks (10 simulated minutes) with
+the complete live match stack enabled—seeded atmospheres, seeded planetary
+winds, seeded lakes and water cycle, climate plants, garrisons, bases, and full
+combat:
+
+| Mode | Seed | Seats launched | Emergent orbital activity | Terrain / physics audit |
+|---|---:|---|---|---|
+| 4-seat FFA | `42` | `2/4` (`P3 @ 14,120`, `P4 @ 24,606`; `<= 36,000` ticks) | `6` orbital raids (`6` cannon shots crippling `P1` and `P2`'s launch pads), `2` planet capture sorties, `1` field-foundry repair | Clean (`0` issues) |
+| 4-seat 2v2 | `7` | `2/4`, both teams (`P1 @ 18,228`, `P4 @ 22,951`; `<= 42,000` ticks) | `4` enemy-only orbital raids (`5` cannon shots), `4` cooperative capture sorties, `1` field-foundry repair, zero teammate targeting or friendly raids | Clean (`0` issues) |
+
+Stress-testing all four bots simultaneously under real wind, localized moving
+storms, tidal gravity, and diverse planet radii uncovered and resolved several
+physical and AI edge cases:
+
+- **Non-homeworld ore-seam terrain sync & outpost haul jetpack:**
+  `ensure_planetary_ore_deposit` now calls `refresh_planet_terrain` and flushes
+  Rapier's query pipeline after enriching neutral-world bedrock cells to `ORE`,
+  matching homeworld vein enrichment and keeping chunk revisions, geometry, and
+  colliders synchronized for `terrain_diagnostics()`; `ForwardOutpostBuilder`
+  now uses `step_jetpack_hop` when climbing out of a pit toward a calved ore
+  boulder and finishes smelting an already-quarried boulder while the Base
+  still needs minerals.
+- **Live shifted-hearth pose tracking:** `FieldFoundry::casting_geometry` and
+  `FoundryLauncher` track the live hearth position whenever an unbolted or
+  raid-displaced foundry settles more than `0.35 m` off its nominal `FOUNDRY_X`
+  slot while remaining bit-exact on nominal pads.
+- **Multi-planet staging, wind & traversal hardening:** Increased combat
+  `HeavyTank` gantry cliff margin (`-1.08 m` vs. `-0.28 m` drop-off) on windy
+  worlds against live wind and storms, added velocity-damped wind
+  station-keeping in `ExcavateTrench` and `LockSled` wind-drift bracing in
+  `crew_launcher_actions_for`, added vent-slot & vent-pit tank recovery and
+  backward-grip release in `SalvageTank` / `MountCore`, fixed missing
+  landing-brake guards and `HaulOre` deck-edge / unreachable-boulder filters,
+  and added eliminated-seat launcher cleanup in `engine-client`.
+- **2v2 simultaneous-capture reconsideration:** `MissionPilot` now immediately
+  reconsiders an aboard unclaimed `Capture` approach the tick a teammate claims
+  that planet first, avoiding redundant landings on allied worlds.
 
 ## Try it
 

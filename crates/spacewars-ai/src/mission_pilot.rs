@@ -1293,9 +1293,15 @@ impl MaterialMissionPilot {
         };
         if let Some(target) = self.telemetry.target {
             let planet = o.planets.iter().find(|planet| planet.index == target);
+            let aboard_unclaimed_capture = self.capture.as_ref().is_some_and(|c| {
+                matches!(p.location, PilotLocation::Aboard(_))
+                    && c.telemetry().landing.claimed_tick.is_none()
+            });
             if planet.is_none() {
                 self.reconsider(p.tick, "destination disappeared", true);
-            } else if self.capture.is_none() && planet.is_some_and(owned) {
+            } else if (self.capture.is_none() || aboard_unclaimed_capture)
+                && planet.is_some_and(owned)
+            {
                 self.reconsider(p.tick, "destination already secured", false);
             }
         }

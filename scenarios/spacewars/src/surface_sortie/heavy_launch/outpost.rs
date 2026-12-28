@@ -432,13 +432,14 @@ impl SurfaceSortieState {
         if !vein_coords.is_empty()
             && let Some(planet_terrain) = self.world.terrain.planets.get_mut(&planet_index)
         {
-            // Replacing ROCK with ORE changes only the material tag of existing
-            // solid cells (zero geometry/collider change), so updating `hash`
-            // refreshes terrain art and mining without perturbing Rapier handles.
             let _ = planet_terrain
                 .field
                 .replace_material(&vein_coords, crate::terrain::ORE);
-            planet_terrain.hash = planet_terrain.field.hash();
+            crate::terrain::refresh_planet_terrain(&mut self.world, planet_index);
+            if self.world.physics.material_queries_dirty {
+                let _ = self.world.physics.world.step(1e-6);
+                self.world.physics.material_queries_dirty = false;
+            }
             let local_up = pad_up.rotate_radians(-frame.angle);
             let local_theta = libm::atan2f(local_up.y, local_up.x);
             self.world
@@ -2064,6 +2065,20 @@ impl ForwardOutpostBuilder {
             self.carry = None;
             self.carry_settled_ticks = 0;
             action.primary_held = self.elapsed_ticks % 18 < 6;
+            if suit.get_up_attempts >= 8
+                && matches!(
+                    suit.get_up_result,
+                    engine_rapier::spaceling::SpacelingGetUpResult::NoSupport
+                        | engine_rapier::spaceling::SpacelingGetUpResult::Blocked
+                )
+            {
+                let dir = if (self.elapsed_ticks / 75).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                action.horizontal = 0.75 * dir;
+            }
             return (action, fasten_held, mining);
         }
 
@@ -2479,7 +2494,7 @@ impl ForwardOutpostBuilder {
         {
             Some(FoundryRecipe::FoundryCanopy)
         } else if self.smelt_minerals
-            && base_waiting_minerals
+            && (base_waiting_minerals || (base_needs_minerals && !outpost.feedstock.is_empty()))
             && ingots_smelted < MAX_INGOTS_PER_SORTIE
             && has_ore_or_boulder
             && (!self.reboard_when_done
@@ -2696,13 +2711,7 @@ impl ForwardOutpostBuilder {
             let dy = (b_pos - suit.motion.position).dot(suit_up);
             if standing_on_boulder || dist > 1.05 || dx.abs() > 0.72 || dx.abs() < 0.25 {
                 if self.hop_ticks > 0 {
-                    action.primary_held = true;
-                    action.horizontal = if self.hop_ticks > 10 {
-                        0.0
-                    } else {
-                        dx.signum() * 0.75
-                    };
-                    self.hop_ticks -= 1;
+                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
                     return (action, fasten_held, mining);
                 }
                 action.horizontal = if standing_on_boulder || dx.abs() < 0.25 {
@@ -2721,10 +2730,9 @@ impl ForwardOutpostBuilder {
                     && suit.grounded()
                     && jetpack_charge >= 0.45
                 {
-                    self.hop_ticks = 16;
+                    self.hop_ticks = 22;
                     self.stuck_ticks = 0;
-                    action.primary_held = true;
-                    action.horizontal = 0.0;
+                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
                 }
             } else if self.toggle_cooldown == 0 {
                 self.hop_ticks = 0;
