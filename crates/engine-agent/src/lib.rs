@@ -5,12 +5,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod c3_ship_host;
 pub mod creature_brains;
 pub mod creature_task;
 pub mod duck_analysis;
 pub mod duck_recipe;
 pub mod evolution;
 pub mod line_diagnostic;
+pub mod match_bench;
 pub mod nes_training;
 pub mod remote;
 pub mod ship_arrival;

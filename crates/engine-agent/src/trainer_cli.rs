@@ -1,9 +1,9 @@
 //! Command-line access to the job owner used by the Training view.
 use clap::{Args, Subcommand, ValueEnum};
 use engine_agent::{
-    creature_brains, creature_task,
+    c3_ship_host, creature_brains, creature_task,
     duck_analysis::{self, AnalysisConfig, AnalysisSuite},
-    duck_recipe,
+    duck_recipe, match_bench,
     remote::{
         AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, QueueJobSpec,
         QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteClient, RemoteEvent,
@@ -223,6 +223,55 @@ pub(super) enum Command {
         remote: Option<String>,
         #[command(subcommand)]
         action: QueueCommand,
+    },
+    /// Run parallel headless 1v1 Spacewars matches (seat-swapped per seed) to benchmark
+    /// a C3 ship brain or bot controller against other bots and diff against a saved baseline.
+    MatchBench {
+        /// Candidate bot controller (`c3-ship`, `recovery-v1`, `learned-flight-v1`, `value-v13`,
+        /// `mission-v12`, `planner-bot`, or `legacy-bot`).
+        #[arg(long, default_value = "c3-ship")]
+        candidate: String,
+        /// One or more opponent bot controllers (comma-separated or repeated; defaults to
+        /// `recovery-v1,learned-flight-v1`).
+        #[arg(long = "opponent", value_delimiter = ',', default_values_t = vec!["recovery-v1".to_string(), "learned-flight-v1".to_string()])]
+        opponents: Vec<String>,
+        /// C3 ship brain slug, genome ID, `builtin:<slug>`, or file path for `c3-ship` candidate.
+        /// Defaults to the highest-generation `SpacewarsShip` brain in the local library.
+        #[arg(long)]
+        brain: Option<String>,
+        /// Optional C3 ship brain specifier when an opponent is also `c3-ship` (brain vs brain).
+        #[arg(long)]
+        opponent_brain: Option<String>,
+        /// Override the C3 brain library directory. Defaults to `<config-dir>/training/creature-brains`.
+        #[arg(long)]
+        library: Option<PathBuf>,
+        /// Hand `weapons_free` combat orders back to scripted `MissionBot` so C3 flies nav + landing only.
+        #[arg(long)]
+        no_c3_combat: bool,
+        /// Seed range or list (e.g. `1..=6`, `1,2,3`). Each seed runs twice (swapped seats).
+        #[arg(long, default_value = "1..=6")]
+        seeds: String,
+        /// Simulated match length limit in seconds (`0` for unlimited).
+        #[arg(long, default_value_t = 180)]
+        seconds: u64,
+        /// Omit the government tank garrison (pure ship-vs-ship transfer, capture, and combat).
+        #[arg(long)]
+        no_garrison: bool,
+        /// Enable Planetary Start (both pilots build and launch rockets from scratch).
+        #[arg(long)]
+        planetary: bool,
+        /// Parallel worker threads. Defaults to rayon's thread pool.
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Output format (`table` renders a summary + optional baseline delta; `json` prints full JSON).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+        /// Save the full structured JSON report to this path for later `--baseline` comparisons.
+        #[arg(long, value_name = "PATH")]
+        json_out: Option<PathBuf>,
+        /// Compare against a previously saved JSON report and print inline deltas.
+        #[arg(long, value_name = "PATH")]
+        baseline: Option<PathBuf>,
     },
 }
 
@@ -1329,6 +1378,37 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Brain { action } => run_brain_command(action),
         Command::Queue { remote, action } => run_queue_command(remote, action),
+        Command::MatchBench {
+            candidate,
+            opponents,
+            brain,
+            opponent_brain,
+            library,
+            no_c3_combat,
+            seeds,
+            seconds,
+            no_garrison,
+            planetary,
+            workers,
+            format,
+            json_out,
+            baseline,
+        } => run_match_bench_command(
+            &candidate,
+            &opponents,
+            brain.as_deref(),
+            opponent_brain.as_deref(),
+            library,
+            !no_c3_combat,
+            &seeds,
+            seconds,
+            !no_garrison,
+            planetary,
+            workers,
+            format,
+            json_out,
+            baseline,
+        ),
     }
 }
 
@@ -2373,6 +2453,116 @@ fn resolve_brain_library(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_match_bench_command(
+    candidate_spec: &str,
+    opponent_specs: &[String],
+    brain_spec: Option<&str>,
+    opponent_brain_spec: Option<&str>,
+    library: Option<PathBuf>,
+    c3_combat: bool,
+    seeds_spec: &str,
+    seconds: u64,
+    garrison: bool,
+    planetary: bool,
+    workers: Option<usize>,
+    format: OutputFormat,
+    json_out: Option<PathBuf>,
+    baseline_path: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let candidate = match_bench::parse_bot_controller(candidate_spec)?;
+    let mut opponents = Vec::with_capacity(opponent_specs.len());
+    for spec in opponent_specs {
+        opponents.push(match_bench::parse_bot_controller(spec)?);
+    }
+    if opponents.is_empty() {
+        return Err("at least one --opponent is required".into());
+    }
+    let seeds = match_bench::parse_seeds(seeds_spec)?;
+
+    let needs_c3 = candidate == engine_common::SpacewarsController::C3ShipBot
+        || opponents.contains(&engine_common::SpacewarsController::C3ShipBot);
+    let lib_dir = if needs_c3 {
+        resolve_brain_library(library).ok()
+    } else {
+        None
+    };
+
+    let candidate_driver = if candidate == engine_common::SpacewarsController::C3ShipBot {
+        let resolved = c3_ship_host::resolve_ship_driver(lib_dir.as_deref(), brain_spec)?;
+        if resolved.is_none() && brain_spec.is_none() {
+            return Err(
+                "no SpacewarsShip brain found in local library; pass --brain <SLUG_OR_PATH> or promote one first (`engine-agent brain promote --remote framework.local:7878 ship-v5 --name ship-v5`)"
+                    .into(),
+            );
+        }
+        resolved
+    } else {
+        None
+    };
+    let opponent_driver = if opponents.contains(&engine_common::SpacewarsController::C3ShipBot) {
+        let spec = opponent_brain_spec.or(brain_spec);
+        let resolved = c3_ship_host::resolve_ship_driver(lib_dir.as_deref(), spec)?;
+        if resolved.is_none() && spec.is_none() {
+            return Err(
+                "opponent `c3-ship` requires a SpacewarsShip brain in local library or `--opponent-brain <SLUG_OR_PATH>`"
+                    .into(),
+            );
+        }
+        resolved
+    } else {
+        None
+    };
+
+    let baseline = match baseline_path {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path)?;
+            let parsed: match_bench::MatchBenchReport = serde_json::from_str(&text)?;
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let config = match_bench::MatchBenchConfig {
+        candidate,
+        candidate_driver,
+        opponents,
+        opponent_driver,
+        c3_combat,
+        seeds,
+        seconds,
+        garrison,
+        planetary,
+        workers,
+    };
+    let report = match_bench::run_match_bench(&config)?;
+
+    if let Some(path) = json_out {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&report)?)?;
+    }
+
+    let mut out = io::stdout().lock();
+    match format {
+        OutputFormat::Table => {
+            write!(
+                out,
+                "{}",
+                match_bench::format_table(&report, baseline.as_ref())
+            )?;
+        }
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut out, &report)?;
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
 fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         BrainCommand::Promote {
@@ -2884,6 +3074,52 @@ mod tests {
         assert_eq!(remote.as_deref(), Some("framework.local:7878"));
         assert_eq!(name, "ship-v5");
         assert!(overwrite);
+
+        let bench = crate::Args::try_parse_from([
+            "engine-agent",
+            "match-bench",
+            "--candidate",
+            "c3-ship",
+            "--brain",
+            "ship-v5",
+            "--opponent",
+            "recovery-v1,learned-flight-v1",
+            "--no-c3-combat",
+            "--seeds",
+            "1..=4",
+            "--seconds",
+            "120",
+            "--no-garrison",
+            "--json-out",
+            "/tmp/out.json",
+            "--baseline",
+            "/tmp/base.json",
+        ])
+        .unwrap();
+        let Some(Command::MatchBench {
+            candidate,
+            opponents,
+            brain,
+            no_c3_combat,
+            seeds,
+            seconds,
+            no_garrison,
+            json_out,
+            baseline,
+            ..
+        }) = bench.command
+        else {
+            panic!("match-bench command");
+        };
+        assert_eq!(candidate, "c3-ship");
+        assert_eq!(opponents, vec!["recovery-v1", "learned-flight-v1"]);
+        assert_eq!(brain.as_deref(), Some("ship-v5"));
+        assert!(no_c3_combat);
+        assert_eq!(seeds, "1..=4");
+        assert_eq!(seconds, 120);
+        assert!(no_garrison);
+        assert_eq!(json_out, Some(PathBuf::from("/tmp/out.json")));
+        assert_eq!(baseline, Some(PathBuf::from("/tmp/base.json")));
 
         assert!(matches!(
             crate::Args::try_parse_from(["engine-agent", "brain", "list", "--format", "json"])

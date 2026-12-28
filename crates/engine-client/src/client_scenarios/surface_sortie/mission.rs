@@ -1,4 +1,5 @@
 use super::*;
+use engine_agent::c3_ship_host::{C3ShipHost, c3_combat_enabled_from_env};
 use engine_core::planning::Work;
 use scenario_spacewars::{
     MAX_SPACEWARS_SEATS, SideId,
@@ -23,7 +24,6 @@ const OBSERVATION_WORK: Work = Work {
 mod atmosphere_trials;
 #[cfg(test)]
 pub(super) mod base_trip;
-mod c3_ship;
 #[cfg(test)]
 mod guidance_approach;
 #[cfg(test)]
@@ -232,7 +232,7 @@ struct MaterialMissionClientScenario {
     /// Present when a seat is configured as [`SpacewarsController::C3ShipBot`],
     /// pairing `MissionBot`'s strategic [`ShipOrders`] with a unified C3 ship
     /// brain.
-    c3_ship: Option<c3_ship::C3ShipHost>,
+    c3_ship: Option<C3ShipHost>,
     /// The bots' part of the next update, when it was sensed ahead.
     sensed: Option<Sensed>,
     /// Player seats displayed on the host's own screen (empty = auto up to 2).
@@ -824,10 +824,15 @@ fn with_seats(
             .flatten()
     });
     let c3_ship = c3_ship_seats.contains(&true).then(|| {
-        c3_ship::C3ShipHost::new(
+        let driver = crate::creature_brain_host::resolve_c3_ship_driver(
+            settings.creature_brains.spacewars_ship_brain.as_deref(),
+        );
+        C3ShipHost::with_driver(
             &c3_ship_seats,
             &sortie.state,
-            settings.creature_brains.spacewars_ship_brain.as_deref(),
+            driver,
+            None,
+            c3_combat_enabled_from_env(),
         )
     });
     MaterialMissionClientScenario {
