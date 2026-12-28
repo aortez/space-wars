@@ -57,7 +57,8 @@ pub(super) struct SceneBrainPending {
 struct Waiting {
     serial: u64,
     response: ResponseWriter,
-    asked: Instant,
+    deadline: Instant,
+    budget: Duration,
 }
 
 impl SceneBrainPending {
@@ -97,8 +98,13 @@ impl SceneBrainPending {
             ));
             return;
         }
+        let budget = request
+            .timeout_ms
+            .map(|ms| Duration::from_millis(ms.max(1)).min(WAIT))
+            .unwrap_or(WAIT);
+        let deadline = Instant::now() + budget;
         let serial = if self.waiting.is_none() {
-            controls.borrow_mut().request_scene_brain(request)
+            controls.borrow_mut().request_scene_brain(request, deadline)
         } else {
             None
         };
@@ -113,7 +119,8 @@ impl SceneBrainPending {
         self.waiting = Some(Waiting {
             serial,
             response,
-            asked: Instant::now(),
+            deadline,
+            budget,
         });
     }
 
@@ -129,7 +136,7 @@ impl SceneBrainPending {
         let answer = controls
             .borrow_mut()
             .take_scene_brain_answer(waiting.serial);
-        if answer.is_none() && waiting.asked.elapsed() < WAIT {
+        if answer.is_none() && Instant::now() < waiting.deadline {
             return;
         }
         let Some(waiting) = self.waiting.take() else {
@@ -152,7 +159,10 @@ impl SceneBrainPending {
                 controls.borrow_mut().withdraw_scene_brain(waiting.serial);
                 waiting.response.control_failure(ControlFailure::new(
                     ControlFailureCode::Timeout,
-                    format!("the host did not apply scene brain swap within {WAIT:?}"),
+                    format!(
+                        "the host did not apply scene brain swap within {:?}",
+                        waiting.budget
+                    ),
                     ui,
                 ));
             }

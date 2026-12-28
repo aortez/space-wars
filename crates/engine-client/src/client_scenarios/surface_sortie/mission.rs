@@ -87,9 +87,9 @@ fn is_material_match_registration(id: &str) -> bool {
     id == MATCH_REGISTRATION.id || id == PLANETARY_REGISTRATION.id
 }
 
-/// Removes any pre-sensed bot actions belonging to `seat` while leaving the
-/// rest of the already-sensed tick intact (live planners reject double-advance).
-fn strip_seat_actions(actions: &mut Vec<Action>, seat: usize) {
+/// Removes any pre-sensed or held actions belonging to `seat` while leaving
+/// the rest of the tick intact (live planners reject double-advance).
+pub(super) fn strip_seat_actions(actions: &mut Vec<Action>, seat: usize) {
     actions.retain(|action| {
         if SurfaceSortieAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
             || SurfaceFlightAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
@@ -338,38 +338,46 @@ impl MaterialMissionClientScenario {
         }
         self.bots[seat] = true;
         self.seat_labels[seat] = None;
-        if self.sortie.state.is_planetary_start() {
-            if self
-                .sortie
-                .state
-                .heavy_launch(seat)
-                .is_some_and(|obs| !obs.boarded && !obs.launch_phase_complete())
-            {
-                self.planetary_launchers[seat] = self.sortie.state.foundry_controller_for(seat);
-            } else if self.sortie.state.location(seat) == PilotLocation::OnFoot
-                && let Some(planet) = self
-                    .sortie
-                    .state
-                    .forward_outpost_deploy_observation(seat)
-                    .and_then(|d| d.planet)
-                    .or_else(|| {
-                        let m = self.sortie.state.mission_observation(seat, None);
-                        let p = m.local.combat.recovery.flight.pilot.planet.index;
-                        m.outpost_opportunities
-                            .iter()
-                            .find(|opp| opp.planet == p)
-                            .map(|opp| opp.planet)
-                    })
-            {
-                self.outpost_builders[seat] = self
-                    .sortie
-                    .state
-                    .forward_outpost_controller_for(seat, planet);
-            }
-        }
+        self.initialize_bot_controllers_for_seat(seat);
         // Leave any already-sensed tick intact: live planners reject being
         // advanced twice at the same tick, so the bot begins on the next tick.
         true
+    }
+
+    fn initialize_bot_controllers_for_seat(&mut self, seat: usize) {
+        if !self.sortie.state.is_planetary_start() {
+            return;
+        }
+        if self
+            .sortie
+            .state
+            .heavy_launch(seat)
+            .is_some_and(|obs| !obs.boarded && !obs.launch_phase_complete())
+        {
+            if self.planetary_launchers[seat].is_none() {
+                self.planetary_launchers[seat] = self.sortie.state.foundry_controller_for(seat);
+            }
+        } else if self.sortie.state.location(seat) == PilotLocation::OnFoot
+            && self.outpost_builders[seat].is_none()
+            && let Some(planet) = self
+                .sortie
+                .state
+                .forward_outpost_deploy_observation(seat)
+                .and_then(|d| d.planet)
+                .or_else(|| {
+                    let m = self.sortie.state.mission_observation(seat, None);
+                    let p = m.local.combat.recovery.flight.pilot.planet.index;
+                    m.outpost_opportunities
+                        .iter()
+                        .find(|opp| opp.planet == p)
+                        .map(|opp| opp.planet)
+                })
+        {
+            self.outpost_builders[seat] = self
+                .sortie
+                .state
+                .forward_outpost_controller_for(seat, planet);
+        }
     }
 
     pub(super) fn frames_for_seats(
@@ -1105,7 +1113,7 @@ impl ClientScenario for MaterialMissionClientScenario {
     fn swap_scene_brain(
         &mut self,
         request: &spacewars_control::SceneBrainRequest,
-    ) -> Result<spacewars_control::SceneBrainResult, String> {
+    ) -> Result<spacewars_control::SceneBrainResult, super::super::SceneBrainError> {
         let (is_ship, seat) = self.sortie.parse_surface_actor_id(&request.actor)?;
         let actor_id = if is_ship {
             format!("spacewars.ship:{seat}")
@@ -1119,9 +1127,13 @@ impl ClientScenario for MaterialMissionClientScenario {
             } else {
                 self.sortie.on_foot_brains[seat] = None;
             }
+            if let Some(flag) = self.sortie.last_human_override.get_mut(seat) {
+                *flag = false;
+            }
             self.bots[seat] = false;
             self.planetary_launchers[seat] = None;
             self.outpost_builders[seat] = None;
+            self.sortie.state.release_seat_controls(seat);
             if let Some(sensed) = &mut self.sensed {
                 strip_seat_actions(&mut sensed.actions, seat);
             }
@@ -1136,7 +1148,16 @@ impl ClientScenario for MaterialMissionClientScenario {
             } else {
                 self.sortie.on_foot_brains[seat] = None;
             }
+            if let Some(flag) = self.sortie.last_human_override.get_mut(seat) {
+                *flag = false;
+            }
             self.bots[seat] = true;
+            self.seat_labels[seat] = None;
+            self.initialize_bot_controllers_for_seat(seat);
+            self.sortie.state.release_seat_controls(seat);
+            if let Some(sensed) = &mut self.sensed {
+                strip_seat_actions(&mut sensed.actions, seat);
+            }
             // Leave any already-sensed tick intact: live planners reject being
             // advanced twice at the same tick, so the bot resumes on the next tick.
             (

@@ -97,7 +97,7 @@ pub struct ScenarioControls {
     clock_state: Option<spacewars_control::ClockState>,
     scene_state: Option<spacewars_control::SceneState>,
     scene_brain_asked: u64,
-    scene_brain_pending: Option<(u64, spacewars_control::SceneBrainRequest)>,
+    scene_brain_pending: Option<(u64, spacewars_control::SceneBrainRequest, Instant)>,
     scene_brain_answer: Option<(
         u64,
         Result<spacewars_control::SceneBrainResult, SceneBrainFailure>,
@@ -543,17 +543,18 @@ impl ScenarioControls {
     pub(crate) fn request_scene_brain(
         &mut self,
         request: spacewars_control::SceneBrainRequest,
+        deadline: Instant,
     ) -> Option<u64> {
         if self.scene_brain_pending.is_some() {
             return None;
         }
         self.scene_brain_asked += 1;
         let serial = self.scene_brain_asked;
-        self.scene_brain_pending = Some((serial, request));
+        self.scene_brain_pending = Some((serial, request, deadline));
         Some(serial)
     }
 
-    fn take_scene_brain(&mut self) -> Option<(u64, spacewars_control::SceneBrainRequest)> {
+    fn take_scene_brain(&mut self) -> Option<(u64, spacewars_control::SceneBrainRequest, Instant)> {
         self.scene_brain_pending.take()
     }
 
@@ -584,7 +585,7 @@ impl ScenarioControls {
         if self
             .scene_brain_pending
             .as_ref()
-            .is_some_and(|(waiting, _)| *waiting == serial)
+            .is_some_and(|(waiting, _, _)| *waiting == serial)
         {
             self.scene_brain_pending = None;
         }
@@ -602,7 +603,7 @@ impl ScenarioControls {
             spacewars_control::SceneBrainRequest,
         ) -> Result<spacewars_control::SceneBrainResult, SceneBrainFailure>,
     ) -> bool {
-        let Some((serial, request)) = self.scene_brain_pending.take() else {
+        let Some((serial, request, _)) = self.scene_brain_pending.take() else {
             return false;
         };
         let result = reply(request);
@@ -643,7 +644,7 @@ impl ScenarioControls {
 
     pub fn clear(&mut self) {
         self.drop_chess_request();
-        if let Some((serial, _)) = self.scene_brain_pending.take() {
+        if let Some((serial, _, _)) = self.scene_brain_pending.take() {
             self.scene_brain_answer = Some((
                 serial,
                 Err(SceneBrainFailure {
@@ -1347,8 +1348,13 @@ pub fn start_scenario_loop(
         }
 
         let pending_scene_brain = controls.borrow_mut().take_scene_brain();
-        if let Some((serial, request)) = pending_scene_brain {
-            let reply = if request
+        if let Some((serial, request, deadline)) = pending_scene_brain {
+            let reply = if Instant::now() >= deadline {
+                Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::Timeout,
+                    message: "scene brain swap expired before the host applied it".into(),
+                })
+            } else if request
                 .expected_scenario_revision
                 .is_some_and(|expected| expected != scenario_revision)
             {
@@ -1367,13 +1373,9 @@ pub fn start_scenario_loop(
                         result.state.game_over |= scenario.is_game_over();
                         Ok(result)
                     }
-                    Err(message) => Err(SceneBrainFailure {
-                        code: if message.contains("does not host hot-swappable brains") {
-                            spacewars_control::ControlFailureCode::ActionUnavailable
-                        } else {
-                            spacewars_control::ControlFailureCode::InvalidRequest
-                        },
-                        message,
+                    Err(error) => Err(SceneBrainFailure {
+                        code: error.code(),
+                        message: error.into_message(),
                     }),
                 }
             };

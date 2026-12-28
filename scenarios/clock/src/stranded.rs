@@ -2344,4 +2344,11 @@ impl Scene {
             accounting: self.accounting,
         })
     }
+
+    pub fn spaceling_velocity(&self, world: Option<&PhysicsWorld>) -> Option<[f32; 2]> {
+        let pilot = self.spaceling.as_ref()?;
+        let snapshot = pilot.spaceling.snapshot(world?)?;
+        let v = snapshot.motion.linear_velocity;
+        Some([v.x, v.y])
+    }
 }

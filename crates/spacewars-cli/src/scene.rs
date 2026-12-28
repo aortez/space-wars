@@ -432,6 +432,7 @@ mod tests {
                 phase: Some("running".into()),
                 arena_bounds: [-70.0, -40.0, 70.0, 40.0],
                 digits: Vec::new(),
+                active_visitors: vec!["duck".into()],
                 configured_brains: SceneClockBrainConfig {
                     duck: "duck-champion".into(),
                     crow: "mix".into(),

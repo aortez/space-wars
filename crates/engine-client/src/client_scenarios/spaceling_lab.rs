@@ -296,13 +296,13 @@ impl ClientScenario for SpacelingLabClientScenario {
     fn swap_scene_brain(
         &mut self,
         request: &spacewars_control::SceneBrainRequest,
-    ) -> Result<spacewars_control::SceneBrainResult, String> {
+    ) -> Result<spacewars_control::SceneBrainResult, super::SceneBrainError> {
         let actor = request.actor.trim();
         if actor != "spaceling_lab.spaceling" {
-            return Err(format!(
+            return Err(super::SceneBrainError::InvalidRequest(format!(
                 "unknown actor {actor:?} in {}; expected \"spaceling_lab.spaceling\"",
                 self.registration().id
-            ));
+            )));
         }
         let spec = request.brain.trim();
         if spec.eq_ignore_ascii_case("human") || crate::creature_brain_host::is_scripted_spec(spec)
@@ -322,11 +322,17 @@ impl ClientScenario for SpacelingLabClientScenario {
             spec,
             Some(engine_common::CreatureTask::Spaceling),
             BodyProfile::spaceling(),
-        )?
-        .ok_or_else(|| "brain specifier resolved to none".to_owned())?;
+        )
+        .map_err(super::SceneBrainError::InvalidRequest)?
+        .ok_or_else(|| {
+            super::SceneBrainError::InvalidRequest("brain specifier resolved to none".to_owned())
+        })?;
         let slug = driver.slug().to_owned();
-        let host = SpacelingBrainHost::new(driver, &self.state)
-            .ok_or_else(|| "failed to build spaceling polar sensor".to_owned())?;
+        let host = SpacelingBrainHost::new(driver, &self.state).ok_or_else(|| {
+            super::SceneBrainError::ActionUnavailable(
+                "failed to build spaceling polar sensor".to_owned(),
+            )
+        })?;
         self.brain = Some(host);
         Ok(spacewars_control::SceneBrainResult {
             schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,

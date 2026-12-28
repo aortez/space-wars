@@ -165,11 +165,11 @@ impl crate::ClockState {
     }
 
     /// Lightweight canonical-meter motion snapshot for the active live duck
-    /// visit: `(pos, vel, energy_fraction, submerged)`.
+    /// visit: `(world_pos, vel, energy_fraction, submerged)`.
     pub fn duck_scene_motion(&self) -> Option<([f32; 2], [f32; 2], f32, bool)> {
         let duck = self.duck_visit.as_ref()?;
         let world = self.arena.held(Owner::Visit);
-        let pos = duck.position(world?)?;
+        let pos = duck.world_position(world?)?;
         let vel = duck.velocity(world).unwrap_or(Vec2::ZERO);
         Some((
             [pos.x, pos.y],

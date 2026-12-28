@@ -528,17 +528,46 @@ pub trait ClientScenario {
     fn swap_scene_brain(
         &mut self,
         _request: &spacewars_control::SceneBrainRequest,
-    ) -> Result<spacewars_control::SceneBrainResult, String> {
-        Err(format!(
+    ) -> Result<spacewars_control::SceneBrainResult, SceneBrainError> {
+        Err(SceneBrainError::ActionUnavailable(format!(
             "scenario {:?} does not host hot-swappable brains",
             self.registration().id
-        ))
+        )))
     }
 
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any;
     #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+/// Typed error returned by [`ClientScenario::swap_scene_brain`] so the host
+/// maps protocol failure codes without parsing user-controlled error strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SceneBrainError {
+    InvalidRequest(String),
+    ActionUnavailable(String),
+    ControlUnavailable(String),
+}
+
+impl SceneBrainError {
+    pub(crate) fn code(&self) -> spacewars_control::ControlFailureCode {
+        match self {
+            Self::InvalidRequest(_) => spacewars_control::ControlFailureCode::InvalidRequest,
+            Self::ActionUnavailable(_) => spacewars_control::ControlFailureCode::ActionUnavailable,
+            Self::ControlUnavailable(_) => {
+                spacewars_control::ControlFailureCode::ControlUnavailable
+            }
+        }
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::InvalidRequest(msg)
+            | Self::ActionUnavailable(msg)
+            | Self::ControlUnavailable(msg) => msg,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

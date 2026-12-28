@@ -660,6 +660,49 @@ impl SurfaceSortieState {
         }
     }
 
+    /// True once the post-transfer neutral-input gate has rearmed for `player`.
+    pub fn controls_armed(&self, player: usize) -> bool {
+        self.pilots
+            .get(player)
+            .is_some_and(|pilot| pilot.controls_armed)
+    }
+
+    /// True when `player` is currently aboard a live full starship that can be
+    /// driven by the `ship_polar_v1` C3 controller (excludes escape pods).
+    pub fn can_drive_ship_c3(&self, player: usize) -> bool {
+        self.ship_live_orders(player).is_some()
+    }
+
+    /// True when `player`'s pilot is alive (or vitals are not enabled).
+    pub fn pilot_alive(&self, player: usize) -> bool {
+        self.pilots
+            .get(player)
+            .is_some_and(|pilot| pilot.vitals.is_none_or(|v| v.alive()))
+    }
+
+    /// Releases latched control inputs for `player` (used on live controller
+    /// handoffs so stale bot/C3/human commands do not keep moving the body).
+    pub fn release_seat_controls(&mut self, player: usize) {
+        let Some(pilot) = self.pilots.get_mut(player) else {
+            return;
+        };
+        pilot.input = SurfaceSortieAction::default();
+        pilot.flight_input = None;
+        pilot.wing_input = false;
+        pilot.control = SpacelingControl::default();
+        if let Some(combat) = &mut pilot.combat {
+            combat.input = combat::SurfaceWeaponAction::default();
+        }
+        if let Some(ship) = self.world.ships.get_mut(pilot.vehicle.0) {
+            ship.set_thrust(0.0);
+            ship.set_turn(0.0);
+            ship.set_brake(0.0);
+            ship.set_laser(false);
+            ship.set_cannon(false);
+            ship.laser_beam = None;
+        }
+    }
+
     /// The physics body that carries `pilot`: its external body while it is
     /// out on foot, the body of its ship, or of the escape pod that ship
     /// became, while it is aboard, or its tank's chassis while it is in one.

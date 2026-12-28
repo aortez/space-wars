@@ -55,9 +55,6 @@ pub(super) struct MatchWorkerClientScenario {
     tick_model: TickModel,
     controls: SortieControls,
     bots: Cell<[bool; scenario_spacewars::MAX_SPACEWARS_SEATS]>,
-    /// Every human seat's controls released, as the host clears them when
-    /// play pauses or resumes.
-    released: Vec<Action>,
     viewport: Viewport,
     /// Whether the host last paused the worker.
     paused: Cell<bool>,
@@ -78,12 +75,28 @@ impl MatchWorkerClientScenario {
             tick_model,
             controls,
             bots: Cell::new(bots),
-            released: human_seat_actions(&controls.actions(&ClientInput::default(), &[]), &bots),
             viewport,
             paused: Cell::new(true),
             guest_targets: Vec::new(),
             worker: MatchWorker::spawn(MatchSimulation::new(scenario, viewport), dt)?,
         })
+    }
+
+    /// Recomputes neutral human controls using the current bot mask and
+    /// active body keys so seats handed over since spawn are cleanly released
+    /// on pause.
+    fn released_controls(&self) -> Vec<Action> {
+        let published = self.worker.published();
+        let surface_keys = published.surface_keys;
+        let bots = published.bots;
+        drop(published);
+        self.bots.set(bots);
+        human_seat_actions(
+            &self
+                .controls
+                .actions(&ClientInput::default(), &surface_keys),
+            &bots,
+        )
     }
 
     /// The picture last built, which the screen now takes. Also records whether
@@ -176,7 +189,7 @@ impl ClientScenario for MatchWorkerClientScenario {
         if paused && !self.paused.get() {
             // Waiting lets the host show and describe the paused match.
             self.worker
-                .submit(Command::Paused(self.released.clone()), true);
+                .submit(Command::Paused(self.released_controls()), true);
         }
         self.paused.set(paused);
     }
@@ -240,15 +253,18 @@ impl ClientScenario for MatchWorkerClientScenario {
     fn swap_scene_brain(
         &mut self,
         request: &spacewars_control::SceneBrainRequest,
-    ) -> Result<spacewars_control::SceneBrainResult, String> {
+    ) -> Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError> {
         self.worker
             .submit(Command::SwapSceneBrain(request.clone()), true);
         let mut published = self.worker.published();
         let bots = published.bots;
-        let reply = published
-            .scene_brain_reply
-            .take()
-            .unwrap_or_else(|| Err("match worker did not answer scene brain request".into()));
+        let reply = published.scene_brain_reply.take().unwrap_or_else(|| {
+            Err(
+                crate::client_scenarios::SceneBrainError::ControlUnavailable(
+                    "match worker did not answer scene brain request".into(),
+                ),
+            )
+        });
         drop(published);
         self.bots.set(bots);
         reply
@@ -340,7 +356,9 @@ struct MatchSimulation {
     /// Guest targets changed; render guest views even while paused.
     guest_views_dirty: bool,
     /// Pending reply for the most recent `Command::SwapSceneBrain`.
-    scene_brain_reply: Option<Result<spacewars_control::SceneBrainResult, String>>,
+    scene_brain_reply: Option<
+        Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError>,
+    >,
 }
 
 impl MatchSimulation {
@@ -464,6 +482,8 @@ impl Simulation for MatchSimulation {
             }
             Command::HandSeatToBot(seat) => {
                 if self.scenario.hand_seat_to_bot_inner(seat) {
+                    super::strip_seat_actions(&mut self.controls, seat);
+                    self.scenario.sortie.state.release_seat_controls(seat);
                     self.reconfigured = true;
                     self.describe = true;
                 }
@@ -473,8 +493,17 @@ impl Simulation for MatchSimulation {
                 self.guest_views_dirty = !self.guest_targets.is_empty();
             }
             Command::SwapSceneBrain(request) => {
+                let target_seat = self
+                    .scenario
+                    .sortie
+                    .parse_surface_actor_id(&request.actor)
+                    .ok()
+                    .map(|(_, seat)| seat);
                 let reply = self.scenario.swap_scene_brain(&request);
                 if reply.is_ok() {
+                    if let Some(seat) = target_seat {
+                        super::strip_seat_actions(&mut self.controls, seat);
+                    }
                     self.reconfigured = true;
                     self.describe = true;
                 }
@@ -517,6 +546,8 @@ impl Simulation for MatchSimulation {
         });
         let description = (std::mem::take(&mut self.describe) || ended)
             .then(|| self.scenario.runtime_diagnostics());
+        let surface_keys = self.scenario.sortie.surface_keys();
+        let scene_state = self.scenario.scene_state();
 
         let mut published = lock(published);
         if let Some(frames) = frames {
@@ -538,8 +569,8 @@ impl Simulation for MatchSimulation {
         if let Some(description) = description {
             published.description = description;
         }
-        published.surface_keys = self.scenario.sortie.surface_keys();
-        published.scene_state = self.scenario.scene_state();
+        published.surface_keys = surface_keys;
+        published.scene_state = scene_state;
         if let Some(reply) = self.scene_brain_reply.take() {
             published.scene_brain_reply = Some(reply);
         }
@@ -595,7 +626,9 @@ struct Published {
     /// Compact canonical-meter scene snapshot kept in sync by the worker.
     scene_state: Option<spacewars_control::SceneState>,
     /// Reply from the most recent synchronous `SwapSceneBrain` command.
-    scene_brain_reply: Option<Result<spacewars_control::SceneBrainResult, String>>,
+    scene_brain_reply: Option<
+        Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError>,
+    >,
 }
 
 #[cfg(test)]
@@ -1267,21 +1300,158 @@ mod tests {
             .unwrap();
         assert_eq!(to_human.controller, SceneActorController::Human);
 
-        // Out-of-range seat and missing brain fail cleanly.
-        assert!(
+        // Out-of-range seat, missing brain, and crafted error-substring actor names
+        // return typed InvalidRequest (never misclassified as ActionUnavailable; N6).
+        assert_eq!(
             scenario
                 .swap_scene_brain(&SceneBrainRequest::new("spacewars.ship:9", "human"))
-                .is_err()
+                .unwrap_err()
+                .code(),
+            spacewars_control::ControlFailureCode::InvalidRequest
         );
-        assert!(
+        assert_eq!(
             scenario
                 .swap_scene_brain(&SceneBrainRequest::new(
                     "spacewars.ship:0",
                     "nonexistent-brain-slug-xyz"
                 ))
-                .is_err()
+                .unwrap_err()
+                .code(),
+            spacewars_control::ControlFailureCode::InvalidRequest
+        );
+        assert_eq!(
+            scenario
+                .swap_scene_brain(&SceneBrainRequest::new(
+                    "does not host hot-swappable brains",
+                    "human"
+                ))
+                .unwrap_err()
+                .code(),
+            spacewars_control::ControlFailureCode::InvalidRequest
+        );
+
+        // B4: Bot -> human handoff releases latched controls and pause/resume
+        // recomputes neutral release actions for the newly human seat.
+        scenario.worker().advance(5);
+        scenario.publish_realtime_actions(
+            &[SurfaceSortieAction {
+                primary_held: true,
+                ..SurfaceSortieAction::default()
+            }
+            .encode(PlayerId::PLAYER_2)],
+            Instant::now(),
+        );
+        scenario.worker().advance(2);
+        scenario.set_realtime_paused(true);
+        scenario.set_realtime_paused(false);
+        scenario.worker().advance(3);
+        let after_resume = scenario.scene_state().unwrap();
+        assert_eq!(
+            after_resume
+                .actors
+                .iter()
+                .find(|a| a.id == "spacewars.ship:1")
+                .unwrap()
+                .controller,
+            SceneActorController::Human
         );
 
         scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn scene_handoff_restores_planetary_launcher_and_handles_escape_pod() {
+        use engine_agent::creature_brains::{self, CreatureBrainEntry, CreatureBrainOrigin};
+        use engine_common::CreatureTask;
+        use engine_common::brain_controls::BrainBinding;
+        use spacewars_control::{SceneActorController, SceneBrainRequest};
+
+        // B7: Planetary Start human -> scripted handoff via scene brain restores FoundryLauncher.
+        let mut settings = Settings::default();
+        settings.spacewars.player_1_controller = SpacewarsController::Human;
+        settings.spacewars.player_2_controller = SpacewarsController::ValueBot;
+        settings.spacewars_match.start = engine_common::MatchStart::Planetary;
+        let mut planetary = with_seats(
+            SurfaceSortieScenario::init_material_match(42),
+            42,
+            &settings,
+            super::super::bot_seats(&settings),
+            true,
+            &super::super::PLANETARY_REGISTRATION,
+        );
+        assert!(planetary.planetary_launchers[0].is_none());
+        let handed = planetary
+            .swap_scene_brain(&SceneBrainRequest::new("spacewars.pilot:0", "scripted"))
+            .unwrap();
+        assert_eq!(handed.controller, SceneActorController::Scripted);
+        assert!(
+            planetary.planetary_launchers[0].is_some(),
+            "Planetary Start scripted handoff must restore FoundryLauncher (B7)"
+        );
+
+        // B6: Scuttling a C3-controlled ship produces an active escape pod
+        // (`pod_flying` / `pod_landed`, health > 0) and lets MissionBot take over.
+        let dir = tempfile::tempdir().unwrap();
+        let entry = CreatureBrainEntry::new(
+            "ship-pod-test",
+            CreatureBrainOrigin {
+                name: "Ship Pod Test".into(),
+                task: CreatureTask::SpacewarsShip,
+                source_run_id: None,
+                generation: Some(4),
+                recipe: None,
+                notes: None,
+            },
+            spacewars_ai::c3::C3Genome::random_for_binding(33, 0, BrainBinding::ship()),
+        )
+        .unwrap();
+        let ship_path = creature_brains::save_compressed(dir.path(), &entry, false).unwrap();
+
+        let mut match_scenario = new_match(&bot_settings());
+        match_scenario
+            .swap_scene_brain(&SceneBrainRequest::new(
+                "spacewars.ship:1",
+                ship_path.to_str().unwrap(),
+            ))
+            .unwrap();
+        assert!(match_scenario.sortie.has_active_c3_brain(1));
+        // Trigger scuttle on seat 1 by holding A+B+Down for 3.2s directly on state.
+        let scuttle = SurfaceSortieAction {
+            primary_held: true,
+            interact_held: true,
+            brake_held: true,
+            ..SurfaceSortieAction::default()
+        }
+        .encode(PlayerId::PLAYER_2);
+        // Step once neutral to ensure controls_armed, then scuttle.
+        SurfaceSortieScenario::step(&mut match_scenario.sortie.state, &[], DT);
+        for _ in 0..200 {
+            SurfaceSortieScenario::step(&mut match_scenario.sortie.state, &[scuttle.clone()], DT);
+            if match_scenario
+                .sortie
+                .state
+                .free_flight_observation(1)
+                .is_some_and(|f| f.form == scenario_spacewars::ShipForm::EscapePod)
+            {
+                break;
+            }
+        }
+        assert!(
+            !match_scenario.sortie.has_active_c3_brain(1),
+            "C3 ship brain must yield to MissionBot once ship becomes an escape pod (B6)"
+        );
+        let pod_scene = match_scenario.scene_state().unwrap();
+        let pod_actor = pod_scene
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:1")
+            .unwrap();
+        assert!(
+            pod_actor.posture == "pod_flying" || pod_actor.posture == "pod_landed",
+            "expected escape pod posture, got {}",
+            pod_actor.posture
+        );
+        assert!(pod_actor.health.unwrap_or(0.0) > 0.0);
+        assert_eq!(pod_actor.controller, SceneActorController::Scripted);
     }
 }

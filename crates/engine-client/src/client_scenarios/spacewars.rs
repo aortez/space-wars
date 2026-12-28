@@ -211,13 +211,18 @@ impl ClientScenario for SpacewarsClientScenario {
             .planets
             .iter()
             .enumerate()
-            .map(|(id, planet)| spacewars_control::ScenePlanetSummary {
-                id,
-                pos: [planet.position.x, planet.position.y],
-                vel: [0.0, 0.0],
-                radius: planet.radius,
-                owner: planet.owner_id,
-                flag_pos: None,
+            .map(|(id, planet)| {
+                let orbit_vel = engine_core::Vec2::from_radians(planet.orbit_angle)
+                    .rotate_radians(std::f32::consts::FRAC_PI_2)
+                    * (planet.orbit_radius * planet.orbit_omega);
+                spacewars_control::ScenePlanetSummary {
+                    id,
+                    pos: [planet.position.x, planet.position.y],
+                    vel: [orbit_vel.x, orbit_vel.y],
+                    radius: planet.radius,
+                    owner: planet.owner_id,
+                    flag_pos: None,
+                }
             })
             .collect();
         let scores = self
@@ -566,5 +571,33 @@ mod tests {
         }
         // Asteroids strike the ships, so the healing is needed.
         assert!(struck > 0);
+    }
+
+    #[test]
+    fn classic_spacewars_scene_state_reports_planet_orbital_velocity() {
+        let mut scenario = create(
+            7,
+            &Settings::default(),
+            Viewport::new(1280.0, 720.0),
+            ScenarioStartMode::Normal,
+            &ScenarioAsset::None,
+        )
+        .unwrap();
+        let dt = Duration::from_nanos(16_666_667);
+        let before = scenario.scene_state().expect("classic scene state");
+        let p0_before = &before.spacewars.as_ref().unwrap().planets[0];
+        let speed = p0_before.vel[0].hypot(p0_before.vel[1]);
+        assert!(
+            speed > 0.1,
+            "expected non-zero orbital velocity on classic planet 0, got {:?}",
+            p0_before.vel
+        );
+        for _ in 0..30 {
+            scenario.step(&[], dt);
+        }
+        let after = scenario.scene_state().unwrap();
+        let p0_after = &after.spacewars.as_ref().unwrap().planets[0];
+        let moved = (p0_after.pos[0] - p0_before.pos[0]).hypot(p0_after.pos[1] - p0_before.pos[1]);
+        assert!(moved > 0.05);
     }
 }

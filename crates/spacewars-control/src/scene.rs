@@ -168,6 +168,11 @@ pub struct SceneClockSummary {
     pub arena_bounds: [f32; 4],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub digits: Vec<SceneClockDigit>,
+    /// Independent live resident visits currently active (e.g. `"duck"`,
+    /// `"crow"`, `"spider"`, `"tanks"`), tracked separately from the timed
+    /// event slot so overlapping visits match `--event <kind>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_visitors: Vec<String>,
     pub configured_brains: SceneClockBrainConfig,
 }
 
@@ -248,6 +253,10 @@ pub struct SceneBrainRequest {
     pub brain: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_scenario_revision: Option<u64>,
+    /// Optional client deadline budget in milliseconds; if it elapses before
+    /// the host applies the swap, the server cancels the stale request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 impl SceneBrainRequest {
@@ -257,6 +266,7 @@ impl SceneBrainRequest {
             actor: actor.into(),
             brain: brain.into(),
             expected_scenario_revision: None,
+            timeout_ms: None,
         }
     }
 
@@ -365,11 +375,14 @@ impl SceneStatePredicate {
             return false;
         }
         if let Some(event_kind) = &self.event_kind {
-            let active = state
-                .clock
-                .as_ref()
-                .and_then(|clock| clock.event_kind.as_deref());
-            if active != Some(event_kind.as_str()) {
+            let matched = state.clock.as_ref().is_some_and(|clock| {
+                clock.event_kind.as_deref() == Some(event_kind.as_str())
+                    || clock
+                        .active_visitors
+                        .iter()
+                        .any(|visitor| visitor == event_kind)
+            });
+            if !matched {
                 return false;
             }
         }
@@ -393,11 +406,11 @@ impl SceneStatePredicate {
             }
         }
         if let Some(expected_match_over) = self.match_over {
-            let actual = state
+            let matched = state
                 .spacewars
                 .as_ref()
-                .map_or(state.game_over, |sw| sw.match_over);
-            if actual != expected_match_over {
+                .is_some_and(|sw| sw.match_over == expected_match_over);
+            if !matched {
                 return false;
             }
         }
@@ -491,6 +504,35 @@ fn actor_id_matches(actor_id: &str, pattern: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(':'))
 }
 
+fn map_brain_timeout_error(error: ControlClientError, actor: &str) -> ControlClientError {
+    match error {
+        ControlClientError::DeadlineElapsed => {
+            ControlClientError::Failure(Box::new(ControlFailure::new(
+                ControlFailureCode::Timeout,
+                format!(
+                    "Timed out waiting for scene brain swap on {actor}; inspect `scene state` to confirm whether it applied"
+                ),
+                None,
+            )))
+        }
+        ControlClientError::Io(ref io_err)
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            ControlClientError::Failure(Box::new(ControlFailure::new(
+                ControlFailureCode::Timeout,
+                format!(
+                    "Timed out waiting for scene brain swap on {actor}; inspect `scene state` to confirm whether it applied"
+                ),
+                None,
+            )))
+        }
+        other => other,
+    }
+}
+
 impl ControlClient {
     pub fn scene_state(&self) -> Result<SceneState, ControlClientError> {
         Ok(SceneState::from_json(
@@ -520,11 +562,19 @@ impl ControlClient {
         request: &SceneBrainRequest,
         deadline: Instant,
     ) -> Result<SceneBrainResult, ControlClientError> {
-        let payload = request.to_json()?;
-        Ok(SceneBrainResult::from_json(&self.request_before(
-            &format!("{SCENE_BRAIN_COMMAND}\n{payload}\n"),
-            deadline,
-        )?)?)
+        let mut wire = request.clone();
+        if wire.timeout_ms.is_none() {
+            let remaining_ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            wire.timeout_ms = Some(remaining_ms.max(1));
+        }
+        let payload = wire.to_json()?;
+        let response = self
+            .request_before(&format!("{SCENE_BRAIN_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_brain_timeout_error(error, &wire.actor))?;
+        Ok(SceneBrainResult::from_json(&response)?)
     }
 
     pub fn wait_for_scene_state(
@@ -637,6 +687,7 @@ mod tests {
                     value: Some(1),
                     bounds: [-60.0, -18.0, -36.0, 18.0],
                 }],
+                active_visitors: vec!["duck".into(), "crow".into()],
                 configured_brains: SceneClockBrainConfig {
                     duck: "duck-champion".into(),
                     crow: "mix".into(),
@@ -819,6 +870,41 @@ mod tests {
                 ..Default::default()
             }
             .matches(&clock)
+        );
+        // Overlapping independent visitor (`crow`) matches `--event crow` even
+        // while timed `event_kind` is something else, and `--match-over` does
+        // not match outside Spacewars.
+        let mut overlapping = clock.clone();
+        overlapping.clock.as_mut().unwrap().event_kind = Some("rain".into());
+        assert!(
+            SceneStatePredicate {
+                event_kind: Some("duck".into()),
+                ..Default::default()
+            }
+            .matches(&overlapping)
+        );
+        assert!(
+            SceneStatePredicate {
+                event_kind: Some("crow".into()),
+                ..Default::default()
+            }
+            .matches(&overlapping)
+        );
+        assert!(
+            !SceneStatePredicate {
+                match_over: Some(false),
+                ..Default::default()
+            }
+            .matches(&clock)
+        );
+        // Deadline/WouldBlock errors from `scene_brain_before` become structured timeouts.
+        let timeout_err = map_brain_timeout_error(
+            ControlClientError::Io(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
+            "spacewars.ship:0",
+        );
+        assert_eq!(
+            timeout_err.failure().map(|f| f.code),
+            Some(ControlFailureCode::Timeout)
         );
 
         let spacewars = sample_spacewars_scene();

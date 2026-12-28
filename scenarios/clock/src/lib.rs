@@ -2700,6 +2700,11 @@ impl ClockState {
         self.stranded.state(self.schedule.tick, self.arena.world())
     }
 
+    /// Linear velocity (m/s) of the live stranded spaceling, when present.
+    pub fn stranded_scene_velocity(&self) -> Option<[f32; 2]> {
+        self.stranded.spaceling_velocity(self.arena.world())
+    }
+
     pub fn explosion_state(&self) -> Option<engine_common::ClockExplosionState> {
         match self.active_event.as_ref()? {
             ActiveEvent::Explosion(event) => Some(event.diagnostics()),

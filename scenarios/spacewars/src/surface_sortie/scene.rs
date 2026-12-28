@@ -22,7 +22,10 @@ pub struct SurfaceSceneSeat {
     pub pilot_alive: bool,
     pub pilot_health: Option<f32>,
     pub location: PilotLocation,
+    /// True when a full starship (not an escape pod) is intact for this seat.
     pub ship_available: bool,
+    /// True when either the full starship or its escape pod is still alive.
+    pub ship_alive: bool,
     pub ship_form: ShipForm,
     pub ship_pos: [f32; 2],
     pub ship_vel: [f32; 2],
@@ -88,7 +91,8 @@ impl SurfaceSortieState {
                     .map_or((ship.position, ship.velocity), |m| {
                         (m.position, m.linear_velocity)
                     });
-                let ship_health = if ship.life_max > 0.0 {
+                let ship_alive = !ship.dead && ship.owner_id == pilot.owner.index();
+                let ship_health = if ship_alive && ship.life_max > 0.0 {
                     (ship.life / ship.life_max).clamp(0.0, 1.0)
                 } else {
                     0.0
@@ -142,6 +146,7 @@ impl SurfaceSortieState {
                     pilot_health,
                     location,
                     ship_available: self.vehicle_available(seat),
+                    ship_alive,
                     ship_form: ship.form,
                     ship_pos: [ship_pos.x, ship_pos.y],
                     ship_vel: [ship_vel.x, ship_vel.y],
