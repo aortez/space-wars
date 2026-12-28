@@ -4403,6 +4403,40 @@ impl PhysicsWorld {
         )
     }
 
+    /// Check an explicit collider shape at a proposed world pose using the
+    /// entity exclusion and collision groups of an existing collider `id`.
+    pub fn collider_shape_fits_at(
+        &self,
+        id: ColliderId,
+        shape: &ColliderShape,
+        position: Vec2,
+        angle: f32,
+    ) -> Option<bool> {
+        if !finite_vec2(position) || !angle.is_finite() {
+            return None;
+        }
+        let collider = self.raw.colliders.get(self.collider_handle(id)?)?;
+        let built = build_shape(shape)?;
+        let predicate = |_: ColliderHandle, other: &Collider| {
+            decode_collider(other.user_data).is_none_or(|other| other.entity != id.entity)
+        };
+        Some(
+            self.raw
+                .intersect_shape(
+                    Pose::new(to_rapier(position), angle),
+                    built.as_ref(),
+                    QueryFilter {
+                        flags: QueryFilterFlags::EXCLUDE_SENSORS,
+                        groups: Some(collider.collision_groups()),
+                        predicate: Some(&predicate),
+                        ..Default::default()
+                    },
+                )
+                .next()
+                .is_none(),
+        )
+    }
+
     /// Serialize authoritative Rapier state and all stable handle mappings.
     pub fn snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsWorldError> {
         let mut bytes = bincode::serialize(&PhysicsSnapshotRef {

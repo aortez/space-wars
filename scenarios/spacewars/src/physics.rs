@@ -961,13 +961,63 @@ impl SpacewarsPhysics {
             .surface_contacts(collider_id(ship_entity(index), role, part))
     }
 
+    fn open_ship_hull_shape() -> &'static engine_rapier::world::ColliderShape {
+        static OPEN_SHIP_HULL: std::sync::OnceLock<engine_rapier::world::ColliderShape> =
+            std::sync::OnceLock::new();
+        OPEN_SHIP_HULL.get_or_init(|| engine_rapier::world::ColliderShape::ConvexPolygon {
+            vertices: ship_collision_hull_for(ShipForm::Ship, 0.0),
+        })
+    }
+
+    fn is_swept_ship(&self, index: usize) -> bool {
+        self.ship_keys
+            .get(index)
+            .and_then(|k| *k)
+            .is_some_and(|key| key.form == ShipForm::Ship && key.wing_theta != 0.0_f32.to_bits())
+    }
+
+    /// Checks whether the vehicle's landing hull fits at `position` / `angle`.
+    /// When a full ship currently has swept wings in flight, tests the open-wing
+    /// landing silhouette (matching `LandingPhase::Landed`, which requires open
+    /// wings) so mid-orbit wing sweep never hides valid landing sites.
     pub(super) fn surface_hull_fits_at(&self, index: usize, position: Vec2, angle: f32) -> bool {
-        !self.material_queries_dirty
-            && self.world.collider_fits_at(
-                collider_id(ship_entity(index), SHIP_HULL_ROLE, 0),
+        if self.material_queries_dirty {
+            return false;
+        }
+        let id = collider_id(ship_entity(index), SHIP_HULL_ROLE, 0);
+        if self.is_swept_ship(index) {
+            self.world
+                .collider_shape_fits_at(id, Self::open_ship_hull_shape(), position, angle)
+                == Some(true)
+        } else {
+            self.world.collider_fits_at(id, position, angle) == Some(true)
+        }
+    }
+
+    /// Query bounds matching [`Self::surface_hull_fits_at`], expressed in the
+    /// caller's anchor frame.
+    pub(super) fn surface_hull_query_area(
+        &self,
+        index: usize,
+        position: Vec2,
+        angle: f32,
+        anchor_position: Vec2,
+        anchor_angle: f32,
+    ) -> Option<engine_rapier::world::QueryArea> {
+        let id = collider_id(ship_entity(index), SHIP_HULL_ROLE, 0);
+        if self.is_swept_ship(index) {
+            self.world.collider_shape_query_area(
+                id,
+                Self::open_ship_hull_shape(),
                 position,
                 angle,
-            ) == Some(true)
+                anchor_position,
+                anchor_angle,
+            )
+        } else {
+            self.world
+                .collider_query_area(id, position, angle, anchor_position, anchor_angle)
+        }
     }
 
     /// Solver-backed rear-foot support within contact slop, not hull or port overlap.

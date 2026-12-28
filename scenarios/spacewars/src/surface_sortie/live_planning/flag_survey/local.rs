@@ -181,18 +181,15 @@ pub(super) fn record(
             let spec = SurfaceSortieState::spec();
             footprint.capsule(position, angle, spec.half_segment, spec.radius + 0.04);
         }
-        pilot::LandingQuery::Hull { position, angle } => footprint.hull(
-            state.world.physics.world.collider_query_area(
-                state
-                    .world
-                    .physics
-                    .surface_hull_id(state.pilots[player].vehicle.0),
+        pilot::LandingQuery::Hull { position, angle } => {
+            footprint.hull(state.world.physics.surface_hull_query_area(
+                state.pilots[player].vehicle.0,
                 position,
                 angle,
                 frame.position,
                 frame.angle,
-            ),
-        ),
+            ))
+        }
         pilot::LandingQuery::Preview => {}
     }
 }

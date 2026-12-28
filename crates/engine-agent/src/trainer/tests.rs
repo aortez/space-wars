@@ -2202,3 +2202,69 @@ fn curriculum_primary_review_split_and_graduation_threshold_require_both_primary
     assert_eq!(wild_island(2), Some(1));
     assert_eq!(wild_island(4), Some(3));
 }
+
+#[test]
+fn spacewars_ship_curriculum_balances_touchdown_liftoff_and_review_parity() {
+    use engine_common::SpacewarsShipCoursePattern as P;
+
+    for generation in 0..6u64 {
+        let mut liftoff_subtypes = Vec::new();
+        let mut review_parities = Vec::new();
+        for sample in 0..3usize {
+            let batch = creature_task::curriculum_robust_cases(
+                CreatureTask::SpacewarsShip,
+                42,
+                generation,
+                sample,
+                2,
+                4,
+            )
+            .unwrap();
+            assert_eq!(batch.len(), 4);
+            let primary = &batch[..3];
+            assert!(
+                primary
+                    .iter()
+                    .all(|pair| pair[0].pattern() == CoursePattern::SpacewarsShip(P::ShipLanding))
+            );
+            let touchdowns = primary
+                .iter()
+                .filter(|pair| pair[0].seed() % 2 == 0)
+                .count();
+            let liftoffs = primary
+                .iter()
+                .filter(|pair| pair[0].seed() % 2 == 1)
+                .count();
+            assert_eq!(
+                touchdowns, 2,
+                "T2 3-primary batch must include 2 touchdowns"
+            );
+            assert_eq!(liftoffs, 1, "T2 3-primary batch must include 1 lift-off");
+            let odd_seed = primary.iter().find(|pair| pair[0].seed() % 2 == 1).unwrap()[0].seed();
+            liftoff_subtypes.push((odd_seed >> 1) & 1);
+            review_parities.push(batch[3][0].seed() & 1);
+        }
+        assert!(
+            liftoff_subtypes.contains(&0) && liftoff_subtypes.contains(&1),
+            "3 robust samples must cover both grounded-pad and tilted lift-off subtypes (gen {generation}: {liftoff_subtypes:?})"
+        );
+        assert!(
+            review_parities.contains(&0) && review_parities.contains(&1),
+            "3 robust samples must cover both review parities (gen {generation}: {review_parities:?})"
+        );
+    }
+
+    let grad =
+        creature_task::curriculum_graduation_cases(CreatureTask::SpacewarsShip, 42, 10, 2, 8)
+            .unwrap();
+    let touchdowns = grad.iter().filter(|pair| pair[0].seed() % 2 == 0).count();
+    let grounded = grad
+        .iter()
+        .filter(|pair| pair[0].seed() % 2 == 1 && (pair[0].seed() >> 1) % 2 == 0)
+        .count();
+    let tilted = grad
+        .iter()
+        .filter(|pair| pair[0].seed() % 2 == 1 && (pair[0].seed() >> 1) % 2 == 1)
+        .count();
+    assert_eq!((touchdowns, grounded, tilted), (4, 2, 2));
+}

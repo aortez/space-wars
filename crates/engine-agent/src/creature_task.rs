@@ -49,7 +49,7 @@ pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
-pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v3";
+pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v4";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v1";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
@@ -1898,6 +1898,29 @@ pub fn robust_cases(
     courses(task, seed, generation, sample * count, mix, count, ROBUST)
 }
 
+/// Balances parity-split `SpacewarsShip` sub-tasks (T0 stationary/moving,
+/// T2 touchdown/lift-off, T3 hover/weave) across every multi-slot batch, plus
+/// T2's grounded-pad vs. tilted lift-off subtype on bit 1, while preserving
+/// the upper domain bits (`62..63`) and SHA-256 entropy in bits `2..61`.
+fn balance_ship_seed(seed: u64, slot: usize, count: usize, tie_breaker: u64) -> u64 {
+    let parity = if count <= 1 {
+        tie_breaker & 1
+    } else {
+        (slot as u64) & 1
+    };
+    if parity == 1 {
+        let odd_count = count / 2;
+        let subtype = if odd_count <= 1 {
+            tie_breaker & 1
+        } else {
+            ((slot / 2) as u64) & 1
+        };
+        (seed & !3) | 1 | (subtype << 1)
+    } else {
+        (seed & !1) | parity
+    }
+}
+
 fn courses(
     task: CreatureTask,
     seed: u64,
@@ -1931,10 +1954,17 @@ fn courses(
             "Choose at least one training case and distinct course patterns for this task".into(),
         ));
     }
-    Ok((first..first + count)
-        .map(|i| {
-            let s = case_seed(task, seed, generation, i, set);
+    let batch_idx = (first / count) as u64;
+    let tie = generation.wrapping_add(batch_idx);
+    Ok((0..count)
+        .map(|slot| {
+            let s = case_seed(task, seed, generation, first + slot, set);
             let pattern = mix[(s % mix.len() as u64) as usize];
+            let s = if task == CreatureTask::SpacewarsShip {
+                balance_ship_seed(s, slot, count, tie)
+            } else {
+                s
+            };
             mirrored(build_case(s, pattern))
         })
         .collect())
@@ -1983,6 +2013,11 @@ pub fn curriculum_graduation_cases(
                 GRADUATION_CASE_OFFSET + slot,
                 ROBUST,
             );
+            let s = if task == CreatureTask::SpacewarsShip {
+                balance_ship_seed(s, slot, count, generation)
+            } else {
+                s
+            };
             mirrored(build_case(s, pattern))
         })
         .collect())
@@ -2141,12 +2176,25 @@ fn curriculum_courses(
     let max_tier = (task.tier_count() - 1) as u8;
     let tier = tier.min(max_tier);
     let eff_count = effective_curriculum_cases(task, tier, count);
+    let primary_slots = curriculum_primary_slots(tier, eff_count);
+    let review_slots = eff_count.saturating_sub(primary_slots);
+    let batch_idx = (first / eff_count.max(1)) as u64;
+    let tie = generation.wrapping_add(batch_idx);
     Ok((0..eff_count)
         .map(|slot| {
             let s = case_seed(task, seed, generation, first + slot, set);
             let chosen_tier = curriculum_slot_tier(tier, eff_count, slot, s);
             let pattern =
                 CoursePattern::from_task_tier(task, chosen_tier).expect("clamped curriculum tier");
+            let s = if task == CreatureTask::SpacewarsShip {
+                if slot < primary_slots {
+                    balance_ship_seed(s, slot, primary_slots, tie)
+                } else {
+                    balance_ship_seed(s, slot - primary_slots, review_slots, tie)
+                }
+            } else {
+                s
+            };
             mirrored(build_case(s, pattern))
         })
         .collect())
@@ -2194,6 +2242,11 @@ pub fn qualification_cases(
             .map(|i| {
                 let s = case_seed(task, seed, 0, i, QUALIFICATION);
                 let pattern = patterns[(s % patterns.len() as u64) as usize];
+                let s = if task == CreatureTask::SpacewarsShip {
+                    balance_ship_seed(s, i, count, 0)
+                } else {
+                    s
+                };
                 mirrored(build_case(s, pattern))
             })
             .collect()
