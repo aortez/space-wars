@@ -253,17 +253,8 @@ impl SpacelingAssembly {
         self.reachable_surface(world, collider, facing, None)
     }
 
-    /// Aim at the work itself when a particular spot on the surface
-    /// matters. For an ordinary grip, reach from the near shoulder.
-    pub(super) fn reachable_surface(
-        &self,
-        world: &PhysicsWorld,
-        collider: ColliderId,
-        facing: f32,
-        target: Option<Vec2>,
-    ) -> Option<Vec2> {
+    fn free_hand(&self, world: &PhysicsWorld, facing: f32) -> Option<(Vec2, Vec2)> {
         if self.balance != SpacelingBalance::Balanced
-            || collider.entity == self.body.entity
             || !facing.is_finite()
             || facing == 0.0
             || self.harness(world).is_some()
@@ -273,9 +264,49 @@ impl SpacelingAssembly {
         }
         let motion = world.motion(self.body)?;
         let forward = Vec2::from_radians(motion.angle) * facing.signum();
-        let shoulder = motion.position + forward * self.spec.radius;
+        Some((motion.position, forward))
+    }
+
+    fn hand_ray(&self, distance: f32) -> RayCastOptions {
+        RayCastOptions {
+            exclude_entity: Some(self.body.entity),
+            collision_groups: self.spec.collision_groups,
+            max_distance: distance,
+            ..Default::default()
+        }
+    }
+
+    /// Reach a small object without a collider, such as a falling seed.
+    /// A solid anywhere between the suit and the object blocks the hand.
+    pub fn can_reach_point(&self, world: &PhysicsWorld, facing: f32, point: Vec2) -> bool {
+        let Some((center, forward)) = self.free_hand(world, facing) else {
+            return false;
+        };
+        let offset = point - center;
+        let distance = offset.length();
+        distance <= REACH
+            && offset.dot(forward) > 0.0
+            && world
+                .cast_ray(center, offset, self.hand_ray(distance))
+                .is_none()
+    }
+
+    /// Aim at the work itself when a particular spot on the surface
+    /// matters. For an ordinary grip, reach from the near shoulder.
+    pub(super) fn reachable_surface(
+        &self,
+        world: &PhysicsWorld,
+        collider: ColliderId,
+        facing: f32,
+        target: Option<Vec2>,
+    ) -> Option<Vec2> {
+        if collider.entity == self.body.entity {
+            return None;
+        }
+        let (center, forward) = self.free_hand(world, facing)?;
+        let shoulder = center + forward * self.spec.radius;
         let (point, _) = world.nearest_boundary_point(collider, target.unwrap_or(shoulder))?;
-        let offset = point - motion.position;
+        let offset = point - center;
         let distance = offset.length();
         if distance > REACH || offset.dot(forward) <= 0.0 {
             return None;
@@ -284,16 +315,7 @@ impl SpacelingAssembly {
         // Cast out to REACH so broad-phase AABBs on moving bodies at 1 m
         // length_unit and shallow grazing rays at planetary coordinates still
         // reach narrow-phase without losing sightline or reach bounds.
-        let hit = world.cast_ray(
-            motion.position,
-            offset,
-            RayCastOptions {
-                exclude_entity: Some(self.body.entity),
-                collision_groups: self.spec.collision_groups,
-                max_distance: REACH,
-                ..Default::default()
-            },
-        )?;
+        let hit = world.cast_ray(center, offset, self.hand_ray(REACH))?;
         (hit.collider == collider && hit.distance <= REACH).then_some(hit.point)
     }
 

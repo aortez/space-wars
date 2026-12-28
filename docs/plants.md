@@ -437,8 +437,8 @@ keeps both ends of the flight in the rotating surface's coordinates.
 With the shared grass profile each release costs the parent 24 units each
 of nutrients, water and energy. Six pay for the size-two root up front and
 appear in `growth`. The seed holds the other 18 of each in
-`Observation::grass_seeds`. Only its own bed can transfer those reserves into
-a root. Losing the parent after release leaves the seed intact. A bed holds
+`Observation::grass_seeds` until it takes root, expires or a spaceling picks
+it up. Losing the parent after release leaves the seed intact. A bed holds
 at most one loose seed and two seed-grown organisms at once. Existing tissue
 limits still apply.
 
@@ -452,9 +452,29 @@ waits, rooted plants can continue to grow.
 Stored reserves let the seed germinate in shade or nutrient-poor dirt.
 The new organism gets a fresh ID and starts normal upkeep and intake on the
 next tick. A shoot that never finds enough light declines and dies under
-the ordinary shade rules. A seed that never germinates expires at age 96.
-Its remaining reserves go to `loss` once. These rules cover grass alone.
-There is no animal transport, mutation or transfer between bodies.
+the ordinary shade rules. A loose seed that never germinates expires at age
+96. Its remaining reserves go to `loss` once. These rules cover grass alone.
+
+### Carrying a grass seed in Spacewars (#1150)
+
+A pilot on foot can [collect a loose seed](spacewars-match.md#collect-a-grass-seed).
+The hand targets the same point the player sees as the seed falls and the
+planet turns. A fresh grip press tries solid material first. With a free
+hand, a clear path and an empty pocket, it can take a seed within 0.65 m
+in front of the suit. Releasing a grip, boarding or holding the button
+through an exit cannot collect a seed. The match processes simultaneous
+presses in seat order.
+
+`Plants::take_grass_seed` removes the paid seed from its bed. Its parent ID
+and remaining stores move into the pilot’s `carried_seed`. The loose seed’s
+clock and moisture count end there. The pilot keeps the pocket through
+vehicle transfers and a new match starts with empty pockets. Planting from
+a pocket is still to come.
+
+In the [paired match test](../scenarios/spacewars/src/surface_sortie/grass/tests/pocket.rs)
+a ship settles beside a seed on world 6. The pilot gets out and boards again.
+Leaving the seed lets it take root. Collecting it keeps all 18 units of each
+reserve with the pilot through takeoff and leaves no seedling at the hatch.
 
 ## Grass on a Spacewars planet (#299)
 
@@ -683,7 +703,7 @@ In the [seed 17 comparison](../scenarios/spacewars/src/surface_sortie/grass/test
 the third planet has air, a lake and an empty strip. Under Mild conditions,
 placing a single root with a seed’s reserves in a copy of that match lets
 the plant grow a shoot. The untouched copy stays bare. This is a test
-planting. Spaceling transport is a later part of #1150.
+planting. Spacelings can carry a seed to this planet, but cannot plant it yet.
 
 Each patch starts with three size-two roots, two size-one runners and three
 size-two shoots. Each tissue starts at 100 health with six units of each

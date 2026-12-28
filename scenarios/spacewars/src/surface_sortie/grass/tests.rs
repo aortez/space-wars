@@ -389,6 +389,7 @@ mod damage_tests;
 mod habitats;
 mod matches;
 pub(super) mod mixed;
+mod pocket;
 mod shoreline;
 mod sunlight;
 mod transfer;

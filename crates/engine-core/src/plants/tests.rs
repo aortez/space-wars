@@ -1293,6 +1293,34 @@ fn grass_seed_has_one_paid_endowment_and_retains_lineage_after_the_parent_is_gon
 }
 
 #[test]
+fn collecting_a_grass_seed_moves_its_reserves_once_and_stops_germination() {
+    let (mut p, g) = flowering_grass();
+    let env = Env::default();
+    assert!(p.take_grass_seed().is_none());
+    p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
+    // Pick it up just before it would have taken root.
+    for _ in 0..3 {
+        step(&mut p, &env, &[]);
+        p.reproduce_grass(&env, 32, |_| None);
+    }
+    assert!(p.grass_seed_ready(&env, 32));
+    let (seed, tick) = p.loose_grass_seed().unwrap();
+    assert_eq!(tick, p.tick);
+    let seed = seed.clone();
+    let before = p.observe();
+    assert_eq!(p.take_grass_seed(), Some(seed));
+    assert!(p.take_grass_seed().is_none());
+    assert_eq!(p.observe().tissues, before.tissues);
+    assert_eq!(p.observe().ledger, before.ledger);
+    assert!(!p.grass_seed_ready(&env, 32));
+    for _ in 0..100 {
+        step(&mut p, &env, &[]);
+        assert!(p.reproduce_grass(&env, 32, |_| None).is_none());
+    }
+    assert_eq!((p.grass_seeds.sprouted, p.grass_seeds.expired), (0, 0));
+}
+
+#[test]
 fn grass_seed_cannot_spend_detached_or_insufficient_stores() {
     let (mut p, g) = flowering_grass();
     let env = Env::default();

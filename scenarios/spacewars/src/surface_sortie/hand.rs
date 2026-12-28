@@ -148,7 +148,25 @@ impl SurfaceSortieAction {
 }
 
 impl SurfacePilot {
-    pub(super) fn control_hand(&mut self, world: &mut SpacewarsState, input: SurfaceSortieAction) {
+    pub(super) fn seed_in_reach(&self, world: &SpacewarsState, bed: &grass::Bed) -> bool {
+        if world.physics.material_queries_dirty
+            || !self.controls_armed
+            || self.vitals.is_some_and(|v| !v.alive())
+        {
+            return false;
+        }
+        self.body().is_some_and(|body| {
+            bed.loose_seed_position(world, world.tick)
+                .is_some_and(|p| body.can_reach_point(&world.physics.world, self.facing, p))
+        })
+    }
+
+    pub(super) fn control_hand(
+        &mut self,
+        world: &mut SpacewarsState,
+        input: SurfaceSortieAction,
+        bed: Option<&mut grass::Bed>,
+    ) {
         // Consume the raw edge even when a transfer, the recovery chord or
         // the release gate suppressed this tick's effective controls.
         let toggle = input.brake_held && !self.brake_was_held && !input.interact_held;
@@ -183,8 +201,19 @@ impl SurfacePilot {
             }
         }
         if toggle {
-            self.missed_grip =
-                (!releasing && body.grip(&physics.world).is_none()).then_some(world.tick);
+            // Solid grips and releases always win. A loose seed goes straight
+            // into the pilot's pocket, leaving the hand available next press.
+            let missed = !releasing && body.grip(&physics.world).is_none();
+            if missed
+                && self.carried_seed.is_none()
+                && let Some(bed) = bed
+                && self.seed_in_reach(world, bed)
+            {
+                self.carried_seed = bed.collect_seed();
+                self.missed_grip = None;
+            } else {
+                self.missed_grip = missed.then_some(world.tick);
+            }
         }
     }
 }

@@ -395,6 +395,49 @@ impl Bed {
     }
 }
 
+/// The seed keeps its lineage and reserves. Its old flight, soil contact
+/// and timer only apply while it is loose on the original surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CarriedSeed {
+    pub parent: plants::OrganismId,
+    pub reserves: plants::Resources,
+}
+
+impl Bed {
+    /// The hand and the renderer follow exactly the same point in the
+    /// rotating surface's frame, including the arc before touchdown.
+    pub(super) fn loose_seed_position(&self, world: &SpacewarsState, tick: u64) -> Option<Vec2> {
+        let (seed, plant_tick) = self.plants.loose_grass_seed()?;
+        let r = field(world, seed.grass.support.body, self.availability)?;
+        if r.assembly.plant_support() != seed.grass.support {
+            return None;
+        }
+        let motion = r.world.motion(r.assembly.body())?;
+        let up = vector(seed.grass.up).rotate_radians(motion.angle);
+        let foot = |cell: [i32; 2]| {
+            let local = r.terrain.cell_center(CellCoord::new(cell[0], cell[1]));
+            let center = projected_local(&r, cell, seed.grass.up, local);
+            motion.position + center.rotate_radians(motion.angle) - up * 0.5
+        };
+        let landing = std::array::from_fn(|i| seed.grass.origin[i] + seed.grass.up[i]);
+        Some(seed.position(
+            plant_tick,
+            (tick % TICKS_PER_SECOND) as f32 / TICKS_PER_SECOND as f32,
+            foot(seed.from) + up * (0.34 + 0.18 * f32::from(seed.shoot_size)),
+            foot(landing) + up * 0.1,
+            up,
+        ))
+    }
+
+    pub(super) fn collect_seed(&mut self) -> Option<CarriedSeed> {
+        let seed = self.plants.take_grass_seed()?;
+        Some(CarriedSeed {
+            parent: seed.parent,
+            reserves: seed.grass.traits.starting_reserves,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GrassObservation {
     pub tick: u64,

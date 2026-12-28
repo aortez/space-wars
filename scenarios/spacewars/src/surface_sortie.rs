@@ -224,7 +224,7 @@ pub struct SurfaceSortieAction {
     /// Thrust aboard; fresh-press jump on foot.
     pub primary_held: bool,
     pub interact_held: bool,
-    /// Brake aboard. On foot each fresh press grips or releases, as in the Lab.
+    /// Brake aboard. A fresh press on foot grips, releases or picks up a seed.
     pub brake_held: bool,
 }
 
@@ -303,6 +303,8 @@ pub(super) struct SurfacePilot {
     interact_was_held: bool,
     brake_was_held: bool,
     missed_grip: Option<u64>,
+    /// Belongs to the pilot through transfers, even when the suit has no body.
+    carried_seed: Option<grass::CarriedSeed>,
     fastening: Option<engine_rapier::spaceling::shelter::build::Fastening>,
     pub(crate) controls_armed: bool,
     tank_input: tank_control::TankInputSource,
@@ -378,6 +380,7 @@ impl SurfacePilot {
             interact_was_held: false,
             brake_was_held: false,
             missed_grip: None,
+            carried_seed: None,
             fastening: None,
             controls_armed: false,
             tank_input: tank_control::TankInputSource::default(),
@@ -571,6 +574,8 @@ pub struct SurfaceSortieObservation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand: Option<SurfaceHand>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub carried_seed: Option<grass::CarriedSeed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub field_build: Option<FieldBuildObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workshop: Option<WorkshopObservation>,
@@ -762,6 +767,7 @@ impl SurfaceSortieState {
             },
             jumps: snapshot.map_or(0, |s| s.jumps),
             hand: self.hand(player),
+            carried_seed: self.pilots[player].carried_seed,
             field_build: self.field_build(player),
             workshop: self.workshop(player),
             launch: self.launch(player),
@@ -1364,7 +1370,7 @@ impl Scenario for SurfaceSortieScenario {
             } else {
                 SpacelingControl::default()
             };
-            pilot.control_hand(&mut state.world, *effective);
+            pilot.control_hand(&mut state.world, *effective, state.grass.as_deref_mut());
             let ship = &mut state.world.ships[pilot.vehicle.0];
             let analog = if pilot.controls_armed {
                 pilot.flight_input
