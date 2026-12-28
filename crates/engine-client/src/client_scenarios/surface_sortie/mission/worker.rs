@@ -270,6 +270,39 @@ impl ClientScenario for MatchWorkerClientScenario {
         reply
     }
 
+    fn direct_scene(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<spacewars_control::SceneDirectResult, crate::client_scenarios::SceneBrainError>
+    {
+        self.worker
+            .submit(Command::DirectScene(request.clone()), true);
+        let mut published = self.worker.published();
+        published.scene_direct_reply.take().unwrap_or_else(|| {
+            Err(
+                crate::client_scenarios::SceneBrainError::ControlUnavailable(
+                    "match worker did not answer scene direct request".into(),
+                ),
+            )
+        })
+    }
+
+    fn clear_scene_leases(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+    ) -> Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError> {
+        self.worker
+            .submit(Command::ClearSceneLeases(request.clone()), true);
+        let mut published = self.worker.published();
+        published.scene_clear_reply.take().unwrap_or_else(|| {
+            Err(
+                crate::client_scenarios::SceneBrainError::ControlUnavailable(
+                    "match worker did not answer scene clear request".into(),
+                ),
+            )
+        })
+    }
+
     fn render_guest_views(
         &mut self,
         targets: &[GuestViewTarget],
@@ -359,6 +392,12 @@ struct MatchSimulation {
     scene_brain_reply: Option<
         Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError>,
     >,
+    scene_direct_reply: Option<
+        Result<spacewars_control::SceneDirectResult, crate::client_scenarios::SceneBrainError>,
+    >,
+    scene_clear_reply: Option<
+        Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError>,
+    >,
 }
 
 impl MatchSimulation {
@@ -378,6 +417,8 @@ impl MatchSimulation {
             guest_targets: Vec::new(),
             guest_views_dirty: false,
             scene_brain_reply: None,
+            scene_direct_reply: None,
+            scene_clear_reply: None,
         }
     }
 
@@ -442,6 +483,8 @@ impl Simulation for MatchSimulation {
             guest_frames: None,
             scene_state: self.scenario.scene_state(),
             scene_brain_reply: None,
+            scene_direct_reply: None,
+            scene_clear_reply: None,
         }
     }
 
@@ -509,6 +552,34 @@ impl Simulation for MatchSimulation {
                 }
                 self.scene_brain_reply = Some(reply);
             }
+            Command::DirectScene(request) => {
+                let target_seat = self
+                    .scenario
+                    .sortie
+                    .parse_surface_actor_id(&request.actor)
+                    .ok()
+                    .map(|(_, seat)| seat);
+                let reply = self.scenario.direct_scene(&request);
+                if reply.is_ok() {
+                    if let Some(seat) = target_seat {
+                        super::strip_seat_actions(&mut self.controls, seat);
+                    }
+                    self.reconfigured = true;
+                }
+                self.scene_direct_reply = Some(reply);
+            }
+            Command::ClearSceneLeases(request) => {
+                let reply = self.scenario.clear_scene_leases(&request);
+                if let Ok(cleared) = &reply {
+                    for id in &cleared.cleared {
+                        if let Ok((_, seat)) = self.scenario.sortie.parse_surface_actor_id(id) {
+                            super::strip_seat_actions(&mut self.controls, seat);
+                        }
+                    }
+                    self.reconfigured = true;
+                }
+                self.scene_clear_reply = Some(reply);
+            }
             #[cfg(test)]
             Command::Panic => panic!("requested by test"),
         }
@@ -574,6 +645,12 @@ impl Simulation for MatchSimulation {
         if let Some(reply) = self.scene_brain_reply.take() {
             published.scene_brain_reply = Some(reply);
         }
+        if let Some(reply) = self.scene_direct_reply.take() {
+            published.scene_direct_reply = Some(reply);
+        }
+        if let Some(reply) = self.scene_clear_reply.take() {
+            published.scene_clear_reply = Some(reply);
+        }
     }
 
     /// Like the host, the worker stops updating once the round ends.
@@ -597,6 +674,8 @@ enum Command {
     HandSeatToBot(usize),
     GuestViews(Vec<GuestViewTarget>),
     SwapSceneBrain(spacewars_control::SceneBrainRequest),
+    DirectScene(spacewars_control::SceneDirectRequest),
+    ClearSceneLeases(spacewars_control::SceneClearRequest),
     #[cfg(test)]
     Panic,
 }
@@ -628,6 +707,12 @@ struct Published {
     /// Reply from the most recent synchronous `SwapSceneBrain` command.
     scene_brain_reply: Option<
         Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError>,
+    >,
+    scene_direct_reply: Option<
+        Result<spacewars_control::SceneDirectResult, crate::client_scenarios::SceneBrainError>,
+    >,
+    scene_clear_reply: Option<
+        Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError>,
     >,
 }
 
@@ -1453,5 +1538,61 @@ mod tests {
         );
         assert!(pod_actor.health.unwrap_or(0.0) > 0.0);
         assert_eq!(pod_actor.controller, SceneActorController::Scripted);
+    }
+
+    #[test]
+    fn director_leases_cross_match_worker_and_override_mission_bot() {
+        use spacewars_control::{
+            DirectorDirective, DirectorGoal, DirectorTarget, SceneClearRequest, SceneDirectRequest,
+        };
+
+        let mut scenario = manual_adapter(&bot_settings());
+        scenario.worker().advance(10);
+
+        // Direct bot-controlled seat 1 to fly to an explicit point; MissionBot must yield
+        // without double-advancing surveys or crashing the worker.
+        let directed = scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.ship:1",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point { pos: [0.0, 220.0] },
+                    2_000,
+                ),
+            ))
+            .unwrap();
+        assert_eq!(directed.actor, "spacewars.ship:1");
+        assert_eq!(directed.lease.status, "active");
+
+        scenario.worker().advance(20);
+        let mid = scenario.scene_state().unwrap();
+        let ship1 = mid
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:1")
+            .expect("seat 1 ship");
+        let lease = ship1.lease.as_ref().expect("active lease on seat 1");
+        assert_eq!(lease.directive, "go_to");
+        assert!(lease.remaining_ms < 2_000, "TTL must count down in worker");
+
+        // Clearing lease restores MissionBot cleanly without stalling or panicking.
+        let cleared = scenario
+            .clear_scene_leases(&SceneClearRequest::new(Some("spacewars.ship:1".into())))
+            .unwrap();
+        assert_eq!(cleared.cleared, vec!["spacewars.ship:1".to_owned()]);
+        assert!(
+            cleared
+                .state
+                .actors
+                .iter()
+                .find(|a| a.id == "spacewars.ship:1")
+                .unwrap()
+                .lease
+                .is_none()
+        );
+        scenario.worker().advance(15);
+        assert!(scenario.scene_state().is_some());
+
+        scenario.shutdown_realtime();
     }
 }

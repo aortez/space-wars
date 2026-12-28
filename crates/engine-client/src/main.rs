@@ -24,6 +24,7 @@ mod creature_brain_host;
 #[cfg(test)]
 mod crow_visual_tests;
 mod device_info;
+mod director;
 mod duck_training;
 mod frame_trace;
 mod gamepad;

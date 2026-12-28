@@ -269,6 +269,8 @@ pub(crate) struct Crow {
     water_tolerance: WaterTolerance,
     wet_departures: u32,
     on_snow: bool,
+    /// True while an external director lease steers this scripted crow.
+    directed: bool,
 }
 
 impl Crow {
@@ -323,6 +325,7 @@ impl Crow {
             water_tolerance: WaterTolerance::new(water_tolerance, seed),
             wet_departures: 0,
             on_snow: false,
+            directed: false,
         };
         let target = visit.choose(candidates, false, environment);
         if let Some(target) = target {
@@ -452,6 +455,39 @@ impl Crow {
         }
     }
 
+    /// Steers a scripted crow toward an arbitrary world-space point `point`
+    /// without respawning or disturbing sibling birds.
+    pub(crate) fn direct_to_point(&mut self, point: Vec2) {
+        self.directed = true;
+        let same_target = (self.to - point).length_squared() <= 0.25;
+        let already_there = matches!(self.phase, Phase::Perched | Phase::Pecking)
+            && (self.position - point).length_squared() <= 1.0;
+        let retarget =
+            (!same_target || self.phase != Phase::Flying) && !(same_target && already_there);
+        let grounded = matches!(self.phase, Phase::Perched | Phase::Pecking);
+        self.target = Some(Target::Ground(point));
+        self.to = point;
+        if retarget {
+            self.from = self.position;
+            self.phase = Phase::Flying;
+            self.phase_tick = 0;
+            self.duration = CROW_TICKS.saturating_sub(self.age).max(60);
+            self.flight.retarget(self.position, grounded, self.layout);
+        }
+    }
+
+    pub(crate) fn direct_exit(&mut self, right: bool) {
+        self.directed = true;
+        if self.phase != Phase::Leaving {
+            self.facing_right = right;
+            self.leave();
+        }
+    }
+
+    pub(crate) fn clear_directed(&mut self) {
+        self.directed = false;
+    }
+
     fn leave(&mut self) {
         let grounded = matches!(self.phase, Phase::Perched | Phase::Pecking);
         let from_tree = self.treetop().is_some();
@@ -486,7 +522,7 @@ impl Crow {
         event: Option<ClockEventKind>,
         environment: Environment<'_>,
     ) {
-        if self.phase == Phase::Leaving {
+        if self.phase == Phase::Leaving || self.directed {
             return;
         }
         let candidates = perches(self.layout, segments, event);
@@ -1102,18 +1138,56 @@ impl CrowVisit {
         true
     }
 
-    pub fn observe_member_into(
+    pub fn observe_member_with_goal_into(
         &self,
         member: usize,
         world: &PhysicsWorld,
         sensor: &engine_rapier::world::polar::PolarSensor,
         prev_controls: engine_common::brain_controls::CrowControls,
+        goal_override: Option<(episode::StageKind, Vec2)>,
         out: &mut engine_rapier::world::polar::policy::CreatureObservation,
     ) -> Result<(), &'static str> {
         let CrowVisitMode::Neural(flock) = &self.mode else {
             return Err("crow visit is not brain-controlled");
         };
-        flock.observe_member_into(member, world, sensor, prev_controls, out)
+        flock.observe_member_with_goal_into(
+            member,
+            world,
+            sensor,
+            prev_controls,
+            goal_override,
+            out,
+        )
+    }
+
+    pub(crate) fn direct_scripted_member(&mut self, member: usize, point: Vec2) -> bool {
+        let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
+            return false;
+        };
+        let Some(crow) = crows.get_mut(member).and_then(Option::as_mut) else {
+            return false;
+        };
+        crow.direct_to_point(point);
+        true
+    }
+
+    pub(crate) fn direct_scripted_member_exit(&mut self, member: usize, right: bool) -> bool {
+        let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
+            return false;
+        };
+        let Some(crow) = crows.get_mut(member).and_then(Option::as_mut) else {
+            return false;
+        };
+        crow.direct_exit(right);
+        true
+    }
+
+    pub(crate) fn clear_scripted_member_direct(&mut self, member: usize) {
+        if let CrowVisitMode::Scripted { crows, .. } = &mut self.mode
+            && let Some(crow) = crows.get_mut(member).and_then(Option::as_mut)
+        {
+            crow.clear_directed();
+        }
     }
 
     pub fn set_brain_controls(

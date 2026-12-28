@@ -535,6 +535,29 @@ pub trait ClientScenario {
         )))
     }
 
+    /// Installs or renews a bounded-TTL [`DirectorGoal`] lease on an actor.
+    fn direct_scene(
+        &mut self,
+        _request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<spacewars_control::SceneDirectResult, SceneBrainError> {
+        Err(SceneBrainError::ActionUnavailable(format!(
+            "scenario {:?} does not accept leased director goals",
+            self.registration().id
+        )))
+    }
+
+    /// Cancels one actor's lease (`actor = Some(...)`) or all active leases
+    /// (`actor = None`), returning actors to autonomous fallback.
+    fn clear_scene_leases(
+        &mut self,
+        _request: &spacewars_control::SceneClearRequest,
+    ) -> Result<spacewars_control::SceneClearResult, SceneBrainError> {
+        Err(SceneBrainError::ActionUnavailable(format!(
+            "scenario {:?} does not accept leased director goals",
+            self.registration().id
+        )))
+    }
+
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any;
     #[cfg(test)]

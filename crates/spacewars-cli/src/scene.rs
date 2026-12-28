@@ -1,12 +1,14 @@
-//! Live scene inspection (`scene state`), brain hot-swap (`scene brain`), and
-//! predicate synchronization (`scene wait`) CLI subcommands.
+//! Live scene inspection (`scene state`), brain hot-swap (`scene brain`),
+//! executive goal leases (`scene direct`, `scene clear`), and predicate
+//! synchronization (`scene wait`) CLI subcommands.
 
 use std::time::{Duration, Instant};
 
 use clap::{ArgGroup, Subcommand, ValueEnum};
 use spacewars_control::{
-    ControlClient, SceneActorController, SceneBrainRequest, SceneBrainResult, SceneState,
-    SceneStatePredicate,
+    ControlClient, DirectorDirective, DirectorGoal, DirectorTarget, SceneActorController,
+    SceneBrainRequest, SceneBrainResult, SceneClearRequest, SceneClearResult, SceneDirectRequest,
+    SceneDirectResult, SceneState, SceneStatePredicate,
 };
 
 use super::{CliError, control_error, human_error, parse_timeout};
@@ -50,6 +52,59 @@ pub enum SceneCommand {
         #[arg(long)]
         expect_scenario_revision: Option<u64>,
         /// Maximum time to wait for the host to apply the swap.
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        /// Emit the result or structured failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Lease a bounded-TTL high-level executive goal to a live actor.
+    Direct {
+        /// Stable actor ID (e.g. clock.duck, clock.crow, clock.crow:0,
+        /// clock.tank:0, spacewars.ship:0, spacewars.pilot:0,
+        /// spaceling_lab.spaceling).
+        actor: String,
+        /// Executive directive (go_to, follow, hold, engage, land_on, escort,
+        /// perch, peck, exit, dwell, grip, board_ship, exit_ship).
+        directive: String,
+        /// Optional semantic or coordinate target: point(x,y), actor(id),
+        /// planet(id), nearest_unowned, digit(slot), exit(left|right), self.
+        target: Option<String>,
+        /// Lease time-to-live (bounded between 100ms and 300s).
+        #[arg(long, default_value = "5s", value_parser = parse_timeout)]
+        ttl: Duration,
+        /// Allow firing weapons while executing this lease.
+        #[arg(long, conflicts_with = "weapons_hold")]
+        weapons_free: bool,
+        /// Hold fire while executing this lease.
+        #[arg(long, conflicts_with = "weapons_free")]
+        weapons_hold: bool,
+        /// Arrival tolerance in canonical Spacewars meters.
+        #[arg(long)]
+        arrival_radius: Option<f32>,
+        /// Standoff distance in canonical Spacewars meters (for follow/escort).
+        #[arg(long)]
+        stand_off: Option<f32>,
+        /// Reject the directive if the active scenario instance changed.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
+        /// Maximum time to wait for the host to apply the directive.
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        /// Emit the result or structured failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Clear active director lease(s) immediately so actors return to autonomy.
+    Clear {
+        /// Optional actor ID or prefix (e.g. clock.duck, clock.crow). Omit to clear all leases.
+        actor: Option<String>,
+        /// Reject the clear if the active scenario instance changed.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
+        /// Maximum time to wait for the host to apply the clear.
         #[arg(long, default_value = "3s", value_parser = parse_timeout)]
         timeout: Duration,
         /// Emit the result or structured failure as JSON.
@@ -175,6 +230,64 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 .map_err(|e| control_error(e, json))?;
             print_brain_result(&result, json)
         }
+        SceneCommand::Direct {
+            actor,
+            directive,
+            target,
+            ttl,
+            weapons_free,
+            weapons_hold,
+            arrival_radius,
+            stand_off,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let parsed_directive = DirectorDirective::parse(&directive).map_err(human_error)?;
+            let parsed_target = match target {
+                Some(raw) => DirectorTarget::parse(&raw).map_err(human_error)?,
+                None => parsed_directive.default_target().ok_or_else(|| {
+                    human_error(format!(
+                        "directive {:?} requires an explicit target (e.g. point(x,y), actor(id), planet(id), digit(slot))",
+                        parsed_directive.as_str()
+                    ))
+                })?,
+            };
+            let ttl_ms = u32::try_from(ttl.as_millis())
+                .map_err(|_| human_error("ttl exceeds maximum supported duration"))?;
+            let mut goal = DirectorGoal::new(parsed_directive, parsed_target, ttl_ms);
+            goal.weapons_free = if weapons_free {
+                Some(true)
+            } else if weapons_hold {
+                Some(false)
+            } else {
+                None
+            };
+            goal.arrival_radius = arrival_radius;
+            goal.stand_off = stand_off;
+            goal.validate().map_err(human_error)?;
+            let deadline = deadline(timeout)?;
+            let mut request = SceneDirectRequest::new(actor, goal);
+            request.expected_scenario_revision = expect_scenario_revision;
+            let result = client
+                .scene_direct_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_direct_result(&result, json)
+        }
+        SceneCommand::Clear {
+            actor,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let deadline = deadline(timeout)?;
+            let mut request = SceneClearRequest::new(actor);
+            request.expected_scenario_revision = expect_scenario_revision;
+            let result = client
+                .scene_clear_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_clear_result(&result, json)
+        }
         SceneCommand::Wait {
             scenario,
             actor,
@@ -237,6 +350,39 @@ fn print_brain_result(result: &SceneBrainResult, json: bool) -> Result<(), CliEr
             .as_deref()
             .map_or_else(String::new, |note| format!(" ({note})"))
     );
+    Ok(())
+}
+
+fn print_direct_result(result: &SceneDirectResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    println!(
+        "Directed {}: {}({}) status={} remaining={}ms{}",
+        result.actor,
+        result.lease.directive,
+        result.lease.target,
+        result.lease.status,
+        result.lease.remaining_ms,
+        result
+            .note
+            .as_deref()
+            .map_or_else(String::new, |note| format!(" ({note})"))
+    );
+    Ok(())
+}
+
+fn print_clear_result(result: &SceneClearResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    if result.cleared.is_empty() {
+        println!("Cleared 0 active leases");
+    } else {
+        println!("Cleared leases: {}", result.cleared.join(", "));
+    }
     Ok(())
 }
 
@@ -413,6 +559,80 @@ mod tests {
 
         // `scene wait` requires at least one condition.
         assert!(Args::try_parse_from(["spacewars-cli", "scene", "wait"]).is_err());
+
+        // `scene direct` with explicit target and flags.
+        let args = Args::try_parse_from([
+            "spacewars-cli",
+            "scene",
+            "direct",
+            "spacewars.ship:0",
+            "land_on",
+            "nearest_unowned",
+            "--ttl",
+            "8s",
+            "--weapons-hold",
+            "--arrival-radius",
+            "6.5",
+            "--expect-scenario-revision",
+            "3",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.command,
+            Command::Scene {
+                command: SceneCommand::Direct {
+                    ref actor,
+                    ref directive,
+                    ref target,
+                    weapons_free: false,
+                    weapons_hold: true,
+                    arrival_radius: Some(6.5),
+                    expect_scenario_revision: Some(3),
+                    json: true,
+                    ..
+                }
+            } if actor == "spacewars.ship:0"
+                && directive == "land_on"
+                && target.as_deref() == Some("nearest_unowned")
+        ));
+
+        // `--weapons-free` and `--weapons-hold` are mutually exclusive.
+        assert!(
+            Args::try_parse_from([
+                "spacewars-cli",
+                "scene",
+                "direct",
+                "clock.tank:0",
+                "engage",
+                "actor(clock.tank:1)",
+                "--weapons-free",
+                "--weapons-hold",
+            ])
+            .is_err()
+        );
+
+        // `scene clear` with and without actor.
+        let args = Args::try_parse_from(["spacewars-cli", "scene", "clear"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Command::Scene {
+                command: SceneCommand::Clear { actor: None, .. }
+            }
+        ));
+        let args =
+            Args::try_parse_from(["spacewars-cli", "scene", "clear", "clock.crow", "--json"])
+                .unwrap();
+        assert!(matches!(
+            args.command,
+            Command::Scene {
+                command: SceneCommand::Clear {
+                    ref actor,
+                    json: true,
+                    ..
+                }
+            } if actor.as_deref() == Some("clock.crow")
+        ));
     }
 
     #[test]

@@ -57,6 +57,10 @@ fn meridiem_events_reach_both_render_paths_and_recover_latest_time_pixels() {
                     duck_brain: None,
                     crow_brain: None,
                     tank_brain: None,
+                    leases: crate::director::LeaseTable::default(),
+                    scripted_duck_lease_claimed: false,
+                    scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+                    scripted_tank_lease_claimed: [false; 2],
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let normal_pixels = renderer

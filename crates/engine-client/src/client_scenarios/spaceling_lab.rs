@@ -47,6 +47,7 @@ pub(super) const LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistratio
         Ok(Box::new(SpacelingLabClientScenario {
             state: SpacelingLabScenario::vertical_launch(Default::default(), true),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         }))
     },
     ..REGISTRATION
@@ -80,6 +81,88 @@ impl SpacelingBrainHost {
 struct SpacelingLabClientScenario {
     state: SpacelingLabState,
     brain: Option<SpacelingBrainHost>,
+    leases: crate::director::LeaseTable,
+}
+
+impl SpacelingLabClientScenario {
+    fn local_gravity(
+        &self,
+        snap: &engine_rapier::spaceling::SpacelingSnapshot,
+    ) -> engine_core::Vec2 {
+        if self.state.gravity.length_squared() > 1e-6 {
+            self.state.gravity
+        } else if self.state.is_planet_mode() {
+            let radial = (self.state.planet.center - snap.motion.position).normalized();
+            radial * self.state.config.gravity_acceleration
+        } else {
+            engine_core::Vec2::new(0.0, -engine_rapier::SURFACE_GRAVITY)
+        }
+    }
+
+    fn resolve_spaceling_target(
+        &self,
+        lease: &crate::director::ActiveLease,
+    ) -> Option<engine_core::Vec2> {
+        use engine_core::Vec2;
+        use spacewars_control::DirectorTarget;
+        match &lease.goal.target {
+            DirectorTarget::Point { pos } => Some(Vec2::new(pos[0], pos[1])),
+            DirectorTarget::SelfPos => lease
+                .latched_self_pos
+                .map(|p| Vec2::new(p[0], p[1]))
+                .or_else(|| Some(self.state.spaceling_snapshot().motion.position)),
+            DirectorTarget::Actor { id } if id == "spaceling_lab.spaceling" => {
+                Some(self.state.spaceling_snapshot().motion.position)
+            }
+            DirectorTarget::Planet { id: 0 } if self.state.is_planet_mode() => {
+                let snap = self.state.spaceling_snapshot();
+                let delta = snap.motion.position - self.state.planet.center;
+                let dir = if delta.length_squared() > 1e-4 {
+                    delta.normalized()
+                } else {
+                    Vec2::Y
+                };
+                let radius =
+                    self.state.planet.radius + self.state.spaceling_spec.half_height() + 0.2;
+                Some(self.state.planet.center + dir * radius)
+            }
+            _ => None,
+        }
+    }
+
+    fn evaluate_spaceling_lease_status(&mut self) {
+        let Some(lease) = self.leases.get("spaceling_lab.spaceling").cloned() else {
+            return;
+        };
+        let snap = self.state.spaceling_snapshot();
+        let Some(raw_target) = self.resolve_spaceling_target(&lease) else {
+            self.leases.set_status(
+                "spaceling_lab.spaceling",
+                crate::director::LeaseEvalStatus::TargetLost,
+            );
+            return;
+        };
+        let goal_pos = match lease.goal.directive {
+            spacewars_control::DirectorDirective::Follow => crate::director::standoff_point(
+                snap.motion.position,
+                raw_target,
+                lease.stand_off(2.0),
+            ),
+            _ => raw_target,
+        };
+        let arrival_radius = lease.arrival_radius(1.5);
+        let dist = (goal_pos - snap.motion.position).length();
+        let want_grip = lease.goal.directive == spacewars_control::DirectorDirective::Grip;
+        let arrived = dist <= arrival_radius && (!want_grip || self.state.grip().is_some());
+        self.leases.set_status(
+            "spaceling_lab.spaceling",
+            if arrived {
+                crate::director::LeaseEvalStatus::Arrived
+            } else {
+                crate::director::LeaseEvalStatus::Active
+            },
+        );
+    }
 }
 
 fn create(
@@ -96,7 +179,11 @@ fn create(
         BodyProfile::spaceling(),
     )
     .and_then(|driver| SpacelingBrainHost::new(driver, &state));
-    Ok(Box::new(SpacelingLabClientScenario { state, brain }))
+    Ok(Box::new(SpacelingLabClientScenario {
+        state,
+        brain,
+        leases: crate::director::LeaseTable::default(),
+    }))
 }
 
 impl ClientScenario for SpacelingLabClientScenario {
@@ -113,7 +200,7 @@ impl ClientScenario for SpacelingLabClientScenario {
     }
 
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
-        if dt.is_zero() || self.brain.is_none() {
+        if dt.is_zero() || (self.brain.is_none() && self.leases.is_empty()) {
             return SpacelingLabScenario::step(&mut self.state, actions, dt);
         }
         let mut incoming = actions
@@ -121,15 +208,17 @@ impl ClientScenario for SpacelingLabClientScenario {
             .rev()
             .find_map(SpacelingLabAction::decode)
             .unwrap_or_default();
+        // The beacon/director driver must yield before producing movement. The
+        // scenario would otherwise see its controls as a human takeover and
+        // cancel the builder on the same tick that it starts.
+        let builder_requested =
+            incoming.scavenge_held || (incoming.builder_held && !self.state.is_planet_mode());
+        let human_took_over = incoming.takes_control() || builder_requested;
+
         if let Some(brain) = &mut self.brain {
             let toggle_edge = incoming.builder_held && !brain.builder_was_held;
             brain.builder_was_held = incoming.builder_held;
-            // The beacon driver must yield before producing movement. The
-            // scenario would otherwise see its controls as a human takeover
-            // and cancel the builder on the same tick that it starts.
-            let builder_requested =
-                incoming.scavenge_held || (incoming.builder_held && !self.state.is_planet_mode());
-            if incoming.takes_control() || builder_requested {
+            if human_took_over {
                 brain.active = false;
                 self.state.brain_goal = None;
             } else if toggle_edge && self.state.is_planet_mode() {
@@ -140,8 +229,104 @@ impl ClientScenario for SpacelingLabClientScenario {
                     self.state.brain_goal = None;
                 }
             }
-            // A fresh trial must not inherit a command for the previous world.
-            if brain.active && !incoming.switch_held && !incoming.counterweight_held {
+        }
+
+        // Priority 1: human input always overrides active director leases.
+        let mut injected = false;
+        if human_took_over {
+            if self.leases.get("spaceling_lab.spaceling").is_some() {
+                self.leases.set_status(
+                    "spaceling_lab.spaceling",
+                    crate::director::LeaseEvalStatus::HumanOverride,
+                );
+            }
+        } else if !incoming.switch_held && !incoming.counterweight_held {
+            if let Some(lease) = self.leases.get("spaceling_lab.spaceling").cloned() {
+                let snap = self.state.spaceling_snapshot();
+                if let Some(raw_target) = self.resolve_spaceling_target(&lease) {
+                    let goal_pos = match lease.goal.directive {
+                        spacewars_control::DirectorDirective::Follow => {
+                            crate::director::standoff_point(
+                                snap.motion.position,
+                                raw_target,
+                                lease.stand_off(2.0),
+                            )
+                        }
+                        _ => raw_target,
+                    };
+                    let arrival_radius = lease.arrival_radius(1.5);
+                    let dist = (goal_pos - snap.motion.position).length();
+                    let want_grip =
+                        lease.goal.directive == spacewars_control::DirectorDirective::Grip;
+                    let already_gripping = self.state.grip().is_some();
+                    let arrived = dist <= arrival_radius && (!want_grip || already_gripping);
+                    self.leases.set_status(
+                        "spaceling_lab.spaceling",
+                        if arrived {
+                            crate::director::LeaseEvalStatus::Arrived
+                        } else {
+                            crate::director::LeaseEvalStatus::Active
+                        },
+                    );
+                    self.state.brain_goal = Some(goal_pos);
+                    // Grip is a rising-edge toggle in SpacelingLabState.
+                    let pulse_grip = want_grip
+                        && dist <= arrival_radius
+                        && !already_gripping
+                        && !self.state.grip_held;
+                    if let Some(brain) = &mut self.brain
+                        && brain.active
+                    {
+                        let goal = engine_rapier::navigation::NavigationGoal {
+                            arrival: Some(engine_rapier::navigation::ArrivalCriteria::within(
+                                arrival_radius,
+                            )),
+                            ..engine_rapier::navigation::NavigationGoal::target(
+                                1,
+                                goal_pos,
+                                engine_core::Vec2::ZERO,
+                            )
+                        };
+                        if self
+                            .state
+                            .creature_observation_into(
+                                &brain.sensor,
+                                goal,
+                                brain.driver.last_spaceling_controls(),
+                                &mut brain.obs,
+                            )
+                            .is_ok()
+                        {
+                            let controls = brain.driver.decide_spaceling(&brain.obs);
+                            brain.decisions += 1;
+                            incoming.walk = f32::from(controls.move_milli) / 1000.0;
+                            incoming.jump_held = controls.jump;
+                            incoming.grip_held = if want_grip { pulse_grip } else { controls.grip };
+                            injected = true;
+                        }
+                    } else {
+                        let gravity = self.local_gravity(&snap);
+                        let (walk, jump, _) = crate::director::scripted_spaceling_controls(
+                            &snap,
+                            gravity,
+                            goal_pos,
+                            false,
+                            arrival_radius,
+                        );
+                        incoming.walk = walk;
+                        incoming.jump_held = jump;
+                        incoming.grip_held = pulse_grip;
+                        injected = true;
+                    }
+                } else {
+                    self.leases.set_status(
+                        "spaceling_lab.spaceling",
+                        crate::director::LeaseEvalStatus::TargetLost,
+                    );
+                }
+            } else if let Some(brain) = &mut self.brain
+                && brain.active
+            {
                 let goal = self.state.advance_brain_goal(&mut brain.beacon);
                 if self
                     .state
@@ -158,20 +343,34 @@ impl ClientScenario for SpacelingLabClientScenario {
                     incoming.walk = f32::from(controls.move_milli) / 1000.0;
                     incoming.jump_held = controls.jump;
                     incoming.grip_held = controls.grip;
+                    injected = true;
                 }
-                let encoded = [incoming.encode()];
-                return SpacelingLabScenario::step(&mut self.state, &encoded, dt);
             }
         }
+
         let previous_tick = self.state.tick;
-        let result = SpacelingLabScenario::step(&mut self.state, actions, dt);
+        let result = if injected {
+            let encoded = [incoming.encode()];
+            SpacelingLabScenario::step(&mut self.state, &encoded, dt)
+        } else {
+            SpacelingLabScenario::step(&mut self.state, actions, dt)
+        };
         // The Lab owns the button edges. Only a fresh trial can restart the
         // tick counter, including a restart of the same counterweight layout.
-        if self.state.tick <= previous_tick
-            && let Some(brain) = &mut self.brain
-        {
-            brain.driver.reset();
-            brain.beacon = PlanetBeacon::default();
+        if self.state.tick <= previous_tick {
+            if let Some(brain) = &mut self.brain {
+                brain.driver.reset();
+                brain.beacon = PlanetBeacon::default();
+            }
+            self.leases.clear(None);
+            self.state.brain_goal = None;
+        } else {
+            let expired = self.leases.tick_all();
+            if !expired.is_empty() && self.brain.as_ref().is_none_or(|b| !b.active) {
+                self.state.brain_goal = None;
+                self.state.control = Default::default();
+                self.state.grip_held = false;
+            }
         }
         result
     }
@@ -239,24 +438,45 @@ impl ClientScenario for SpacelingLabClientScenario {
             engine_rapier::spaceling::SpacelingBalance::Balanced if snap.grounded() => "grounded",
             engine_rapier::spaceling::SpacelingBalance::Balanced => "airborne",
         };
+        let active_lease = self.leases.get("spaceling_lab.spaceling");
+        let lease_driving = active_lease
+            .is_some_and(|l| l.status != crate::director::LeaseEvalStatus::HumanOverride);
         let (controller, brain) = match &self.brain {
             Some(host) if host.active => (
                 spacewars_control::SceneActorController::C3,
+                Some(host.driver.slug().to_owned()),
+            ),
+            Some(host) if lease_driving => (
+                spacewars_control::SceneActorController::Scripted,
                 Some(host.driver.slug().to_owned()),
             ),
             Some(host) => (
                 spacewars_control::SceneActorController::Human,
                 Some(host.driver.slug().to_owned()),
             ),
+            None if lease_driving => (
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+            ),
             None => (spacewars_control::SceneActorController::Human, None),
         };
-        let current_goal = self
-            .state
-            .brain_goal
-            .map(|p| spacewars_control::SceneGoalSummary {
-                kind: "beacon".into(),
-                pos: Some([p.x, p.y]),
-                label: None,
+        let current_goal = active_lease
+            .and_then(|lease| {
+                self.resolve_spaceling_target(lease)
+                    .map(|p| spacewars_control::SceneGoalSummary {
+                        kind: lease.goal.directive.as_str().into(),
+                        pos: Some([p.x, p.y]),
+                        label: Some(lease.goal.target.format_compact()),
+                    })
+            })
+            .or_else(|| {
+                self.state
+                    .brain_goal
+                    .map(|p| spacewars_control::SceneGoalSummary {
+                        kind: "beacon".into(),
+                        pos: Some([p.x, p.y]),
+                        label: None,
+                    })
             })
             .or_else(|| {
                 self.state
@@ -288,7 +508,7 @@ impl ClientScenario for SpacelingLabClientScenario {
                 controller,
                 brain,
                 current_goal,
-                lease: None,
+                lease: self.leases.status("spaceling_lab.spaceling"),
             }],
         })
     }
@@ -340,6 +560,93 @@ impl ClientScenario for SpacelingLabClientScenario {
             controller: spacewars_control::SceneActorController::C3,
             brain: Some(slug),
             note: Some("applied live to spaceling_lab.spaceling".into()),
+            state: self.scene_state().expect("spaceling-lab scene state"),
+        })
+    }
+
+    fn direct_scene(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<spacewars_control::SceneDirectResult, super::SceneBrainError> {
+        use spacewars_control::DirectorDirective;
+        let actor = request.actor.trim();
+        if actor != "spaceling_lab.spaceling" {
+            return Err(super::SceneBrainError::InvalidRequest(format!(
+                "unknown actor {actor:?} in {}; expected \"spaceling_lab.spaceling\"",
+                self.registration().id
+            )));
+        }
+        request
+            .goal
+            .validate()
+            .map_err(|e| super::SceneBrainError::InvalidRequest(e.to_string()))?;
+        if !matches!(
+            request.goal.directive,
+            DirectorDirective::GoTo
+                | DirectorDirective::Follow
+                | DirectorDirective::Hold
+                | DirectorDirective::Dwell
+                | DirectorDirective::Grip
+        ) {
+            return Err(super::SceneBrainError::InvalidRequest(format!(
+                "directive {:?} is not supported on spaceling_lab.spaceling",
+                request.goal.directive.as_str()
+            )));
+        }
+        let pos = self.state.spaceling_snapshot().motion.position;
+        if let Some(brain) = &mut self.brain {
+            brain.active = true;
+        }
+        let lease = self.leases.set(
+            "spaceling_lab.spaceling",
+            request.goal.clone(),
+            Some([pos.x, pos.y]),
+        );
+        self.evaluate_spaceling_lease_status();
+        let status = self
+            .leases
+            .status("spaceling_lab.spaceling")
+            .unwrap_or(lease);
+        let note = match status.status.as_str() {
+            "arrived" => Some("goal already satisfied".into()),
+            "target_lost" => Some("target not currently present in scene".into()),
+            _ => None,
+        };
+        Ok(spacewars_control::SceneDirectResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor: "spaceling_lab.spaceling".into(),
+            lease: status,
+            note,
+            state: self.scene_state().expect("spaceling-lab scene state"),
+        })
+    }
+
+    fn clear_scene_leases(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+    ) -> Result<spacewars_control::SceneClearResult, super::SceneBrainError> {
+        let actor = request
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(actor) = actor
+            && actor != "spaceling_lab.spaceling"
+        {
+            return Err(super::SceneBrainError::InvalidRequest(format!(
+                "unknown actor {actor:?} in {}; expected \"spaceling_lab.spaceling\"",
+                self.registration().id
+            )));
+        }
+        let cleared = self.leases.clear(actor);
+        if !cleared.is_empty() && self.brain.as_ref().is_none_or(|b| !b.active) {
+            self.state.brain_goal = None;
+            self.state.control = Default::default();
+            self.state.grip_held = false;
+        }
+        Ok(spacewars_control::SceneClearResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            cleared,
             state: self.scene_state().expect("spaceling-lab scene state"),
         })
     }
@@ -528,6 +835,7 @@ mod tests {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -566,6 +874,7 @@ mod tests {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -602,6 +911,7 @@ mod tests {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -643,6 +953,7 @@ mod tests {
             let mut lab = SpacelingLabClientScenario {
                 state: SpacelingLabScenario::init(Default::default(), 0),
                 brain: None,
+                leases: crate::director::LeaseTable::default(),
             };
             let pads = Rc::new(RefCell::new(GamepadInput::default()));
             let mut input = ClientInput::new(Rc::clone(&pads));
@@ -679,6 +990,7 @@ mod tests {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -756,6 +1068,7 @@ mod tests {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         };
         let mut input = ClientInput::default();
         let dt = Duration::from_secs_f64(1.0 / 60.0);
@@ -789,6 +1102,7 @@ mod tests {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(SpacelingLabConfig::default(), 0),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         };
         for _ in 0..120 {
             lab.step(&[SpacelingLabAction::control(0.0, false)], dt);
@@ -876,6 +1190,7 @@ mod tests {
         SpacelingLabClientScenario {
             state,
             brain: Some(brain),
+            leases: crate::director::LeaseTable::default(),
         }
     }
 
@@ -1048,6 +1363,7 @@ mod tests {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
             brain: None,
+            leases: crate::director::LeaseTable::default(),
         };
         let initial = lab.scene_state().expect("spaceling-lab scene state");
         assert_eq!(initial.actors.len(), 1);
@@ -1074,5 +1390,122 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.controller, SceneActorController::Human);
         assert!(lab.brain.is_none());
+    }
+
+    #[test]
+    fn director_lease_drives_scripted_and_c3_spaceling_with_human_priority_and_expiry() {
+        use spacewars_control::{
+            DirectorDirective, DirectorGoal, DirectorTarget, SceneActorController,
+            SceneClearRequest, SceneDirectRequest,
+        };
+
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        let mut lab = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
+            leases: crate::director::LeaseTable::default(),
+        };
+        for _ in 0..30 {
+            lab.step(&[], dt);
+        }
+
+        // Unsupported directive is rejected cleanly.
+        let bad = lab
+            .direct_scene(&SceneDirectRequest::new(
+                "spaceling_lab.spaceling",
+                DirectorGoal::new(DirectorDirective::Engage, DirectorTarget::SelfPos, 1_000),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            bad.code(),
+            spacewars_control::ControlFailureCode::InvalidRequest
+        );
+
+        // Scripted testbed go_to lease moves the spaceling and pauses countdown when dt == 0.
+        let start_pos = lab.state.spaceling_snapshot().motion.position;
+        let target = [start_pos.x + 3.0, start_pos.y];
+        let directed = lab
+            .direct_scene(&SceneDirectRequest::new(
+                "spaceling_lab.spaceling",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point { pos: target },
+                    100, // 6 simulation ticks at 60 Hz
+                ),
+            ))
+            .unwrap();
+        assert_eq!(directed.actor, "spaceling_lab.spaceling");
+        assert_eq!(directed.lease.status, "active");
+
+        // Zero-dt (paused) steps must not consume TTL ticks.
+        let before_pause = lab
+            .leases
+            .get("spaceling_lab.spaceling")
+            .unwrap()
+            .remaining_ticks;
+        for _ in 0..10 {
+            lab.step(&[], Duration::ZERO);
+        }
+        assert_eq!(
+            lab.leases
+                .get("spaceling_lab.spaceling")
+                .unwrap()
+                .remaining_ticks,
+            before_pause
+        );
+
+        // Step 3 ticks: scripted lease drives the spaceling.
+        for _ in 0..3 {
+            lab.step(&[], dt);
+        }
+        let mid = lab.scene_state().unwrap();
+        assert_eq!(mid.actors[0].controller, SceneActorController::Scripted);
+        assert!(mid.actors[0].lease.is_some());
+
+        // Human input strictly overrides active lease and reports human_override.
+        lab.step(&[SpacelingLabAction::control(-1.0, false)], dt);
+        let overridden = lab.scene_state().unwrap();
+        assert_eq!(
+            overridden.actors[0].lease.as_ref().unwrap().status,
+            "human_override"
+        );
+        assert_eq!(overridden.actors[0].controller, SceneActorController::Human);
+
+        // Remaining 2 ticks expire the 6-tick lease cleanly and neutralize controls.
+        for _ in 0..2 {
+            lab.step(&[], dt);
+        }
+        assert!(lab.scene_state().unwrap().actors[0].lease.is_none());
+        assert_eq!(lab.state.control.walk, 0.0);
+
+        // C3 brain executes leased goal and restores autonomous beacon on clear.
+        let mut c3_lab = lab_with_brain();
+        let goal_pt = [start_pos.x + 2.5, start_pos.y];
+        let res = c3_lab
+            .direct_scene(&SceneDirectRequest::new(
+                "spaceling_lab.spaceling",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point { pos: goal_pt },
+                    2_000,
+                ),
+            ))
+            .unwrap();
+        assert_eq!(res.lease.status, "active");
+        for _ in 0..10 {
+            c3_lab.step(&[], dt);
+        }
+        assert!(c3_lab.brain.as_ref().unwrap().decisions >= 10);
+        assert_eq!(
+            c3_lab.state.brain_goal,
+            Some(engine_core::Vec2::new(goal_pt[0], goal_pt[1]))
+        );
+        let cleared = c3_lab
+            .clear_scene_leases(&SceneClearRequest::new(Some(
+                "spaceling_lab.spaceling".into(),
+            )))
+            .unwrap();
+        assert_eq!(cleared.cleared, vec!["spaceling_lab.spaceling".to_owned()]);
+        assert!(c3_lab.scene_state().unwrap().actors[0].lease.is_none());
     }
 }

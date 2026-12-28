@@ -447,7 +447,10 @@ impl MaterialMissionClientScenario {
         let mut sample = profiling::Sample::default();
         let mut actions = Vec::new();
         for seat in 0..self.pilots.len() {
-            if !self.bots[seat] || self.sortie.has_active_c3_brain(seat) {
+            if !self.bots[seat]
+                || self.sortie.has_active_c3_brain(seat)
+                || self.sortie.has_active_director_lease(seat)
+            {
                 continue;
             }
             if let Some(mut launcher) = self.planetary_launchers[seat] {
@@ -1186,6 +1189,41 @@ impl ClientScenario for MaterialMissionClientScenario {
             controller,
             brain,
             note,
+            state: self.scene_state().expect("mission scene state"),
+        })
+    }
+    fn direct_scene(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<spacewars_control::SceneDirectResult, super::super::SceneBrainError> {
+        let (_, seat) = self.sortie.parse_surface_actor_id(&request.actor)?;
+        let (actor, lease, note) = self.sortie.direct_surface_scene(request)?;
+        if let Some(sensed) = &mut self.sensed {
+            strip_seat_actions(&mut sensed.actions, seat);
+        }
+        Ok(spacewars_control::SceneDirectResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor,
+            lease,
+            note,
+            state: self.scene_state().expect("mission scene state"),
+        })
+    }
+    fn clear_scene_leases(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+    ) -> Result<spacewars_control::SceneClearResult, super::super::SceneBrainError> {
+        let cleared = self.sortie.clear_surface_leases(request.actor.as_deref())?;
+        if let Some(sensed) = &mut self.sensed {
+            for id in &cleared {
+                if let Ok((_, seat)) = self.sortie.parse_surface_actor_id(id) {
+                    strip_seat_actions(&mut sensed.actions, seat);
+                }
+            }
+        }
+        Ok(spacewars_control::SceneClearResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            cleared,
             state: self.scene_state().expect("mission scene state"),
         })
     }

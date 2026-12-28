@@ -6,6 +6,7 @@ use engine_agent::creature_brains::LiveCreatureDriver;
 use engine_common::{
     Action, RenderFrame, Scenario, Settings, StepResult, TickModel, brain_controls::BodyProfile,
 };
+use engine_core::Vec2;
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
@@ -150,6 +151,8 @@ impl SurfaceShipBrain {
     }
 }
 
+type ResolvedSurfaceTarget = (Vec2, Vec2, Option<f32>, Option<usize>, Option<f32>);
+
 struct SurfaceSortieClientScenario {
     state: SurfaceSortieState,
     cameras: Vec<camera::PlayerCamera>,
@@ -175,6 +178,8 @@ struct SurfaceSortieClientScenario {
     /// Per-seat flag tracking whether manual human input overrode a C3 brain on
     /// the most recent stepped tick.
     last_human_override: Vec<bool>,
+    /// Active bounded-TTL high-level director leases for ships and pilots.
+    leases: crate::director::LeaseTable,
 }
 
 pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -1503,7 +1508,8 @@ impl ClientScenario for SurfaceSortieClientScenario {
             }
         } else if !dt.is_zero()
             && (self.on_foot_brains.iter().any(Option::is_some)
-                || self.ship_brains.iter().any(Option::is_some))
+                || self.ship_brains.iter().any(Option::is_some)
+                || !self.leases.is_empty())
         {
             brain_actions = self.merge_creature_brain_actions(actions);
             &brain_actions[..]
@@ -1512,6 +1518,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         };
         let tick = self.state.tick();
         let result = SurfaceSortieScenario::step(&mut self.state, actions, dt);
+        if !dt.is_zero() && !self.leases.is_empty() {
+            self.reconcile_post_step_leases();
+        }
         // Pause and completed rounds do not advance presentation history.
         if self.state.tick() != tick {
             for (player, camera) in self.cameras.iter_mut().enumerate() {
@@ -1618,6 +1627,32 @@ impl ClientScenario for SurfaceSortieClientScenario {
             state: self.build_scene_state(self.registration().id, None, None),
         })
     }
+
+    fn direct_scene(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<spacewars_control::SceneDirectResult, super::SceneBrainError> {
+        let (actor, lease, note) = self.direct_surface_scene(request)?;
+        Ok(spacewars_control::SceneDirectResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor,
+            lease,
+            note,
+            state: self.build_scene_state(self.registration().id, None, None),
+        })
+    }
+
+    fn clear_scene_leases(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+    ) -> Result<spacewars_control::SceneClearResult, super::SceneBrainError> {
+        let cleared = self.clear_surface_leases(request.actor.as_deref())?;
+        Ok(spacewars_control::SceneClearResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            cleared,
+            state: self.build_scene_state(self.registration().id, None, None),
+        })
+    }
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -1661,6 +1696,7 @@ impl SurfaceSortieClientScenario {
             on_foot_brains: (0..player_count).map(|_| None).collect(),
             ship_brains: (0..player_count).map(|_| None).collect(),
             last_human_override: vec![false; player_count],
+            leases: crate::director::LeaseTable::default(),
         }
     }
 
@@ -1764,6 +1800,352 @@ impl SurfaceSortieClientScenario {
                     && self.state.pilot_alive(seat)
             }
             PilotLocation::InTank(_) => false,
+        }
+    }
+
+    fn has_active_director_lease(&self, seat: usize) -> bool {
+        match self.state.location(seat) {
+            PilotLocation::Aboard(_) => self
+                .leases
+                .get(&format!("spacewars.ship:{seat}"))
+                .is_some_and(|lease| {
+                    !(lease.goal.directive == spacewars_control::DirectorDirective::ExitShip
+                        && lease.status == crate::director::LeaseEvalStatus::Arrived)
+                }),
+            PilotLocation::OnFoot => self
+                .leases
+                .get(&format!("spacewars.pilot:{seat}"))
+                .is_some_and(|lease| {
+                    !(lease.goal.directive == spacewars_control::DirectorDirective::BoardShip
+                        && lease.status == crate::director::LeaseEvalStatus::Arrived)
+                }),
+            PilotLocation::InTank(_) => false,
+        }
+    }
+
+    fn direct_surface_scene(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<(String, spacewars_control::SceneLeaseStatus, Option<String>), super::SceneBrainError>
+    {
+        use spacewars_control::DirectorDirective;
+        request
+            .goal
+            .validate()
+            .map_err(|e| super::SceneBrainError::InvalidRequest(e.to_string()))?;
+        let (is_ship, seat) = self.parse_surface_actor_id(&request.actor)?;
+        let directive = request.goal.directive;
+        let supported = if is_ship {
+            matches!(
+                directive,
+                DirectorDirective::GoTo
+                    | DirectorDirective::Follow
+                    | DirectorDirective::Hold
+                    | DirectorDirective::LandOn
+                    | DirectorDirective::Engage
+                    | DirectorDirective::Escort
+                    | DirectorDirective::ExitShip
+            )
+        } else {
+            matches!(
+                directive,
+                DirectorDirective::GoTo
+                    | DirectorDirective::Follow
+                    | DirectorDirective::Hold
+                    | DirectorDirective::Dwell
+                    | DirectorDirective::Grip
+                    | DirectorDirective::BoardShip
+            )
+        };
+        if !supported {
+            return Err(super::SceneBrainError::InvalidRequest(format!(
+                "directive {:?} is not supported on {}",
+                directive.as_str(),
+                if is_ship {
+                    "spacewars.ship"
+                } else {
+                    "spacewars.pilot"
+                }
+            )));
+        }
+        let actor_id = if is_ship {
+            format!("spacewars.ship:{seat}")
+        } else {
+            format!("spacewars.pilot:{seat}")
+        };
+        let snap = self.state.scene_snapshot();
+        let self_pos = snap
+            .seats
+            .get(seat)
+            .map(|s| if is_ship { s.ship_pos } else { s.pilot_pos });
+        let lease = self
+            .leases
+            .set(actor_id.clone(), request.goal.clone(), self_pos);
+        // Evaluate initial immediate status (e.g. already landed/boarded or target missing).
+        self.evaluate_surface_lease_status(is_ship, seat, &snap);
+        let status = self.leases.status(&actor_id).unwrap_or(lease);
+        let note = match status.status.as_str() {
+            "arrived" => Some("goal already satisfied".into()),
+            "blocked" => Some("goal currently blocked by actor state".into()),
+            "target_lost" => Some("target not currently present in scene".into()),
+            _ => None,
+        };
+        Ok((actor_id, status, note))
+    }
+
+    fn clear_surface_leases(
+        &mut self,
+        actor: Option<&str>,
+    ) -> Result<Vec<String>, super::SceneBrainError> {
+        if let Some(raw) = actor {
+            let (is_ship, seat) = self.parse_surface_actor_id(raw)?;
+            let id = if is_ship {
+                format!("spacewars.ship:{seat}")
+            } else {
+                format!("spacewars.pilot:{seat}")
+            };
+            let cleared = self.leases.clear(Some(&id));
+            if !cleared.is_empty() {
+                self.state.release_seat_controls(seat);
+            }
+            return Ok(cleared);
+        }
+        let cleared = self.leases.clear(None);
+        for id in &cleared {
+            if let Ok((_, seat)) = self.parse_surface_actor_id(id) {
+                self.state.release_seat_controls(seat);
+            }
+        }
+        Ok(cleared)
+    }
+
+    fn resolve_surface_target(
+        &self,
+        snap: &scenario_spacewars::surface_sortie::SurfaceSceneSnapshot,
+        seat: usize,
+        actor_pos: Vec2,
+        target: &spacewars_control::DirectorTarget,
+        latched_self: Option<[f32; 2]>,
+    ) -> Option<ResolvedSurfaceTarget> {
+        use spacewars_control::DirectorTarget;
+        match target {
+            DirectorTarget::Point { pos } => {
+                Some((Vec2::new(pos[0], pos[1]), Vec2::ZERO, None, None, None))
+            }
+            DirectorTarget::SelfPos => {
+                let p = latched_self.map_or(actor_pos, |[x, y]| Vec2::new(x, y));
+                Some((p, Vec2::ZERO, None, None, None))
+            }
+            DirectorTarget::Planet { id } => {
+                let planet = snap.planets.iter().find(|p| p.id == *id)?;
+                Some((
+                    Vec2::new(planet.pos[0], planet.pos[1]),
+                    Vec2::new(planet.vel[0], planet.vel[1]),
+                    None,
+                    Some(planet.id),
+                    Some(planet.radius),
+                ))
+            }
+            DirectorTarget::NearestUnownedPlanet => {
+                let own_side = snap.seats.get(seat).map(|s| s.side);
+                let planet = snap
+                    .planets
+                    .iter()
+                    .filter(|p| match (p.owner, own_side) {
+                        (Some(owner), Some(side)) => {
+                            snap.seats.get(owner).map(|s| s.side) != Some(side)
+                        }
+                        (Some(owner), None) => owner != seat,
+                        (None, _) => true,
+                    })
+                    .min_by(|a, b| {
+                        let da = (Vec2::new(a.pos[0], a.pos[1]) - actor_pos).length_squared();
+                        let db = (Vec2::new(b.pos[0], b.pos[1]) - actor_pos).length_squared();
+                        da.total_cmp(&db)
+                    })?;
+                Some((
+                    Vec2::new(planet.pos[0], planet.pos[1]),
+                    Vec2::new(planet.vel[0], planet.vel[1]),
+                    None,
+                    Some(planet.id),
+                    Some(planet.radius),
+                ))
+            }
+            DirectorTarget::Actor { id } => {
+                let (target_is_ship, target_seat) = self.parse_surface_actor_id(id).ok()?;
+                let seat_info = snap.seats.get(target_seat)?;
+                if target_is_ship {
+                    if !seat_info.ship_alive {
+                        return None;
+                    }
+                    Some((
+                        Vec2::new(seat_info.ship_pos[0], seat_info.ship_pos[1]),
+                        Vec2::new(seat_info.ship_vel[0], seat_info.ship_vel[1]),
+                        Some(seat_info.ship_health),
+                        None,
+                        None,
+                    ))
+                } else {
+                    if !seat_info.pilot_alive {
+                        return None;
+                    }
+                    Some((
+                        Vec2::new(seat_info.pilot_pos[0], seat_info.pilot_pos[1]),
+                        Vec2::new(seat_info.pilot_vel[0], seat_info.pilot_vel[1]),
+                        seat_info.pilot_health,
+                        None,
+                        None,
+                    ))
+                }
+            }
+            DirectorTarget::Digit { .. } | DirectorTarget::Exit { .. } => None,
+        }
+    }
+
+    fn evaluate_surface_lease_status(
+        &mut self,
+        is_ship: bool,
+        seat: usize,
+        snap: &scenario_spacewars::surface_sortie::SurfaceSceneSnapshot,
+    ) {
+        use crate::director::LeaseEvalStatus;
+        use spacewars_control::{DirectorDirective, DirectorTarget};
+        let id = if is_ship {
+            format!("spacewars.ship:{seat}")
+        } else {
+            format!("spacewars.pilot:{seat}")
+        };
+        let Some(lease) = self.leases.get(&id).cloned() else {
+            return;
+        };
+        let Some(seat_info) = snap.seats.get(seat) else {
+            self.leases.set_status(&id, LeaseEvalStatus::Blocked);
+            return;
+        };
+        if is_ship {
+            if lease.goal.directive == DirectorDirective::ExitShip {
+                if seat_info.location == PilotLocation::OnFoot {
+                    self.leases.set_status(&id, LeaseEvalStatus::Arrived);
+                } else if !seat_info.ship_alive {
+                    self.leases.set_status(&id, LeaseEvalStatus::Blocked);
+                } else if seat_info.ship_landing_phase
+                    == scenario_spacewars::surface_sortie::LandingPhase::Landed
+                    || matches!(
+                        lease.goal.target,
+                        DirectorTarget::Planet { .. } | DirectorTarget::NearestUnownedPlanet
+                    )
+                {
+                    self.leases.set_status(&id, LeaseEvalStatus::Active);
+                } else {
+                    self.leases.set_status(&id, LeaseEvalStatus::Blocked);
+                }
+                return;
+            }
+            if !seat_info.ship_alive || !matches!(seat_info.location, PilotLocation::Aboard(_)) {
+                self.leases.set_status(&id, LeaseEvalStatus::Blocked);
+                return;
+            }
+            let pos = Vec2::new(seat_info.ship_pos[0], seat_info.ship_pos[1]);
+            let Some((tpos, _, _, _, prad)) = self.resolve_surface_target(
+                snap,
+                seat,
+                pos,
+                &lease.goal.target,
+                lease.latched_self_pos,
+            ) else {
+                self.leases.set_status(&id, LeaseEvalStatus::TargetLost);
+                return;
+            };
+            let arrived = match lease.goal.directive {
+                DirectorDirective::LandOn => {
+                    seat_info.ship_landing_phase
+                        == scenario_spacewars::surface_sortie::LandingPhase::Landed
+                        && (pos - tpos).length() <= prad.unwrap_or(0.0) + 20.0
+                }
+                DirectorDirective::GoTo | DirectorDirective::Hold => {
+                    (pos - tpos).length() <= lease.arrival_radius(8.0)
+                }
+                _ => false,
+            };
+            self.leases.set_status(
+                &id,
+                if arrived {
+                    LeaseEvalStatus::Arrived
+                } else {
+                    LeaseEvalStatus::Active
+                },
+            );
+        } else {
+            if lease.goal.directive == DirectorDirective::BoardShip {
+                if matches!(seat_info.location, PilotLocation::Aboard(_)) {
+                    self.leases.set_status(&id, LeaseEvalStatus::Arrived);
+                } else if self.state.ship_access_position(seat).is_none() || !seat_info.pilot_alive
+                {
+                    self.leases.set_status(&id, LeaseEvalStatus::Blocked);
+                } else {
+                    self.leases.set_status(&id, LeaseEvalStatus::Active);
+                }
+                return;
+            }
+            if seat_info.location != PilotLocation::OnFoot || !seat_info.pilot_alive {
+                self.leases.set_status(&id, LeaseEvalStatus::Blocked);
+                return;
+            }
+            let pos = Vec2::new(seat_info.pilot_pos[0], seat_info.pilot_pos[1]);
+            let Some((tpos, _, _, _, _)) = self.resolve_surface_target(
+                snap,
+                seat,
+                pos,
+                &lease.goal.target,
+                lease.latched_self_pos,
+            ) else {
+                self.leases.set_status(&id, LeaseEvalStatus::TargetLost);
+                return;
+            };
+            let arrived = (pos - tpos).length() <= lease.arrival_radius(2.0);
+            self.leases.set_status(
+                &id,
+                if arrived {
+                    LeaseEvalStatus::Arrived
+                } else {
+                    LeaseEvalStatus::Active
+                },
+            );
+        }
+    }
+
+    fn reconcile_post_step_leases(&mut self) {
+        use crate::director::LeaseEvalStatus;
+        use spacewars_control::DirectorDirective;
+        for seat in 0..self.state.player_count() {
+            let loc = self.state.location(seat);
+            let ship_id = format!("spacewars.ship:{seat}");
+            if let Some(lease) = self.leases.get_mut(&ship_id)
+                && lease.goal.directive == DirectorDirective::ExitShip
+                && loc == PilotLocation::OnFoot
+                && lease.status != LeaseEvalStatus::Arrived
+            {
+                lease.status = LeaseEvalStatus::Arrived;
+                lease.transfer_edge_sent = false;
+                // Release the `interact_held` edge pulse so `controls_armed` rearms cleanly.
+                self.state.release_seat_controls(seat);
+            }
+            let pilot_id = format!("spacewars.pilot:{seat}");
+            if let Some(lease) = self.leases.get_mut(&pilot_id)
+                && lease.goal.directive == DirectorDirective::BoardShip
+                && matches!(loc, PilotLocation::Aboard(_))
+                && lease.status != LeaseEvalStatus::Arrived
+            {
+                lease.status = LeaseEvalStatus::Arrived;
+                lease.transfer_edge_sent = false;
+                self.state.release_seat_controls(seat);
+            }
+        }
+        let expired = self.leases.tick_all();
+        for id in expired {
+            if let Ok((_, seat)) = self.parse_surface_actor_id(&id) {
+                self.state.release_seat_controls(seat);
+            }
         }
     }
 
@@ -1969,8 +2351,9 @@ impl SurfaceSortieClientScenario {
                         None
                     }
                 });
+            let ship_id = format!("spacewars.ship:{seat}");
             actors.push(spacewars_control::SceneActor {
-                id: format!("spacewars.ship:{seat}"),
+                id: ship_id.clone(),
                 kind: spacewars_control::SceneActorKind::Ship,
                 seat: Some(seat),
                 pos: seat_info.ship_pos,
@@ -1981,7 +2364,7 @@ impl SurfaceSortieClientScenario {
                 controller: ship_controller,
                 brain: ship_brain,
                 current_goal: ship_goal,
-                lease: None,
+                lease: self.leases.status(&ship_id),
             });
 
             let pilot_c3_installed = self
@@ -2014,8 +2397,9 @@ impl SurfaceSortieClientScenario {
                     pos: Some(pos),
                     label: None,
                 });
+            let pilot_id = format!("spacewars.pilot:{seat}");
             actors.push(spacewars_control::SceneActor {
-                id: format!("spacewars.pilot:{seat}"),
+                id: pilot_id.clone(),
                 kind: spacewars_control::SceneActorKind::Spaceling,
                 seat: Some(seat),
                 pos: seat_info.pilot_pos,
@@ -2026,7 +2410,7 @@ impl SurfaceSortieClientScenario {
                 controller: pilot_controller,
                 brain: pilot_brain,
                 current_goal: pilot_goal,
-                lease: None,
+                lease: self.leases.status(&pilot_id),
             });
         }
 
@@ -2087,22 +2471,245 @@ impl SurfaceSortieClientScenario {
         let mut on_foot_seats = vec![false; players];
         let mut ship_seats = vec![false; players];
         let mut injected = Vec::new();
-        for (player, slot) in self.on_foot_brains.iter_mut().enumerate() {
-            let Some(brain) = slot.as_mut() else {
-                continue;
-            };
-            if self.state.location(player) != PilotLocation::OnFoot {
-                if brain.was_on_foot {
+        let snap = (!self.leases.is_empty()).then(|| self.state.scene_snapshot());
+        for player in 0..players {
+            let location = self.state.location(player);
+            let pilot_id = format!("spacewars.pilot:{player}");
+            let ship_id = format!("spacewars.ship:{player}");
+
+            if location != PilotLocation::OnFoot {
+                if let Some(Some(brain)) = self.on_foot_brains.get_mut(player)
+                    && brain.was_on_foot
+                {
                     brain.driver.reset();
                     brain.was_on_foot = false;
                 }
+                if let Some(lease) = self.leases.get(&pilot_id) {
+                    if lease.goal.directive == spacewars_control::DirectorDirective::BoardShip
+                        && matches!(location, PilotLocation::Aboard(_))
+                    {
+                        self.leases
+                            .set_status(&pilot_id, crate::director::LeaseEvalStatus::Arrived);
+                    } else if lease.goal.directive
+                        != spacewars_control::DirectorDirective::BoardShip
+                    {
+                        self.leases
+                            .set_status(&pilot_id, crate::director::LeaseEvalStatus::Blocked);
+                    }
+                }
                 continue;
             }
-            brain.was_on_foot = true;
+            if let Some(Some(brain)) = self.on_foot_brains.get_mut(player) {
+                brain.was_on_foot = true;
+            }
+            let pilot_lease = self.leases.get(&pilot_id).cloned();
             if human_active[player] {
+                if pilot_lease.is_some() {
+                    self.leases
+                        .set_status(&pilot_id, crate::director::LeaseEvalStatus::HumanOverride);
+                }
                 continue;
             }
             let Some(owner) = PlayerId::from_index(player) else {
+                continue;
+            };
+            if let Some(lease) = pilot_lease {
+                use crate::director::LeaseEvalStatus;
+                use spacewars_control::DirectorDirective;
+                if !self.state.pilot_alive(player) {
+                    self.leases.set_status(&pilot_id, LeaseEvalStatus::Blocked);
+                    continue;
+                }
+                if !self.state.controls_armed(player) {
+                    on_foot_seats[player] = true;
+                    injected.push(SurfaceSortieAction::default().encode(owner));
+                    injected.push(SurfaceFlightAction::default().encode(owner));
+                    injected.push(SurfaceWingAction { closed: false }.encode(owner));
+                    injected.push(SurfaceWeaponAction::default().encode(owner));
+                    continue;
+                }
+                let Some(pilot_snap) = self.state.spaceling_snapshot(player) else {
+                    self.leases.set_status(&pilot_id, LeaseEvalStatus::Blocked);
+                    continue;
+                };
+                if lease.goal.directive == DirectorDirective::BoardShip {
+                    let Some(hatch) = self.state.ship_access_position(player) else {
+                        self.leases.set_status(&pilot_id, LeaseEvalStatus::Blocked);
+                        continue;
+                    };
+                    let dist = (pilot_snap.motion.position - hatch).length();
+                    if dist <= 2.8 && pilot_snap.grounded() {
+                        let send_edge = !lease.transfer_edge_sent;
+                        if let Some(live) = self.leases.get_mut(&pilot_id) {
+                            live.transfer_edge_sent = send_edge;
+                            live.status = LeaseEvalStatus::Active;
+                        }
+                        on_foot_seats[player] = true;
+                        injected.push(
+                            SurfaceSortieAction {
+                                interact_held: send_edge,
+                                ..SurfaceSortieAction::default()
+                            }
+                            .encode(owner),
+                        );
+                        continue;
+                    }
+                    if let Some(live) = self.leases.get_mut(&pilot_id) {
+                        live.transfer_edge_sent = false;
+                        live.status = LeaseEvalStatus::Active;
+                    }
+                    let goal =
+                        engine_rapier::navigation::NavigationGoal::target(1, hatch, Vec2::ZERO);
+                    if let Some(Some(brain)) = self.on_foot_brains.get_mut(player)
+                        && self
+                            .state
+                            .pilot_creature_observation_into(
+                                player,
+                                &brain.sensor,
+                                Some(goal),
+                                brain.driver.last_spaceling_controls(),
+                                &mut brain.obs,
+                            )
+                            .is_ok()
+                    {
+                        let controls = brain.driver.decide_spaceling(&brain.obs);
+                        brain.decisions += 1;
+                        on_foot_seats[player] = true;
+                        injected.push(
+                            SurfaceSortieAction {
+                                horizontal: f32::from(controls.move_milli) / 1000.0,
+                                primary_held: controls.jump,
+                                brake_held: controls.grip,
+                                ..SurfaceSortieAction::default()
+                            }
+                            .encode(owner),
+                        );
+                    } else {
+                        let gravity = snap.as_ref().and_then(|s| s.planets.first()).map_or(
+                            Vec2::new(0.0, -engine_rapier::SURFACE_GRAVITY),
+                            |p| {
+                                let d = Vec2::new(p.pos[0], p.pos[1]) - pilot_snap.motion.position;
+                                if d.length_squared() > 1e-4 {
+                                    d.normalized() * engine_rapier::SURFACE_GRAVITY
+                                } else {
+                                    Vec2::new(0.0, -engine_rapier::SURFACE_GRAVITY)
+                                }
+                            },
+                        );
+                        let (walk, jump, grip) = crate::director::scripted_spaceling_controls(
+                            &pilot_snap,
+                            gravity,
+                            hatch,
+                            false,
+                            1.5,
+                        );
+                        on_foot_seats[player] = true;
+                        injected.push(
+                            SurfaceSortieAction {
+                                horizontal: walk,
+                                primary_held: jump,
+                                brake_held: grip,
+                                ..SurfaceSortieAction::default()
+                            }
+                            .encode(owner),
+                        );
+                    }
+                    continue;
+                }
+
+                let resolved = snap.as_ref().and_then(|s| {
+                    self.resolve_surface_target(
+                        s,
+                        player,
+                        pilot_snap.motion.position,
+                        &lease.goal.target,
+                        lease.latched_self_pos,
+                    )
+                });
+                let Some((tpos, tvel, _, _, _)) = resolved else {
+                    self.leases
+                        .set_status(&pilot_id, LeaseEvalStatus::TargetLost);
+                    continue;
+                };
+                let goal_pos = if lease.goal.directive == DirectorDirective::Follow {
+                    crate::director::standoff_point(
+                        pilot_snap.motion.position,
+                        tpos,
+                        lease.stand_off(2.5),
+                    )
+                } else {
+                    tpos
+                };
+                let arrival = lease.arrival_radius(2.0);
+                let dist = (pilot_snap.motion.position - goal_pos).length();
+                self.leases.set_status(
+                    &pilot_id,
+                    if dist <= arrival {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Active
+                    },
+                );
+                let want_grip = lease.goal.directive == DirectorDirective::Grip;
+                let goal = engine_rapier::navigation::NavigationGoal::target(99, goal_pos, tvel);
+                if let Some(Some(brain)) = self.on_foot_brains.get_mut(player)
+                    && self
+                        .state
+                        .pilot_creature_observation_into(
+                            player,
+                            &brain.sensor,
+                            Some(goal),
+                            brain.driver.last_spaceling_controls(),
+                            &mut brain.obs,
+                        )
+                        .is_ok()
+                {
+                    let controls = brain.driver.decide_spaceling(&brain.obs);
+                    brain.decisions += 1;
+                    on_foot_seats[player] = true;
+                    injected.push(
+                        SurfaceSortieAction {
+                            horizontal: f32::from(controls.move_milli) / 1000.0,
+                            primary_held: controls.jump,
+                            brake_held: controls.grip || (want_grip && dist <= arrival),
+                            ..SurfaceSortieAction::default()
+                        }
+                        .encode(owner),
+                    );
+                } else {
+                    let gravity = self.state.free_flight_observation(player).map_or(
+                        Vec2::new(0.0, -engine_rapier::SURFACE_GRAVITY),
+                        |f| {
+                            let d = f.planet_motion.position - pilot_snap.motion.position;
+                            if d.length_squared() > 1e-4 {
+                                d.normalized() * engine_rapier::SURFACE_GRAVITY
+                            } else {
+                                Vec2::new(0.0, -engine_rapier::SURFACE_GRAVITY)
+                            }
+                        },
+                    );
+                    let (walk, jump, grip) = crate::director::scripted_spaceling_controls(
+                        &pilot_snap,
+                        gravity,
+                        goal_pos,
+                        want_grip,
+                        arrival,
+                    );
+                    on_foot_seats[player] = true;
+                    injected.push(
+                        SurfaceSortieAction {
+                            horizontal: walk,
+                            primary_held: jump,
+                            brake_held: grip,
+                            ..SurfaceSortieAction::default()
+                        }
+                        .encode(owner),
+                    );
+                }
+                continue;
+            }
+
+            let Some(Some(brain)) = self.on_foot_brains.get_mut(player) else {
                 continue;
             };
             // After a board/exit transfer the scenario requires one neutral
@@ -2140,35 +2747,316 @@ impl SurfaceSortieClientScenario {
                     .encode(owner),
                 );
             }
+            let _ = ship_id;
         }
         let combat_enabled = self.state.combat_enabled();
-        for (player, slot) in self.ship_brains.iter_mut().enumerate() {
-            let Some(brain) = slot.as_mut() else {
-                continue;
-            };
-            if !matches!(self.state.location(player), PilotLocation::Aboard(_)) {
-                if brain.was_aboard {
+        for player in 0..players {
+            let location = self.state.location(player);
+            let ship_id = format!("spacewars.ship:{player}");
+            if !matches!(location, PilotLocation::Aboard(_)) {
+                if let Some(Some(brain)) = self.ship_brains.get_mut(player)
+                    && brain.was_aboard
+                {
                     brain.driver.reset();
                     brain.was_aboard = false;
                     brain.last_health = None;
                     brain.took_hit_recently = 0.0;
                 }
+                if let Some(lease) = self.leases.get(&ship_id) {
+                    if lease.goal.directive == spacewars_control::DirectorDirective::ExitShip
+                        && location == PilotLocation::OnFoot
+                    {
+                        self.leases
+                            .set_status(&ship_id, crate::director::LeaseEvalStatus::Arrived);
+                    } else if lease.goal.directive != spacewars_control::DirectorDirective::ExitShip
+                    {
+                        self.leases
+                            .set_status(&ship_id, crate::director::LeaseEvalStatus::Blocked);
+                    }
+                }
                 continue;
             }
-            brain.was_aboard = true;
-            brain.took_hit_recently *= 0.96;
-            if let Some(flight) = self.state.free_flight_observation(player) {
-                if let Some(prev) = brain.last_health
-                    && flight.health + 1e-4 < prev
-                {
-                    brain.took_hit_recently = 1.0;
+            if let Some(Some(brain)) = self.ship_brains.get_mut(player) {
+                brain.was_aboard = true;
+                brain.took_hit_recently *= 0.96;
+                if let Some(flight) = self.state.free_flight_observation(player) {
+                    if let Some(prev) = brain.last_health
+                        && flight.health + 1e-4 < prev
+                    {
+                        brain.took_hit_recently = 1.0;
+                    }
+                    brain.last_health = Some(flight.health);
                 }
-                brain.last_health = Some(flight.health);
             }
+            let ship_lease = self.leases.get(&ship_id).cloned();
             if human_active[player] {
+                if ship_lease.is_some() {
+                    self.leases
+                        .set_status(&ship_id, crate::director::LeaseEvalStatus::HumanOverride);
+                }
                 continue;
             }
             let Some(owner) = PlayerId::from_index(player) else {
+                continue;
+            };
+            if let Some(lease) = ship_lease {
+                use crate::director::LeaseEvalStatus;
+                use scenario_spacewars::surface_sortie::ship_episode::{
+                    ShipFireTarget, ShipOrders,
+                };
+                use spacewars_control::{DirectorDirective, DirectorTarget};
+                let Some(flight) = self.state.free_flight_observation(player) else {
+                    self.leases.set_status(&ship_id, LeaseEvalStatus::Blocked);
+                    continue;
+                };
+                if !self.state.controls_armed(player) {
+                    ship_seats[player] = true;
+                    injected.push(SurfaceSortieAction::default().encode(owner));
+                    injected.push(SurfaceFlightAction::default().encode(owner));
+                    injected.push(SurfaceWingAction { closed: false }.encode(owner));
+                    injected.push(SurfaceWeaponAction::default().encode(owner));
+                    continue;
+                }
+                if lease.goal.directive == DirectorDirective::ExitShip {
+                    if flight.landing.phase
+                        == scenario_spacewars::surface_sortie::LandingPhase::Landed
+                    {
+                        let send_edge = !lease.transfer_edge_sent;
+                        if let Some(live) = self.leases.get_mut(&ship_id) {
+                            live.transfer_edge_sent = send_edge;
+                            live.status = LeaseEvalStatus::Active;
+                        }
+                        ship_seats[player] = true;
+                        injected.push(
+                            SurfaceSortieAction {
+                                interact_held: send_edge,
+                                ..SurfaceSortieAction::default()
+                            }
+                            .encode(owner),
+                        );
+                        continue;
+                    }
+                    if !matches!(
+                        lease.goal.target,
+                        DirectorTarget::Planet { .. } | DirectorTarget::NearestUnownedPlanet
+                    ) {
+                        self.leases.set_status(&ship_id, LeaseEvalStatus::Blocked);
+                        continue;
+                    }
+                    // Airborne ExitShip with a planet target: land on the planet first.
+                    let resolved = snap.as_ref().and_then(|s| {
+                        self.resolve_surface_target(
+                            s,
+                            player,
+                            flight.ship.position,
+                            &lease.goal.target,
+                            lease.latched_self_pos,
+                        )
+                    });
+                    let Some((ppos, pvel, _, _, prad)) = resolved else {
+                        self.leases
+                            .set_status(&ship_id, LeaseEvalStatus::TargetLost);
+                        continue;
+                    };
+                    let dir = {
+                        let d = flight.ship.position - ppos;
+                        if d.length_squared() > 1e-4 {
+                            d.normalized()
+                        } else {
+                            Vec2::Y
+                        }
+                    };
+                    let goal = ppos + dir * (prad.unwrap_or(60.0) + 6.0);
+                    let orders = ShipOrders {
+                        has_nav_goal: true,
+                        nav_goal: goal,
+                        nav_goal_velocity: pvel,
+                        want_land: true,
+                        weapons_free: false,
+                        fire_target: None,
+                    };
+                    self.leases.set_status(&ship_id, LeaseEvalStatus::Active);
+                    let controls = if self.state.can_drive_ship_c3(player)
+                        && let Some(Some(brain)) = self.ship_brains.get_mut(player)
+                        && self
+                            .state
+                            .ship_creature_observation_with_orders_into(
+                                player,
+                                &brain.sensor,
+                                orders,
+                                brain.driver.last_ship_controls(),
+                                brain.took_hit_recently,
+                                &mut brain.obs,
+                            )
+                            .is_ok()
+                    {
+                        brain.decisions += 1;
+                        brain.driver.decide_ship(&brain.obs)
+                    } else {
+                        crate::director::scripted_ship_controls(&flight, &orders, 8.0)
+                    };
+                    ship_seats[player] = true;
+                    let encoded = encode_ship_controls(owner, controls);
+                    if combat_enabled {
+                        injected.extend(encoded);
+                    } else {
+                        injected.extend(encoded.into_iter().take(3));
+                    }
+                    continue;
+                }
+
+                if lease.goal.directive == DirectorDirective::Engage && !combat_enabled {
+                    self.leases.set_status(&ship_id, LeaseEvalStatus::Blocked);
+                    continue;
+                }
+                let resolved = snap.as_ref().and_then(|s| {
+                    self.resolve_surface_target(
+                        s,
+                        player,
+                        flight.ship.position,
+                        &lease.goal.target,
+                        lease.latched_self_pos,
+                    )
+                });
+                let Some((tpos, tvel, thealth, _, prad)) = resolved else {
+                    self.leases
+                        .set_status(&ship_id, LeaseEvalStatus::TargetLost);
+                    continue;
+                };
+                let arrival = lease.arrival_radius(8.0);
+                let weapons_free = combat_enabled && lease.weapons_free();
+                let (orders, arrived) = match lease.goal.directive {
+                    DirectorDirective::LandOn => {
+                        let dir = {
+                            let d = flight.ship.position - tpos;
+                            if d.length_squared() > 1e-4 {
+                                d.normalized()
+                            } else {
+                                Vec2::Y
+                            }
+                        };
+                        let goal = if let Some(radius) = prad {
+                            tpos + dir * (radius + 6.0)
+                        } else {
+                            tpos
+                        };
+                        let landed = flight.landing.phase
+                            == scenario_spacewars::surface_sortie::LandingPhase::Landed
+                            && (flight.ship.position - tpos).length() <= prad.unwrap_or(0.0) + 20.0;
+                        (
+                            ShipOrders {
+                                has_nav_goal: true,
+                                nav_goal: goal,
+                                nav_goal_velocity: tvel,
+                                want_land: true,
+                                weapons_free,
+                                fire_target: None,
+                            },
+                            landed,
+                        )
+                    }
+                    DirectorDirective::Engage => (
+                        ShipOrders {
+                            has_nav_goal: false,
+                            nav_goal: Vec2::ZERO,
+                            nav_goal_velocity: Vec2::ZERO,
+                            want_land: false,
+                            weapons_free,
+                            fire_target: weapons_free.then_some(ShipFireTarget {
+                                position: tpos,
+                                velocity: tvel,
+                                health_fraction: thealth.unwrap_or(1.0),
+                            }),
+                        },
+                        false,
+                    ),
+                    DirectorDirective::Follow | DirectorDirective::Escort => {
+                        let goal = crate::director::standoff_point(
+                            flight.ship.position,
+                            tpos,
+                            lease.stand_off(24.0),
+                        );
+                        let fire_target = weapons_free
+                            .then(|| {
+                                self.state
+                                    .ship_live_orders(player)
+                                    .and_then(|o| o.fire_target)
+                            })
+                            .flatten();
+                        (
+                            ShipOrders {
+                                has_nav_goal: true,
+                                nav_goal: goal,
+                                nav_goal_velocity: tvel,
+                                want_land: false,
+                                weapons_free,
+                                fire_target,
+                            },
+                            (flight.ship.position - goal).length() <= arrival,
+                        )
+                    }
+                    _ => {
+                        let dist = (flight.ship.position - tpos).length();
+                        let fire_target = weapons_free.then_some(ShipFireTarget {
+                            position: tpos,
+                            velocity: tvel,
+                            health_fraction: thealth.unwrap_or(1.0),
+                        });
+                        (
+                            ShipOrders {
+                                has_nav_goal: true,
+                                nav_goal: tpos,
+                                nav_goal_velocity: tvel,
+                                want_land: false,
+                                weapons_free,
+                                fire_target,
+                            },
+                            dist <= arrival,
+                        )
+                    }
+                };
+                self.leases.set_status(
+                    &ship_id,
+                    if arrived {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Active
+                    },
+                );
+                let mut controls = if self.state.can_drive_ship_c3(player)
+                    && let Some(Some(brain)) = self.ship_brains.get_mut(player)
+                    && self
+                        .state
+                        .ship_creature_observation_with_orders_into(
+                            player,
+                            &brain.sensor,
+                            orders,
+                            brain.driver.last_ship_controls(),
+                            brain.took_hit_recently,
+                            &mut brain.obs,
+                        )
+                        .is_ok()
+                {
+                    brain.decisions += 1;
+                    brain.driver.decide_ship(&brain.obs)
+                } else {
+                    crate::director::scripted_ship_controls(&flight, &orders, arrival)
+                };
+                if !orders.weapons_free {
+                    controls.laser = false;
+                    controls.cannon = false;
+                }
+                ship_seats[player] = true;
+                let encoded = encode_ship_controls(owner, controls);
+                if combat_enabled {
+                    injected.extend(encoded);
+                } else {
+                    injected.extend(encoded.into_iter().take(3));
+                }
+                continue;
+            }
+
+            let Some(Some(brain)) = self.ship_brains.get_mut(player) else {
                 continue;
             };
             if !self.state.can_drive_ship_c3(player) {
@@ -5150,5 +6038,168 @@ mod tests {
             spacewars_control::SceneActorController::Human
         );
         assert!(pilot_manual.current_goal.is_none());
+    }
+
+    #[test]
+    fn director_leases_cover_ship_pilot_and_hatch_transfers() {
+        use spacewars_control::{
+            DirectorDirective, DirectorGoal, DirectorTarget, SceneClearRequest, SceneDirectRequest,
+        };
+
+        let dt = Duration::from_nanos(16_666_667);
+        let mut state = SurfaceSortieScenario::init_material(17, 1);
+        SurfaceSortieScenario::step(&mut state, &[], dt);
+        let mut scenario = SurfaceSortieClientScenario::new(state);
+
+        // Let the ship settle onto the starting planet surface so it is landed.
+        for _ in 0..90 {
+            scenario.step(&[], dt);
+        }
+        assert!(matches!(
+            scenario.state.location(0),
+            PilotLocation::Aboard(_)
+        ));
+
+        // 1. Discrete `exit_ship` on landed ship transitions pilot from Aboard -> OnFoot -> arrived.
+        let exit_res = scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.ship:0",
+                DirectorGoal::new(DirectorDirective::ExitShip, DirectorTarget::SelfPos, 4_000),
+            ))
+            .unwrap();
+        assert_eq!(exit_res.actor, "spacewars.ship:0");
+        for _ in 0..20 {
+            scenario.step(&[], dt);
+            if scenario.state.location(0) == PilotLocation::OnFoot {
+                break;
+            }
+        }
+        assert_eq!(
+            scenario.state.location(0),
+            PilotLocation::OnFoot,
+            "exit_ship lease must transition landed ship pilot to OnFoot via ordinary interact edge"
+        );
+        // Step a few ticks so lease reconciles to arrived and transfer gate rearms.
+        for _ in 0..5 {
+            scenario.step(&[], dt);
+        }
+        let after_exit = scenario.scene_state().unwrap();
+        let ship_actor = after_exit
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:0")
+            .unwrap();
+        assert_eq!(ship_actor.lease.as_ref().unwrap().status, "arrived");
+        assert!(scenario.state.controls_armed(0));
+
+        // 2. Clear ship lease and direct pilot `go_to`, checking human override priority.
+        let cleared = scenario
+            .clear_scene_leases(&SceneClearRequest::new(Some("spacewars.ship:0".into())))
+            .unwrap();
+        assert_eq!(cleared.cleared, vec!["spacewars.ship:0".to_owned()]);
+        let pilot_pos = scenario
+            .scene_state()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.pilot:0")
+            .unwrap()
+            .pos;
+        scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.pilot:0",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point {
+                        pos: [pilot_pos[0] + 5.0, pilot_pos[1]],
+                    },
+                    3_000,
+                ),
+            ))
+            .unwrap();
+        for _ in 0..5 {
+            scenario.step(&[], dt);
+        }
+        assert_eq!(
+            scenario.leases.status("spacewars.pilot:0").unwrap().status,
+            "active"
+        );
+        // Human movement immediately reports human_override.
+        scenario.step(
+            &[SurfaceSortieAction {
+                horizontal: -1.0,
+                ..SurfaceSortieAction::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+            dt,
+        );
+        assert_eq!(
+            scenario.leases.status("spacewars.pilot:0").unwrap().status,
+            "human_override"
+        );
+
+        // 3. Discrete `board_ship` walks pilot back to hatch and boards -> Aboard -> arrived.
+        scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.pilot:0",
+                DirectorGoal::new(DirectorDirective::BoardShip, DirectorTarget::SelfPos, 6_000),
+            ))
+            .unwrap();
+        for _ in 0..180 {
+            scenario.step(&[], dt);
+            if matches!(scenario.state.location(0), PilotLocation::Aboard(_)) {
+                break;
+            }
+        }
+        assert!(
+            matches!(scenario.state.location(0), PilotLocation::Aboard(_)),
+            "board_ship lease must transition OnFoot pilot back Aboard"
+        );
+        for _ in 0..5 {
+            scenario.step(&[], dt);
+        }
+        assert_eq!(
+            scenario.leases.status("spacewars.pilot:0").unwrap().status,
+            "arrived"
+        );
+
+        // 4. Lift off with a short `go_to` high above the planet, then confirm
+        // `exit_ship self` while airborne reports `blocked`.
+        scenario
+            .clear_scene_leases(&SceneClearRequest::new(None))
+            .unwrap();
+        let ship_pos = scenario
+            .scene_state()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:0")
+            .unwrap()
+            .pos;
+        scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.ship:0",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point {
+                        pos: [ship_pos[0], ship_pos[1] + 80.0],
+                    },
+                    3_000,
+                ),
+            ))
+            .unwrap();
+        for _ in 0..60 {
+            scenario.step(&[], dt);
+        }
+        let airborne_exit = scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.ship:0",
+                DirectorGoal::new(DirectorDirective::ExitShip, DirectorTarget::SelfPos, 2_000),
+            ))
+            .unwrap();
+        assert_eq!(
+            airborne_exit.lease.status, "blocked",
+            "exit_ship with self target while airborne must report blocked"
+        );
     }
 }

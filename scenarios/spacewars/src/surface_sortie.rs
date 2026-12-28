@@ -823,6 +823,13 @@ impl SurfaceSortieState {
         (hatch - planet.position).normalized()
     }
 
+    /// World-space boarding hatch position for `player`'s own ship or escape
+    /// pod when accessible.
+    pub fn ship_access_position(&self, player: usize) -> Option<Vec2> {
+        self.vehicle_accessible(player)
+            .then(|| self.access_position(player))
+    }
+
     fn access_position(&self, player: usize) -> Vec2 {
         if self
             .world

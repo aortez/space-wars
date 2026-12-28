@@ -1621,7 +1621,26 @@ impl ClockState {
         })
     }
 
-    /// Populates a `tank_polar_v1` observation for live Clock tank `slot` (0 or 1),
+    /// Returns `(position, barrel_angle_radians)` for tank `slot` (0 or 1) in
+    /// the active live Tanks event.
+    pub fn tank_scene_pose(&self, slot: usize) -> Option<(Vec2, f32)> {
+        if slot >= 2 {
+            return None;
+        }
+        let world = self.arena.held(OWNER)?;
+        let event = tanks_event(self)?;
+        let tank = event.duel.tanks(world)[slot];
+        if !tank.present || tank.health <= 0.0 {
+            return None;
+        }
+        let aim = libm::atan2f(
+            tank.barrel[1].y - tank.barrel[0].y,
+            tank.barrel[1].x - tank.barrel[0].x,
+        );
+        Some((tank.motion.position, aim))
+    }
+
+    /// Populates a `tank_polar_v2` observation for live Clock tank `slot` (0 or 1),
     /// targeting the opposing alive tank while obeying live Clock physics.
     pub fn tank_polar_observation_into(
         &self,
@@ -1630,6 +1649,32 @@ impl ClockState {
         prev_controls: TankControls,
         last_shot_ticks_ago: u64,
         took_hit_ticks_ago: u64,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        self.tank_polar_observation_with_orders_into(
+            slot,
+            sensor,
+            prev_controls,
+            last_shot_ticks_ago,
+            took_hit_ticks_ago,
+            None,
+            true,
+            out,
+        )
+    }
+
+    /// Populates a `tank_polar_v2` observation for live Clock tank `slot` (0 or 1)
+    /// with optional executive move goal and weapons-free gating.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tank_polar_observation_with_orders_into(
+        &self,
+        slot: usize,
+        sensor: &PolarSensor,
+        prev_controls: TankControls,
+        last_shot_ticks_ago: u64,
+        took_hit_ticks_ago: u64,
+        move_goal: Option<Vec2>,
+        weapons_free: bool,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         if slot >= 2 {
@@ -1641,12 +1686,13 @@ impl ClockState {
         let tanks = event.duel.tanks(world);
         let enemy = tanks[enemy_slot];
         let enemy_ctrl = event.duel.tank_control_state(enemy_slot);
-        let fire_target = (enemy.present && enemy.health > 0.0).then_some(TankTargetMarker {
-            body: enemy.body,
-            health_fraction: enemy_ctrl.health_fraction,
-        });
+        let fire_target =
+            (weapons_free && enemy.present && enemy.health > 0.0).then_some(TankTargetMarker {
+                body: enemy.body,
+                health_fraction: enemy_ctrl.health_fraction,
+            });
         let orders = TankOrders {
-            move_goal: None,
+            move_goal,
             fire_targets: fire_target.as_slice(),
         };
         let remaining_seconds = VISIT_TICKS.saturating_sub(event.combat_ticks) as f32 * DT;

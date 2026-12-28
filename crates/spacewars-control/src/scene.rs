@@ -14,7 +14,13 @@ use crate::{ControlClient, ControlClientError, ControlFailure, ControlFailureCod
 
 pub const SCENE_STATE_COMMAND: &str = "scene state";
 pub const SCENE_BRAIN_COMMAND: &str = "scene brain";
+pub const SCENE_DIRECT_COMMAND: &str = "scene direct";
+pub const SCENE_CLEAR_COMMAND: &str = "scene clear";
 pub const SCENE_STATE_SCHEMA_VERSION: u32 = 1;
+
+pub const DIRECTOR_MIN_TTL_MS: u32 = 100;
+pub const DIRECTOR_MAX_TTL_MS: u32 = 300_000;
+pub const DIRECTOR_DEFAULT_TTL_MS: u32 = 5_000;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -102,6 +108,355 @@ pub struct SceneLeaseStatus {
     pub target: String,
     pub status: String,
     pub remaining_ms: u32,
+}
+
+/// High-level tactical or dramatic directive issued over a bounded TTL lease.
+///
+/// Translated into ordinary 60 Hz controls by either an evolved C3 brain or a
+/// scripted testbed brain without modifying game rules or physics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectorDirective {
+    GoTo,
+    Follow,
+    Hold,
+    Engage,
+    LandOn,
+    Escort,
+    Perch,
+    Peck,
+    Exit,
+    Dwell,
+    Grip,
+    BoardShip,
+    ExitShip,
+}
+
+impl DirectorDirective {
+    pub const ALL: [Self; 13] = [
+        Self::GoTo,
+        Self::Follow,
+        Self::Hold,
+        Self::Engage,
+        Self::LandOn,
+        Self::Escort,
+        Self::Perch,
+        Self::Peck,
+        Self::Exit,
+        Self::Dwell,
+        Self::Grip,
+        Self::BoardShip,
+        Self::ExitShip,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GoTo => "go_to",
+            Self::Follow => "follow",
+            Self::Hold => "hold",
+            Self::Engage => "engage",
+            Self::LandOn => "land_on",
+            Self::Escort => "escort",
+            Self::Perch => "perch",
+            Self::Peck => "peck",
+            Self::Exit => "exit",
+            Self::Dwell => "dwell",
+            Self::Grip => "grip",
+            Self::BoardShip => "board_ship",
+            Self::ExitShip => "exit_ship",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == normalized)
+            .ok_or_else(|| {
+                let names = Self::ALL
+                    .into_iter()
+                    .map(Self::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("unknown directive {raw:?}; choose from {names}")
+            })
+    }
+
+    /// Default target used when the CLI caller omits `[target]`, if any.
+    pub fn default_target(self) -> Option<DirectorTarget> {
+        match self {
+            Self::Hold | Self::BoardShip | Self::ExitShip => Some(DirectorTarget::SelfPos),
+            Self::LandOn => Some(DirectorTarget::NearestUnownedPlanet),
+            Self::Exit => Some(DirectorTarget::Exit {
+                side: DirectorExitSide::Right,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for DirectorDirective {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Room exit side for Clock visitor `exit` directives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectorExitSide {
+    Left,
+    Right,
+}
+
+impl DirectorExitSide {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+impl fmt::Display for DirectorExitSide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Semantic or world-coordinate target resolved every 60 Hz tick by the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorTarget {
+    Point {
+        pos: [f32; 2],
+    },
+    Actor {
+        id: String,
+    },
+    Planet {
+        id: usize,
+    },
+    NearestUnownedPlanet,
+    Digit {
+        slot: usize,
+    },
+    Exit {
+        side: DirectorExitSide,
+    },
+    #[serde(rename = "self")]
+    SelfPos,
+}
+
+impl DirectorTarget {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("director target must not be empty".into());
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "self" {
+            return Ok(Self::SelfPos);
+        }
+        if lower == "nearest_unowned"
+            || lower == "nearest-unowned"
+            || lower == "nearest_unowned_planet"
+            || lower == "planet(nearest_unowned)"
+            || lower == "planet:nearest_unowned"
+        {
+            return Ok(Self::NearestUnownedPlanet);
+        }
+        if let Some(inner) = strip_func_or_colon(trimmed, "point") {
+            let pos = parse_xy(inner)?;
+            return Ok(Self::Point { pos });
+        }
+        if let Some(inner) = strip_func_or_colon(trimmed, "actor") {
+            let id = inner.trim();
+            if id.is_empty() {
+                return Err(format!("empty actor id in target {raw:?}"));
+            }
+            return Ok(Self::Actor { id: id.to_owned() });
+        }
+        if let Some(inner) = strip_func_or_colon(trimmed, "planet") {
+            let inner = inner.trim();
+            if inner.eq_ignore_ascii_case("nearest_unowned")
+                || inner.eq_ignore_ascii_case("nearest-unowned")
+            {
+                return Ok(Self::NearestUnownedPlanet);
+            }
+            let id: usize = inner
+                .parse()
+                .map_err(|_| format!("invalid planet id {inner:?} in target {raw:?}"))?;
+            return Ok(Self::Planet { id });
+        }
+        if let Some(inner) = strip_func_or_colon(trimmed, "digit") {
+            let slot: usize = inner
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid digit slot {inner:?} in target {raw:?}"))?;
+            if slot >= 4 {
+                return Err(format!("digit slot {slot} out of range (expected 0..=3)"));
+            }
+            return Ok(Self::Digit { slot });
+        }
+        if let Some(inner) = strip_func_or_colon(trimmed, "exit") {
+            let side = match inner.trim().to_ascii_lowercase().as_str() {
+                "left" => DirectorExitSide::Left,
+                "right" => DirectorExitSide::Right,
+                other => {
+                    return Err(format!(
+                        "invalid exit side {other:?} in target {raw:?}; expected left or right"
+                    ));
+                }
+            };
+            return Ok(Self::Exit { side });
+        }
+        // Convenience shorthand: bare `x,y` coordinates in canonical meters.
+        if trimmed.contains(',') && !trimmed.contains('(') {
+            let pos = parse_xy(trimmed)?;
+            return Ok(Self::Point { pos });
+        }
+        Err(format!(
+            "unknown director target {raw:?}; expected point(x,y), actor(<id>), planet(<id>|nearest_unowned), digit(<0..3>), exit(left|right), or self"
+        ))
+    }
+
+    pub fn format_compact(&self) -> String {
+        match self {
+            Self::Point { pos } => format!("point({:.1},{:.1})", pos[0], pos[1]),
+            Self::Actor { id } => format!("actor({id})"),
+            Self::Planet { id } => format!("planet({id})"),
+            Self::NearestUnownedPlanet => "planet(nearest_unowned)".into(),
+            Self::Digit { slot } => format!("digit({slot})"),
+            Self::Exit { side } => format!("exit({side})"),
+            Self::SelfPos => "self".into(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        match self {
+            Self::Point { pos } => {
+                if !pos[0].is_finite() || !pos[1].is_finite() {
+                    return Err(ProtocolError::InvalidInput(
+                        "director target point coordinates must be finite".into(),
+                    ));
+                }
+            }
+            Self::Actor { id } => {
+                if id.trim().is_empty() {
+                    return Err(ProtocolError::InvalidInput(
+                        "director target actor id must not be empty".into(),
+                    ));
+                }
+            }
+            Self::Digit { slot } => {
+                if *slot >= 4 {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "director target digit slot {slot} out of range (expected 0..=3)"
+                    )));
+                }
+            }
+            Self::Planet { .. }
+            | Self::NearestUnownedPlanet
+            | Self::Exit { .. }
+            | Self::SelfPos => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for DirectorTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.format_compact())
+    }
+}
+
+fn strip_func_or_colon<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
+    if raw.len() > prefix.len() + 1 && raw[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        let rest = &raw[prefix.len()..];
+        if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            return Some(inner);
+        }
+        if let Some(inner) = rest.strip_prefix(':') {
+            return Some(inner);
+        }
+    }
+    None
+}
+
+fn parse_xy(raw: &str) -> Result<[f32; 2], String> {
+    let Some((xs, ys)) = raw.split_once(',') else {
+        return Err(format!("expected x,y coordinates in {raw:?}"));
+    };
+    let x: f32 = xs
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid x coordinate {xs:?}"))?;
+    let y: f32 = ys
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid y coordinate {ys:?}"))?;
+    if !x.is_finite() || !y.is_finite() {
+        return Err(format!("coordinates must be finite in {raw:?}"));
+    }
+    Ok([x, y])
+}
+
+/// Leased high-level executive goal sent to an actor's 60 Hz controller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectorGoal {
+    pub directive: DirectorDirective,
+    pub target: DirectorTarget,
+    #[serde(default = "default_director_ttl_ms")]
+    pub ttl_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapons_free: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival_radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand_off: Option<f32>,
+}
+
+fn default_director_ttl_ms() -> u32 {
+    DIRECTOR_DEFAULT_TTL_MS
+}
+
+impl DirectorGoal {
+    pub fn new(directive: DirectorDirective, target: DirectorTarget, ttl_ms: u32) -> Self {
+        Self {
+            directive,
+            target,
+            ttl_ms,
+            weapons_free: None,
+            arrival_radius: None,
+            stand_off: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        self.target.validate()?;
+        if !(DIRECTOR_MIN_TTL_MS..=DIRECTOR_MAX_TTL_MS).contains(&self.ttl_ms) {
+            return Err(ProtocolError::InvalidInput(format!(
+                "director lease ttl_ms {} out of range ({DIRECTOR_MIN_TTL_MS}..={DIRECTOR_MAX_TTL_MS})",
+                self.ttl_ms
+            )));
+        }
+        if let Some(radius) = self.arrival_radius
+            && (!radius.is_finite() || radius <= 0.0)
+        {
+            return Err(ProtocolError::InvalidInput(
+                "director arrival_radius must be finite and > 0".into(),
+            ));
+        }
+        if let Some(stand_off) = self.stand_off
+            && (!stand_off.is_finite() || stand_off < 0.0)
+        {
+            return Err(ProtocolError::InvalidInput(
+                "director stand_off must be finite and >= 0".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// One live actor in canonical Spacewars meters and meters per second.
@@ -326,6 +681,139 @@ impl SceneBrainResult {
     }
 }
 
+/// Request to install or renew a bounded TTL [`DirectorGoal`] lease on an actor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneDirectRequest {
+    pub schema_version: u32,
+    pub actor: String,
+    pub goal: DirectorGoal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl SceneDirectRequest {
+    pub fn new(actor: impl Into<String>, goal: DirectorGoal) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            actor: actor.into(),
+            goal,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(request.schema_version)?;
+        if request.actor.trim().is_empty() {
+            return Err(ProtocolError::InvalidInput(
+                "scene direct actor must not be empty".into(),
+            ));
+        }
+        request.goal.validate()?;
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        self.goal.validate()?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Result of installing or renewing a [`DirectorGoal`] lease.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneDirectResult {
+    pub schema_version: u32,
+    pub actor: String,
+    pub lease: SceneLeaseStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub state: SceneState,
+}
+
+impl SceneDirectResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let result: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(result.schema_version)?;
+        validate_scene_schema_version(result.state.schema_version)?;
+        Ok(result)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Request to cancel one actor's lease or all active leases (`actor = None`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneClearRequest {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl SceneClearRequest {
+    pub fn new(actor: Option<String>) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            actor,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(request.schema_version)?;
+        if let Some(actor) = &request.actor
+            && actor.trim().is_empty()
+        {
+            return Err(ProtocolError::InvalidInput(
+                "scene clear actor must not be empty when supplied".into(),
+            ));
+        }
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Result of clearing one or all active director leases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneClearResult {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub cleared: Vec<String>,
+    pub state: SceneState,
+}
+
+impl SceneClearResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let result: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(result.schema_version)?;
+        validate_scene_schema_version(result.state.schema_version)?;
+        Ok(result)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
 /// Wait condition evaluated client-side against polled [`SceneState`] snapshots.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SceneStatePredicate {
@@ -504,13 +992,17 @@ fn actor_id_matches(actor_id: &str, pattern: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(':'))
 }
 
-fn map_brain_timeout_error(error: ControlClientError, actor: &str) -> ControlClientError {
+fn map_scene_mutation_timeout_error(
+    error: ControlClientError,
+    action: &str,
+    target: &str,
+) -> ControlClientError {
     match error {
         ControlClientError::DeadlineElapsed => {
             ControlClientError::Failure(Box::new(ControlFailure::new(
                 ControlFailureCode::Timeout,
                 format!(
-                    "Timed out waiting for scene brain swap on {actor}; inspect `scene state` to confirm whether it applied"
+                    "Timed out waiting for scene {action} on {target}; inspect `scene state` to confirm whether it applied"
                 ),
                 None,
             )))
@@ -524,7 +1016,7 @@ fn map_brain_timeout_error(error: ControlClientError, actor: &str) -> ControlCli
             ControlClientError::Failure(Box::new(ControlFailure::new(
                 ControlFailureCode::Timeout,
                 format!(
-                    "Timed out waiting for scene brain swap on {actor}; inspect `scene state` to confirm whether it applied"
+                    "Timed out waiting for scene {action} on {target}; inspect `scene state` to confirm whether it applied"
                 ),
                 None,
             )))
@@ -573,8 +1065,69 @@ impl ControlClient {
         let payload = wire.to_json()?;
         let response = self
             .request_before(&format!("{SCENE_BRAIN_COMMAND}\n{payload}\n"), deadline)
-            .map_err(|error| map_brain_timeout_error(error, &wire.actor))?;
+            .map_err(|error| map_scene_mutation_timeout_error(error, "brain swap", &wire.actor))?;
         Ok(SceneBrainResult::from_json(&response)?)
+    }
+
+    pub fn scene_direct(
+        &self,
+        request: &SceneDirectRequest,
+    ) -> Result<SceneDirectResult, ControlClientError> {
+        let payload = request.to_json()?;
+        Ok(SceneDirectResult::from_json(&self.request(&format!(
+            "{SCENE_DIRECT_COMMAND}\n{payload}\n"
+        ))?)?)
+    }
+
+    pub fn scene_direct_before(
+        &self,
+        request: &SceneDirectRequest,
+        deadline: Instant,
+    ) -> Result<SceneDirectResult, ControlClientError> {
+        let mut wire = request.clone();
+        if wire.timeout_ms.is_none() {
+            let remaining_ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            wire.timeout_ms = Some(remaining_ms.max(1));
+        }
+        let payload = wire.to_json()?;
+        let response = self
+            .request_before(&format!("{SCENE_DIRECT_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_scene_mutation_timeout_error(error, "direct", &wire.actor))?;
+        Ok(SceneDirectResult::from_json(&response)?)
+    }
+
+    pub fn scene_clear(
+        &self,
+        request: &SceneClearRequest,
+    ) -> Result<SceneClearResult, ControlClientError> {
+        let payload = request.to_json()?;
+        Ok(SceneClearResult::from_json(&self.request(&format!(
+            "{SCENE_CLEAR_COMMAND}\n{payload}\n"
+        ))?)?)
+    }
+
+    pub fn scene_clear_before(
+        &self,
+        request: &SceneClearRequest,
+        deadline: Instant,
+    ) -> Result<SceneClearResult, ControlClientError> {
+        let mut wire = request.clone();
+        if wire.timeout_ms.is_none() {
+            let remaining_ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            wire.timeout_ms = Some(remaining_ms.max(1));
+        }
+        let payload = wire.to_json()?;
+        let label = wire.actor.as_deref().unwrap_or("all");
+        let response = self
+            .request_before(&format!("{SCENE_CLEAR_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_scene_mutation_timeout_error(error, "clear", label))?;
+        Ok(SceneClearResult::from_json(&response)?)
     }
 
     pub fn wait_for_scene_state(
@@ -898,13 +1451,87 @@ mod tests {
             .matches(&clock)
         );
         // Deadline/WouldBlock errors from `scene_brain_before` become structured timeouts.
-        let timeout_err = map_brain_timeout_error(
+        let timeout_err = map_scene_mutation_timeout_error(
             ControlClientError::Io(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
+            "brain swap",
             "spacewars.ship:0",
         );
         assert_eq!(
             timeout_err.failure().map(|f| f.code),
             Some(ControlFailureCode::Timeout)
+        );
+
+        // DirectorGoal / DirectorTarget parsing, formatting, validation, and wire round-trip.
+        assert_eq!(
+            DirectorTarget::parse("point(12.5,-30.25)").unwrap(),
+            DirectorTarget::Point {
+                pos: [12.5, -30.25]
+            }
+        );
+        assert_eq!(
+            DirectorTarget::parse("12.5,-30.25").unwrap(),
+            DirectorTarget::Point {
+                pos: [12.5, -30.25]
+            }
+        );
+        assert_eq!(
+            DirectorTarget::parse("actor(spacewars.ship:1)").unwrap(),
+            DirectorTarget::Actor {
+                id: "spacewars.ship:1".into()
+            }
+        );
+        assert_eq!(
+            DirectorTarget::parse("planet(nearest_unowned)").unwrap(),
+            DirectorTarget::NearestUnownedPlanet
+        );
+        assert_eq!(
+            DirectorTarget::parse("digit(2)").unwrap(),
+            DirectorTarget::Digit { slot: 2 }
+        );
+        assert!(DirectorTarget::parse("digit(4)").is_err());
+        assert_eq!(
+            DirectorTarget::parse("exit(left)").unwrap(),
+            DirectorTarget::Exit {
+                side: DirectorExitSide::Left
+            }
+        );
+        assert_eq!(
+            DirectorTarget::parse("self").unwrap(),
+            DirectorTarget::SelfPos
+        );
+        assert_eq!(
+            DirectorDirective::parse("land-on").unwrap(),
+            DirectorDirective::LandOn
+        );
+        assert_eq!(
+            DirectorDirective::parse("board_ship").unwrap(),
+            DirectorDirective::BoardShip
+        );
+
+        let mut goal = DirectorGoal::new(
+            DirectorDirective::LandOn,
+            DirectorTarget::Planet { id: 1 },
+            8_000,
+        );
+        goal.weapons_free = Some(false);
+        goal.arrival_radius = Some(6.0);
+        let direct_req = SceneDirectRequest::new("spacewars.ship:0", goal);
+        let direct_json = direct_req.to_json().unwrap();
+        assert_eq!(
+            SceneDirectRequest::from_json(&direct_json).unwrap(),
+            direct_req
+        );
+
+        let bad_ttl = SceneDirectRequest::new(
+            "spacewars.ship:0",
+            DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 10),
+        );
+        assert!(bad_ttl.to_json().is_err());
+
+        let clear_req = SceneClearRequest::new(None);
+        assert_eq!(
+            SceneClearRequest::from_json(&clear_req.to_json().unwrap()).unwrap(),
+            clear_req
         );
 
         let spacewars = sample_spacewars_scene();
@@ -997,5 +1624,102 @@ mod tests {
             Some(ControlFailureCode::Timeout)
         );
         assert!(err.to_string().contains("spacewars"));
+    }
+
+    #[test]
+    fn client_scene_direct_and_clear_round_trip_and_map_timeouts() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            // 1. Answer `scene direct`.
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let text = std::str::from_utf8(&buf[..n]).unwrap();
+            let mut lines = text.lines();
+            assert_eq!(lines.next(), Some(SCENE_DIRECT_COMMAND));
+            let req = SceneDirectRequest::from_json(lines.next().unwrap()).unwrap();
+            assert_eq!(req.actor, "clock.duck");
+            assert!(req.timeout_ms.is_some());
+            let lease = SceneLeaseStatus {
+                directive: "go_to".into(),
+                target: "point(8.0,-30.0)".into(),
+                status: "active".into(),
+                remaining_ms: 4_000,
+            };
+            let result = SceneDirectResult {
+                schema_version: SCENE_STATE_SCHEMA_VERSION,
+                actor: "clock.duck".into(),
+                lease,
+                note: None,
+                state: sample_clock_scene(),
+            };
+            let line = format!("ok {}\n", result.to_json().unwrap());
+            stream.write_all(line.as_bytes()).unwrap();
+            drop(stream);
+
+            // 2. Answer `scene clear`.
+            let (mut stream, _) = listener.accept().unwrap();
+            let n = stream.read(&mut buf).unwrap();
+            let text = std::str::from_utf8(&buf[..n]).unwrap();
+            let mut lines = text.lines();
+            assert_eq!(lines.next(), Some(SCENE_CLEAR_COMMAND));
+            let clear = SceneClearRequest::from_json(lines.next().unwrap()).unwrap();
+            assert_eq!(clear.actor.as_deref(), Some("clock.duck"));
+            let clear_result = SceneClearResult {
+                schema_version: SCENE_STATE_SCHEMA_VERSION,
+                cleared: vec!["clock.duck".into()],
+                state: sample_clock_scene(),
+            };
+            let line = format!("ok {}\n", clear_result.to_json().unwrap());
+            stream.write_all(line.as_bytes()).unwrap();
+            drop(stream);
+
+            // 3. Stall on a third connection so client timeout mapping triggers.
+            let (_stalled, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(120));
+        });
+
+        let client = ControlClient::new(&socket_path);
+        let direct = client
+            .scene_direct_before(
+                &SceneDirectRequest::new(
+                    "clock.duck",
+                    DirectorGoal::new(
+                        DirectorDirective::GoTo,
+                        DirectorTarget::Point { pos: [8.0, -30.0] },
+                        4_000,
+                    ),
+                ),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap();
+        assert_eq!(direct.actor, "clock.duck");
+        assert_eq!(direct.lease.status, "active");
+
+        let cleared = client
+            .scene_clear_before(
+                &SceneClearRequest::new(Some("clock.duck".into())),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap();
+        assert_eq!(cleared.cleared, vec!["clock.duck".to_owned()]);
+
+        let timeout_err = client
+            .scene_clear_before(
+                &SceneClearRequest::new(None),
+                Instant::now() + Duration::from_millis(25),
+            )
+            .unwrap_err();
+        assert_eq!(
+            timeout_err.failure().map(|f| f.code),
+            Some(ControlFailureCode::Timeout)
+        );
+        server.join().unwrap();
     }
 }
