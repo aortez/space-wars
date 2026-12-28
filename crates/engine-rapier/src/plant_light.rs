@@ -184,11 +184,17 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             if !identities.insert(tissue.id) {
                 return Err(LightingError::ConflictingIdentity);
             }
-            if tissue.size == 0 || tissue.support != Some(roots.assembly.plant_support()) {
+            // A loose clipping can shade and receive light only at its
+            // actual pose. Never treat its old cell as a current support.
+            let placement = placed(tissue);
+            if tissue.size == 0
+                || !(tissue.support == Some(roots.assembly.plant_support())
+                    || (tissue.support.is_none() && placement.is_some()))
+            {
                 return Err(LightingError::InvalidInput);
             }
             let (mut center, mut footprint) = disk(roots, &motion, tissue, namespace);
-            if let Some(at) = placed(tissue) {
+            if let Some(at) = placement {
                 if !(at.x.is_finite() && at.y.is_finite()) {
                     return Err(LightingError::InvalidInput);
                 }

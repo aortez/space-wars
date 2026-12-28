@@ -821,72 +821,90 @@ impl Plants {
                 self.prune();
                 Ok(())
             }
-            Intent::Grow {
-                parent,
-                role,
-                size,
-                cell,
-                support,
-            } => {
-                let p = self.tissues.get(&parent).ok_or(Rejection::Invalid)?.clone();
-                if p.health == 0 {
-                    return Err(Rejection::Dead);
-                }
-                if matches!(p.policy, grass::POLICY | moss::POLICY) && p.support != support {
-                    return Err(Rejection::Support);
-                }
-                let distance = (i64::from(p.cell[0]) - i64::from(cell[0])).abs()
-                    + (i64::from(p.cell[1]) - i64::from(cell[1])).abs();
-                if distance != 1 {
-                    return Err(Rejection::Invalid);
-                }
-                self.validate_site(role, size, cell, support, env)?;
-                if self.tissues.len() >= self.config.max_tissues {
-                    return Err(Rejection::TissueLimit);
-                }
-                let group = self
-                    .components()
-                    .into_iter()
-                    .find(|g| g.contains(&parent))
-                    .unwrap();
-                let total = self.total(&group);
-                let cost = scaled(self.config.growth_per_size[role.index()], size);
-                if (0..3).any(|i| total[i] < cost[i]) {
-                    return Err(Rejection::Unaffordable);
-                }
-                let id = self.next_tissue;
-                let next = id.checked_add(1).ok_or(Rejection::Invalid)?;
-                let left = std::array::from_fn(|i| total[i] - cost[i]);
-                self.next_tissue = next;
-                self.tissues.insert(
-                    id,
-                    Tissue {
-                        id,
-                        organism: p.organism,
-                        policy: p.policy,
-                        role,
-                        cell,
-                        size,
-                        development: [0; 3],
-                        invested: [0; 3],
-                        support,
-                        health: 100,
-                        shortage_ticks: 0,
-                        shade_ticks: 0,
-                        bare_ticks: 0,
-                        stores: [0; 3],
-                        allocation: 0,
-                    },
-                );
-                self.edges.insert(edge(parent, id));
-                add(&mut self.ledger.growth, cost);
-                let mut grown = group;
-                grown.push(id);
-                grown.sort_unstable();
-                self.distribute(&grown, left);
-                Ok(())
-            }
+            Intent::Grow { .. } => self.grow(intent, None, env),
         }
+    }
+
+    // Normally the parent's own frame. Grass recovery validates the entire
+    // component in its new frame before presenting the parent here. Only a
+    // successful purchase lets it publish that placement.
+    fn grow(
+        &mut self,
+        intent: &Intent,
+        placement: Option<(Support, [i32; 2])>,
+        env: &impl Environment,
+    ) -> Result<(), Rejection> {
+        let Intent::Grow {
+            parent,
+            role,
+            size,
+            cell,
+            support,
+        } = *intent
+        else {
+            return Err(Rejection::Invalid);
+        };
+        let mut p = self.tissues.get(&parent).ok_or(Rejection::Invalid)?.clone();
+        if p.health == 0 {
+            return Err(Rejection::Dead);
+        }
+        if let Some((ground, at)) = placement {
+            p.support = Some(ground);
+            p.cell = at;
+        }
+        if matches!(p.policy, grass::POLICY | moss::POLICY) && p.support != support {
+            return Err(Rejection::Support);
+        }
+        let distance = (i64::from(p.cell[0]) - i64::from(cell[0])).abs()
+            + (i64::from(p.cell[1]) - i64::from(cell[1])).abs();
+        if distance != 1 {
+            return Err(Rejection::Invalid);
+        }
+        self.validate_site(role, size, cell, support, env)?;
+        if self.tissues.len() >= self.config.max_tissues {
+            return Err(Rejection::TissueLimit);
+        }
+        let group = self
+            .components()
+            .into_iter()
+            .find(|g| g.contains(&parent))
+            .unwrap();
+        let total = self.total(&group);
+        let cost = scaled(self.config.growth_per_size[role.index()], size);
+        if (0..3).any(|i| total[i] < cost[i]) {
+            return Err(Rejection::Unaffordable);
+        }
+        let id = self.next_tissue;
+        let next = id.checked_add(1).ok_or(Rejection::Invalid)?;
+        let left = std::array::from_fn(|i| total[i] - cost[i]);
+        self.next_tissue = next;
+        self.tissues.insert(
+            id,
+            Tissue {
+                id,
+                organism: p.organism,
+                policy: p.policy,
+                role,
+                cell,
+                size,
+                development: [0; 3],
+                invested: [0; 3],
+                support,
+                health: 100,
+                shortage_ticks: 0,
+                shade_ticks: 0,
+                bare_ticks: 0,
+                stores: [0; 3],
+                allocation: 0,
+            },
+        );
+        self.edges.insert(edge(parent, id));
+        add(&mut self.ledger.growth, cost);
+        let mut grown = group;
+        grown.push(id);
+        grown.sort_unstable();
+        self.distribute(&grown, left);
+        Ok(())
     }
     /// Growth is only committed during tick(), after maintenance, never directly
     /// by a brain. Requests beyond max_intents reject the whole input batch.

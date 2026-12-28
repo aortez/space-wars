@@ -4,6 +4,7 @@ mod flower;
 pub use flower::Flower;
 mod seeds;
 pub use seeds::{MAX_OFFSPRING, Seed, SeedHead, Seeds};
+pub mod rooting;
 pub mod transfer;
 
 pub const POLICY: u64 = 0x6772_6173_7300_0002;
