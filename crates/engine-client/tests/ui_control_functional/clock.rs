@@ -299,6 +299,14 @@ fn grass_recovery_keeps_the_original_clock_resident() {
                 assert_eq!(growing.loose_tissues, 2);
                 assert_eq!(growing.organisms, initial.organisms);
                 let tip = growing.inspection.as_ref().unwrap().rooting[0].tip;
+                let gameplay = h.state();
+                h.pause_guarded(&gameplay);
+                let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+                let paused = h.clock_state();
+                assert_eq!(paused.grass.as_ref().unwrap().active_contacts, 1);
+                h.assert_clock_paused_state_unchanged(&paused);
+                h.activate_guarded("pause.resume", &menu);
+                h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
                 h.capture_screenshot("growing.png");
                 let paid = h
                     .clock_until("new root", Duration::from_secs(12), |s| {
@@ -317,6 +325,35 @@ fn grass_recovery_keeps_the_original_clock_resident() {
                         .any(|t| t.role == "root" && t.cell == tip && t.support.is_some())
                 );
                 h.capture_screenshot("paid.png");
+
+                // Restart clears the completed payment. Leaving the next
+                // trial during contact must also discard its pending tip.
+                let gameplay = h.state();
+                h.pause_guarded(&gameplay);
+                let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+                h.clock_more("pause.restart", &menu);
+                h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+                let again = h.clock_until("contact after restart", Duration::from_secs(12), |s| {
+                    s.grass.as_ref().is_some_and(|g| g.active_contacts == 1)
+                });
+                assert_ne!(again.scenario_revision, paused.scenario_revision);
+                assert_eq!(again.grass.unwrap().recovered, 0);
+                let gameplay = h.state();
+                h.pause_guarded(&gameplay);
+                let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+                h.clock_more("pause.return-to-launcher", &menu);
+                h.wait_for(
+                    UiStatePredicate {
+                        screen: Some(UiScreen::LauncherMain),
+                        revision_after: Some(menu.revision),
+                        ..UiStatePredicate::default()
+                    },
+                    TRANSITION_TIMEOUT,
+                );
+                let fresh = start_clock(h).grass.unwrap();
+                assert_eq!(fresh.recovered, 0);
+                assert_eq!(fresh.active_contacts, 0);
+                assert!(fresh.inspection.unwrap().rooting.is_empty());
             },
         );
     }
