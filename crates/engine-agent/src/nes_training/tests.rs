@@ -509,6 +509,100 @@ fn smb_world1_gauntlet_tracks_all_four_levels_without_double_offset_or_warp_chee
     );
 }
 
+#[test]
+fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_normal_exit() {
+    let make_ram = |world: u8, level: u8, area_ptr: u8, x: u16| {
+        let mut ram = [0_u8; 0x800];
+        ram[0x000e] = 0x08;
+        ram[0x00b5] = 1;
+        ram[0x0750] = area_ptr;
+        ram[0x075a] = 2;
+        ram[0x075f] = world;
+        ram[0x075c] = level;
+        ram[0x0760] = 2;
+        ram[0x0770] = 1;
+        ram[0x0772] = 3;
+        ram[0x006d] = (x >> 8) as u8;
+        ram[0x0086] = (x & 0xff) as u8;
+        ram
+    };
+
+    // 1-2 underground (`0xC0` => `0x40` masked): reaching normal exit pipe at x=2674 succeeds;
+    // running past ceiling wall (x>=2720) into Warp Zone fails immediately with zero extra progress.
+    let mut ram = make_ram(0, 1, 0xc0, 40);
+    let mut ceiling_runner = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
+    ceiling_runner.reset_from_ram(&ram);
+    ram[0x006d] = (2674 >> 8) as u8;
+    ram[0x0086] = (2674 & 0xff) as u8;
+    let at_exit_pipe = ceiling_runner.update_from_ram(&ram, 100);
+    assert_eq!(at_exit_pipe.outcome, None);
+    assert_eq!(at_exit_pipe.crossings, 5);
+    // Stepping past x=2688 before dead-end clamps progress; crossing x=2720 fails immediately.
+    ram[0x006d] = (2710 >> 8) as u8;
+    ram[0x0086] = (2710 & 0xff) as u8;
+    let clamped = ceiling_runner.update_from_ram(&ram, 101);
+    assert_eq!(clamped.outcome, None);
+    assert_eq!(clamped.crossings, 5);
+    assert_eq!(clamped.crossing_cleared, 0);
+    ram[0x006d] = (2720 >> 8) as u8;
+    ram[0x0086] = (2720 & 0xff) as u8;
+    let in_warp_corridor = ceiling_runner.update_from_ram(&ram, 102);
+    assert_eq!(
+        in_warp_corridor.outcome,
+        Some(ClockDuckOutcome::Fell),
+        "crossing past 1-2 exit-pipe ceiling wall into Warp Zone must fail immediately"
+    );
+    assert_eq!(
+        in_warp_corridor.crossing_milli, clamped.crossing_milli,
+        "Warp Zone entry must award zero extra progress"
+    );
+
+    // Normal 1-2 exit pipe transitions from 0xC0 -> 0x25 (overworld flagpole area at x=2864..3156)
+    // and must clear cleanly without triggering the underground Warp Zone guard.
+    let mut normal_ram = make_ram(0, 1, 0xc0, 40);
+    let mut normal = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
+    normal.reset_from_ram(&normal_ram);
+    normal_ram[0x006d] = (2656 >> 8) as u8;
+    normal_ram[0x0086] = (2656 & 0xff) as u8;
+    assert_eq!(normal.update_from_ram(&normal_ram, 100).outcome, None);
+    normal_ram[0x0750] = 0x25; // Overworld exit area (1-1 flagpole room on page 11..12)
+    normal_ram[0x006d] = (2864 >> 8) as u8;
+    normal_ram[0x0086] = (2864 & 0xff) as u8;
+    assert_eq!(normal.update_from_ram(&normal_ram, 140).outcome, None);
+    normal_ram[0x006d] = (3156 >> 8) as u8;
+    normal_ram[0x0086] = (3156 & 0xff) as u8;
+    normal_ram[0x000e] = 0x04; // Flagpole grab
+    assert_eq!(
+        normal.update_from_ram(&normal_ram, 200).outcome,
+        Some(ClockDuckOutcome::Exited)
+    );
+
+    // 4-2 underground (`0x41`) ceiling Warp Zone dead-end at x>=3056 also fails cleanly.
+    let mut ram42 = make_ram(3, 1, 0x41, 40);
+    let mut runner42 = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
+    runner42.reset_from_ram(&ram42);
+    ram42[0x006d] = (3020 >> 8) as u8;
+    ram42[0x0086] = (3020 & 0xff) as u8;
+    assert_eq!(runner42.update_from_ram(&ram42, 100).outcome, None);
+    ram42[0x006d] = (3056 >> 8) as u8;
+    ram42[0x0086] = (3056 & 0xff) as u8;
+    assert_eq!(
+        runner42.update_from_ram(&ram42, 101).outcome,
+        Some(ClockDuckOutcome::Fell)
+    );
+
+    // 4-2 cloud Warp Zone (`0x2F`) platform at x>=768 fails cleanly.
+    let mut ram_cloud = make_ram(3, 1, 0x2f, 64);
+    let mut cloud = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
+    cloud.reset_from_ram(&ram_cloud);
+    ram_cloud[0x006d] = (768 >> 8) as u8;
+    ram_cloud[0x0086] = (768 & 0xff) as u8;
+    assert_eq!(
+        cloud.update_from_ram(&ram_cloud, 50).outcome,
+        Some(ClockDuckOutcome::Fell)
+    );
+}
+
 static ROM_SLOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
