@@ -3178,7 +3178,8 @@ mod tests {
         assert_eq!(ship_t0.order, "lexicographic");
         assert!(ship_t0.inactive_terms.is_empty());
         assert!(ship_t0.tier_focus.contains("dwell-started episodes"));
-        assert!(ship_t0.tier_focus.contains("720/1000"));
+        assert!(ship_t0.tier_focus.contains("800/1000"));
+        assert!(ship_t0.tier_focus.contains("in-zone stabilization"));
         assert!(ship_t0.resetting_residual_terms.contains(&"Milestones"));
         assert!(ship_t0.resetting_residual_terms.contains(&"Hits"));
 
@@ -3264,6 +3265,14 @@ mod tests {
         assert_eq!(bb.get("bubble_fire_fraction"), Some(&0.72));
         assert!(!bb.contains_key("dive_fraction"));
         assert!(!bb.contains_key("ledge_fraction"));
+
+        let lf = creature_task::labeled_behavior(CreatureTask::NesLifeForce, sample);
+        assert_eq!(lf.get("fire_fraction"), Some(&0.896));
+        assert_eq!(lf.get("power_up_fraction"), Some(&0.72));
+        assert_eq!(lf.get("upgraded_fraction"), Some(&0.54));
+        assert!(!lf.contains_key("jump_fraction"));
+        assert!(!lf.contains_key("ledge_fraction"));
+        assert!(!lf.contains_key("airborne_fraction"));
 
         let duck = creature_task::labeled_behavior(CreatureTask::ClockDuck, sample);
         assert!(duck.contains_key("ledge_fraction"));

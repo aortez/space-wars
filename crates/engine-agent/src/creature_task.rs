@@ -49,7 +49,7 @@ pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
-pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v2";
+pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v3";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v1";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
@@ -1546,19 +1546,19 @@ pub fn scoring_contract(
                 .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipFlight)))
                 && !case_mix.is_empty()
             {
-                "T0 open-space waypoint flight, braking dwell, and hold-fire discipline (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts dwell-started episodes (best_settle_ticks > 0), not weapon hits. Milestones (0..=3/ep): approach >= 50%, inside 12m zone, dwell started. Progress is 72% approach + 28% dwell (720/1000 max per episode while dwell == 0). Success requires holding inside the arrival ring below speed and spin limits for full dwell ticks without firing.".to_owned()
+                "T0 open-space waypoint flight, braking dwell, and hold-fire discipline (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts dwell-started episodes (best_settle_ticks > 0), not weapon hits. Milestones (0..=3/ep): approach >= 50%, inside 12m zone, dwell started. Progress is 55% approach (saturating at the 4m arrival ring) + 25% sustained in-zone stabilization (speed & spin damping) + 20% dwell (800/1000 max per episode while dwell == 0). Success requires holding inside the arrival ring below speed and spin limits for full dwell ticks without firing.".to_owned()
             } else if case_mix
                 .iter()
                 .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipTerrain)))
                 && !case_mix.is_empty()
             {
-                "T1 planetary terrain navigation and gravity transfers (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts dwell-started episodes (best_settle_ticks > 0), not weapon hits. Progress is 72% approach + 28% dwell (720/1000 max per episode while dwell == 0).".to_owned()
+                "T1 planetary terrain navigation and gravity transfers (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts dwell-started episodes (best_settle_ticks > 0), not weapon hits. Progress is 55% approach (saturating at the 4.5m arrival ring) + 25% sustained in-zone stabilization (speed & spin damping) + 20% dwell (800/1000 max per episode while dwell == 0).".to_owned()
             } else if case_mix
                 .iter()
                 .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipLanding)))
                 && !case_mix.is_empty()
             {
-                "T2 upright low-impact pad landing and tilted lift-off (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts pad-settle-started episodes (best_settle_ticks > 0), not weapon hits. Progress is 72% approach + 28% pad settle (720/1000 max per episode while settle == 0).".to_owned()
+                "T2 upright low-impact pad landing and tilted lift-off (no enemies). Term #2 ('Hits' in the shared ship 6-tuple) counts pad-settle-started episodes (best_settle_ticks > 0), not weapon hits. Progress is 55% approach + 25% sustained in-zone stabilization (speed, spin, upright attitude, foot contact) + 20% pad settle (800/1000 max per episode while settle == 0).".to_owned()
             } else if case_mix
                 .iter()
                 .any(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipDogfight)))
@@ -1578,7 +1578,7 @@ pub fn scoring_contract(
             (
                 vec!["Milestones", "Hits", "Zone", "Progress"],
                 Vec::new(),
-                "Terms are compared lexicographically left-to-right (Success > Milestones > Hits > Zone > Progress > Tick score). Milestones, Hits, Zone, and Progress track residual progress on non-Success episodes and reset to 0 on episodes that achieve Success. On navigation tiers (T0-T2), 'Hits' counts dwell/settle-started episodes (not weapon hits) and Progress caps at 720/1000 per episode until dwell starts. When champion_review_terms is present, primary tier progress ranks ahead of review retention.",
+                "Terms are compared lexicographically left-to-right (Success > Milestones > Hits > Zone > Progress > Tick score). Milestones, Hits, Zone, and Progress track residual progress on non-Success episodes and reset to 0 on episodes that achieve Success. On navigation tiers (T0-T2), 'Hits' counts dwell/settle-started episodes (not weapon hits) and Progress caps at 800/1000 per episode (550 approach + 250 sustained in-zone stabilization) until dwell starts. When champion_review_terms is present, primary tier progress ranks ahead of review retention.",
                 focus,
             )
         }
@@ -1783,6 +1783,17 @@ pub fn labeled_behavior(
             m.insert("crouch_down_fraction".into(), r(b.dive_fraction));
             m.insert("powered_up_fraction".into(), r(b.ledge_fraction));
             m.insert("airborne_fraction".into(), r(b.airborne_fraction));
+            m.insert("death_fraction".into(), r(b.fall_fraction));
+            m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
+            m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
+            m.insert("phase_b_clear_fraction".into(), r(b.right_exit_fraction));
+        }
+        CreatureTask::NesLifeForce => {
+            m.insert("power_up_fraction".into(), r(b.run_fraction));
+            m.insert("fire_fraction".into(), r(b.jump_fraction));
+            m.insert("fire_press_hz".into(), r(b.jump_press_hz));
+            m.insert("move_down_fraction".into(), r(b.dive_fraction));
+            m.insert("upgraded_fraction".into(), r(b.ledge_fraction));
             m.insert("death_fraction".into(), r(b.fall_fraction));
             m.insert("goal_push_fraction".into(), r(b.goal_push_fraction));
             m.insert("phase_a_clear_fraction".into(), r(b.left_exit_fraction));
