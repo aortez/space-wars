@@ -35,13 +35,16 @@ fn land(game: &mut SurfaceSortieState) {
     let (seed, _) = bed.plants.loose_grass_seed().unwrap();
     let g = &seed.grass;
     let planet = physics::planet_index(PhysicsId::new(g.support.body)).unwrap();
+    land_near(game, planet, g.origin, g.up)
+}
+
+fn land_near(game: &mut SurfaceSortieState, planet: usize, origin: [i32; 2], up: [i32; 2]) {
     let body = game.world.physics.planet_body(planet);
     let motion = game.world.physics.world.motion(body).unwrap();
-    let r = field(&game.world, g.support.body, [1000; 2]).unwrap();
-    let up = vector(g.up).rotate_radians(motion.angle);
+    let r = field(&game.world, body.entity.value(), [1000; 2]).unwrap();
+    let up = vector(up).rotate_radians(motion.angle);
     let right = Vec2::new(up.y, -up.x);
-    let from =
-        position(&r, g.origin) + up * 20. - right * (hatch_offset(ShipForm::Ship, 0).x + 0.35);
+    let from = position(&r, origin) + up * 20. - right * (hatch_offset(ShipForm::Ship, 0).x + 0.35);
     let ground = r
         .world
         .cast_ray(
@@ -75,11 +78,7 @@ fn land(game: &mut SurfaceSortieState) {
 fn at_hatch() -> SurfaceSortieState {
     let mut game = release();
     land(&mut game);
-    press(&mut game, TRANSFER);
-    assert_eq!(game.location(0), PilotLocation::OnFoot);
-    press(&mut game, REST);
-    advance(&mut game, 15);
-    assert!(game.observation(0).grounded);
+    exit(&mut game);
     assert_eq!(game.player_hud(0).prompt.unwrap().title, "Grass seed");
     game
 }
@@ -247,4 +246,272 @@ fn the_seed_is_visible_above_the_hatch_then_marked_on_the_suit() {
             .loose_seed_position(&game.world, game.tick())
             .is_none()
     );
+}
+
+// Stage the two approaches. Use ordinary gravity for each landing and
+// keep the match running for 24 seconds between takeoff and arrival.
+fn destination(seed: u64) -> SurfaceSortieState {
+    let mut game = SurfaceSortieScenario::init_material_match(seed);
+    game.enable_seeded_atmospheres(seed);
+    game.enable_seeded_planet_water(seed);
+    game.enable_water_cycle(MatchClimate::Mild);
+    game.enable_match_plants_with_climate(MatchClimate::Mild);
+    let site = game.match_planting().unwrap().barren[0].clone();
+    advance(&mut game, 6 * 60);
+    land(&mut game);
+    exit(&mut game);
+    assert_ne!(game.pilots[0].planet, site.planet);
+    press(&mut game, GRIP);
+    let cargo = game.observation(0).carried_seed.unwrap();
+    board(&mut game);
+    press(
+        &mut game,
+        SurfaceSortieAction {
+            primary_held: true,
+            ..REST
+        },
+    );
+    advance(&mut game, 60);
+    assert_eq!(game.observation(0).landing.phase, LandingPhase::Flying);
+    press(&mut game, REST);
+    advance(&mut game, 24 * 60);
+    land_near(&mut game, site.planet, site.origin, site.up);
+    exit(&mut game);
+    assert_eq!(game.pilots[0].planet, site.planet);
+    assert_eq!(game.observation(0).carried_seed, Some(cargo));
+    assert_eq!(game.player_hud(0).prompt.unwrap().title, "Plant grass");
+    game
+}
+
+fn board(game: &mut SurfaceSortieState) {
+    press(game, REST);
+    press(game, TRANSFER);
+    assert_eq!(game.location(0), PilotLocation::Aboard(VehicleId(0)));
+    press(game, REST);
+}
+
+fn exit(game: &mut SurfaceSortieState) {
+    press(game, TRANSFER);
+    assert_eq!(game.location(0), PilotLocation::OnFoot);
+    press(game, REST);
+    advance(game, 15);
+    assert!(game.observation(0).grounded);
+}
+
+#[test]
+fn a_pilot_delivers_the_first_grass_to_another_planet() {
+    let mut game = destination(7);
+    let mut control = game.clone();
+    let site = game.match_planting().unwrap().barren[0].clone();
+    let target = physics::planet_entity(site.planet).value();
+    let here = |t: &&GrassTissue| t.support == Some(target);
+    let cargo = game.observation(0).carried_seed.unwrap();
+    let before = game.grass_observation().unwrap();
+    assert!(!before.tissues.iter().any(|t| t.support == Some(target)));
+    press(&mut control, REST);
+    press(&mut game, GRIP);
+    assert_eq!(game.observation(0).carried_seed, None);
+    assert_eq!(game.player_hud(0).prompt.unwrap().title, "Seed planted");
+    let planted = game.grass_observation().unwrap();
+    assert_eq!(
+        planted.sown_seeds,
+        [SownSeed {
+            seed: cargo,
+            support: target,
+            cell: site.origin,
+            moist_ticks: 0,
+            planted_at: before.tick
+        }]
+    );
+    assert_eq!(
+        planted.tissues,
+        control.grass_observation().unwrap().tissues
+    );
+    assert_eq!(planted.seed_reserves, [0; 3]);
+    let mut standing = game.clone();
+    advance(&mut standing, 4 * 60);
+    let blocked = standing.grass_observation().unwrap();
+    assert_eq!(blocked.sown_seeds, planted.sown_seeds);
+    assert_eq!(standing.observation(0).carried_seed, None);
+    assert!(!blocked.tissues.iter().any(|t| t.support == Some(target)));
+
+    board(&mut game);
+    board(&mut control);
+    let mut replay = game.clone();
+    for i in 1..=30 {
+        let last = game.grass_observation().unwrap();
+        for state in [&mut game, &mut control, &mut replay] {
+            advance(state, 60);
+        }
+        let o = game.grass_observation().unwrap();
+        assert_eq!(o, replay.grass_observation().unwrap());
+        assert!(o.tissues.len() <= 42);
+        assert!(
+            o.tissues
+                .iter()
+                .filter(|t| !last.tissues.iter().any(|l| l.id == t.id))
+                .count()
+                <= 1
+        );
+        assert!(
+            !control
+                .grass_observation()
+                .unwrap()
+                .tissues
+                .iter()
+                .any(|t| t.support == Some(target))
+        );
+        if i < 3 {
+            assert_eq!(o.sown_seeds[0].moist_ticks, i);
+            assert_eq!(o.tissues.iter().filter(here).count(), 0);
+        } else {
+            assert!(o.sown_seeds.is_empty());
+            let root = o
+                .tissues
+                .iter()
+                .filter(here)
+                .find(|t| t.cell == site.origin && t.role == Role::Root)
+                .unwrap();
+            assert_eq!(root.parent, Some(cargo.parent));
+            if i == 3 {
+                assert_eq!(root.stores, cargo.reserves);
+                assert_eq!(o.growth, [0; 3]);
+            }
+            if i == 30 {
+                assert!(
+                    o.habitat
+                        .iter()
+                        .any(|s| s.tissue == root.id && s.planet == site.planet && s.water > 0)
+                );
+                assert!(
+                    o.tissues
+                        .iter()
+                        .filter(here)
+                        .filter(|t| t.organism == root.organism
+                            && t.role == Role::Shoot
+                            && t.health == 100)
+                        .count()
+                        >= 2
+                );
+            }
+        }
+    }
+    assert_eq!(game.match_planting(), control.match_planting());
+    assert_eq!(
+        game.planet_terrain(site.planet),
+        control.planet_terrain(site.planet)
+    );
+}
+
+#[test]
+fn airless_soil_stays_bare_and_releases_the_delivery_slots_on_expiry() {
+    let mut game = destination(6);
+    let site = &game.match_planting().unwrap().barren[0];
+    let target = physics::planet_entity(site.planet).value();
+    let cargo = game.observation(0).carried_seed.unwrap();
+    let before = game.grass_observation().unwrap();
+    assert_eq!(before.tissues.len(), 40);
+    press(&mut game, GRIP);
+    board(&mut game);
+    for age in 1..=97 {
+        advance(&mut game, 60);
+        let o = game.grass_observation().unwrap();
+        assert!(!o.tissues.iter().any(|t| t.support == Some(target)));
+        assert_eq!(o.seeds_expired, before.seeds_expired + u64::from(age >= 96));
+        if age < 96 {
+            assert_eq!(o.sown_seeds[0].moist_ticks, 0);
+            assert_eq!(o.sown_seeds[0].seed, cargo);
+            assert!(o.tissues.len() <= 40);
+        } else {
+            assert!(o.sown_seeds.is_empty());
+        }
+    }
+    advance(&mut game, 3 * 60);
+    assert!(game.grass_observation().unwrap().tissues.len() > 40);
+}
+
+#[test]
+fn an_invalid_press_keeps_the_seed_until_another_press_on_clear_soil() {
+    let mut game = destination(7);
+    let cargo = game.observation(0).carried_seed.unwrap();
+    SurfaceSortieScenario::step(
+        &mut game,
+        &[GRIP.encode(PlayerId::PLAYER_1)],
+        Duration::ZERO,
+    );
+    assert_eq!(game.observation(0).carried_seed, Some(cargo));
+    let mut jump = game.clone();
+    press(
+        &mut jump,
+        SurfaceSortieAction {
+            primary_held: true,
+            ..REST
+        },
+    );
+    advance(&mut jump, 6);
+    assert!(!jump.observation(0).grounded);
+    press(&mut jump, GRIP);
+    assert_eq!(jump.observation(0).carried_seed, Some(cargo));
+    assert_eq!(jump.player_hud(0).prompt.unwrap().title, "Seed kept");
+    advance(&mut jump, 80);
+    assert!(jump.observation(0).grounded);
+    assert_eq!(jump.observation(0).carried_seed, Some(cargo));
+    assert!(jump.grass_observation().unwrap().sown_seeds.is_empty());
+    press(&mut jump, REST);
+    press(&mut jump, GRIP);
+    assert_eq!(jump.observation(0).carried_seed, None);
+
+    press(
+        &mut game,
+        SurfaceSortieAction {
+            horizontal: 1.,
+            ..REST
+        },
+    );
+    // Wait for an actual rock contact beyond the strip. Walking can
+    // briefly lift the pilot off the curved surface.
+    let on_rock = (0..180).any(|_| {
+        advance(&mut game, 1);
+        let suit = game.spaceling_snapshot(0).unwrap();
+        let Some(c) = suit.support else { return false };
+        let r = field(&game.world, c.collider.entity.value(), [1000; 2]).unwrap();
+        let foot = c.local_surface;
+        suit.balance == SpacelingBalance::Balanced
+            && r.geometry
+                .contact_cell(r.terrain, foot.position, foot.normal)
+                .and_then(|cell| r.terrain.cell(cell))
+                .is_some_and(|c| c.material == ROCK)
+    });
+    assert!(on_rock);
+    press(&mut game, GRIP);
+    assert_eq!(game.observation(0).carried_seed, Some(cargo));
+    assert!(game.grass_observation().unwrap().sown_seeds.is_empty());
+}
+
+#[test]
+fn losing_a_carrier_releases_the_seed_budget_once() {
+    let mut game = at_hatch();
+    press(&mut game, GRIP);
+    let cargo = game.observation(0).carried_seed.unwrap();
+    let before = game.grass_observation().unwrap();
+    game.pilots[0].vitals.as_mut().unwrap().death_tick = Some(game.tick());
+    game.finish_round(true);
+    assert_eq!(game.observation(0).carried_seed, None);
+    let lost = game.grass_observation().unwrap();
+    assert_eq!(
+        lost.loss,
+        std::array::from_fn(|i| before.loss[i] + cargo.reserves[i])
+    );
+    assert_eq!(
+        game.grass
+            .as_ref()
+            .unwrap()
+            .plants
+            .observe()
+            .grass_seeds
+            .deliveries(),
+        0
+    );
+    game.finish_round(true);
+    assert_eq!(game.grass_observation().unwrap(), lost);
 }

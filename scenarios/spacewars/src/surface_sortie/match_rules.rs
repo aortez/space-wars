@@ -569,6 +569,15 @@ impl SurfaceSortieState {
         if self.round.is_none() {
             return false;
         }
+        if let Some(bed) = &mut self.grass {
+            for pilot in &mut self.pilots {
+                if !pilot.vitals.unwrap().alive()
+                    && let Some(seed) = pilot.carried_seed.take()
+                {
+                    bed.lose_seed(seed);
+                }
+            }
+        }
         let seat_planets = self.seat_owned_planet_counts();
         let standings = self.side_standings(&seat_planets);
         let living_sides: Vec<SideStanding> = standings

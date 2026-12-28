@@ -28,7 +28,7 @@ movement, contests, loss and recovery.
 | Turn aboard / walk on foot | Left stick or d-pad left/right | A / D | Numpad 4 / 6 |
 | Thrust aboard / jump or get up on foot | A (bottom face) | Space | Numpad 8 |
 | Exit / board the landed assigned vehicle | B (east face) | X | Numpad 2 |
-| Brake aboard / tap to grip, release or [collect a seed](spacewars-match.md#collect-a-grass-seed) on foot | D-pad down | S | Numpad 5 |
+| Brake aboard / tap to grip, release, [collect](spacewars-match.md#collect-a-grass-seed) or [plant a seed](spacewars-match.md#plant-grass) on foot | D-pad down | S | Numpad 5 |
 | Lift a tipped, grounded pod | A + d-pad down | Space + S | Numpad 8 + 5 |
 | Swept-wing cruise (release to open) | Hold RB | J | PageDown aboard |
 | Aim mining beam on foot | Right stick | Arrows (left/right also walk) | Facing direction |

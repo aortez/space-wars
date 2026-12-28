@@ -933,19 +933,37 @@ impl SurfaceSortieState {
         }
         if matches!(o.hand, None | Some(SurfaceHand::Missed))
             && let Some(bed) = &self.grass
-            && self.pilots[player].seed_in_reach(&self.world, bed)
         {
-            if o.carried_seed.is_none() {
-                return Some(HudPrompt::new(
-                    "Grass seed",
-                    format!("{} to collect", hand_button(player)),
-                ));
-            }
-            if matches!(o.hand, Some(SurfaceHand::Missed)) {
-                return Some(HudPrompt::new(
-                    "Seed pocket full",
-                    "You already have a seed",
-                ));
+            let pilot = &self.pilots[player];
+            if pilot.seed_in_reach(&self.world, bed) {
+                if o.carried_seed.is_none() {
+                    return Some(HudPrompt::new(
+                        "Grass seed",
+                        format!("{} to collect", hand_button(player)),
+                    ));
+                }
+                if matches!(o.hand, Some(SurfaceHand::Missed)) {
+                    return Some(HudPrompt::new(
+                        "Seed pocket full",
+                        "You already have a seed",
+                    ));
+                }
+            } else if o.carried_seed.is_some() {
+                if bed.can_sow(&self.world, pilot) {
+                    return Some(HudPrompt::new(
+                        "Plant grass",
+                        format!("{} to plant", hand_button(player)),
+                    ));
+                }
+                if matches!(o.hand, Some(SurfaceHand::Missed)) {
+                    return Some(HudPrompt::new("Seed kept", "Stand on clear, exposed soil"));
+                }
+            } else if o.location == PilotLocation::OnFoot
+                && pilot
+                    .last_sowing_tick
+                    .is_some_and(|tick| o.tick.saturating_sub(tick) < 120)
+            {
+                return Some(HudPrompt::new("Seed planted", "Step aside to let it grow"));
             }
         }
         match o.hand {

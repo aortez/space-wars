@@ -1439,3 +1439,77 @@ fn grass_seed_wind_shifts_a_falling_seed_along_the_support_only() {
         assert_eq!(blown, launch(wind * 10.));
     }
 }
+#[test]
+fn hand_sown_and_falling_grass_seeds_share_one_germination_turn() {
+    let (mut p, g) = flowering_grass();
+    let env = Env::default();
+    p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
+    for _ in 0..3 {
+        step(&mut p, &env, &[]);
+        p.reproduce_grass(&env, 32, |_| None);
+    }
+    let seed = p.take_grass_seed().unwrap();
+    assert_eq!(seed.moist_ticks, 2);
+    // The same head sheds again while the first seed is in transit.
+    while p.tick < 13 {
+        step(&mut p, &env, &[]);
+        p.reproduce_grass(&env, 32, |_| Some((g.clone(), 0.)));
+    }
+    let wild = p.loose_grass_seed().unwrap().0.clone();
+    let mut patch = seed.grass;
+    patch.support.body += 1;
+    assert!(!p.sow_grass(seed.parent, wild.grass.clone(), &env, 32));
+    assert!(!p.sow_grass(seed.parent, patch.clone(), &env, 0));
+    assert!(p.sow_grass(seed.parent, patch.clone(), &env, 32));
+    assert!(!p.sow_grass(seed.parent, patch.clone(), &env, 32));
+    assert_eq!(p.loose_grass_seed().unwrap().0, &wild);
+    assert_eq!(p.grass_seeds.sown[0].moist_ticks, 0);
+    p.remove_many(&[1, 2]).unwrap();
+
+    let mut dry = p.clone();
+    for _ in 0..2 {
+        assert!(!p.grass_seed_ready(&env, 32));
+        step(&mut p, &env, &[]);
+        assert!(p.reproduce_grass(&env, 32, |_| None).is_none());
+    }
+    for (i, expected) in [patch.clone(), wild.grass].into_iter().enumerate() {
+        assert!(p.grass_seed_ready(&env, 32));
+        step(&mut p, &env, &[]);
+        let (child, grass) = p.reproduce_grass(&env, 32, |_| None).unwrap();
+        assert_eq!(grass, expected);
+        assert_eq!(p.parents[&child], seed.parent);
+        assert_eq!(p.tissues.len(), i + 1);
+        assert_eq!(
+            p.tissues
+                .values()
+                .find(|t| t.organism == child)
+                .unwrap()
+                .stores,
+            [18; 3]
+        );
+        assert_eq!(p.ledger.growth, [0; 3]);
+        assert!(p.reproduce_grass(&env, 32, |_| None).is_none());
+    }
+    assert_eq!(p.grass_seeds.sprouted, 2);
+    assert_eq!(p.grass_seeds.deliveries(), 0);
+
+    // The same two sites with only the destination dry. The wind seed
+    // remains independent and the new planet loses its endowment once.
+    let landing = |g: &grass::Grass| Env {
+        water: if g.support == patch.support { 0 } else { 1000 },
+        ..Env::default()
+    };
+    for age in 1..=97 {
+        assert_eq!(dry.grass_seed_ready_at(landing, 32), age == 3);
+        step(&mut dry, &env, &[]);
+        let upkeep_loss = dry.ledger.loss;
+        let child = dry.reproduce_grass_at(landing, 32, |_| None);
+        assert_eq!(child.is_some(), age == 3);
+        assert_eq!(
+            dry.ledger.loss,
+            upkeep_loss.map(|lost| lost + if age == 96 { 18 } else { 0 })
+        );
+    }
+    assert_eq!((dry.grass_seeds.sprouted, dry.grass_seeds.expired), (1, 1));
+    assert_eq!(dry.grass_seeds.deliveries(), 0);
+}

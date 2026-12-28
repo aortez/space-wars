@@ -34,6 +34,7 @@ mod transfer;
 use clipping::Clipping;
 pub use clipping::Pose;
 use transfer::field;
+mod sowing;
 mod sunlight;
 pub use sunlight::{ShootLight, SunStatus, Sunlight};
 #[cfg(test)]
@@ -438,6 +439,15 @@ impl Bed {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SownSeed {
+    pub seed: CarriedSeed,
+    pub support: u64,
+    pub cell: [i32; 2],
+    pub moist_ticks: u8,
+    pub planted_at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GrassObservation {
     pub tick: u64,
@@ -445,7 +455,10 @@ pub struct GrassObservation {
     pub position: Vec2,
     pub up: Vec2,
     pub tissues: Vec<GrassTissue>,
+    /// Only the loose seed is available to collect.
     pub seed_reserves: plants::Resources,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sown_seeds: Vec<SownSeed>,
     pub seeds_sprouted: u64,
     pub seeds_expired: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -513,6 +526,21 @@ impl SurfaceSortieState {
                 .pending
                 .as_ref()
                 .map_or([0; 3], |seed| seed.grass.traits.starting_reserves),
+            sown_seeds: o
+                .grass_seeds
+                .sown
+                .iter()
+                .map(|s| SownSeed {
+                    seed: CarriedSeed {
+                        parent: s.parent,
+                        reserves: s.grass.traits.starting_reserves,
+                    },
+                    support: s.grass.support.body,
+                    cell: s.grass.origin,
+                    moist_ticks: s.moist_ticks,
+                    planted_at: s.released,
+                })
+                .collect(),
             seeds_sprouted: o.grass_seeds.sprouted,
             seeds_expired: o.grass_seeds.expired,
             origin: bed.primary().origin,

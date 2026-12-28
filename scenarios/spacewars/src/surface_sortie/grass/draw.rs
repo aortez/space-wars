@@ -102,6 +102,43 @@ impl Bed {
             seed.stroke = Some(Stroke::new(RenderColor::rgb(0.27, 0.16, 0.03), 1.));
             frame.push_primitive(SHIP_LAYER, RenderPrimitive::Circle(seed));
         }
+        for seed in &o.grass_seeds.sown {
+            let g = &seed.grass;
+            let Some(r) = field(world, g.support.body, self.availability) else {
+                continue;
+            };
+            if r.assembly.plant_support() != g.support || r.soil(g.origin).is_none() {
+                continue;
+            }
+            // A planted kernel lies flush with the moving soil. It greens
+            // as it soaks, unlike the round gold seed the pilot can collect.
+            let cell = std::array::from_fn(|i| g.origin[i] + g.up[i]);
+            let local = r.terrain.cell_center(CellCoord::new(cell[0], cell[1]));
+            let surface = projected_local(&r, cell, g.up, local) - vector(g.up) * 0.5;
+            let motion = r.world.motion(r.assembly.body()).unwrap();
+            let p = motion.position + surface.rotate_radians(motion.angle);
+            let up = vector(g.up).rotate_radians(motion.angle);
+            let right = Vec2::new(up.y, -up.x);
+            let points = [
+                (-0.19, 0.),
+                (-0.09, 0.088),
+                (0.07, 0.103),
+                (0.19, 0.04),
+                (0.09, -0.05),
+                (-0.09, -0.05),
+            ]
+            .into_iter()
+            .map(|(x, y)| render_point(p + right * x + up * y))
+            .collect();
+            let color = if seed.moist_ticks > 0 {
+                RenderColor::rgb(0.76, 0.88, 0.29)
+            } else {
+                RenderColor::rgb(1., 0.72, 0.2)
+            };
+            let mut kernel = RenderPolygon::filled(points, color);
+            kernel.stroke = Some(Stroke::new(RenderColor::rgb(0.24, 0.15, 0.03), 1.));
+            frame.push_primitive(SHIP_LAYER, RenderPrimitive::Polygon(kernel));
+        }
         let fiber = RenderColor::rgb(0.94, 0.73, 0.39);
         let mut strand = |a, b, width| {
             frame.push_primitive(
