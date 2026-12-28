@@ -165,6 +165,7 @@ pub(super) fn fork(source: &MaterialMissionClientScenario) -> MaterialMissionCli
         // Forks are taken between direct steps, which never sense ahead.
         sensed: None,
         local_views: Vec::new(),
+        single_view: source.single_view,
         seat_labels: std::array::from_fn(|_| None),
     }
 }

@@ -160,8 +160,9 @@ the manual selection instead.
 The client distinguishes automatic sessions by activity ID and suppresses idle
 launches for explicit CLI sessions. It keeps canonical saved settings separate
 from effective session settings. An automatic bot match clones the normal configuration,
-overrides only its two controllers and world seed, and passes that snapshot
-to the existing scenario host. Its repeats retain those effective overrides.
+overrides its roster to four bots with a single full-screen view and a fresh
+world seed, and passes that snapshot to the existing scenario host. Its repeats
+retain those effective overrides.
 Audio, renderer, Clock configuration, match length, bot breaks, and asteroid
 settings still come from the user's preferences. Normal audio/settings edits continue to
 save from the canonical settings object, never from the demo snapshot.
@@ -185,7 +186,7 @@ an availability check, a start/stop adapter, and a completion policy:
 | Activity ID | Implementation | Completion behavior |
 | --- | --- | --- |
 | `clock` | Existing Clock scenario and saved configuration | Continuous |
-| `spacewars-bots` | Existing `spacewars`, fresh seed, two rule bots | Ordinary match completion, result delay, then fresh world |
+| `spacewars-bots` | Existing `spacewars`, fresh seed, four bots, single view | Ordinary match completion, result delay, then fresh world |
 | Future `device-info` | Existing information screen | Continuous; stop its sampler on exit |
 | Future gardening activity | Its own scenario/session adapter | Decide resume versus fresh world when added |
 | Future training activity | Managed training job plus a progress view | Explicit job/checkpoint/stop semantics |

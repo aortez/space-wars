@@ -6034,6 +6034,10 @@ pub struct SpacewarsSettings {
     /// 1-based side numbers (`1..=4`) for seats 1..=4.
     #[serde(default = "default_spacewars_seat_sides")]
     pub seat_sides: [u8; 4],
+    /// Ephemeral view override set by Auto-start so unattended Spacewars bot
+    /// matches show a single full-screen bot view instead of split screen.
+    #[serde(skip)]
+    pub autostart_single_view: bool,
 }
 
 impl Default for SpacewarsSettings {
@@ -6052,6 +6056,7 @@ impl Default for SpacewarsSettings {
             player_4_controller: default_spacewars_extra_seat_controller(),
             seat_count: default_spacewars_seat_count(),
             seat_sides: default_spacewars_seat_sides(),
+            autostart_single_view: false,
         }
     }
 }
@@ -6091,6 +6096,7 @@ impl SpacewarsSettings {
             player_4_controller: self.player_4_controller,
             seat_count,
             seat_sides,
+            autostart_single_view: self.autostart_single_view,
         }
     }
 
@@ -6335,5 +6341,27 @@ impl CrashBehavior {
 impl Default for CrashBehavior {
     fn default() -> Self {
         Self::default_for_platform()
+    }
+}
+
+#[cfg(test)]
+mod spacewars_settings_tests {
+    use super::*;
+
+    #[test]
+    fn autostart_single_view_is_ephemeral_and_preserved_by_normalize() {
+        let mut settings = SpacewarsSettings::default();
+        assert!(!settings.autostart_single_view);
+        settings.apply_match_mode(SpacewarsMatchMode::FourPlayerFfa);
+        settings.autostart_single_view = true;
+
+        let normalized = settings.normalized();
+        assert!(normalized.autostart_single_view);
+        assert_eq!(normalized.seat_count, 4);
+
+        let encoded = toml::to_string(&normalized).unwrap();
+        assert!(!encoded.contains("autostart_single_view"));
+        let reloaded: SpacewarsSettings = toml::from_str(&encoded).unwrap();
+        assert!(!reloaded.autostart_single_view);
     }
 }

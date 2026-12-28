@@ -232,6 +232,9 @@ struct MaterialMissionClientScenario {
     sensed: Option<Sensed>,
     /// Player seats displayed on the host's own screen (empty = auto up to 2).
     local_views: Vec<usize>,
+    /// Show a single full-screen seat view (seat 0, following its spectate
+    /// target if eliminated) when no explicit remote `local_views` are active.
+    single_view: bool,
     /// Optional remote-station display names for each seat's HUD and scoreboard.
     seat_labels: [Option<String>; MAX_SPACEWARS_SEATS],
 }
@@ -280,6 +283,9 @@ impl MaterialMissionClientScenario {
                 .take(2)
                 .collect();
         }
+        if self.single_view && count > 0 {
+            return vec![0];
+        }
         if count <= 2 {
             return (0..count).collect();
         }
@@ -298,10 +304,6 @@ impl MaterialMissionClientScenario {
             }
         }
         chosen
-    }
-
-    fn append_controller_hud(&self, frames: &mut [RenderFrame], viewport: Viewport) {
-        self.append_controller_hud_for(frames, viewport, &self.local_views);
     }
 
     fn append_controller_hud_for(
@@ -853,6 +855,7 @@ fn with_seats(
         }),
         sensed: None,
         local_views: Vec::new(),
+        single_view: is_material_match_registration(registration.id) && setup.autostart_single_view,
         seat_labels: std::array::from_fn(|_| None),
     }
 }
@@ -1062,8 +1065,11 @@ impl ClientScenario for MaterialMissionClientScenario {
         self.sortie.frame_layout()
     }
     fn render_frames_reference(&self, viewport: Viewport) -> Option<Vec<RenderFrame>> {
-        let mut frames = self.sortie.render_frames_reference(viewport)?;
-        self.append_controller_hud(&mut frames, viewport);
+        let visible = self.visible_seats(&self.local_views);
+        let mut frames = self
+            .sortie
+            .frames_for_seats_with_storage(viewport, &visible, false, None, false);
+        self.append_controller_hud_for(&mut frames, viewport, &visible);
         Some(frames)
     }
     fn is_game_over(&self) -> bool {
@@ -1419,6 +1425,22 @@ impl ClientScenario for MaterialMissionClientScenario {
             } else {
                 start_line.push_str("\nmatch_plants=off");
             }
+        }
+        start_line.push_str(&format!(
+            "\nmatch_seats={}\nmatch_visible_views={}",
+            self.pilots.len(),
+            self.visible_seats(&self.local_views).len()
+        ));
+        for seat in 2..self.pilots.len() {
+            start_line.push_str(&format!(
+                "\nmatch_player_{}={}",
+                seat + 1,
+                if self.bots[seat] {
+                    self.pilots[seat].telemetry().policy
+                } else {
+                    "human"
+                }
+            ));
         }
         for seat in 0..self.pilots.len() {
             if let Some(launcher) = self.planetary_launchers[seat] {
@@ -3404,4 +3426,103 @@ fn four_seat_all_bot_planetary_start_initializes_renders_and_anchors_cleanly() {
             "mode={mode:?} seed={seed} terrain audit failed: {audit:?}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn autostart_single_view_four_bot_match_renders_one_pane_even_after_remote_sync() {
+    use engine_common::{SpacewarsController, SpacewarsMatchMode};
+
+    let vp = Viewport::new(1280.0, 720.0);
+    let mut settings = Settings::default();
+    settings
+        .spacewars
+        .apply_match_mode(SpacewarsMatchMode::FourPlayerFfa);
+    settings.spacewars.player_1_controller = SpacewarsController::RuleBot;
+    settings.spacewars.player_2_controller = SpacewarsController::RuleBot;
+    settings.spacewars.player_3_controller = SpacewarsController::ValueBot;
+    settings.spacewars.player_4_controller = SpacewarsController::ValueBot;
+    settings.spacewars.autostart_single_view = true;
+
+    let mut scenario = MATCH_REGISTRATION
+        .create(42, &settings, vp, ScenarioStartMode::Normal)
+        .expect("single-view 4-bot match");
+    assert_eq!(
+        scenario.frame_layout(),
+        FrameLayout::PlayerViewsWithMinimaps
+    );
+    assert_eq!(scenario.render_frames(vp).len(), 3);
+    assert_eq!(scenario.render_frames_reference(vp).unwrap().len(), 3);
+    let mut pool = engine_common::RenderPointPool::new(1 << 20);
+    assert_eq!(
+        scenario.render_frames_pooled(vp, &mut pool).unwrap().len(),
+        3
+    );
+
+    let diag = scenario.runtime_diagnostics();
+    assert!(diag.contains("match_seats=4"), "{diag}");
+    assert!(diag.contains("match_visible_views=1"), "{diag}");
+    assert!(
+        diag.contains("match_player_1=material_mission_v9"),
+        "{diag}"
+    );
+    assert!(
+        diag.contains("match_player_2=material_mission_v9"),
+        "{diag}"
+    );
+    assert!(
+        diag.contains("match_player_3=material_mission_v13"),
+        "{diag}"
+    );
+    assert!(
+        diag.contains("match_player_4=material_mission_v13"),
+        "{diag}"
+    );
+
+    // RemoteHostBridge::apply_to_scenario calls configure_remote_seats(vec![], ...)
+    // on every launch and NewMatch when no remote stations are seated; that must
+    // not clear the single-view autoplay layout.
+    scenario.configure_remote_seats(Vec::new(), std::array::from_fn(|_| None));
+    assert_eq!(scenario.render_frames(vp).len(), 3);
+    assert_eq!(scenario.render_frames_reference(vp).unwrap().len(), 3);
+
+    // The single camera pane occupies the full viewport, not a split-screen half.
+    let panes = crate::render::frame_viewports(vp, 3, FrameLayout::PlayerViewsWithMinimaps);
+    assert_eq!(panes[0], vp);
+
+    // Verify the simulation worker preserves single-view across initial picture and remote sync.
+    let host = scenario
+        .as_any_mut()
+        .downcast_mut::<MaterialMissionClientScenario>()
+        .unwrap();
+    assert_eq!(host.sortie.state.player_count(), 4);
+    assert_eq!(host.bots, [true, true, true, true]);
+
+    let roster = roster_from_settings(&settings.spacewars);
+    let state = SurfaceSortieScenario::init_material_match_roster(42, roster);
+    let owned_host = with_seats(
+        state,
+        42,
+        &settings,
+        bot_seats(&settings),
+        true,
+        &MATCH_REGISTRATION,
+    );
+    let mut worker = worker::MatchWorkerClientScenario::spawn(owned_host, vp).unwrap();
+    assert_eq!(worker.render_frames(vp).len(), 3);
+    worker.configure_remote_seats(Vec::new(), std::array::from_fn(|_| None));
+    assert_eq!(worker.render_frames(vp).len(), 3);
+    worker.shutdown_realtime();
+
+    // Without autostart_single_view, a 4-bot match keeps its normal 2-pane split screen.
+    settings.spacewars.autostart_single_view = false;
+    let split = MATCH_REGISTRATION
+        .create(42, &settings, vp, ScenarioStartMode::Normal)
+        .unwrap();
+    assert_eq!(split.render_frames(vp).len(), 5);
+    assert!(
+        split
+            .runtime_diagnostics()
+            .contains("match_visible_views=2")
+    );
 }
