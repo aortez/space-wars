@@ -1054,6 +1054,28 @@ fn render_monument(
         false,
         0,
     );
+    for pin in monument.trestle_pins {
+        if let Some((root, angle)) = world.connection_pose(pin) {
+            draw_bolt(frame, bounds, root, angle, 0.26);
+        }
+    }
+    if let Some((root, angle)) = world.connection_pose(monument.pier_joint) {
+        draw_bolt(frame, bounds, root, angle, 0.24);
+    }
+    if let Some((root, angle)) = world.connection_pose(monument.deck_joint) {
+        draw_bolt(frame, bounds, root, angle, 0.24);
+    }
+    if let Some(hand) = monument.repair_hand {
+        let progress = monument.repair_progress();
+        disc(
+            frame,
+            CREATURE_LAYER,
+            hand,
+            0.07 + 0.06 * progress,
+            bounds,
+            AMBER,
+        );
+    }
 }
 
 /// Render scene-level heavy launch hardware that lives independently of an

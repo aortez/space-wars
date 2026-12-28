@@ -1474,7 +1474,7 @@ fn it_pulses_the_pack_until_the_landing_reserve_calls_the_beam() {
     for _ in 0..flight::TRIP_TICKS + BEAM_TICKS {
         visitor.drive(world, nowhere);
         world.step(DT);
-        if let Some(gone) = visitor.step(world, nowhere, &mut flag) {
+        if let Some(gone) = visitor.step(world, nowhere, &mut flag, None) {
             assert_eq!(gone, Gone::Left(Departure::NoPlace));
             assert!(thrust && coast);
             assert!((5 * SECOND..8 * SECOND).contains(&aloft), "{aloft}");

@@ -1552,6 +1552,7 @@ impl Stranded {
         world: &mut PhysicsWorld,
         around: Surroundings<'_>,
         flag: &mut Option<Flag>,
+        monument: Option<&mut launch::HeavyMonument>,
     ) -> Option<Gone> {
         if let Some(shop) = &self.workshop {
             let motor = shop.jet.body();
@@ -1658,7 +1659,9 @@ impl Stranded {
                 Phase::Swimming | Phase::Flying | Phase::Hovering | Phase::BeamedUp
             )
         {
-            self.act(world, around, snapshot, flag);
+            self.act(world, around, snapshot, flag, monument);
+        } else if let Some(monument) = monument {
+            monument.reset_repair();
         }
         // The last stride of an unsuccessful search can itself bring
         // the missing piece into view.
@@ -1711,6 +1714,7 @@ impl Stranded {
         around: Surroundings<'_>,
         snapshot: SpacelingSnapshot,
         flag: &mut Option<Flag>,
+        monument: Option<&mut launch::HeavyMonument>,
     ) {
         let scale = self.scale;
         let ticks = self.age - self.since;
@@ -1737,6 +1741,7 @@ impl Stranded {
         }
         self.try_start_launch_prep(world, snapshot, around);
         if self.tend_heavy_launch(world, snapshot, around)
+            || self.tend_monument_repair(world, snapshot, around, monument)
             || self.tend_launch(world, snapshot, around)
             || self.tend_launch_prep(world, snapshot, around)
             || self.tend_workshop(world, snapshot, around)
@@ -2194,17 +2199,28 @@ impl Scene {
             && self.monument.is_none()
             && spaceling.heavy_launch.is_none()
             && spaceling.launch.as_ref().is_some_and(|pad| pad.departed);
+        let monument_intact = self
+            .monument
+            .as_ref()
+            .is_some_and(|monument| monument.intact(world));
+        let monument_repairable = self
+            .monument
+            .as_ref()
+            .is_some_and(|monument| monument.repairable_trestles(world));
         let monument_waiting = spaceling.heavy_launch.is_none()
             && spaceling.launch.is_none()
             && spaceling.launch_prep.is_none()
-            && self
-                .monument
-                .as_ref()
-                .is_some_and(|monument| monument.intact(world));
-        spaceling.recovery_pending =
-            self.recovery_drop.is_some() || beacon_waiting || monument_waiting;
+            && monument_intact;
+        let monument_repairing = spaceling.heavy_launch.is_none()
+            && spaceling.launch.is_none()
+            && spaceling.launch_prep.is_none()
+            && monument_repairable;
+        spaceling.recovery_pending = self.recovery_drop.is_some()
+            || beacon_waiting
+            || monument_waiting
+            || monument_repairing;
 
-        let gone = spaceling.step(world, around, &mut self.flag);
+        let gone = spaceling.step(world, around, &mut self.flag, self.monument.as_mut());
         if let Some(pad) = &mut spaceling.launch
             && std::mem::take(&mut pad.departure_pending)
         {

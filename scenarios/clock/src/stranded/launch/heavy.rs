@@ -125,6 +125,10 @@ const STARSHIP_THRUST_ACCEL: f32 = 45.0;
 /// (`m/s`), balanced by an equal-and-opposite upward impulse on the crewed core.
 const STAGE_SEPARATION_DV: f32 = 2.5;
 
+/// Hold duration (seconds) to physically re-bolt a sheared heavy trestle
+/// floor anchor back into `ARENA_FLOOR`.
+const TRESTLE_REPAIR_SECONDS: f32 = 1.0;
+
 /// Local `(offset, half_extents)` parts of `HEAVY_LEFT_TRESTLE` relative to its
 /// body origin at `(pad_x + HEAVY_LEFT_CENTER_X, floor_y)`.
 pub(crate) const HEAVY_LEFT_PARTS: [(Vec2, Vec2); 5] = [
@@ -323,20 +327,208 @@ pub(crate) struct HeavyMonument {
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) stage_removed: bool,
     pub(crate) launches_completed: u32,
+    /// Active floor-anchor field repair progress (`0.0..TRESTLE_REPAIR_SECONDS`).
+    pub(crate) repair_elapsed: f32,
+    pub(crate) repair_bent: Option<usize>,
+    pub(crate) repair_hand: Option<Vec2>,
 }
 
 impl HeavyMonument {
+    pub(crate) fn floor_y(&self) -> f32 {
+        self.deck_y - HEAVY_DECK_TOP
+    }
+
+    pub(crate) fn reset_repair(&mut self) {
+        self.repair_elapsed = 0.0;
+        self.repair_bent = None;
+        self.repair_hand = None;
+    }
+
+    pub(crate) fn repair_progress(&self) -> f32 {
+        (self.repair_elapsed / TRESTLE_REPAIR_SECONDS).clamp(0.0, 1.0)
+    }
+
+    fn expected_trestle_x(&self, bent: usize) -> f32 {
+        if bent == 0 {
+            self.pad_x + HEAVY_LEFT_CENTER_X
+        } else {
+            self.pad_x + HEAVY_RIGHT_CENTER_X
+        }
+    }
+
+    pub(crate) fn repair_stand_spot(&self, bent: usize) -> Vec2 {
+        let x = if bent == 0 {
+            self.pad_x - HEAVY_LEFT_OUTER - 0.30
+        } else {
+            self.pad_x + HEAVY_RIGHT_OUTER + 0.35
+        };
+        Vec2::new(x, self.floor_y())
+    }
+
+    fn repair_leg_foot(&self, bent: usize) -> Vec2 {
+        let x = if bent == 0 {
+            self.pad_x + HEAVY_LEFT_OUTER_LEG_X - HEAVY_PIER_HALF.x
+        } else {
+            self.pad_x + HEAVY_RIGHT_OUTER_LEG_X + HEAVY_PIER_HALF.x
+        };
+        Vec2::new(x, self.floor_y() + 0.16)
+    }
+
+    pub(crate) fn trestle_rooted(&self, world: &PhysicsWorld, bent: usize) -> bool {
+        let Some(&trestle) = self.trestles.get(bent) else {
+            return false;
+        };
+        let pin = self.trestle_pins[bent];
+        world.contains_body(trestle)
+            && ClockFoundry::trestle_rooted(world, trestle)
+            && world
+                .connection(pin)
+                .is_some_and(|c| c.failure.is_none() && c.body == trestle)
+    }
+
     pub(crate) fn trestles_rooted(&self, world: &PhysicsWorld) -> bool {
-        self.trestles
-            .iter()
-            .zip(self.trestle_pins)
-            .all(|(&trestle, pin)| {
-                world.contains_body(trestle)
-                    && ClockFoundry::trestle_rooted(world, trestle)
-                    && world
-                        .connection(pin)
-                        .is_some_and(|c| c.failure.is_none() && c.body == trestle)
+        (0..self.trestles.len()).all(|bent| self.trestle_rooted(world, bent))
+    }
+
+    /// True when trestle `bent` lost its floor pin (`!trestle_rooted`) yet
+    /// remains upright, settled, aligned, and seated squarely on a solid
+    /// `ARENA_FLOOR` slab where a pilot can honestly re-drive its `HULL` anchor.
+    pub(crate) fn trestle_repairable(&self, world: &PhysicsWorld, bent: usize) -> bool {
+        if bent >= self.trestles.len() || self.trestle_rooted(world, bent) {
+            return false;
+        }
+        let trestle = self.trestles[bent];
+        let Some(pose) = world.motion(trestle) else {
+            return false;
+        };
+        let floor_y = self.floor_y();
+        let upright = libm::cosf(pose.angle) >= 0.985;
+        let seated = (pose.position.y - floor_y).abs() <= 0.12
+            && (pose.position.x - self.expected_trestle_x(bent)).abs() <= 0.25;
+        let steady = pose.linear_velocity.length() <= 0.20 && pose.angular_velocity.abs() <= 0.35;
+        upright && seated && steady && find_floor_body(world, pose.position.x, floor_y).is_some()
+    }
+
+    /// True when the monument lost one or both trestle floor pins while its
+    /// bents, gantry, and supporting `ARENA_FLOOR` slab remain upright and
+    /// structurally salvageable via on-foot field bolting.
+    pub(crate) fn repairable_trestles(&self, world: &PhysicsWorld) -> bool {
+        if self.trestles_rooted(world) || !self.gantry_intact(world) {
+            return false;
+        }
+        let floor_y = self.floor_y();
+        let mut common_floor: Option<BodyId> = None;
+        for bent in 0..self.trestles.len() {
+            if !self.trestle_rooted(world, bent) && !self.trestle_repairable(world, bent) {
+                return false;
+            }
+            let Some(pose) = world.motion(self.trestles[bent]) else {
+                return false;
+            };
+            let Some((floor_body, _)) = find_floor_body(world, pose.position.x, floor_y) else {
+                return false;
+            };
+            if let Some(prev) = common_floor {
+                if prev != floor_body {
+                    return false;
+                }
+            } else {
+                common_floor = Some(floor_body);
+            }
+        }
+        common_floor.is_some()
+    }
+
+    pub(crate) fn next_repairable_bent(&self, world: &PhysicsWorld, from_x: f32) -> Option<usize> {
+        if !self.repairable_trestles(world) {
+            return None;
+        }
+        if let Some(bent) = self.repair_bent
+            && self.trestle_repairable(world, bent)
+        {
+            return Some(bent);
+        }
+        (0..self.trestles.len())
+            .filter(|&bent| self.trestle_repairable(world, bent))
+            .min_by(|&a, &b| {
+                let da = (self.repair_stand_spot(a).x - from_x).abs();
+                let db = (self.repair_stand_spot(b).x - from_x).abs();
+                da.total_cmp(&db)
             })
+    }
+
+    /// Advance physical `1.0 s` floor-anchor re-bolting on unbolted trestle
+    /// `bent` while the pilot stands steady on `ARENA_FLOOR` right beside its
+    /// outer pier leg. Returns `true` the tick the `HULL` floor connection snaps
+    /// cleanly back into place.
+    pub(crate) fn step_repair_trestle(
+        &mut self,
+        world: &mut PhysicsWorld,
+        bent: usize,
+        suit: SpacelingSnapshot,
+        half_h: f32,
+        holding: bool,
+        dt: f32,
+    ) -> bool {
+        if self.trestle_rooted(world, bent) {
+            self.reset_repair();
+            return true;
+        }
+        if !self.repairable_trestles(world)
+            || !self.trestle_repairable(world, bent)
+            || !suit.grounded()
+            || suit.needs_get_up()
+            || suit.relative_speed.abs() > 0.20
+            || holding
+        {
+            self.reset_repair();
+            return false;
+        }
+        let stand = self.repair_stand_spot(bent);
+        let feet_x = suit.motion.position.x;
+        let feet_y = suit.motion.position.y - half_h;
+        if (feet_x - stand.x).abs() > 0.75 || (feet_y - stand.y).abs() > 0.45 {
+            self.reset_repair();
+            return false;
+        }
+        if self.repair_bent != Some(bent) {
+            self.repair_bent = Some(bent);
+            self.repair_elapsed = 0.0;
+        }
+        self.repair_elapsed += dt;
+        self.repair_hand = Some(self.repair_leg_foot(bent));
+        if self.repair_elapsed >= TRESTLE_REPAIR_SECONDS {
+            let trestle = self.trestles[bent];
+            let pin = self.trestle_pins[bent];
+            let Some(pose) = world.motion(trestle) else {
+                self.reset_repair();
+                return false;
+            };
+            let Some((floor_body, floor_hit)) =
+                find_floor_body(world, pose.position.x, self.floor_y())
+            else {
+                self.reset_repair();
+                return false;
+            };
+            if world.connection(pin).is_some() {
+                world.remove_connection(pin);
+            }
+            let _ = world.insert_connection(
+                pin,
+                ConnectionSpec {
+                    root_body: floor_body,
+                    body: trestle,
+                    root: floor_hit,
+                    axis: Vec2::Y,
+                    connection: Connection::new(HULL, Beam::new(0.55, 0.55, HEAVY_DECK_TOP))
+                        .expect("valid heavy trestle floor beam"),
+                    bends: false,
+                },
+            );
+            self.reset_repair();
+            return self.trestle_rooted(world, bent);
+        }
+        false
     }
 
     pub(crate) fn gantry_intact(&self, world: &PhysicsWorld) -> bool {
@@ -394,6 +586,7 @@ impl HeavyMonument {
             pad_x_milli: (self.pad_x * 1000.0).round() as i32,
             launches_completed: self.launches_completed,
             intact: self.intact(world),
+            repairable: self.repairable_trestles(world),
             foundry_anchored: self.foundry_anchored(world),
             canopy_intact: self.canopy_intact(world),
             sled_locked: self.sled_locked(world),
@@ -1355,6 +1548,9 @@ impl HeavyPadLaunch {
             feedstock: self.feedstock,
             stage_removed: self.departed_stage,
             launches_completed: self.launches_completed.saturating_add(1),
+            repair_elapsed: 0.0,
+            repair_bent: None,
+            repair_hand: None,
         }
     }
 }
@@ -1395,6 +1591,229 @@ impl Stranded {
         if let Some(heavy) = &mut self.heavy_launch {
             heavy.pause(world, &mut self.spaceling);
         }
+    }
+
+    /// If the pilot is standing on `ARENA_FLOOR` tucked immediately beside the
+    /// left or right heavy trestle sill overhang, take a short step outward
+    /// before taking off upward toward or across the elevated trestle.
+    fn step_clear_of_trestle_sill(
+        &mut self,
+        suit: SpacelingSnapshot,
+        pad_x: f32,
+        floor_y: f32,
+        target_x: f32,
+    ) -> bool {
+        if !suit.grounded() || suit.needs_get_up() || (self.feet.y - floor_y).abs() > 0.45 {
+            return false;
+        }
+        let pad_left = pad_x - HEAVY_LEFT_OUTER;
+        let pad_right = pad_x + HEAVY_RIGHT_OUTER;
+        let min_bound = self.layout.bounds_min.x + self.layout.frame_width + 0.45;
+        let max_bound = self.layout.bounds_max.x - self.layout.frame_width - 0.45;
+        let step_dx = if self.feet.x <= pad_left && target_x > pad_left {
+            let clear_x = (pad_left - 0.85).max(min_bound);
+            (clear_x - self.feet.x < -0.10).then_some(clear_x - self.feet.x)
+        } else if self.feet.x >= pad_right && target_x < pad_right {
+            let clear_x = (pad_right + 0.85).min(max_bound);
+            (clear_x - self.feet.x > 0.10).then_some(clear_x - self.feet.x)
+        } else {
+            None
+        };
+        let Some(step_dx) = step_dx else {
+            return false;
+        };
+        let walk = (step_dx * 2.2).clamp(-0.55, 0.55);
+        self.facing = walk.signum();
+        self.control = SpacelingControl {
+            walk,
+            jump_held: false,
+        };
+        if self.phase != Phase::Walking {
+            self.enter(Phase::Walking);
+        }
+        self.place = Place::Floor(self.feet);
+        true
+    }
+
+    /// Walk or fly to any unbolted-yet-upright heavy trestle bent on a standing
+    /// `HeavyMonument` and physically drive its `1.0 s` `HULL` floor anchor
+    /// back into `ARENA_FLOOR` before calling `SpaceportResupply`.
+    pub(in crate::stranded) fn tend_monument_repair(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        around: Surroundings<'_>,
+        monument: Option<&mut HeavyMonument>,
+    ) -> bool {
+        if self.heavy_launch.is_some() || self.launch.is_some() || self.launch_prep.is_some() {
+            return false;
+        }
+        let Some(monument) = monument else {
+            return false;
+        };
+        if !around.quiet_floor() {
+            monument.reset_repair();
+            return false;
+        }
+        let Some(bent) = monument.next_repairable_bent(world, self.feet.x) else {
+            monument.reset_repair();
+            return false;
+        };
+        let spot = monument.repair_stand_spot(bent);
+        let dx = spot.x - self.feet.x;
+        let dy = (self.feet.y - spot.y).abs();
+
+        // 1. Standing right beside the unbolted pier footing on ARENA_FLOOR.
+        if dx.abs() <= 0.65 && dy <= 0.45 && suit.grounded() && !suit.needs_get_up() {
+            if self.spaceling.grip(world).is_some() {
+                self.spaceling.release_grip(world);
+                monument.reset_repair();
+                return true;
+            }
+            if dx.abs() > 0.16 {
+                monument.reset_repair();
+                let walk = (dx * 2.2).clamp(-0.45, 0.45);
+                self.facing = walk.signum();
+                self.control = SpacelingControl {
+                    walk,
+                    jump_held: false,
+                };
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            let want_facing = if bent == 0 { 1.0 } else { -1.0 };
+            if self.facing * want_facing < 0.0 {
+                monument.reset_repair();
+                self.facing = want_facing;
+                self.control = SpacelingControl {
+                    walk: 0.12 * want_facing,
+                    jump_held: false,
+                };
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if suit.relative_speed.abs() > 0.16 {
+                monument.reset_repair();
+                self.control = SpacelingControl::default();
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            monument.step_repair_trestle(
+                world,
+                bent,
+                suit,
+                self.spaceling.spec().half_height(),
+                false,
+                DT,
+            );
+            self.control = SpacelingControl::default();
+            if self.phase != Phase::Standing {
+                self.enter(Phase::Standing);
+            }
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // 2. Walk directly along open floor on the same outer side of the monument.
+        monument.reset_repair();
+        let outer_clear = dy <= 0.45
+            && suit.grounded()
+            && !suit.needs_get_up()
+            && dx.abs() <= 6.0
+            && ((bent == 0 && self.feet.x <= monument.pad_x - HEAVY_LEFT_OUTER - 0.10)
+                || (bent == 1 && self.feet.x >= monument.pad_x + HEAVY_RIGHT_OUTER + 0.10));
+        if outer_clear {
+            self.spaceling.release_grip(world);
+            let walk = (dx * 1.8).clamp(-0.55, 0.55);
+            if walk != 0.0 {
+                self.facing = walk.signum();
+            }
+            self.control = SpacelingControl {
+                walk,
+                jump_held: false,
+            };
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // 3. Otherwise fly cleanly to the pier footing (or an open intermediate
+        //    waypoint across the Clock floor or gantry deck). Step clear of the
+        //    trestle sill overhang before taking off upward across the complex.
+        if suit.grounded() && !suit.needs_get_up() {
+            self.spaceling.release_grip(world);
+            let pad_left = monument.pad_x - HEAVY_LEFT_OUTER;
+            let pad_right = monument.pad_x + HEAVY_RIGHT_OUTER;
+            let crossing_pad = (self.feet.x <= pad_left && spot.x >= pad_right)
+                || (self.feet.x >= pad_right && spot.x <= pad_left);
+            if crossing_pad
+                && self.step_clear_of_trestle_sill(suit, monument.pad_x, monument.floor_y(), spot.x)
+            {
+                return true;
+            }
+            if self.spaceling.energy() >= 0.85 {
+                let gantry_top =
+                    monument.deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x;
+                let gantry_hop = Vec2::new(monument.pad_x - 1.55, gantry_top);
+                let destination = if crossing_pad && self.reachable(world, gantry_hop) {
+                    gantry_hop
+                } else if !crossing_pad && self.reachable(world, spot) {
+                    spot
+                } else if self.reachable(world, gantry_hop)
+                    && (self.feet.x - gantry_hop.x).abs() > 1.2
+                {
+                    gantry_hop
+                } else {
+                    let pad_min = pad_left - 0.8;
+                    let pad_max = pad_right + 0.8;
+                    let mid_x = (self.feet.x + spot.x) * 0.5;
+                    let drain = self.layout.drain_half_width() + 1.2;
+                    let mut safe_x = if mid_x.abs() < drain {
+                        drain * (spot.x - self.feet.x).signum()
+                    } else {
+                        mid_x
+                    };
+                    if safe_x > pad_min && safe_x < pad_max {
+                        let right_clear = pad_max + 0.4;
+                        let left_clear = pad_min - 0.4;
+                        let min_bound = self.layout.bounds_min.x + self.layout.frame_width + 1.2;
+                        let max_bound = self.layout.bounds_max.x - self.layout.frame_width - 1.2;
+                        safe_x = if (self.feet.x - right_clear).abs()
+                            <= (self.feet.x - left_clear).abs()
+                            && right_clear <= max_bound
+                            && right_clear.abs() >= drain
+                        {
+                            right_clear
+                        } else if left_clear >= min_bound && left_clear.abs() >= drain {
+                            left_clear
+                        } else {
+                            right_clear.clamp(min_bound, max_bound)
+                        };
+                    }
+                    Vec2::new(safe_x, self.layout.floor_y)
+                };
+                self.fly(Place::Floor(destination));
+                return true;
+            }
+            // Recharge in place rather than wandering away from a repairable monument.
+            self.control = SpacelingControl::default();
+            if self.phase != Phase::Standing {
+                self.enter(Phase::Standing);
+            }
+            return true;
+        }
+        false
     }
 
     pub(in crate::stranded) fn tend_heavy_launch(
@@ -1604,44 +2023,55 @@ impl Stranded {
                 self.spaceling.release_grip(world);
                 heavy.tool = Fastening::default();
                 heavy.foundry.reset_work();
-                if suit.grounded() && !suit.needs_get_up() && self.spaceling.energy() >= 0.85 {
+                if suit.grounded() && !suit.needs_get_up() {
                     let spot = heavy.revisit_spot(world);
-                    let destination = if self.reachable(world, spot) {
-                        spot
-                    } else {
-                        let mid_x = (self.feet.x + spot.x) * 0.5;
-                        let drain = self.layout.drain_half_width() + 1.2;
-                        let mut safe_x = if mid_x.abs() < drain {
-                            drain * (spot.x - self.feet.x).signum()
+                    if self.step_clear_of_trestle_sill(
+                        suit,
+                        heavy.pad_x,
+                        heavy.deck_y - HEAVY_DECK_TOP,
+                        spot.x,
+                    ) {
+                        self.heavy_launch = Some(heavy);
+                        return true;
+                    }
+                    if self.spaceling.energy() >= 0.85 {
+                        let destination = if self.reachable(world, spot) {
+                            spot
                         } else {
-                            mid_x
-                        };
-                        let pad_min = heavy.pad_x - HEAVY_LEFT_OUTER - 0.8;
-                        let pad_max = heavy.pad_x + HEAVY_RIGHT_OUTER + 0.8;
-                        if safe_x > pad_min && safe_x < pad_max {
-                            let right_clear = pad_max + 0.4;
-                            let left_clear = pad_min - 0.4;
-                            let min_bound =
-                                self.layout.bounds_min.x + self.layout.frame_width + 1.2;
-                            let max_bound =
-                                self.layout.bounds_max.x - self.layout.frame_width - 1.2;
-                            safe_x = if (self.feet.x - right_clear).abs()
-                                <= (self.feet.x - left_clear).abs()
-                                && right_clear <= max_bound
-                                && right_clear.abs() >= drain
-                            {
-                                right_clear
-                            } else if left_clear >= min_bound && left_clear.abs() >= drain {
-                                left_clear
+                            let mid_x = (self.feet.x + spot.x) * 0.5;
+                            let drain = self.layout.drain_half_width() + 1.2;
+                            let mut safe_x = if mid_x.abs() < drain {
+                                drain * (spot.x - self.feet.x).signum()
                             } else {
-                                right_clear.clamp(min_bound, max_bound)
+                                mid_x
                             };
-                        }
-                        Vec2::new(safe_x, self.layout.floor_y)
-                    };
-                    self.fly(Place::Floor(destination));
-                    self.heavy_launch = Some(heavy);
-                    return true;
+                            let pad_min = heavy.pad_x - HEAVY_LEFT_OUTER - 0.8;
+                            let pad_max = heavy.pad_x + HEAVY_RIGHT_OUTER + 0.8;
+                            if safe_x > pad_min && safe_x < pad_max {
+                                let right_clear = pad_max + 0.4;
+                                let left_clear = pad_min - 0.4;
+                                let min_bound =
+                                    self.layout.bounds_min.x + self.layout.frame_width + 1.2;
+                                let max_bound =
+                                    self.layout.bounds_max.x - self.layout.frame_width - 1.2;
+                                safe_x = if (self.feet.x - right_clear).abs()
+                                    <= (self.feet.x - left_clear).abs()
+                                    && right_clear <= max_bound
+                                    && right_clear.abs() >= drain
+                                {
+                                    right_clear
+                                } else if left_clear >= min_bound && left_clear.abs() >= drain {
+                                    left_clear
+                                } else {
+                                    right_clear.clamp(min_bound, max_bound)
+                                };
+                            }
+                            Vec2::new(safe_x, self.layout.floor_y)
+                        };
+                        self.fly(Place::Floor(destination));
+                        self.heavy_launch = Some(heavy);
+                        return true;
+                    }
                 }
                 self.heavy_launch = Some(heavy);
                 return false;

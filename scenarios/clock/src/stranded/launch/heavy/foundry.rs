@@ -1616,11 +1616,20 @@ impl ClockFoundryDriver {
                 }
 
                 // 2. Fell back down to foundry apron -> release & return to AirliftCore.
-                if core_loc.x < -4.25 && core_loc.y < gantry_top - 0.15 {
+                if core_loc.x < -4.25 && core_loc.y < gantry_top - 0.15 && core_loc.y >= -0.45 {
                     if holding.is_some() {
                         return self.release_grip();
                     }
                     self.enter(FoundryPhase::AirliftCore);
+                    return FoundryStep::default();
+                }
+                // 2b. Fell off the elevated trestle completely onto ARENA_FLOOR
+                //     -> halt honestly rather than looping off the trestle rim.
+                if core_loc.y < -0.45 || core_loc.x > 3.15 || core_loc.x < -9.40 {
+                    if holding.is_some() {
+                        return self.release_grip();
+                    }
+                    self.enter(FoundryPhase::Stopped);
                     return FoundryStep::default();
                 }
 
@@ -1649,9 +1658,20 @@ impl ClockFoundryDriver {
                         return self.release_grip();
                     }
                     // If holding StarshipCore on HEAVY_RIGHT_TRESTLE (`here.x > tank_x + 0.35`),
+                    // pull it inward if gripped from the left near the outer rim, then
                     // Carry it leftward up onto HeavyTank's flat top flange.
                     if here.x > tank_x + 0.35 {
                         if core_loc.x > here.x + 0.05 {
+                            if core_loc.x > 1.75 && here.x > tank_x + 0.85 {
+                                self.carry = None;
+                                return FoundryStep {
+                                    control: SpacelingControl {
+                                        walk: -0.35,
+                                        jump_held: false,
+                                    },
+                                    ..Default::default()
+                                };
+                            }
                             return self.release_grip();
                         }
                         let load_offset = (here.x - core_loc.x).clamp(0.22, 0.56);
@@ -1808,17 +1828,24 @@ impl ClockFoundryDriver {
                 }
                 let on_tank_top =
                     core_loc.y >= tank_top_y - 0.04 && (core_loc.x - tank_x).abs() < 0.45;
-                let approach_side = if core_loc.x > tank_x + 0.25 {
+                let near_right_rim = core_loc.x > 1.95 && core_loc.y >= -0.25;
+                let approach_side = if core_loc.x > tank_x + 0.25 && !near_right_rim {
                     1.0
                 } else {
                     -1.0
                 };
-                let approach_x = (core_loc.x + approach_side * 0.52).clamp(-3.55, 2.55);
+                let approach_x = if near_right_rim {
+                    (core_loc.x - 0.52).clamp(0.90, 2.15)
+                } else {
+                    (core_loc.x + approach_side * 0.52).clamp(-3.55, 2.45)
+                };
                 let want_facing = -approach_side;
                 let err = approach_x - here.x;
-                let wrong_side_right = core_loc.x > tank_x + 0.25 && here.x < core_loc.x;
+                let wrong_side_right =
+                    core_loc.x > tank_x + 0.25 && !near_right_rim && here.x < core_loc.x;
                 let wrong_side_left =
-                    core_loc.x <= tank_x + 0.25 && core_loc.x > -3.45 && here.x > core_loc.x;
+                    (core_loc.x <= tank_x + 0.25 && core_loc.x > -3.45 && here.x > core_loc.x)
+                        || (near_right_rim && here.x > core_loc.x);
                 if !wrong_side_right
                     && !wrong_side_left
                     && pilot
@@ -1860,8 +1887,11 @@ impl ClockFoundryDriver {
                 }
                 // If StarshipCore bounced over onto HEAVY_RIGHT_TRESTLE while
                 // the pilot is still on the gantry deck or left of it, hop
-                // cleanly over HeavyTank and StarshipCore to its outer right face.
-                if core_loc.x > tank_x + 0.30 && here.x < core_loc.x + 0.20 {
+                // cleanly over HeavyTank (and over StarshipCore unless it sits
+                // near the right rim, where we land on its left to drag it back).
+                let need_right_hop = core_loc.x > tank_x + 0.30
+                    && (here.x < tank_x + 0.65 || (!near_right_rim && here.x < core_loc.x + 0.20));
+                if need_right_hop {
                     if suit.grounded() && on_deck && energy < 0.70 {
                         return FoundryStep::default();
                     }
