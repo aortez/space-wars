@@ -511,11 +511,16 @@ fn smb_world1_gauntlet_tracks_all_four_levels_without_double_offset_or_warp_chee
 
 #[test]
 fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_normal_exit() {
+    let set_loaded_area = |ram: &mut [u8; 0x800], area_ptr: u8| {
+        ram[0x074e] = (area_ptr >> 5) & 0x03;
+        ram[0x074f] = area_ptr & 0x1f;
+        ram[0x0750] = area_ptr;
+    };
     let make_ram = |world: u8, level: u8, area_ptr: u8, x: u16| {
         let mut ram = [0_u8; 0x800];
         ram[0x000e] = 0x08;
         ram[0x00b5] = 1;
-        ram[0x0750] = area_ptr;
+        set_loaded_area(&mut ram, area_ptr);
         ram[0x075a] = 2;
         ram[0x075f] = world;
         ram[0x075c] = level;
@@ -527,11 +532,19 @@ fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_norm
         ram
     };
 
-    // 1-2 underground (`0xC0` => `0x40` masked): reaching normal exit pipe at x=2674 succeeds;
-    // running past ceiling wall (x>=2720) into Warp Zone fails immediately with zero extra progress.
+    // 1-2 underground (`AreaType=2, AreaAddrsLOffset=0` => `0x40`):
+    // SMB1's pipe parser (`$C242`) overwrites `$0750` mid-level with the bonus pipe (`0xC2`)
+    // and then the overworld exit pipe destination (`0x25`) while Mario is still underground.
+    // The guard reads `$074E/$074F`, so ceiling bypass past x>=2720 still clamps and fails!
     let mut ram = make_ram(0, 1, 0xc0, 40);
     let mut ceiling_runner = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
     ceiling_runner.reset_from_ram(&ram);
+    // Simulate pipe objects scrolling onto screen and clobbering `$0750` mid-level.
+    ram[0x0750] = 0xc2;
+    ram[0x006d] = (530 >> 8) as u8;
+    ram[0x0086] = (530 & 0xff) as u8;
+    assert_eq!(ceiling_runner.update_from_ram(&ram, 50).outcome, None);
+    ram[0x0750] = 0x25;
     ram[0x006d] = (2674 >> 8) as u8;
     ram[0x0086] = (2674 & 0xff) as u8;
     let at_exit_pipe = ceiling_runner.update_from_ram(&ram, 100);
@@ -550,22 +563,23 @@ fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_norm
     assert_eq!(
         in_warp_corridor.outcome,
         Some(ClockDuckOutcome::Fell),
-        "crossing past 1-2 exit-pipe ceiling wall into Warp Zone must fail immediately"
+        "crossing past 1-2 exit-pipe ceiling wall into Warp Zone must fail immediately even when $0750 was clobbered to 0x25"
     );
     assert_eq!(
         in_warp_corridor.crossing_milli, clamped.crossing_milli,
         "Warp Zone entry must award zero extra progress"
     );
 
-    // Normal 1-2 exit pipe transitions from 0xC0 -> 0x25 (overworld flagpole area at x=2864..3156)
-    // and must clear cleanly without triggering the underground Warp Zone guard.
+    // Normal 1-2 exit pipe transitions loaded area `$074E/$074F` from 0x40 -> 0x25
+    // (overworld flagpole area at x=2864..3156) and clears cleanly.
     let mut normal_ram = make_ram(0, 1, 0xc0, 40);
     let mut normal = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
     normal.reset_from_ram(&normal_ram);
+    normal_ram[0x0750] = 0x25;
     normal_ram[0x006d] = (2656 >> 8) as u8;
     normal_ram[0x0086] = (2656 & 0xff) as u8;
     assert_eq!(normal.update_from_ram(&normal_ram, 100).outcome, None);
-    normal_ram[0x0750] = 0x25; // Overworld exit area (1-1 flagpole room on page 11..12)
+    set_loaded_area(&mut normal_ram, 0x25); // Overworld exit area (1-1 flagpole room on page 11..12)
     normal_ram[0x006d] = (2864 >> 8) as u8;
     normal_ram[0x0086] = (2864 & 0xff) as u8;
     assert_eq!(normal.update_from_ram(&normal_ram, 140).outcome, None);
@@ -577,10 +591,12 @@ fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_norm
         Some(ClockDuckOutcome::Exited)
     );
 
-    // 4-2 underground (`0x41`) ceiling Warp Zone dead-end at x>=3056 also fails cleanly.
+    // 4-2 underground (`0x41`) ceiling Warp Zone dead-end at x>=3056 also fails cleanly
+    // even after `$0750` is clobbered by the exit pipe object.
     let mut ram42 = make_ram(3, 1, 0x41, 40);
     let mut runner42 = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
     runner42.reset_from_ram(&ram42);
+    ram42[0x0750] = 0x25;
     ram42[0x006d] = (3020 >> 8) as u8;
     ram42[0x0086] = (3020 & 0xff) as u8;
     assert_eq!(runner42.update_from_ram(&ram42, 100).outcome, None);
