@@ -35,6 +35,18 @@ fn only_plan_an_end_grip_on_loose_timber_within_the_hand_limit() {
 }
 
 #[test]
+fn reaching_for_a_point_needs_a_free_hand_in_range() {
+    let (mut world, mut pilot) = fixture(BodyKind::Dynamic);
+    let center = world.motion(pilot.body()).unwrap().position;
+    let near = center + Vec2::X * 0.3;
+    assert!(pilot.can_reach_point(&world, 1., near));
+    assert!(!pilot.can_reach_point(&world, -1., near));
+    assert!(!pilot.can_reach_point(&world, -1., center - Vec2::X * 0.66));
+    assert!(pilot.try_grip(&mut world, FACE, 1.));
+    assert!(!pilot.can_reach_point(&world, 1., near));
+}
+
+#[test]
 fn acquisition_checks_reach_direction_and_occlusion() {
     let (mut world, mut pilot) = fixture(BodyKind::Dynamic);
     assert!(pilot.grip_point(&world, FACE, 1.0).is_some());
@@ -42,6 +54,8 @@ fn acquisition_checks_reach_direction_and_occlusion() {
     for side in [-1.0, 0.0, f32::NAN] {
         assert!(!pilot.try_grip(&mut world, FACE, side));
     }
+    let target = world.motion(pilot.body()).unwrap().position + Vec2::X * 0.4;
+    assert!(pilot.can_reach_point(&world, 1., target));
     let wall = PhysicsId::new(4);
     assert!(world.insert_body(
         BodyId::new(wall, BodyRole::PRIMARY),
@@ -58,6 +72,7 @@ fn acquisition_checks_reach_direction_and_occlusion() {
     ));
     world.step(DT);
     assert!(!pilot.try_grip(&mut world, FACE, 1.0));
+    assert!(!pilot.can_reach_point(&world, 1., target));
     world.remove_entity(wall);
     world.set_pose(BODY, Vec2::new(1.2, 1.0), 0.0, true);
     world.step(DT);

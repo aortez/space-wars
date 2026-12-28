@@ -1275,6 +1275,19 @@ fn draw_actor(
                 None
             },
         );
+        if state.pilots[player].carried_seed.is_some() {
+            let scale = spaceling_geometry::SCALE;
+            let pocket = snapshot.motion.position
+                + Vec2::new(0., 0.10 * scale).rotate_radians(snapshot.motion.angle);
+            circle(
+                frame,
+                4,
+                pocket,
+                0.18 * scale,
+                RenderColor::rgb(0.09, 0.16, 0.23),
+            );
+            circle(frame, 5, pocket, 0.12 * scale, AMBER);
+        }
         if let Some(pack) = state.pilots[player].body().and_then(|body| body.jetpack()) {
             let position = snapshot.motion.position;
             let right = Vec2::new(snapshot.up.y, -snapshot.up.x);

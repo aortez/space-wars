@@ -157,6 +157,42 @@ impl TerrainAssembly {
         (0..count).map(move |part| ColliderId::new(body.entity, role, part as u16))
     }
 
+    /// Change only the material of existing solid cells. A compound has one
+    /// collider per occupied chunk and uniform physical properties. Even if
+    /// a new color splits a rectangle, its solid volume and mass are unchanged.
+    /// Keep solver contacts and handles, including those of resting machines.
+    pub fn replace_compound_material(
+        &mut self,
+        world: &PhysicsWorld,
+        terrain: &mut Terrain,
+        geometry: &mut TerrainGeometry,
+        cells: &[engine_terrain::CellCoord],
+        material: engine_terrain::MaterialId,
+    ) -> Result<usize, engine_terrain::TerrainError> {
+        if self.spec.colliders != TerrainColliders::ChunkCompound
+            || !self.plant_current(world, terrain, geometry)
+        {
+            return Err(engine_terrain::TerrainError(
+                "expected a current compound terrain",
+            ));
+        }
+        let changed = terrain.replace_material(cells, material)?;
+        for id in geometry.refresh(terrain) {
+            let index = id.0 as usize;
+            let chunk = &geometry.chunks()[index];
+            self.record_chunk(chunk);
+        }
+        Ok(changed)
+    }
+
+    fn record_chunk(&mut self, chunk: &ChunkGeometry) {
+        let index = chunk.id.0 as usize;
+        self.revisions[index] = Some(chunk.generation);
+        let shapes = &mut Arc::make_mut(&mut self.shapes)[index];
+        shapes.0.clone_from(&chunk.rectangles);
+        shapes.1.clone_from(&chunk.polygons);
+    }
+
     /// Reconcile only changed chunks. An empty chunk removes its previous shapes.
     /// The geometry cache must have been refreshed from this terrain first.
     pub fn synchronize(
@@ -314,10 +350,7 @@ impl TerrainAssembly {
             if !world.replace_built_colliders(self.body, role, builders) {
                 return None;
             }
-            self.revisions[index] = Some(chunk.generation);
-            let shapes = &mut Arc::make_mut(&mut self.shapes)[index];
-            shapes.0.clone_from(&chunk.rectangles);
-            shapes.1.clone_from(&chunk.polygons);
+            self.record_chunk(chunk);
             rebuilt += 1;
         }
         if rebuilt > 0 {

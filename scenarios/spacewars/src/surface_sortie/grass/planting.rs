@@ -1,4 +1,4 @@
-//! Sparse grass and moss. This pass runs once, after starting actors, water and
+//! Sparse soil, grass and moss. This pass runs once, after starting actors, water and
 //! structures are in place. It has its own random stream and never moves them.
 use super::*;
 
@@ -7,6 +7,16 @@ const SPARSE_V1: u64 = 0x5350_4152_5345_0001;
 const FACES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const OFFSETS: usize = 25;
 const DEPTH: i32 = 2;
+
+/// A prepared strip without a founding organism. These coordinates describe
+/// the initial terrain. Excavation and deposition can change it during play.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BarrenSite {
+    pub planet: usize,
+    pub origin: [i32; 2],
+    pub up: [i32; 2],
+    pub terrain_hash: u64,
+}
 
 /// The initial endowment, independent of subsequent intake, spending or loss.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -25,6 +35,7 @@ pub struct MatchPlanting {
     /// Resolved by planet index, including planets without a bed.
     pub planet_climates: Vec<MatchClimate>,
     pub patches: Vec<InitialPatch>,
+    pub barren: Vec<BarrenSite>,
     pub moss: Vec<MossPatch>,
     pub moss_rejected_sites: usize,
     pub skipped_planets: Vec<usize>,
@@ -35,7 +46,6 @@ pub struct MatchPlanting {
 
 impl MatchPlanting {
     fn fingerprint(&self, seed: u64) -> u64 {
-        // The absent option keeps the old observation byte-for-byte.
         let mut hash = 0xcbf29ce484222325_u64;
         let mut add = |value: u64| {
             for b in value.to_le_bytes() {
@@ -67,7 +77,17 @@ impl MatchPlanting {
                 add(v);
             }
         }
-        // Grass-only diagnostics retain the original sparse fingerprint.
+        // Empty ground affects terrain and water, but adds no plant stores.
+        if !self.barren.is_empty() {
+            add(self.barren.len() as u64);
+            for site in &self.barren {
+                add(site.planet as u64);
+                add(site.terrain_hash);
+                for v in site.origin.into_iter().chain(site.up) {
+                    add(v as u64);
+                }
+            }
+        }
         if !self.moss.is_empty() {
             add(plants::moss::POLICY);
             add(self.moss.len() as u64);
@@ -150,7 +170,7 @@ impl Site {
         })
     }
 
-    fn install_soil(self, world: &mut SpacewarsState, planet: usize) -> u64 {
+    fn install_soil(self, world: &mut SpacewarsState, planet: usize, bare: bool) -> u64 {
         let cells: Vec<_> = (-HALF_WIDTH..=HALF_WIDTH)
             .flat_map(|a| (0..DEPTH).map(move |d| self.cell(a, -d)))
             .collect();
@@ -159,6 +179,25 @@ impl Site {
             .field
             .register_material(SOIL)
             .expect("reserved soil material");
+        // Keep the original founding pass intact. Adding bare soil to
+        // another planet must not reorder existing launch-pad contacts.
+        if bare
+            && world.terrain.colliders == engine_rapier::terrain::TerrainColliders::ChunkCompound
+        {
+            let changed = ground
+                .assembly
+                .replace_compound_material(
+                    &world.physics.world,
+                    &mut ground.field,
+                    &mut ground.geometry,
+                    &cells,
+                    SOIL.id,
+                )
+                .expect("current planet terrain");
+            assert_eq!(changed, cells.len());
+            ground.hash = ground.field.hash();
+            return ground.hash;
+        }
         let changed = ground
             .field
             .replace_material(&cells, SOIL.id)
@@ -170,17 +209,17 @@ impl Site {
 }
 
 impl Bed {
-    fn establish(
+    fn prepare_planet(
         &mut self,
         world: &mut SpacewarsState,
         planet: usize,
         garrison: Option<Vec2>,
-    ) -> Option<InitialPatch> {
+        planting: &mut MatchPlanting,
+    ) -> Option<()> {
         let body = physics::planet_entity(planet).value();
         let mut roots = field(world, body, self.availability)?;
-        // Preflight the full organism on the rock cells that would become
-        // soil. No refused patch leaves a dirt bed. Intake starts next tick
-        // against the installed soil, with the ordinary field adapter.
+        // Preflight any founders against the rock we will convert. A refused
+        // planting still tries the next shelf before changing the terrain.
         roots.dirt = ROCK;
         let support = roots.assembly.plant_support();
         let radius = world.planets[planet].radius * BODY_BOUNDS_RADIUS_SCALE;
@@ -209,6 +248,17 @@ impl Bed {
                         self.rejected_sites += 1;
                         continue;
                     }
+                    // Keep the original founding order. Once those slots are
+                    // taken, the same dry, clear shelves can still hold soil.
+                    if planting.patches.len() == PATCH_LIMIT {
+                        planting.barren.push(BarrenSite {
+                            planet,
+                            origin: [site.origin.x, site.origin.y],
+                            up,
+                            terrain_hash: site.install_soil(world, planet, true),
+                        });
+                        return Some(());
+                    }
                     let policy = site.policy(support);
                     let Ok(admitted) = self.plants.admit(
                         &established(up),
@@ -221,14 +271,15 @@ impl Bed {
                     };
                     let origin = policy.origin;
                     self.policies.insert(admitted.organism, policy);
-                    return Some(InitialPatch {
+                    planting.patches.push(InitialPatch {
                         planet,
                         origin,
                         up,
                         reserves: admitted.reserves,
                         sizes: admitted.sizes,
-                        terrain_hash: site.install_soil(world, planet),
+                        terrain_hash: site.install_soil(world, planet, false),
                     });
+                    return Some(());
                 }
             }
         }
@@ -266,6 +317,7 @@ impl SurfaceSortieState {
                 climate,
             ),
             patches: Vec::new(),
+            barren: Vec::new(),
             moss: Vec::new(),
             moss_rejected_sites: 0,
             skipped_planets: Vec::new(),
@@ -279,12 +331,10 @@ impl SurfaceSortieState {
         for i in 0..count {
             let planet = (first + i) % count;
             let garrison = self.planned_garrison_ground(planet);
-            if let Some(patch) = bed.establish(&mut self.world, planet, garrison) {
-                planting.patches.push(patch);
-                if planting.patches.len() == PATCH_LIMIT {
-                    break;
-                }
-            } else {
+            if bed
+                .prepare_planet(&mut self.world, planet, garrison, &mut planting)
+                .is_none()
+            {
                 planting.skipped_planets.push(planet);
             }
         }

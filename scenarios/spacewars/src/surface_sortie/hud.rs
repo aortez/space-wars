@@ -351,6 +351,11 @@ impl SurfaceSortieState {
         } else {
             observation.landing.phase.label().into()
         };
+        let note = if !dead && observation.carried_seed.is_some() {
+            format!("Seed · {note}")
+        } else {
+            note
+        };
         let claim = observation.planet_claim.as_ref();
         let base = claim.and_then(|p| p.base);
         PlayerHud {
@@ -925,6 +930,23 @@ impl SurfaceSortieState {
                 "Driving pin"
             };
             return Some(HudPrompt::new(title, "Keep holding RB / J").progress(work.progress));
+        }
+        if matches!(o.hand, None | Some(SurfaceHand::Missed))
+            && let Some(bed) = &self.grass
+            && self.pilots[player].seed_in_reach(&self.world, bed)
+        {
+            if o.carried_seed.is_none() {
+                return Some(HudPrompt::new(
+                    "Grass seed",
+                    format!("{} to collect", hand_button(player)),
+                ));
+            }
+            if matches!(o.hand, Some(SurfaceHand::Missed)) {
+                return Some(HudPrompt::new(
+                    "Seed pocket full",
+                    "You already have a seed",
+                ));
+            }
         }
         match o.hand {
             Some(SurfaceHand::Lost(cause)) => {

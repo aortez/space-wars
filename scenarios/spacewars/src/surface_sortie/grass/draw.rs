@@ -17,15 +17,20 @@ impl MatchPlanting {
         {
             return;
         }
-        for patch in &self.patches {
-            let Some(ground) = world.terrain.planets.get(&patch.planet) else {
+        let sites = self
+            .patches
+            .iter()
+            .map(|p| (p.planet, p.origin))
+            .chain(self.barren.iter().map(|b| (b.planet, b.origin)));
+        for (planet, [x, y]) in sites {
+            let Some(ground) = world.terrain.planets.get(&planet) else {
                 continue;
             };
             let Some(pose) = world.physics.world.motion(ground.assembly.body()) else {
                 continue;
             };
             let mut tint = |cell, vertices: &[Vec2]| {
-                let Some(wet) = moisture::at(world, patch.planet, cell) else {
+                let Some(wet) = moisture::at(world, planet, cell) else {
                     return;
                 };
                 let dry = crate::terrain_art::color(SOIL.id);
@@ -43,7 +48,6 @@ impl MatchPlanting {
             };
             // Interpolated surface triangles can extend outside their source
             // cell. Use the renderer's exact outline, including those tips.
-            let [x, y] = patch.origin;
             for chunk in ground.geometry.chunks() {
                 let bounds = ground.field.chunk_bounds(chunk.id).unwrap();
                 if x + HALF_WIDTH < bounds.min.x
@@ -90,33 +94,13 @@ impl Bed {
         let _draw = qualification::DRAW.start();
         let o = self.plants.observe();
         let layer = PLANET_LAYER + 1;
-        if let Some(seed) = &o.grass_seeds.pending
-            && let Some(r) = field(world, seed.grass.support.body, self.availability)
-            && r.assembly.plant_support() == seed.grass.support
-            && let Some(motion) = r.world.motion(r.assembly.body())
-        {
-            let up = vector(seed.grass.up).rotate_radians(motion.angle);
-            let foot = |cell: [i32; 2]| {
-                let local = r.terrain.cell_center(CellCoord::new(cell[0], cell[1]));
-                let center = projected_local(&r, cell, seed.grass.up, local);
-                motion.position + center.rotate_radians(motion.angle) - up * 0.5
-            };
-            let landing = std::array::from_fn(|i| seed.grass.origin[i] + seed.grass.up[i]);
-            let p = seed.position(
-                o.tick,
-                (tick % TICKS_PER_SECOND) as f32 / TICKS_PER_SECOND as f32,
-                foot(seed.from) + up * (0.34 + 0.18 * f32::from(seed.shoot_size)),
-                foot(landing) + up * 0.1,
-                up,
-            );
-            frame.push_primitive(
-                layer,
-                RenderPrimitive::Circle(RenderCircle::filled(
-                    render_point(p),
-                    0.12,
-                    RenderColor::rgb(1., 0.78, 0.15),
-                )),
-            );
+        if let Some(p) = self.loose_seed_position(world, tick) {
+            // Keep it above the grass and the cyan hatch marker. The
+            // pilot and hull can still cover it.
+            let mut seed =
+                RenderCircle::filled(render_point(p), 0.12, RenderColor::rgb(1., 0.78, 0.15));
+            seed.stroke = Some(Stroke::new(RenderColor::rgb(0.27, 0.16, 0.03), 1.));
+            frame.push_primitive(SHIP_LAYER, RenderPrimitive::Circle(seed));
         }
         let fiber = RenderColor::rgb(0.94, 0.73, 0.39);
         let mut strand = |a, b, width| {

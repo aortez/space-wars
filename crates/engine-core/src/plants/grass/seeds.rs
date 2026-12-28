@@ -70,6 +70,18 @@ impl Seed {
 }
 
 impl Plants {
+    /// The one loose seed and the plant clock driving its flight. Rendering
+    /// and interactions can read both without cloning the whole bed.
+    pub fn loose_grass_seed(&self) -> Option<(&Seed, u64)> {
+        Some((self.grass_seeds.pending.as_ref()?, self.tick))
+    }
+
+    /// Transfer the parent's paid seed out of the bed. It can no longer
+    /// germinate or expire here. Harvesting never charges the parent again.
+    pub fn take_grass_seed(&mut self) -> Option<Seed> {
+        self.grass_seeds.pending.take()
+    }
+
     /// Once after upkeep and ordinary growth. The host supplies the parent's
     /// policy and wind projected along its local right axis, in [-1, 1].
     pub fn reproduce_grass(

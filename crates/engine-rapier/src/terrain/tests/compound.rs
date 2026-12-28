@@ -170,8 +170,43 @@ fn compound_mass_rays_and_clearance_match_separate_pieces_after_cuts() {
             .unwrap();
         geometry.refresh(&terrain);
         assert_eq!(assembly.synchronize(world, &terrain, &geometry), Some(0));
+        // Splitting the material of a solid rectangle changes the visible
+        // geometry. It must leave the resting contacts on that chunk alive.
+        let soil = Material {
+            id: MaterialId(2),
+            hardness: 60,
+        };
+        terrain.register_material(soil).unwrap();
+        let cells = [CellCoord::new(48, 10), CellCoord::new(48, 11)];
+        let mass = world.body_mass(assembly.body());
+        assert_eq!(
+            assembly.replace_compound_material(world, &mut terrain, &mut geometry, &cells, soil.id),
+            Ok(2)
+        );
+        assert!(assembly.plant_current(world, &terrain, &geometry));
+        assert_eq!(assembly.synchronize(world, &terrain, &geometry), Some(0));
+        assert_eq!(world.body_mass(assembly.body()), mass);
         for (id, handle) in handles {
             assert_eq!(world.collider_handle(id), handle);
         }
+        // An actual cut still needs new colliders. A pending cut must
+        // never be acknowledged as a change of material.
+        terrain
+            .apply(TerrainEdit {
+                brush: Brush::Circle {
+                    center: cells[0],
+                    radius: 1,
+                },
+                mode: EditMode::Remove,
+            })
+            .unwrap();
+        assert!(
+            assembly
+                .replace_compound_material(world, &mut terrain, &mut geometry, &cells, soil.id)
+                .is_err()
+        );
+        geometry.refresh(&terrain);
+        assert!(assembly.synchronize(world, &terrain, &geometry).unwrap() > 0);
+        assert!(world.body_mass(assembly.body()) < mass);
     }
 }
