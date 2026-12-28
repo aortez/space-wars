@@ -2819,6 +2819,44 @@ front moves on. Turning off storms leaves steady wind and lake behavior
 unchanged. Clouds inside a front also pick up its speed, and drops keep
 their launch velocity when they leave it.
 
+### Lake wildlife (#1151)
+
+With Water and Wildlife enabled, each wet planet can start a match with
+one school of six fish. The game looks for a six-metre stretch with at
+least 1.5 m of swimming room after allowing 44 cm above and below each
+fish. It chooses the stretch with the most clearance at its shallowest
+point. The search uses the starting lake bed and water level, so a rematch
+repeats the placement without drawing any random numbers.
+
+The school shares the [Clock aquarium](../fish-swimming.md) tetra markings,
+tail stroke and turning motion through `engine_core::fish`. The Spacewars
+fish measure about 67–80 cm from nose to tail. They use the built-in art.
+Clock keeps its own PNG overrides and routes around the digits.
+
+After each water step, the fish sample the current and the water columns
+across their bodies. They steer in the planet’s rotating frame. A passing
+gust or strong current sends them toward the bed. A falling surface sends
+them toward the deeper side of the pool. A fish that runs out of room
+disappears for the rest of the match, even if the lake refills. Fish have
+no contact forces, water displacement or effect on scoring.
+
+In a 30-second check of each seed from 0 through 31 with Varied climate,
+Plants, Wind and Storms on, all 52 wet planets supported a school. All 312
+fish stayed submerged. The closest any fish centre came to the surface
+was 67 cm. In the seed 18 Mild replay, mean depth climbed from 2.6 m to
+6.4 m as the storm crossed, then returned to 2.6 m by the 20-second mark.
+
+Run the shoreline, crater, drying, rotation and storm checks with
+`cargo test --locked --profile ci -p scenario-spacewars --lib planetary_water::fish`.
+To follow the school from orbit and compare the rendered lake with and
+without fish at three points in a storm, run the replay below. Omit the
+environment variable to skip exporting frames.
+
+```sh
+out=$(mktemp -d)
+SPACEWARS_FISH_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored planetary_fish_under_a_passing_storm
+```
+
 ### Soil moisture (#1147)
 
 With Water, Atmospheres and Plants enabled, the same ray that measures

@@ -823,3 +823,88 @@ fn storm_crosses_a_lake_and_dry_ground() {
         assert!(a.iter().zip(b).filter(|(x, y)| x != y).count() > 500);
     }
 }
+
+/// Track the school with a planet-relative camera as the wind front passes.
+#[test]
+#[ignore = "paired lake wildlife rendering with optional frame export"]
+fn planetary_fish_under_a_passing_storm() {
+    use scenario_spacewars::surface_sortie::SurfaceSortieScenario as Match;
+    let out = std::env::var_os("SPACEWARS_FISH_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let viewport = Viewport::new(960., 540.);
+    let mut game = Match::init_material_match(18);
+    game.enable_seeded_atmospheres(18);
+    game.enable_seeded_wind(18);
+    game.enable_seeded_storms(18);
+    game.enable_seeded_planet_water(18);
+    game.enable_water_cycle(engine_common::MatchClimate::Mild);
+    let mut empty = game.clone();
+    game.enable_lake_wildlife();
+    let mut deepest = 0_f32;
+    let mut shallowest = f32::INFINITY;
+    let mut tracking = None;
+    for tick in 0..24 * 60 {
+        let fish: Vec<_> = game.lake_fish().collect();
+        assert_eq!(fish.len(), 6);
+        let mean = fish.iter().fold(Vec2::ZERO, |p, f| p + f.position) / 6.;
+        let depth = fish.iter().map(|f| f.depth).sum::<f32>() / 6.;
+        deepest = deepest.max(depth);
+        shallowest = shallowest.min(depth);
+        let planet = game.planets()[fish[0].planet];
+        let local = (mean - planet.position).rotate_radians(-planet.wrapper_angle);
+        let focus = tracking.get_or_insert(local);
+        *focus += (local - *focus) * 0.018;
+        let check = matches!(tick, 300 | 850 | 1300);
+        if check || (out.is_some() && tick % 2 == 0) {
+            let up = focus.normalized().rotate_radians(planet.wrapper_angle);
+            let ease = |start: f32, end: f32| {
+                let t = ((tick as f32 / 60. - start) / (end - start)).clamp(0., 1.);
+                t * t * (3. - 2. * t)
+            };
+            let orbit = 1. - ease(0.4, 4.);
+            let wide = ease(7.5, 10.5) - ease(20., 23.);
+            let height = 6. * 22_f32.powf(orbit);
+            let distance = local.length() + 0.5 + (depth - 4.6) * wide;
+            let center = planet.position + up * (distance * (132. - height) / 126.);
+            let camera = Camera2::with_rotation(
+                RenderPoint::new(center.x, center.y),
+                height + 5. * wide,
+                Camera2::rotation_for_up(up.x, up.y),
+            );
+            let render = |state| {
+                raster(
+                    &Match::player_frame_with_camera(
+                        state,
+                        0,
+                        camera,
+                        Some(RenderPoint::new(viewport.width, viewport.height)),
+                    ),
+                    viewport,
+                )
+            };
+            let pixels = render(&game);
+            if check {
+                let background = render(&empty);
+                let visible = pixels
+                    .as_slice()
+                    .iter()
+                    .zip(background.as_slice())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    visible > 800,
+                    "fish visible at tick {tick} in {visible} pixels"
+                );
+            }
+            if let Some(dir) = &out {
+                write_png(&dir.join(format!("fish-{:04}.png", tick / 2)), &pixels);
+            }
+        }
+        let step = Duration::from_nanos(16_666_667);
+        Match::step(&mut game, &[], step);
+        Match::step(&mut empty, &[], step);
+    }
+    assert!(deepest - shallowest > 2.);
+}

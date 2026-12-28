@@ -164,6 +164,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) match_wind: bool,
     pub(crate) match_storms: bool,
     pub(crate) match_plants: bool,
+    pub(crate) match_wildlife: bool,
     pub(crate) match_climate: String,
     pub(crate) match_start: String,
     pub(crate) combat_break_interval: String,
@@ -605,6 +606,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.storms",
             "launcher.settings.match.start",
             "launcher.settings.match.plants",
+            "launcher.settings.match.wildlife",
             "launcher.settings.match.climate",
             "launcher.settings.back",
         ],
@@ -631,6 +633,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.storms",
             "launcher.settings.match.start",
             "launcher.settings.match.plants",
+            "launcher.settings.match.wildlife",
             "launcher.settings.match.climate",
             "launcher.settings.back",
         ],
@@ -651,6 +654,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.storms",
             "launcher.settings.match.start",
             "launcher.settings.match.plants",
+            "launcher.settings.match.wildlife",
             "launcher.settings.match.climate",
             "launcher.settings.back",
         ],
@@ -719,6 +723,13 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                     "launcher.settings.match.climate" => context.match_climate.as_str(),
                     "launcher.settings.match.plants" => {
                         if context.match_plants {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                    }
+                    "launcher.settings.match.wildlife" => {
+                        if context.match_wildlife {
                             "On"
                         } else {
                             "Off"
@@ -1417,7 +1428,7 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 36, "launcher.settings.match.player-2"),
+            ("spacewars", 38, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
                 12,
@@ -1908,7 +1919,9 @@ mod tests {
             assert!(ids.contains(&"launcher.settings.match.start.next"));
             assert!(ids.contains(&"launcher.settings.match.start.previous"));
             assert!(ids.contains(&"launcher.settings.match.plants.previous"));
+            assert!(ids.contains(&"launcher.settings.match.wildlife.previous"));
             assert!(ids.contains(&"launcher.settings.match.plants.next"));
+            assert!(ids.contains(&"launcher.settings.match.wildlife.next"));
             assert!(ids.contains(&"launcher.settings.match.climate.previous"));
             assert!(ids.contains(&"launcher.settings.match.climate.next"));
             assert_eq!(

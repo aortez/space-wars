@@ -877,6 +877,9 @@ fn create_match_for(
         true,
         registration,
     );
+    if settings.spacewars_match.wildlife {
+        scenario.sortie.state.enable_lake_wildlife();
+    }
     if settings.spacewars_match.plants {
         let state = &mut scenario.sortie.state;
         let climate = settings.spacewars_match.climate;
@@ -1182,6 +1185,17 @@ impl ClientScenario for MaterialMissionClientScenario {
         };
         if is_material_match_registration(self.registration.id) {
             use std::fmt::Write;
+            let state = &self.sortie.state;
+            let _ = write!(
+                start_line,
+                "\nmatch_wildlife={}\nlake_fish={}",
+                if state.wildlife_enabled() {
+                    "on"
+                } else {
+                    "off"
+                },
+                state.lake_fish().count()
+            );
             if let Some(setup) = self.sortie.state.match_planting() {
                 let _ = write!(
                     start_line,
@@ -2276,6 +2290,45 @@ mod tests {
         let client = client.as_any();
         let client = client.downcast_ref::<MaterialMissionClientScenario>();
         &client.unwrap().sortie.state
+    }
+
+    #[test]
+    fn wildlife_needs_water_and_repeats_on_rematch_for_both_start_modes() {
+        let start = |registration: &'static ScenarioRegistration, water, wildlife| {
+            let mut settings = Settings::default();
+            settings.material_combat.water = water;
+            settings.spacewars_match.wildlife = wildlife;
+            settings.spacewars_match.plants = false;
+            registration
+                .create(
+                    18,
+                    &settings,
+                    Viewport::new(800., 480.),
+                    ScenarioStartMode::Normal,
+                )
+                .unwrap()
+        };
+        for registration in [&MATCH_REGISTRATION, &PLANETARY_REGISTRATION] {
+            let dry = start(registration, false, true);
+            let empty = start(registration, true, false);
+            let live = start(registration, true, true);
+            let repeat = start(registration, true, true);
+            for disabled in [dry, empty] {
+                assert!(
+                    disabled
+                        .runtime_diagnostics()
+                        .contains("match_wildlife=off")
+                );
+                assert_eq!(match_state(&*disabled).lake_fish().count(), 0);
+            }
+            assert!(live.runtime_diagnostics().contains("match_wildlife=on"));
+            assert!(live.runtime_diagnostics().contains("lake_fish=6"));
+            assert!(
+                match_state(&*live)
+                    .lake_fish()
+                    .eq(match_state(&*repeat).lake_fish())
+            );
+        }
     }
 
     #[test]

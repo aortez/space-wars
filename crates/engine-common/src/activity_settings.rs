@@ -18,6 +18,8 @@ pub struct MatchSettings {
     pub storms: bool,
     /// Establish grass and moss when a new material match is built.
     pub plants: bool,
+    /// Seed fish in suitable lakes at match creation.
+    pub wildlife: bool,
     /// Climate for lake evaporation and plant growth in the next match.
     pub climate: MatchClimate,
     /// How players begin a Spacewars match (in ships or stranded on foot with a Field Foundry).
@@ -33,6 +35,7 @@ impl Default for MatchSettings {
             wind: true,
             storms: true,
             plants: false,
+            wildlife: true,
             climate: MatchClimate::default(),
             start: MatchStart::default(),
         }
@@ -139,6 +142,7 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     assert!(old.wind);
     assert!(old.storms);
     assert!(!old.plants);
+    assert!(old.wildlife);
     assert_eq!(old.climate, MatchClimate::Varied);
     let unknown: MatchSettings = toml::from_str("climate = 'future-climate'").unwrap();
     assert_eq!(unknown.climate, MatchClimate::Varied);
@@ -170,8 +174,10 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     let unknown_start: MatchSettings = toml::from_str("start = 'future-mode'").unwrap();
     assert_eq!(unknown_start.start, MatchStart::Ships);
     let off: MatchSettings =
-        toml::from_str("atmospheres = false\nwind = false\nstorms = false").unwrap();
+        toml::from_str("atmospheres = false\nwind = false\nstorms = false\nwildlife = false")
+            .unwrap();
     assert!(!off.storms);
+    assert!(!off.wildlife);
     assert!(!off.wind);
     assert!(!off.atmospheres);
     assert_eq!(

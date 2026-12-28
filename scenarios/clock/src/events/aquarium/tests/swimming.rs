@@ -70,9 +70,9 @@ fn capture_swimming_review() {
                         [
                             round(f.position.x / pitch),
                             round(f.position.y / pitch),
-                            round(f.pitch),
-                            round(f.facing),
-                            round(f.tail_phase.rem_euclid(std::f32::consts::TAU)),
+                            round(f.pose.pitch),
+                            round(f.pose.facing),
+                            round(f.pose.tail_phase.rem_euclid(std::f32::consts::TAU)),
                         ]
                     })
                 })

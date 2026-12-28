@@ -2179,6 +2179,7 @@ fn ui_state(
             match_wind: window.get_launcher_match_wind(),
             match_storms: window.get_launcher_match_storms(),
             match_plants: window.get_launcher_match_plants(),
+            match_wildlife: window.get_launcher_match_wildlife(),
             match_climate: window.get_launcher_match_climate().to_string(),
             match_start: window.get_launcher_match_start().to_string(),
             combat_break_interval: window.get_launcher_combat_break_interval().to_string(),

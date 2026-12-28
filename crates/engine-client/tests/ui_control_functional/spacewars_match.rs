@@ -525,6 +525,12 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = harness.press_guarded(UiAction::Right, &state);
         assert_eq!(control_value(&state, plants), Some("On"));
         harness.capture_screenshot("plants-next-match.png");
+        state = harness.press_guarded(UiAction::Down, &state);
+        assert_eq!(selected_control(&state), "launcher.settings.match.wildlife");
+        let wildlife = "launcher.settings.match.wildlife.next";
+        assert_eq!(control_value(&state, wildlife), Some("On"));
+        state = harness.press_guarded(UiAction::Right, &state);
+        assert_eq!(control_value(&state, wildlife), Some("Off"));
         let climate = "launcher.settings.match.climate.next";
         assert_eq!(control_value(&state, climate), Some("Varied"));
         state = harness.press_guarded(UiAction::Down, &state);
@@ -553,6 +559,8 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
             assert_eq!(status["match_wind"], "off");
             assert_eq!(status["match_storms"], "off");
             assert_eq!(status["match_plants"], "on");
+            assert_eq!(status["match_wildlife"], "off");
+            assert_eq!(status["lake_fish"], "0");
             assert_eq!(status["match_climate"], "Frost");
             assert_eq!(status["planet_climates"], "Frost,Frost,Frost");
             assert!(status["plant_moss_patches"].parse::<usize>().unwrap() > 0);
