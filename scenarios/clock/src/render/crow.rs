@@ -100,8 +100,7 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout, chris
             facing_right: crow.facing_right,
             pecking: crow.phase == Phase::Pecking
                 && crate::crow::HEAD_DOWN.contains(&(crow.phase_tick % crate::crow::PECK_PERIOD)),
-            wing: matches!(crow.phase, Phase::Entering | Phase::Flying | Phase::Leaving)
-                .then_some(crow.flight.wing),
+            wing: crow.wing_pose(),
             lean: crow.lean(),
             hop: 0.0,
             scarf: christmas_scarf(christmas_lights),

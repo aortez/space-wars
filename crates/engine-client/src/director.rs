@@ -89,9 +89,15 @@ pub(crate) struct ActiveLease {
     pub prev_jump_held: bool,
     /// Ticks elapsed while executing an `emote` beat.
     pub emote_tick: u32,
-    /// True once a one-shot emote (such as a crow hop/flap) has been triggered
-    /// for this lease.
-    pub emote_dispatched: bool,
+    /// Bitmask of actor members (`1 << member`, or bit `0` for single actors)
+    /// for which a one-shot emote has been successfully dispatched.
+    pub emote_dispatched_mask: u8,
+    /// Resident visitor identity observed when this lease took control (e.g.
+    /// Clock Crow `visit_id`) so physical departure can be distinguished from
+    /// visit timeout or a subsequent visit.
+    pub visit_id: Option<u64>,
+    /// Bitmask of flock members observed active under this lease.
+    pub seen_members_mask: u8,
 }
 
 impl ActiveLease {
@@ -110,7 +116,9 @@ impl ActiveLease {
             transfer_edge_sent: false,
             prev_jump_held: false,
             emote_tick: 0,
-            emote_dispatched: false,
+            emote_dispatched_mask: 0,
+            visit_id: None,
+            seen_members_mask: 0,
         }
     }
 
@@ -280,6 +288,12 @@ impl LeaseTable {
         self.leases.is_empty()
     }
 
+    /// True if at least one lease is actively executing (not latched in
+    /// `human_override` and not terminally completed).
+    pub(crate) fn has_executing(&self) -> bool {
+        self.leases.values().any(ActiveLease::is_executing)
+    }
+
     /// Advances all leases by one 60 Hz simulation tick and removes expired
     /// entries, returning metadata for the leases that expired.
     pub(crate) fn tick_all(&mut self) -> Vec<ExpiredLease> {
@@ -363,7 +377,27 @@ pub(crate) fn scripted_duck_controls(
                         dive: active_beat,
                     };
                 }
-                DirectorEmote::Flap | DirectorEmote::Look => {}
+                DirectorEmote::Look => {
+                    let want_face = face_dir.unwrap_or_else(|| {
+                        if (emote_tick / 45).is_multiple_of(2) {
+                            -1.0
+                        } else {
+                            1.0
+                        }
+                    });
+                    if want_face.abs() > 1e-3
+                        && want_face * current_facing < 0.0
+                        && vel.x.abs() < 2.0
+                    {
+                        return CreatureControls {
+                            move_milli: (want_face.signum() * 160.0) as i16,
+                            jump: false,
+                            run: false,
+                            dive: false,
+                        };
+                    }
+                }
+                DirectorEmote::Flap => {}
             }
         }
         // Turn cleanly toward an optional facing target via a gentle movement nudge.
@@ -460,11 +494,20 @@ impl SpeechBubbleTable {
         self.bubbles.is_empty()
     }
 
-    pub(crate) fn tick_all(&mut self) {
+    pub(crate) fn tick_by(&mut self, ticks: u64) -> bool {
+        if ticks == 0 || self.bubbles.is_empty() {
+            return false;
+        }
+        let before = self.bubbles.len();
         self.bubbles.retain(|_, bubble| {
-            bubble.remaining_ticks = bubble.remaining_ticks.saturating_sub(1);
+            bubble.remaining_ticks = bubble.remaining_ticks.saturating_sub(ticks);
             bubble.remaining_ticks > 0
         });
+        self.bubbles.len() != before
+    }
+
+    pub(crate) fn tick_all(&mut self) -> bool {
+        self.tick_by(1)
     }
 
     pub(crate) fn annotate_scene(&self, state: &mut SceneState) {
@@ -479,9 +522,20 @@ impl SpeechBubbleTable {
     }
 }
 
+/// Host-side speech bubble table coupled with a presentation revision and last
+/// observed simulation tick (used to expire speech deterministically on both
+/// in-process and worker-backed scenarios while preserving pause behavior).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct SpeechClockState {
+    pub table: SpeechBubbleTable,
+    pub revision: u64,
+    pub last_worker_tick: Option<u64>,
+}
+
 /// High z-layer placing ephemeral comic bubbles cleanly above stage art.
-const SPEECH_BUBBLE_LAYER: i32 = 220;
+pub(crate) const SPEECH_BUBBLE_LAYER: i32 = 220;
 const SPEECH_FONT_PX: f32 = 16.0;
+const SPEECH_MIN_FONT_PX: f32 = 7.0;
 const SPEECH_WRAP_COLS: usize = 26;
 
 fn wrap_speech_lines(text: &str, max_cols: usize) -> Vec<String> {
@@ -555,27 +609,58 @@ fn circle_points(cx: f32, cy: f32, r: f32) -> Vec<RenderPoint> {
 
 /// Draws active comic speech/thought/shout bubbles above speaking actors in
 /// world space so both software and GPU + Slint text overlays present them cleanly.
+///
+/// Uses each player pane's actual viewport from [`crate::render::frame_viewports`],
+/// skips minimaps and full-window HUD overlay frames, and scales/clamps bubble
+/// geometry safely even on very small landscape or portrait viewports.
 pub(crate) fn overlay_speech_bubbles(
     frames: &mut [RenderFrame],
     viewport: Viewport,
+    layout: crate::render::FrameLayout,
     state: &SceneState,
     bubbles: &SpeechBubbleTable,
 ) {
     if bubbles.is_empty() || frames.is_empty() {
         return;
     }
-    let aspect = viewport.aspect_ratio().max(0.1);
-    let vp_height = viewport.height.max(120.0);
-    for frame in frames.iter_mut() {
+    let panes = crate::render::frame_viewports(viewport, frames.len(), layout);
+    let player_pane_limit = match layout {
+        crate::render::FrameLayout::PlayerViewsWithMinimaps => {
+            layout.player_count(frames.len()).unwrap_or(frames.len())
+        }
+        crate::render::FrameLayout::SpacewarsLocalPlay if frames.len() >= 4 => 2,
+        _ => frames.len(),
+    };
+    let frame_count = frames.len();
+    for (index, (frame, pane)) in frames.iter_mut().zip(panes).enumerate() {
+        if index >= player_pane_limit || layout.is_minimap(frame_count, index) {
+            continue;
+        }
+        if !pane.width.is_finite()
+            || !pane.height.is_finite()
+            || pane.width < 24.0
+            || pane.height < 24.0
+        {
+            continue;
+        }
+        let aspect = (pane.width / pane.height).max(0.1);
         let bounds = frame.camera.world_bounds(aspect);
-        let world_h = (bounds.max.y - bounds.min.y).max(1.0);
-        let world_per_px = world_h / vp_height;
-        let font_px = SPEECH_FONT_PX;
-        let line_h = font_px * 1.28 * world_per_px;
-        let char_w = font_px * 0.56 * world_per_px;
-        let pad_x = font_px * 0.7 * world_per_px;
-        let pad_y = font_px * 0.55 * world_per_px;
-        let margin = font_px * 0.9 * world_per_px;
+        let world_w = bounds.max.x - bounds.min.x;
+        let world_h = bounds.max.y - bounds.min.y;
+        if !world_w.is_finite() || !world_h.is_finite() || world_w <= 1e-3 || world_h <= 1e-3 {
+            continue;
+        }
+        let world_per_px = world_h / pane.height;
+        let base_font_px = SPEECH_FONT_PX
+            .min((pane.height * 0.16).max(SPEECH_MIN_FONT_PX))
+            .min((pane.width * 0.08).max(SPEECH_MIN_FONT_PX));
+        let margin_x = (base_font_px * 0.75 * world_per_px).min(world_w * 0.06);
+        let margin_y = (base_font_px * 0.75 * world_per_px).min(world_h * 0.06);
+        let max_hw = (world_w * 0.5 - margin_x).max(0.0);
+        let max_hh = (world_h * 0.5 - margin_y).max(0.0);
+        if max_hw <= 1e-3 || max_hh <= 1e-3 {
+            continue;
+        }
         let head_lift = world_h * 0.11;
 
         for actor in &state.actors {
@@ -584,27 +669,74 @@ pub(crate) fn overlay_speech_bubbles(
             };
             let anchor_x = actor.pos[0];
             let anchor_y = actor.pos[1];
-            if anchor_x < bounds.min.x - 10.0
+            if !anchor_x.is_finite()
+                || !anchor_y.is_finite()
+                || anchor_x < bounds.min.x - 10.0
                 || anchor_x > bounds.max.x + 10.0
                 || anchor_y < bounds.min.y - 10.0
                 || anchor_y > bounds.max.y + 10.0
             {
                 continue;
             }
-            let lines = wrap_speech_lines(&bubble.text, SPEECH_WRAP_COLS);
+            let wrap_cols = ((pane.width * 0.72) / (base_font_px * 0.56).max(1.0))
+                .floor()
+                .clamp(6.0, SPEECH_WRAP_COLS as f32) as usize;
+            let mut lines = wrap_speech_lines(&bubble.text, wrap_cols);
+
+            let mut font_px = base_font_px;
+            let mut line_h = font_px * 1.28 * world_per_px;
+            let mut pad_y = font_px * 0.55 * world_per_px;
+            let max_fit_lines = (((2.0 * max_hh - 2.0 * pad_y) / line_h.max(1e-4)).floor() as isize)
+                .clamp(0, 4) as usize;
+            if max_fit_lines == 0 {
+                // Shrink font proportionally for very short panes; skip if unreadable.
+                let needed_px = (2.0 * max_hh) / (2.38 * world_per_px).max(1e-4);
+                if needed_px < SPEECH_MIN_FONT_PX {
+                    continue;
+                }
+                font_px = needed_px.min(base_font_px);
+                line_h = font_px * 1.28 * world_per_px;
+                pad_y = font_px * 0.55 * world_per_px;
+                lines.truncate(1);
+            } else if lines.len() > max_fit_lines {
+                lines.truncate(max_fit_lines);
+                if let Some(last) = lines.last_mut()
+                    && !last.ends_with('…')
+                {
+                    last.push('…');
+                }
+            }
+            let char_w = font_px * 0.56 * world_per_px;
+            let pad_x = font_px * 0.7 * world_per_px;
             let max_chars = lines
                 .iter()
                 .map(|l| l.chars().count())
                 .max()
                 .unwrap_or(1)
                 .max(3) as f32;
-            let hw = (max_chars * char_w * 0.5 + pad_x).min((bounds.max.x - bounds.min.x) * 0.42);
-            let hh = (lines.len() as f32 * line_h * 0.5 + pad_y).max(line_h * 0.8);
+            let hw = (max_chars * char_w * 0.5 + pad_x)
+                .min(world_w * 0.44)
+                .min(max_hw);
+            let hh = (lines.len() as f32 * line_h * 0.5 + pad_y)
+                .max(line_h * 0.65)
+                .min(max_hh);
 
             let desired_cx = anchor_x;
             let desired_cy = anchor_y + head_lift + hh;
-            let cx = desired_cx.clamp(bounds.min.x + margin + hw, bounds.max.x - margin - hw);
-            let cy = desired_cy.clamp(bounds.min.y + margin + hh, bounds.max.y - margin - hh);
+            let min_cx = bounds.min.x + margin_x + hw;
+            let max_cx = bounds.max.x - margin_x - hw;
+            let cx = if min_cx <= max_cx {
+                desired_cx.clamp(min_cx, max_cx)
+            } else {
+                0.5 * (bounds.min.x + bounds.max.x)
+            };
+            let min_cy = bounds.min.y + margin_y + hh;
+            let max_cy = bounds.max.y - margin_y - hh;
+            let cy = if min_cy <= max_cy {
+                desired_cy.clamp(min_cy, max_cy)
+            } else {
+                0.5 * (bounds.min.y + bounds.max.y)
+            };
 
             let (fill, border, text_color) = match bubble.style {
                 SpeechBubbleStyle::Speech => (
@@ -1321,7 +1453,13 @@ mod tests {
         let mut frame = RenderFrame::default();
         frame.camera = engine_common::Camera2::new(RenderPoint::ZERO, 120.0);
         let mut frames = vec![frame];
-        overlay_speech_bubbles(&mut frames, Viewport::new(800.0, 480.0), &state, &bubbles);
+        overlay_speech_bubbles(
+            &mut frames,
+            Viewport::new(800.0, 480.0),
+            crate::render::FrameLayout::EqualHorizontal,
+            &state,
+            &bubbles,
+        );
 
         let text_lines: Vec<String> = frames[0]
             .layers
@@ -1359,5 +1497,131 @@ mod tests {
             bubbles.tick_all();
         }
         assert!(bubbles.is_empty());
+    }
+
+    #[test]
+    fn speech_overlay_fits_small_viewports_and_skips_spacewars_minimaps_while_rendering_text() {
+        use spacewars_control::{
+            SCENE_STATE_SCHEMA_VERSION, SceneActor, SceneActorController, SceneActorKind,
+        };
+        let mut bubbles = SpeechBubbleTable::default();
+        bubbles.set(
+            "spacewars.ship:0",
+            "This is a deliberately long four-line dialogue line to stress tiny viewport clamping!",
+            SpeechBubbleStyle::Speech,
+            2_000,
+        );
+        let state = SceneState {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            scenario: "spacewars-classic".into(),
+            scenario_revision: 1,
+            tick: 1,
+            paused: false,
+            game_over: false,
+            clock: None,
+            spacewars: None,
+            actors: vec![SceneActor {
+                id: "spacewars.ship:0".into(),
+                kind: SceneActorKind::Ship,
+                seat: Some(0),
+                pos: [0.0, 0.0],
+                vel: [0.0, 0.0],
+                posture: "flying".into(),
+                health: Some(1.0),
+                energy: Some(1.0),
+                controller: SceneActorController::Scripted,
+                brain: None,
+                facing: None,
+                saying: None,
+                current_goal: None,
+                lease: None,
+            }],
+        };
+
+        // B2: Small landscape (800x120), small portrait (120x300), and degenerate (40x40)
+        // viewports must never panic on clamp bounds.
+        for vp in [
+            Viewport::new(800.0, 120.0),
+            Viewport::new(120.0, 300.0),
+            Viewport::new(40.0, 40.0),
+            Viewport::new(12.0, 12.0),
+        ] {
+            let mut frame = RenderFrame::default();
+            frame.camera = engine_common::Camera2::new(RenderPoint::ZERO, 120.0);
+            let mut frames = vec![frame];
+            overlay_speech_bubbles(
+                &mut frames,
+                vp,
+                crate::render::FrameLayout::EqualHorizontal,
+                &state,
+                &bubbles,
+            );
+            for layer in &frames[0].layers {
+                for prim in &layer.primitives {
+                    if let RenderPrimitive::Polygon(poly) = prim {
+                        for pt in &poly.points {
+                            assert!(pt.x.is_finite() && pt.y.is_finite());
+                        }
+                    }
+                }
+            }
+        }
+
+        // N7: Classic Spacewars (2 player panes + 2 minimaps) draws speech only on
+        // player panes and emits visible speech text while suppressing world text.
+        let mut frames = vec![RenderFrame::default(); 4];
+        for frame in &mut frames {
+            frame.camera = engine_common::Camera2::new(RenderPoint::ZERO, 120.0);
+            frame.push_primitive(
+                10,
+                RenderPrimitive::Text(RenderText {
+                    position: RenderPoint::ZERO,
+                    text: "world-label".into(),
+                    color: RenderColor::rgb(1.0, 1.0, 1.0),
+                    size: 14.0,
+                    anchor: TextAnchor::Center,
+                }),
+            );
+        }
+        let vp = Viewport::new(1280.0, 720.0);
+        overlay_speech_bubbles(
+            &mut frames,
+            vp,
+            crate::render::FrameLayout::SpacewarsLocalPlay,
+            &state,
+            &bubbles,
+        );
+        // Player panes (0, 1) receive bubbles; minimaps (2, 3) do not.
+        for player_idx in [0usize, 1] {
+            assert!(
+                frames[player_idx]
+                    .layers
+                    .iter()
+                    .any(|l| l.z == SPEECH_BUBBLE_LAYER),
+                "player pane {player_idx} must render speech bubble"
+            );
+        }
+        for map_idx in [2usize, 3] {
+            assert!(
+                !frames[map_idx]
+                    .layers
+                    .iter()
+                    .any(|l| l.z >= SPEECH_BUBBLE_LAYER),
+                "minimap pane {map_idx} must not render speech bubbles"
+            );
+        }
+        let overlay = crate::render::raster_text_overlay(
+            &frames,
+            vp,
+            crate::render::FrameLayout::SpacewarsLocalPlay,
+        );
+        assert!(
+            !overlay.is_empty(),
+            "Classic Spacewars must still project speech bubble text into the text overlay"
+        );
+        assert!(
+            overlay.iter().all(|p| p.text.as_str() != "world-label"),
+            "Classic Spacewars must keep non-speech world text suppressed"
+        );
     }
 }

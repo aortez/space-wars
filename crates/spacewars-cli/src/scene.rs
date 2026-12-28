@@ -524,15 +524,15 @@ fn format_state_human(state: &SceneState) -> String {
             if let Some(exit_side) = &clock.duck_exit_side {
                 stage_parts.push(format!("duck_exit={exit_side}"));
             }
-            if let Some(perches) = &clock.digit_perches
-                && !perches.is_empty()
-            {
+            if let Some(perches) = &clock.digit_perches {
                 let summary: Vec<String> = perches
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| format!("d{i}=({:.1},{:.1})", p[0], p[1]))
+                    .filter_map(|(i, p)| p.map(|p| format!("d{i}=({:.1},{:.1})", p[0], p[1])))
                     .collect();
-                stage_parts.push(format!("perches=[{}]", summary.join(" ")));
+                if !summary.is_empty() {
+                    stage_parts.push(format!("perches=[{}]", summary.join(" ")));
+                }
             }
             let _ = writeln!(out, "Stage: {}", stage_parts.join(" "));
         }
@@ -850,7 +850,7 @@ mod tests {
                 arena_bounds: [-70.0, -40.0, 70.0, 40.0],
                 floor_y: Some(-40.0),
                 duck_exit_side: Some("right".into()),
-                digit_perches: Some(vec![[-48.0, 17.6]]),
+                digit_perches: Some(vec![Some([-48.0, 17.6]), None, None, None]),
                 digits: Vec::new(),
                 active_visitors: vec!["duck".into()],
                 configured_brains: SceneClockBrainConfig {

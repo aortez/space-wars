@@ -665,3 +665,176 @@ fn crow_avoids_wet_landings_in_real_rain_without_changing_the_water() {
     );
     eprintln!("8 paired rain visits; {wet_departures} wet departures; identical water states");
 }
+
+#[test]
+fn flat_stage_duck_completes_both_entry_sides_autonomously_and_after_hold_release() {
+    let dt = Duration::from_secs_f64(1.0 / 60.0);
+    for (entry_right, hold_ticks) in [(false, 0u64), (true, 0), (false, 60), (true, 60)] {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                event_profile: ClockEventProfile::Off,
+                ..ClockConfig::default()
+            },
+            77,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(12, 34, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        assert!(state.trigger_staged_event(ClockEventKind::Duck, None, true, Some(entry_right)));
+        if hold_ticks > 0 {
+            state.set_duck_director_hold(true);
+            for _ in 0..hold_ticks {
+                ClockScenario::step(&mut state, &[], dt);
+            }
+            state.set_duck_director_hold(false);
+        }
+        let mut exited = false;
+        for _ in 0..=events::duck::DUCK_TICKS + 600 {
+            ClockScenario::step(&mut state, &[], dt);
+            if state
+                .duck_state()
+                .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited))
+            {
+                exited = true;
+                break;
+            }
+            if !state.has_duck_visit() {
+                break;
+            }
+        }
+        assert!(
+            exited,
+            "flat-stage duck (entry_right={entry_right}, hold_ticks={hold_ticks}) must complete visit cleanly without panicking"
+        );
+    }
+}
+
+#[test]
+fn perched_crow_flap_renders_wing_pose_and_look_leans_visibly() {
+    let dt = Duration::from_secs_f64(1.0 / 60.0);
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            event_profile: ClockEventProfile::Off,
+            ..ClockConfig::default()
+        },
+        42,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(12, 34, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    assert!(state.preview_crows(1));
+    let perch = state.scene_digit_perches(0)[0];
+    assert!(state.direct_scripted_crow(0, perch, false));
+    let mut perched = false;
+    for _ in 0..360 {
+        ClockScenario::step(&mut state, &[], dt);
+        if state
+            .crow_states()
+            .first()
+            .is_some_and(|c| c.phase == engine_common::ClockCrowPhase::Perched)
+        {
+            perched = true;
+            break;
+        }
+    }
+    assert!(perched, "directed crow should land on perch");
+
+    // Idle perched crow keeps wings folded.
+    let base_polys = ClockScenario::render_frame(&state)
+        .layers
+        .iter()
+        .flat_map(|l| &l.primitives)
+        .filter(|p| matches!(p, engine_common::RenderPrimitive::Polygon(_)))
+        .count();
+    assert!(state.crow().unwrap().wing_pose().is_none());
+
+    // Triggering Flap animates a visible wing polygon while remaining Perched.
+    assert!(state.direct_scripted_crow_emote(0, ClockCrowEmote::Flap));
+    ClockScenario::step(&mut state, &[], dt);
+    assert_eq!(state.crow().unwrap().phase, crow::Phase::Perched);
+    assert!(state.crow().unwrap().wing_pose().is_some());
+    let flap_polys = ClockScenario::render_frame(&state)
+        .layers
+        .iter()
+        .flat_map(|l| &l.primitives)
+        .filter(|p| matches!(p, engine_common::RenderPrimitive::Polygon(_)))
+        .count();
+    assert!(
+        flap_polys > base_polys,
+        "perched Flap emote must render an extra wing polygon ({flap_polys} vs {base_polys})"
+    );
+
+    // Triggering Look produces a visible forward lean and glance while Perched.
+    let before_facing = state.crow().unwrap().facing_right;
+    assert!(state.direct_scripted_crow_emote(0, ClockCrowEmote::Look));
+    for _ in 0..10 {
+        ClockScenario::step(&mut state, &[], dt);
+    }
+    assert_eq!(state.crow().unwrap().phase, crow::Phase::Perched);
+    assert_ne!(state.crow().unwrap().facing_right, before_facing);
+    assert!(
+        state.crow().unwrap().lean() > 0.1,
+        "perched Look emote must visibly lean forward"
+    );
+}
+
+#[test]
+fn director_auto_event_hold_suppresses_minute_rollover_digit_slide_while_updating_time() {
+    let dt = Duration::from_secs_f64(1.0 / 60.0);
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            event_profile: ClockEventProfile::Calm,
+            ..ClockConfig::default()
+        },
+        17,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(20, 15, 59).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    state.set_director_auto_events_hold(true);
+    let event_id_before = state.event_id();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(20, 16, 0).unwrap(),
+        )],
+        dt,
+    );
+    assert_eq!(state.event_kind(), None);
+    assert_eq!(state.event_id(), event_id_before);
+    assert_eq!(
+        state.reading().map(|r| (r.hour, r.minute)),
+        Some((20, 16)),
+        "displayed time must still advance during director hold"
+    );
+
+    // Once hold is released, the next contiguous minute rollover triggers DigitSlide normally.
+    state.set_director_auto_events_hold(false);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(20, 16, 59).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(20, 17, 0).unwrap(),
+        )],
+        dt,
+    );
+    assert_eq!(state.event_kind(), Some(ClockEventKind::DigitSlide));
+}

@@ -1029,6 +1029,18 @@ impl Controller {
                     self.direction = -self.direction;
                     self.navigator.plan = None;
                     self.cleared = 0;
+                    if last == 0 {
+                        // A continuous single-surface course (such as a flat stage)
+                        // has no second surface to jump to; head straight back
+                        // toward the opposite wall instead of indexing `source - 1`.
+                        let next_wall = if self.direction > 0.0 {
+                            width - radius * 3.0
+                        } else {
+                            radius * 3.0
+                        };
+                        self.behavior = ClockDuckBehavior::Turning;
+                        return pace(next_wall, capabilities.speed);
+                    }
                 } else {
                     self.behavior = ClockDuckBehavior::Turning;
                     return pace(wall, capabilities.speed);

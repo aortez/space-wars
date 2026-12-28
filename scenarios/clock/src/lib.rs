@@ -29,6 +29,7 @@ mod crow_group_tests;
 mod crow_tests;
 pub mod evergreen;
 pub use calendar::ClockDate;
+pub use crow::DirectedCrowEmote as ClockCrowEmote;
 pub use events::duck::{DuckDeparture, DuckTraveler, DuckVisitor};
 #[cfg(test)]
 mod digit_slide_tests;
@@ -797,6 +798,10 @@ pub struct ClockState {
     spider_visit: Option<spider::visit::SpiderVisit>,
     spider_accounting: spider::SpiderAccounting,
     crow_visit: Option<crow::CrowVisit>,
+    /// Physical departure flags `(visit_id, departed_per_member)` recorded when
+    /// the most recent crow visit ends, so directors distinguish physical exit
+    /// from timeout.
+    last_crow_departures: Option<(u64, [bool; crow::MAX_CROWS])>,
     player_crow: Option<crow::PlayerCrow>,
     // How many crows the next crow visit brings, when `preview_crows` or a
     // staged trigger asks for a number. Otherwise the admission draws it from
@@ -2677,6 +2682,7 @@ impl ClockState {
             returning: traveler.returning,
             scarf: traveler.scarf,
         });
+        duck.set_visit_id(traveler.visit_id);
         assert!(
             !self.arena.holds(arena::Owner::Visit),
             "one visit holds the arena at a time"
@@ -3017,7 +3023,8 @@ impl ClockState {
 
     /// The crow leaves the arena with its perches.
     fn finish_crow_visit(&mut self) {
-        if self.crow_visit.take().is_some() {
+        if let Some(visit) = self.crow_visit.take() {
+            self.last_crow_departures = Some((visit.visit_id(), visit.departed_physically()));
             self.arena.release(arena::Owner::Crow);
             self.schedule.retire(ClockEventKind::Crow);
             self.sync_event_schedule();
@@ -3747,6 +3754,7 @@ impl ClockState {
                 // entering from the left means travelling right (`direction = +1.0`).
                 duck.face(if entry_right { -1.0 } else { 1.0 });
             }
+            duck.set_visit_id(self.schedule.event_id);
             duck.select_jump_profile(self.config.duck_jump_profile);
             duck.select_direct_flap_landing(self.config.duck_direct_flap_landing);
             assert!(
@@ -4152,9 +4160,9 @@ impl ClockState {
                         && self
                             .reading
                             .is_some_and(events::new_year::in_pre_countdown_hush)));
-            if new_year_due.is_some() {
+            if !self.director_auto_events_held && new_year_due.is_some() {
                 self.start_event(ClockEventKind::NewYear);
-            } else if santa_year.is_some() {
+            } else if !self.director_auto_events_held && santa_year.is_some() {
                 self.start_event(ClockEventKind::Santa);
             } else if !holiday_hush
                 && !self.director_auto_events_held
@@ -4802,7 +4810,10 @@ impl ClockState {
             self.sync_event_schedule();
         }
         self.show(next, minute_changed);
-        if slide && let Some(kind) = self.schedule.time_change_event() {
+        if slide
+            && !self.director_auto_events_held
+            && let Some(kind) = self.schedule.time_change_event()
+        {
             self.start_event_from(kind, Some(previous), false);
         }
     }
@@ -5001,6 +5012,7 @@ impl Scenario for ClockScenario {
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
+            last_crow_departures: None,
             player_crow: None,
             crow_visit_size: None,
             duck_flat_stage_next: false,

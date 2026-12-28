@@ -991,9 +991,11 @@ impl ClockDuckBrainHost {
         };
         let driver = &mut roster.drivers_mut()[active_idx];
         let prev = driver.last_controls();
-        let remaining_seconds = scenario_clock::duck_training::VISIT_TICKS
-            .saturating_sub(visit_tick.unwrap_or(0)) as f32
-            / 60.0;
+        let remaining_seconds = state.duck_remaining_seconds().unwrap_or_else(|| {
+            scenario_clock::duck_training::VISIT_TICKS.saturating_sub(visit_tick.unwrap_or(0))
+                as f32
+                / 60.0
+        });
         let context = CreatureContext {
             goal,
             remaining_seconds,
@@ -1963,13 +1965,13 @@ impl ClockTankBrainHost {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum ScriptedCrowOrder {
     Point {
         point: engine_core::Vec2,
         peck: bool,
         face_right: Option<bool>,
-        emote_hop: Option<bool>,
+        emote: Option<(String, scenario_clock::ClockCrowEmote)>,
     },
     Exit(bool),
 }
@@ -2057,8 +2059,15 @@ impl ClockClientScenario {
         lease: &crate::director::ActiveLease,
         ground_exit: bool,
         member_hint: Option<usize>,
+        require_perch_support: bool,
     ) -> Option<engine_core::Vec2> {
-        self.resolve_clock_target_spec(&lease.goal.target, Some(lease), ground_exit, member_hint)
+        self.resolve_clock_target_spec(
+            &lease.goal.target,
+            Some(lease),
+            ground_exit,
+            member_hint,
+            require_perch_support,
+        )
     }
 
     fn resolve_clock_target_spec(
@@ -2067,6 +2076,7 @@ impl ClockClientScenario {
         lease: Option<&crate::director::ActiveLease>,
         ground_exit: bool,
         member_hint: Option<usize>,
+        require_perch_support: bool,
     ) -> Option<engine_core::Vec2> {
         use engine_core::Vec2;
         use spacewars_control::{DirectorExitSide, DirectorTarget};
@@ -2087,6 +2097,9 @@ impl ClockClientScenario {
                         None => mid,
                     };
                     return Some(perches[idx]);
+                }
+                if require_perch_support {
+                    return None;
                 }
                 let bounds = self.state.scene_digit_bounds();
                 let b = bounds.get(*slot)?;
@@ -2163,32 +2176,158 @@ impl ClockClientScenario {
         }
     }
 
+    /// Resolves the physical world-space target for a Clock Duck lease,
+    /// shared across immediate evaluation, 60 Hz execution, and `scene state`.
+    fn resolve_effective_duck_target(
+        &self,
+        lease: &crate::director::ActiveLease,
+        duck_pos: Option<engine_core::Vec2>,
+    ) -> Option<engine_core::Vec2> {
+        let raw = self.resolve_clock_target(lease, true, None, false)?;
+        if lease.goal.directive == spacewars_control::DirectorDirective::Follow
+            && let Some(pos) = duck_pos
+        {
+            Some(crate::director::standoff_point(
+                pos,
+                raw,
+                lease.stand_off(3.0),
+            ))
+        } else {
+            Some(raw)
+        }
+    }
+
+    /// Resolves the physical world-space target for a Clock Crow lease
+    /// (including floor standoff when perching/pecking beside a ground actor),
+    /// shared across immediate evaluation, 60 Hz execution, and `scene state`.
+    fn resolve_effective_crow_target(
+        &self,
+        lease: &crate::director::ActiveLease,
+        member: Option<usize>,
+        crow_pos: Option<engine_core::Vec2>,
+    ) -> Option<engine_core::Vec2> {
+        use spacewars_control::{DirectorDirective, DirectorTarget};
+        let raw = self.resolve_clock_target(lease, false, member, true)?;
+        if lease.goal.directive == DirectorDirective::Follow
+            && let Some(pos) = crow_pos
+        {
+            Some(crate::director::standoff_point(
+                pos,
+                raw,
+                lease.stand_off(3.0),
+            ))
+        } else if matches!(
+            lease.goal.directive,
+            DirectorDirective::Perch | DirectorDirective::Peck
+        ) && matches!(lease.goal.target, DirectorTarget::Actor { .. })
+        {
+            let stand_off = lease.stand_off(6.0);
+            let side = crow_pos.map_or(1.0, |pos| if pos.x >= raw.x { 1.0 } else { -1.0 });
+            Some(engine_core::Vec2::new(
+                raw.x + side * stand_off,
+                self.state.scene_floor_y(),
+            ))
+        } else {
+            Some(raw)
+        }
+    }
+
+    fn crow_phase(&self, member: usize) -> Option<engine_common::ClockCrowPhase> {
+        self.state
+            .crow_states()
+            .into_iter()
+            .find(|c| usize::from(c.member) == member)
+            .map(|c| c.phase)
+    }
+
+    fn crow_directive_arrived(
+        &self,
+        lease: &crate::director::ActiveLease,
+        member: usize,
+        pos: engine_core::Vec2,
+        goal_pos: engine_core::Vec2,
+    ) -> bool {
+        use engine_common::ClockCrowPhase;
+        use spacewars_control::DirectorDirective;
+        let in_radius = (goal_pos - pos).length() <= lease.arrival_radius(2.5);
+        if !in_radius {
+            return false;
+        }
+        match lease.goal.directive {
+            DirectorDirective::Perch => self.crow_phase(member) == Some(ClockCrowPhase::Perched),
+            DirectorDirective::Peck => self.crow_phase(member) == Some(ClockCrowPhase::Pecking),
+            DirectorDirective::Emote => matches!(
+                self.crow_phase(member),
+                Some(ClockCrowPhase::Perched | ClockCrowPhase::Pecking)
+            ),
+            DirectorDirective::Exit => false,
+            _ => true,
+        }
+    }
+
+    fn is_duck_c3_active(&self) -> bool {
+        if self.state.duck_brain_controls_active() && !self.scripted_duck_lease_claimed {
+            return true;
+        }
+        self.duck_brain.as_ref().is_some_and(|b| {
+            b.roster.is_some()
+                && (b.active.is_some()
+                    || (!self.state.has_duck_visit()
+                        && b.mode == engine_common::ClockDuckBrainMode::Neural))
+        })
+    }
+
+    fn is_crow_c3_active(&self, member: Option<usize>) -> bool {
+        if self.state.crow_brain_controls_active() {
+            return match member {
+                Some(m) => self
+                    .crow_brain
+                    .as_ref()
+                    .and_then(|b| b.member_drivers.get(m))
+                    .is_some_and(Option::is_some),
+                None => self
+                    .crow_brain
+                    .as_ref()
+                    .is_some_and(|b| b.member_drivers.iter().any(Option::is_some)),
+            };
+        }
+        !self.state.has_crow_visit()
+            && self.crow_brain.as_ref().is_some_and(|b| {
+                b.roster.is_some() && b.mode == engine_common::ClockCrowBrainMode::Neural
+            })
+    }
+
     fn release_expired_scripted_claims(&mut self, expired: &[crate::director::ExpiredLease]) {
         for entry in expired {
             let id = entry.actor.as_str();
             if id == "clock.duck" {
-                self.state.set_duck_director_hold(false);
-                if self.scripted_duck_lease_claimed {
-                    self.state.release_duck_from_brain();
-                    self.scripted_duck_lease_claimed = false;
+                if !entry.human_overridden {
+                    self.state.set_duck_director_hold(false);
+                    if self.scripted_duck_lease_claimed {
+                        self.state.release_duck_from_brain();
+                        self.scripted_duck_lease_claimed = false;
+                    }
                 }
             } else if id == "clock.lamp:left" {
                 self.state.clear_lamp_director_look(0);
             } else if id == "clock.lamp:right" {
                 self.state.clear_lamp_director_look(1);
             } else if id == "clock.crow" {
-                for member in 0..engine_common::CLOCK_MAX_CROWS {
-                    if self.leases.get(&format!("clock.crow:{member}")).is_none() {
-                        if self.scripted_crow_lease_claimed[member] {
-                            self.state.clear_scripted_crow_direct(member);
-                            self.scripted_crow_lease_claimed[member] = false;
+                if !entry.human_overridden {
+                    for member in 0..engine_common::CLOCK_MAX_CROWS {
+                        if self.leases.get(&format!("clock.crow:{member}")).is_none() {
+                            if self.scripted_crow_lease_claimed[member] {
+                                self.state.clear_scripted_crow_direct(member);
+                                self.scripted_crow_lease_claimed[member] = false;
+                            }
+                            self.state.set_neural_crow_directed_goal(member, None);
                         }
-                        self.state.set_neural_crow_directed_goal(member, None);
                     }
                 }
             } else if let Some(rest) = id.strip_prefix("clock.crow:")
                 && let Ok(member) = rest.parse::<usize>()
                 && member < engine_common::CLOCK_MAX_CROWS
+                && !entry.human_overridden
                 && self.leases.get("clock.crow").is_none()
             {
                 if self.scripted_crow_lease_claimed[member] {
@@ -2206,7 +2345,7 @@ impl ClockClientScenario {
             }
         }
         self.state
-            .set_director_auto_events_hold(!self.leases.is_empty());
+            .set_director_auto_events_hold(self.leases.has_executing());
     }
 
     fn evaluate_clock_lease_status_immediate(&mut self, canonical_actor: &str) {
@@ -2217,8 +2356,9 @@ impl ClockClientScenario {
         };
         if canonical_actor == "clock.duck" {
             if self.state.player_duck_session().is_some() {
-                self.leases
-                    .set_status(canonical_actor, LeaseEvalStatus::HumanOverride);
+                self.leases.latch_human_override(canonical_actor);
+                self.state
+                    .set_director_auto_events_hold(self.leases.has_executing());
                 return;
             }
             if !self.state.has_duck_visit() {
@@ -2226,21 +2366,19 @@ impl ClockClientScenario {
                     .set_status(canonical_actor, LeaseEvalStatus::Blocked);
                 return;
             }
+            if lease.goal.directive == DirectorDirective::Exit {
+                self.state.extend_duck_director_exit_window();
+            }
             let Some((pos, _, _, _)) = self.state.duck_scene_motion() else {
                 self.leases
                     .set_status(canonical_actor, LeaseEvalStatus::Blocked);
                 return;
             };
-            let Some(raw) = self.resolve_clock_target(&lease, true, None) else {
+            let pos = engine_core::Vec2::new(pos[0], pos[1]);
+            let Some(goal) = self.resolve_effective_duck_target(&lease, Some(pos)) else {
                 self.leases
                     .set_status(canonical_actor, LeaseEvalStatus::TargetLost);
                 return;
-            };
-            let pos = engine_core::Vec2::new(pos[0], pos[1]);
-            let goal = if lease.goal.directive == DirectorDirective::Follow {
-                crate::director::standoff_point(pos, raw, lease.stand_off(3.0))
-            } else {
-                raw
             };
             let arrived = !matches!(
                 lease.goal.directive,
@@ -2256,8 +2394,9 @@ impl ClockClientScenario {
             );
         } else if canonical_actor == "clock.crow" || canonical_actor.starts_with("clock.crow:") {
             if self.state.player_crow_session().is_some() {
-                self.leases
-                    .set_status(canonical_actor, LeaseEvalStatus::HumanOverride);
+                self.leases.latch_human_override(canonical_actor);
+                self.state
+                    .set_director_auto_events_hold(self.leases.has_executing());
                 return;
             }
             if !self.state.has_crow_visit() {
@@ -2265,19 +2404,34 @@ impl ClockClientScenario {
                     .set_status(canonical_actor, LeaseEvalStatus::Blocked);
                 return;
             }
+            let member = canonical_actor
+                .strip_prefix("clock.crow:")
+                .and_then(|s| s.parse::<usize>().ok());
+            if let Some(visit_id) = self.state.crow_visit_id()
+                && let Some(live) = self.leases.get_mut(canonical_actor)
+            {
+                live.visit_id = Some(visit_id);
+                if let Some(m) = member {
+                    if self.state.crow_scene_kinematics(m).is_some() {
+                        live.seen_members_mask |= 1u8 << m;
+                    }
+                } else {
+                    for m in self.state.crow_visit_members() {
+                        if m < engine_common::CLOCK_MAX_CROWS {
+                            live.seen_members_mask |= 1u8 << m;
+                            if let Some((p, _, _, _)) = self.state.crow_scene_kinematics(m) {
+                                live.per_member_self_pos.entry(m).or_insert(p);
+                            }
+                        }
+                    }
+                }
+            }
             if lease.goal.directive == DirectorDirective::Exit {
                 self.leases
                     .set_status(canonical_actor, LeaseEvalStatus::Active);
                 return;
             }
-            let member = canonical_actor
-                .strip_prefix("clock.crow:")
-                .and_then(|s| s.parse::<usize>().ok());
-            let Some(raw) = self.resolve_clock_target(&lease, false, member) else {
-                self.leases
-                    .set_status(canonical_actor, LeaseEvalStatus::TargetLost);
-                return;
-            };
+            let lease = self.leases.get(canonical_actor).cloned().unwrap_or(lease);
             if let Some(m) = member {
                 let Some((pos, _, _, _)) = self.state.crow_scene_kinematics(m) else {
                     self.leases
@@ -2285,12 +2439,13 @@ impl ClockClientScenario {
                     return;
                 };
                 let pos = engine_core::Vec2::new(pos[0], pos[1]);
-                let goal = if lease.goal.directive == DirectorDirective::Follow {
-                    crate::director::standoff_point(pos, raw, lease.stand_off(3.0))
-                } else {
-                    raw
+                let Some(goal) = self.resolve_effective_crow_target(&lease, Some(m), Some(pos))
+                else {
+                    self.leases
+                        .set_status(canonical_actor, LeaseEvalStatus::TargetLost);
+                    return;
                 };
-                let arrived = (goal - pos).length() <= lease.arrival_radius(2.5);
+                let arrived = self.crow_directive_arrived(&lease, m, pos, goal);
                 self.leases.set_status(
                     canonical_actor,
                     if arrived {
@@ -2300,8 +2455,38 @@ impl ClockClientScenario {
                     },
                 );
             } else {
-                self.leases
-                    .set_status(canonical_actor, LeaseEvalStatus::Active);
+                let active_members = self.state.crow_visit_members();
+                if active_members.is_empty() {
+                    self.leases
+                        .set_status(canonical_actor, LeaseEvalStatus::Blocked);
+                    return;
+                }
+                let mut all_arrived = true;
+                for m in active_members {
+                    let pos = self
+                        .state
+                        .crow_scene_kinematics(m)
+                        .map(|(p, _, _, _)| engine_core::Vec2::new(p[0], p[1]));
+                    let Some(goal) = self.resolve_effective_crow_target(&lease, Some(m), pos)
+                    else {
+                        self.leases
+                            .set_status(canonical_actor, LeaseEvalStatus::TargetLost);
+                        return;
+                    };
+                    if let Some(pos) = pos
+                        && !self.crow_directive_arrived(&lease, m, pos, goal)
+                    {
+                        all_arrived = false;
+                    }
+                }
+                self.leases.set_status(
+                    canonical_actor,
+                    if all_arrived {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Active
+                    },
+                );
             }
         } else if let Some(rest) = canonical_actor.strip_prefix("clock.tank:")
             && let Ok(slot) = rest.parse::<usize>()
@@ -2316,7 +2501,7 @@ impl ClockClientScenario {
                     .set_status(canonical_actor, LeaseEvalStatus::Blocked);
                 return;
             };
-            let Some(raw) = self.resolve_clock_target(&lease, true, None) else {
+            let Some(raw) = self.resolve_clock_target(&lease, true, None, false) else {
                 self.leases
                     .set_status(canonical_actor, LeaseEvalStatus::TargetLost);
                 return;
@@ -2342,7 +2527,8 @@ impl ClockClientScenario {
             );
         } else if canonical_actor == "clock.lamp:left" || canonical_actor == "clock.lamp:right" {
             let lamp_idx = usize::from(canonical_actor == "clock.lamp:right");
-            let Some(target) = self.resolve_clock_target(&lease, false, None) else {
+            let Some(target) = self.resolve_clock_target(&lease, false, None, false) else {
+                self.state.clear_lamp_director_look(lamp_idx);
                 self.leases
                     .set_status(canonical_actor, LeaseEvalStatus::TargetLost);
                 return;
@@ -2354,6 +2540,8 @@ impl ClockClientScenario {
             self.leases
                 .set_status(canonical_actor, LeaseEvalStatus::Active);
         }
+        self.state
+            .set_director_auto_events_hold(self.leases.has_executing());
     }
 
     fn prepare_brains_and_leases(&mut self, actions: &[Action]) {
@@ -2373,14 +2561,35 @@ impl ClockClientScenario {
                 .filter_map(ClockAction::decode)
                 .any(|a| matches!(a, ClockAction::TogglePlayerCrow(_)));
 
-        // Pause automatic background Clock events while any director lease is
-        // holding the stage, and keep the duck's timeout open while directed.
+        // Latch human takeover BEFORE evaluating stage holds or selecting orders
+        // so overridden leases never execute or keep stage holds alive.
+        if human_duck_taking_over {
+            self.leases.latch_human_override("clock.duck");
+            self.scripted_duck_lease_claimed = false;
+        }
+        if human_crow_taking_over {
+            self.leases.latch_human_override("clock.crow");
+            for m in 0..engine_common::CLOCK_MAX_CROWS {
+                self.leases.latch_human_override(&format!("clock.crow:{m}"));
+                self.state.set_neural_crow_directed_goal(m, None);
+            }
+            self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
+        }
+
+        // Pause automatic background Clock events while any executing director
+        // lease holds the stage, and keep the duck's timeout open while directed.
         self.state
-            .set_director_auto_events_hold(!self.leases.is_empty());
+            .set_director_auto_events_hold(self.leases.has_executing());
+        let duck_executing_exit = self.leases.get("clock.duck").is_some_and(|lease| {
+            lease.is_executing() && lease.goal.directive == DirectorDirective::Exit
+        });
         let duck_held = self.leases.get("clock.duck").is_some_and(|lease| {
             lease.is_executing() && lease.goal.directive != DirectorDirective::Exit
         });
         self.state.set_duck_director_hold(duck_held);
+        if duck_executing_exit {
+            self.state.extend_duck_director_exit_window();
+        }
 
         // 1. Duck: human > active lease (C3 or scripted) > autonomous fallback.
         let mut duck_goal_override: Option<NavigationGoal> = None;
@@ -2397,14 +2606,13 @@ impl ClockClientScenario {
             .state
             .duck_state()
             .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited));
-        if let Some(mut lease) = self.leases.get("clock.duck").cloned()
-            && !lease.is_terminal_complete()
+        if let Some(mut lease) = self
+            .leases
+            .get("clock.duck")
+            .filter(|l| l.is_executing())
+            .cloned()
         {
-            if human_duck_taking_over {
-                self.leases
-                    .set_status("clock.duck", LeaseEvalStatus::HumanOverride);
-                self.scripted_duck_lease_claimed = false;
-            } else if duck_exited
+            if duck_exited
                 && lease.goal.directive == DirectorDirective::Exit
                 && lease.saw_actor_active
             {
@@ -2430,13 +2638,8 @@ impl ClockClientScenario {
                         live.latched_self_pos = Some(pos);
                     }
                 }
-                if let Some(raw_target) = self.resolve_clock_target(&lease, true, None) {
-                    let pos_v = Vec2::new(pos[0], pos[1]);
-                    let goal_pos = if lease.goal.directive == DirectorDirective::Follow {
-                        crate::director::standoff_point(pos_v, raw_target, lease.stand_off(3.0))
-                    } else {
-                        raw_target
-                    };
+                let pos_v = Vec2::new(pos[0], pos[1]);
+                if let Some(goal_pos) = self.resolve_effective_duck_target(&lease, Some(pos_v)) {
                     let arrival = lease.arrival_radius(2.0);
                     let in_radius = (goal_pos - pos_v).length() <= arrival;
                     let arrived = match lease.goal.directive {
@@ -2468,7 +2671,7 @@ impl ClockClientScenario {
                         .face
                         .as_ref()
                         .and_then(|target| {
-                            self.resolve_clock_target_spec(target, Some(&lease), true, None)
+                            self.resolve_clock_target_spec(target, Some(&lease), true, None, false)
                         })
                         .map(|fp| fp.x - pos_v.x);
                     let emote = (lease.goal.directive == DirectorDirective::Emote).then(|| {
@@ -2571,40 +2774,33 @@ impl ClockClientScenario {
         // 2. Crows: human > active lease (C3 or scripted) > autonomous fallback.
         let mut crow_goal_overrides = [None; engine_common::CLOCK_MAX_CROWS];
         let mut scripted_crow_orders: [Option<ScriptedCrowOrder>; engine_common::CLOCK_MAX_CROWS] =
-            [None; engine_common::CLOCK_MAX_CROWS];
-        if human_crow_taking_over {
+            [const { None }; engine_common::CLOCK_MAX_CROWS];
+        if !human_crow_taking_over && !self.state.has_crow_visit() {
             if let Some(live) = self.leases.get_mut("clock.crow")
-                && !live.is_terminal_complete()
+                && live.is_executing()
             {
-                live.status = LeaseEvalStatus::HumanOverride;
+                let exited = live.goal.directive == DirectorDirective::Exit
+                    && live.saw_actor_active
+                    && live.visit_id.is_some_and(|vid| {
+                        self.state
+                            .crow_visit_departed_physically(vid, live.seen_members_mask)
+                    });
+                live.status = if exited {
+                    LeaseEvalStatus::Arrived
+                } else {
+                    LeaseEvalStatus::Blocked
+                };
             }
             for m in 0..engine_common::CLOCK_MAX_CROWS {
                 if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
-                    && !live.is_terminal_complete()
+                    && live.is_executing()
                 {
-                    live.status = LeaseEvalStatus::HumanOverride;
-                }
-                self.state.set_neural_crow_directed_goal(m, None);
-            }
-            self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
-        } else if !self.state.has_crow_visit() {
-            if let Some(live) = self.leases.get_mut("clock.crow")
-                && !live.is_terminal_complete()
-            {
-                live.status =
-                    if live.goal.directive == DirectorDirective::Exit && live.saw_actor_active {
-                        LeaseEvalStatus::Arrived
-                    } else {
-                        LeaseEvalStatus::Blocked
-                    };
-            }
-            for m in 0..engine_common::CLOCK_MAX_CROWS {
-                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
-                    && !live.is_terminal_complete()
-                {
-                    live.status = if live.goal.directive == DirectorDirective::Exit
+                    let exited = live.goal.directive == DirectorDirective::Exit
                         && live.saw_actor_active
-                    {
+                        && live
+                            .visit_id
+                            .is_some_and(|vid| self.state.crow_member_departed_physically(vid, m));
+                    live.status = if exited {
                         LeaseEvalStatus::Arrived
                     } else {
                         LeaseEvalStatus::Blocked
@@ -2612,24 +2808,37 @@ impl ClockClientScenario {
                 }
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
-        } else {
+        } else if !human_crow_taking_over {
             let active_members = self.state.crow_visit_members();
+            let visit_id = self.state.crow_visit_id();
             if !active_members.is_empty()
                 && let Some(live) = self.leases.get_mut("clock.crow")
-                && !live.is_terminal_complete()
+                && live.is_executing()
             {
                 live.saw_actor_active = true;
+                if let Some(vid) = visit_id {
+                    live.visit_id.get_or_insert(vid);
+                }
+                for &m in &active_members {
+                    if m < engine_common::CLOCK_MAX_CROWS {
+                        live.seen_members_mask |= 1u8 << m;
+                    }
+                }
             }
-            // Mark any targeted member lease not in the active flock as Arrived (if exiting) or Blocked.
+            // Mark any targeted member lease not in the active flock as Arrived (only on
+            // physical departure) or Blocked.
             for m in 0..engine_common::CLOCK_MAX_CROWS {
                 let key = format!("clock.crow:{m}");
                 if !active_members.contains(&m)
                     && let Some(live) = self.leases.get_mut(&key)
-                    && !live.is_terminal_complete()
+                    && live.is_executing()
                 {
-                    live.status = if live.goal.directive == DirectorDirective::Exit
+                    let exited = live.goal.directive == DirectorDirective::Exit
                         && live.saw_actor_active
-                    {
+                        && live
+                            .visit_id
+                            .is_some_and(|vid| self.state.crow_member_departed_physically(vid, m));
+                    live.status = if exited {
                         LeaseEvalStatus::Arrived
                     } else {
                         LeaseEvalStatus::Blocked
@@ -2645,24 +2854,32 @@ impl ClockClientScenario {
                 let (lease_key, mut lease) = if let Some(l) = self
                     .leases
                     .get(&member_key)
-                    .filter(|l| !l.is_terminal_complete())
+                    .filter(|l| l.is_executing())
                     .cloned()
                 {
                     (member_key, l)
                 } else if let Some(l) = self
                     .leases
                     .get("clock.crow")
-                    .filter(|l| !l.is_terminal_complete())
+                    .filter(|l| l.is_executing())
                     .cloned()
                 {
                     ("clock.crow".to_owned(), l)
                 } else {
                     continue;
                 };
-                if !lease.saw_actor_active {
+                if !lease.saw_actor_active || lease.visit_id.is_none() {
                     lease.saw_actor_active = true;
+                    if let Some(vid) = visit_id {
+                        lease.visit_id.get_or_insert(vid);
+                    }
+                    lease.seen_members_mask |= 1u8 << member;
                     if let Some(live) = self.leases.get_mut(&lease_key) {
                         live.saw_actor_active = true;
+                        if let Some(vid) = visit_id {
+                            live.visit_id.get_or_insert(vid);
+                        }
+                        live.seen_members_mask |= 1u8 << member;
                     }
                 }
                 let pos_arr = self
@@ -2699,14 +2916,10 @@ impl ClockClientScenario {
                             side: DirectorExitSide::Auto,
                         } => pos_arr.is_none_or(|p| p[0] >= 0.0),
                         _ => self
-                            .resolve_clock_target(&lease, false, Some(member))
+                            .resolve_clock_target(&lease, false, Some(member), false)
                             .is_none_or(|p| p.x >= 0.0),
                     };
-                    let [min_x, min_y, max_x, max_y] = self.state.scene_arena_bounds();
-                    let exit_pt = Vec2::new(
-                        if right { max_x + 8.0 } else { min_x - 8.0 },
-                        0.5 * (min_y + max_y),
-                    );
+                    let exit_pt = self.state.scene_crow_exit_point(right);
                     crow_goal_overrides[member] =
                         Some((scenario_clock::crow_training::StageKind::Exit, exit_pt));
                     scripted_crow_orders[member] = Some(ScriptedCrowOrder::Exit(right));
@@ -2717,7 +2930,9 @@ impl ClockClientScenario {
                     }
                     continue;
                 }
-                let Some(raw_target) = self.resolve_clock_target(&lease, false, Some(member))
+                let pos = pos_arr.map_or(Vec2::ZERO, |[x, y]| Vec2::new(x, y));
+                let Some(goal_pos) =
+                    self.resolve_effective_crow_target(&lease, Some(member), Some(pos))
                 else {
                     if lease_key == "clock.crow" {
                         flock_status = Some(LeaseEvalStatus::TargetLost);
@@ -2726,23 +2941,6 @@ impl ClockClientScenario {
                             .set_status(&lease_key, LeaseEvalStatus::TargetLost);
                     }
                     continue;
-                };
-                let pos = pos_arr.map_or(Vec2::ZERO, |[x, y]| Vec2::new(x, y));
-                let floor_y = self.state.scene_floor_y();
-                let goal_pos = if lease.goal.directive == DirectorDirective::Follow {
-                    crate::director::standoff_point(pos, raw_target, lease.stand_off(3.0))
-                } else if matches!(
-                    lease.goal.directive,
-                    DirectorDirective::Perch | DirectorDirective::Peck
-                ) && matches!(lease.goal.target, DirectorTarget::Actor { .. })
-                {
-                    // When perching/pecking beside another ground actor (e.g.
-                    // `clock.duck`), land cleanly on the stage floor beside them.
-                    let stand_off = lease.stand_off(6.0);
-                    let side = if pos.x >= raw_target.x { 1.0 } else { -1.0 };
-                    Vec2::new(raw_target.x + side * stand_off, floor_y)
-                } else {
-                    raw_target
                 };
                 let peck = lease.goal.directive == DirectorDirective::Peck;
                 let stage = if peck {
@@ -2755,21 +2953,33 @@ impl ClockClientScenario {
                     .face
                     .as_ref()
                     .and_then(|target| {
-                        self.resolve_clock_target_spec(target, Some(&lease), false, Some(member))
+                        self.resolve_clock_target_spec(
+                            target,
+                            Some(&lease),
+                            false,
+                            Some(member),
+                            false,
+                        )
                     })
                     .map(|fp| fp.x >= pos.x);
-                let mut emote_hop = None;
-                if lease.goal.directive == DirectorDirective::Emote && !lease.emote_dispatched {
-                    let want_hop = !matches!(
-                        lease.goal.emote,
-                        Some(spacewars_control::DirectorEmote::Flap)
-                    );
-                    emote_hop = Some(want_hop);
-                    if let Some(live) = self.leases.get_mut(&lease_key) {
-                        live.emote_dispatched = true;
-                    }
-                }
-                let arrived = (goal_pos - pos).length() <= lease.arrival_radius(2.5);
+                let member_bit = 1u8 << member;
+                let emote = if lease.goal.directive == DirectorDirective::Emote
+                    && (lease.emote_dispatched_mask & member_bit) == 0
+                {
+                    let crow_emote = match lease.goal.emote {
+                        Some(spacewars_control::DirectorEmote::Flap) => {
+                            scenario_clock::ClockCrowEmote::Flap
+                        }
+                        Some(spacewars_control::DirectorEmote::Look) => {
+                            scenario_clock::ClockCrowEmote::Look
+                        }
+                        _ => scenario_clock::ClockCrowEmote::Hop,
+                    };
+                    Some((lease_key.clone(), crow_emote))
+                } else {
+                    None
+                };
+                let arrived = self.crow_directive_arrived(&lease, member, pos, goal_pos);
                 let eval = if arrived {
                     LeaseEvalStatus::Arrived
                 } else {
@@ -2788,7 +2998,7 @@ impl ClockClientScenario {
                     point: goal_pos,
                     peck,
                     face_right,
-                    emote_hop,
+                    emote,
                 });
             }
             if let Some(status) = flock_status {
@@ -2810,19 +3020,22 @@ impl ClockClientScenario {
         for member in 0..engine_common::CLOCK_MAX_CROWS {
             if crow_c3_driven[member] {
                 self.scripted_crow_lease_claimed[member] = false;
-            } else if let Some(order) = scripted_crow_orders[member] {
+            } else if let Some(order) = scripted_crow_orders[member].take() {
                 let applied = match order {
                     ScriptedCrowOrder::Point {
                         point,
                         peck,
                         face_right,
-                        emote_hop,
+                        emote,
                     } => {
                         let ok = self.state.direct_scripted_crow(member, point, peck);
                         if ok {
                             self.state.direct_scripted_crow_face(member, face_right);
-                            if let Some(hop) = emote_hop {
-                                self.state.direct_scripted_crow_emote(member, hop);
+                            if let Some((lease_key, crow_emote)) = emote
+                                && self.state.direct_scripted_crow_emote(member, crow_emote)
+                                && let Some(live) = self.leases.get_mut(&lease_key)
+                            {
+                                live.emote_dispatched_mask |= 1u8 << member;
                             }
                         }
                         ok
@@ -2842,7 +3055,7 @@ impl ClockClientScenario {
 
         // 2b. Ceiling lamps (`clock.lamp:left`, `clock.lamp:right`).
         for (lamp_idx, key) in [(0usize, "clock.lamp:left"), (1usize, "clock.lamp:right")] {
-            let Some(mut lease) = self.leases.get(key).cloned() else {
+            let Some(mut lease) = self.leases.get(key).filter(|l| l.is_executing()).cloned() else {
                 self.state.clear_lamp_director_look(lamp_idx);
                 continue;
             };
@@ -2854,7 +3067,8 @@ impl ClockClientScenario {
                     live.latched_self_pos = Some(p);
                 }
             }
-            let Some(target) = self.resolve_clock_target(&lease, false, None) else {
+            let Some(target) = self.resolve_clock_target(&lease, false, None, false) else {
+                self.state.clear_lamp_director_look(lamp_idx);
                 self.leases.set_status(key, LeaseEvalStatus::TargetLost);
                 continue;
             };
@@ -2879,7 +3093,8 @@ impl ClockClientScenario {
         let mut scripted_tank_orders: [Option<ScriptedTankOrder>; 2] = [None, None];
         for slot in 0..2 {
             let key = format!("clock.tank:{slot}");
-            let Some(mut lease) = self.leases.get(&key).cloned() else {
+            let Some(mut lease) = self.leases.get(&key).filter(|l| l.is_executing()).cloned()
+            else {
                 continue;
             };
             let weapons_free = lease.weapons_free();
@@ -2903,7 +3118,7 @@ impl ClockClientScenario {
                     live.latched_self_pos = Some(p);
                 }
             }
-            let Some(raw_target) = self.resolve_clock_target(&lease, true, None) else {
+            let Some(raw_target) = self.resolve_clock_target(&lease, true, None, false) else {
                 self.leases.set_status(&key, LeaseEvalStatus::TargetLost);
                 // B6: Preserve weapons-hold / neutral controls even when target is lost so
                 // neither C3 nor autonomous scripted CPU fires under an active lease.
@@ -3017,6 +3232,7 @@ impl ClockClientScenario {
             .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited));
         if duck_exited {
             if let Some(live) = self.leases.get_mut("clock.duck")
+                && live.is_executing()
                 && live.goal.directive == DirectorDirective::Exit
                 && live.saw_actor_active
             {
@@ -3024,21 +3240,44 @@ impl ClockClientScenario {
             }
             self.scripted_duck_lease_claimed = false;
         } else if !self.state.has_duck_visit() {
+            if let Some(live) = self.leases.get_mut("clock.duck")
+                && live.is_executing()
+                && live.goal.directive == DirectorDirective::Exit
+            {
+                live.status = LeaseEvalStatus::Blocked;
+            }
             self.scripted_duck_lease_claimed = false;
         }
         if !self.state.has_crow_visit() {
             if let Some(live) = self.leases.get_mut("clock.crow")
+                && live.is_executing()
                 && live.goal.directive == DirectorDirective::Exit
                 && live.saw_actor_active
             {
-                live.status = LeaseEvalStatus::Arrived;
+                let exited = live.visit_id.is_some_and(|vid| {
+                    self.state
+                        .crow_visit_departed_physically(vid, live.seen_members_mask)
+                });
+                live.status = if exited {
+                    LeaseEvalStatus::Arrived
+                } else {
+                    LeaseEvalStatus::Blocked
+                };
             }
             for m in 0..engine_common::CLOCK_MAX_CROWS {
                 if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                    && live.is_executing()
                     && live.goal.directive == DirectorDirective::Exit
                     && live.saw_actor_active
                 {
-                    live.status = LeaseEvalStatus::Arrived;
+                    let exited = live
+                        .visit_id
+                        .is_some_and(|vid| self.state.crow_member_departed_physically(vid, m));
+                    live.status = if exited {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Blocked
+                    };
                 }
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
@@ -3047,35 +3286,77 @@ impl ClockClientScenario {
             for m in 0..engine_common::CLOCK_MAX_CROWS {
                 if !active_members.contains(&m) {
                     if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                        && live.is_executing()
                         && live.goal.directive == DirectorDirective::Exit
                         && live.saw_actor_active
                     {
-                        live.status = LeaseEvalStatus::Arrived;
+                        let exited = live
+                            .visit_id
+                            .is_some_and(|vid| self.state.crow_member_departed_physically(vid, m));
+                        live.status = if exited {
+                            LeaseEvalStatus::Arrived
+                        } else {
+                            LeaseEvalStatus::Blocked
+                        };
                     }
                     self.scripted_crow_lease_claimed[m] = false;
                 }
             }
+            // Refresh landed arrival posture right after the physics step so
+            // `Perch`/`Peck` leases flip to `arrived` on the exact touchdown tick.
+            let mut flock_post_status: Option<LeaseEvalStatus> = None;
+            for &m in &active_members {
+                let member_key = format!("clock.crow:{m}");
+                let (lease_key, lease) = if let Some(l) = self
+                    .leases
+                    .get(&member_key)
+                    .filter(|l| l.is_executing() && l.goal.directive != DirectorDirective::Exit)
+                    .cloned()
+                {
+                    (member_key, l)
+                } else if let Some(l) = self
+                    .leases
+                    .get("clock.crow")
+                    .filter(|l| l.is_executing() && l.goal.directive != DirectorDirective::Exit)
+                    .cloned()
+                {
+                    ("clock.crow".to_owned(), l)
+                } else {
+                    continue;
+                };
+                if let Some((pos_arr, _, _, _)) = self.state.crow_scene_kinematics(m) {
+                    let pos = engine_core::Vec2::new(pos_arr[0], pos_arr[1]);
+                    if let Some(goal_pos) =
+                        self.resolve_effective_crow_target(&lease, Some(m), Some(pos))
+                    {
+                        let eval = if self.crow_directive_arrived(&lease, m, pos, goal_pos) {
+                            LeaseEvalStatus::Arrived
+                        } else {
+                            LeaseEvalStatus::Active
+                        };
+                        if lease_key == "clock.crow" {
+                            flock_post_status = Some(match flock_post_status {
+                                Some(LeaseEvalStatus::Active) => LeaseEvalStatus::Active,
+                                _ => eval,
+                            });
+                        } else {
+                            self.leases.set_status(&lease_key, eval);
+                        }
+                    }
+                }
+            }
+            if let Some(status) = flock_post_status {
+                self.leases.set_status("clock.crow", status);
+            }
         }
         if self.state.player_duck_session().is_some() {
-            if let Some(live) = self.leases.get_mut("clock.duck")
-                && !live.is_terminal_complete()
-            {
-                live.status = LeaseEvalStatus::HumanOverride;
-            }
+            self.leases.latch_human_override("clock.duck");
             self.scripted_duck_lease_claimed = false;
         }
         if self.state.player_crow_session().is_some() {
-            if let Some(live) = self.leases.get_mut("clock.crow")
-                && !live.is_terminal_complete()
-            {
-                live.status = LeaseEvalStatus::HumanOverride;
-            }
+            self.leases.latch_human_override("clock.crow");
             for m in 0..engine_common::CLOCK_MAX_CROWS {
-                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
-                    && !live.is_terminal_complete()
-                {
-                    live.status = LeaseEvalStatus::HumanOverride;
-                }
+                self.leases.latch_human_override(&format!("clock.crow:{m}"));
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
         }
@@ -3085,6 +3366,8 @@ impl ClockClientScenario {
         if !expired.is_empty() {
             self.release_expired_scripted_claims(&expired);
         }
+        self.state
+            .set_director_auto_events_hold(self.leases.has_executing());
     }
 }
 
@@ -3677,13 +3960,16 @@ impl ClientScenario for ClockClientScenario {
             let current_goal = self
                 .leases
                 .get("clock.duck")
+                .filter(|lease| lease.is_executing())
                 .and_then(|lease| {
-                    self.resolve_clock_target(lease, true, None).map(|p| {
-                        spacewars_control::SceneGoalSummary {
-                            kind: lease.goal.directive.as_str().into(),
-                            pos: Some([p.x, p.y]),
-                            label: Some(lease.goal.target.format_compact()),
-                        }
+                    self.resolve_effective_duck_target(
+                        lease,
+                        Some(engine_core::Vec2::new(pos[0], pos[1])),
+                    )
+                    .map(|p| spacewars_control::SceneGoalSummary {
+                        kind: lease.goal.directive.as_str().into(),
+                        pos: Some([p.x, p.y]),
+                        label: Some(lease.goal.target.format_compact()),
                     })
                 })
                 .or_else(|| {
@@ -3735,7 +4021,14 @@ impl ClientScenario for ClockClientScenario {
                 energy: Some((f32::from(player_crow.energy_milli) / 1000.0).clamp(0.0, 1.0)),
                 controller: spacewars_control::SceneActorController::Human,
                 brain: None,
-                facing: None,
+                facing: Some(
+                    if player_crow.facing_right {
+                        "right"
+                    } else {
+                        "left"
+                    }
+                    .into(),
+                ),
                 saying: None,
                 current_goal: None,
                 lease: self
@@ -3761,15 +4054,20 @@ impl ClientScenario for ClockClientScenario {
                 let active_lease = self
                     .leases
                     .get(&member_id)
-                    .or_else(|| self.leases.get("clock.crow"));
+                    .filter(|l| l.is_executing())
+                    .or_else(|| self.leases.get("clock.crow").filter(|l| l.is_executing()));
                 let current_goal = active_lease
                     .and_then(|lease| {
-                        self.resolve_clock_target(lease, false, Some(member))
-                            .map(|p| spacewars_control::SceneGoalSummary {
-                                kind: lease.goal.directive.as_str().into(),
-                                pos: Some([p.x, p.y]),
-                                label: Some(lease.goal.target.format_compact()),
-                            })
+                        self.resolve_effective_crow_target(
+                            lease,
+                            Some(member),
+                            Some(engine_core::Vec2::new(pos[0], pos[1])),
+                        )
+                        .map(|p| spacewars_control::SceneGoalSummary {
+                            kind: lease.goal.directive.as_str().into(),
+                            pos: Some([p.x, p.y]),
+                            label: Some(lease.goal.target.format_compact()),
+                        })
                     })
                     .or_else(|| {
                         kin.and_then(|(_, _, _, g)| {
@@ -3810,7 +4108,7 @@ impl ClientScenario for ClockClientScenario {
                     energy,
                     controller,
                     brain,
-                    facing: None,
+                    facing: Some(if crow.facing_right { "right" } else { "left" }.into()),
                     saying: None,
                     current_goal,
                     lease,
@@ -3862,15 +4160,18 @@ impl ClientScenario for ClockClientScenario {
                         Some(label),
                     )
                 };
-                let current_goal = self.leases.get(&tank_id).and_then(|lease| {
-                    self.resolve_clock_target(lease, true, None).map(|p| {
-                        spacewars_control::SceneGoalSummary {
-                            kind: lease.goal.directive.as_str().into(),
-                            pos: Some([p.x, p.y]),
-                            label: Some(lease.goal.target.format_compact()),
-                        }
-                    })
-                });
+                let current_goal = self
+                    .leases
+                    .get(&tank_id)
+                    .filter(|l| l.is_executing())
+                    .and_then(|lease| {
+                        self.resolve_clock_target(lease, true, None, false)
+                            .map(|p| spacewars_control::SceneGoalSummary {
+                                kind: lease.goal.directive.as_str().into(),
+                                pos: Some([p.x, p.y]),
+                                label: Some(lease.goal.target.format_compact()),
+                            })
+                    });
                 actors.push(spacewars_control::SceneActor {
                     id: tank_id.clone(),
                     kind: spacewars_control::SceneActorKind::Tank,
@@ -3915,9 +4216,10 @@ impl ClientScenario for ClockClientScenario {
 
         // Ceiling spotlight lamps (`clock.lamp:left`, `clock.lamp:right`).
         for (lamp_idx, lamp_id) in [(0usize, "clock.lamp:left"), (1usize, "clock.lamp:right")] {
-            let (_, target, narrow, brightness, directed) = self.state.scene_lamp_state(lamp_idx);
+            let (head, target, narrow, brightness, directed) =
+                self.state.scene_lamp_state(lamp_idx);
             let posture = if narrow > 0.25 { "spotlight" } else { "steady" };
-            let goal = (narrow > 0.05 || directed).then(|| spacewars_control::SceneGoalSummary {
+            let goal = Some(spacewars_control::SceneGoalSummary {
                 kind: if directed { "direct" } else { "track" }.into(),
                 pos: Some([target.x, target.y]),
                 label: Some(format!("narrow={narrow:.2}")),
@@ -3926,7 +4228,7 @@ impl ClientScenario for ClockClientScenario {
                 id: lamp_id.into(),
                 kind: spacewars_control::SceneActorKind::Lamp,
                 seat: Some(lamp_idx),
-                pos: [target.x, target.y],
+                pos: [head.x, head.y],
                 vel: [0.0, 0.0],
                 posture: posture.into(),
                 health: None,
@@ -3954,12 +4256,13 @@ impl ClientScenario for ClockClientScenario {
             active_visitors.push("tanks".into());
         }
 
-        let digit_perches: Vec<[f32; 2]> = (0..4)
-            .filter_map(|slot| {
+        let digit_perches: Vec<Option<[f32; 2]>> = (0..4)
+            .map(|slot| {
                 let perches = self.state.scene_digit_perches(slot);
                 perches.get(perches.len() / 2).map(|p| [p.x, p.y])
             })
             .collect();
+        let has_any_perch = digit_perches.iter().any(Option::is_some);
 
         Some(spacewars_control::SceneState {
             schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
@@ -3980,7 +4283,7 @@ impl ClientScenario for ClockClientScenario {
                     .state
                     .duck_exit_side_right()
                     .map(|r| if r { "right" } else { "left" }.into()),
-                digit_perches: (!digit_perches.is_empty()).then_some(digit_perches),
+                digit_perches: has_any_perch.then_some(digit_perches),
                 digits,
                 active_visitors,
                 configured_brains,
@@ -4107,6 +4410,29 @@ impl ClientScenario for ClockClientScenario {
                     directive.as_str()
                 )));
             }
+            if directive == DirectorDirective::Emote {
+                if self.is_duck_c3_active() {
+                    return Err(super::SceneBrainError::InvalidRequest(
+                        "expressive emote directives on clock.duck require the scripted controller"
+                            .into(),
+                    ));
+                }
+                let emote = request
+                    .goal
+                    .emote
+                    .unwrap_or(spacewars_control::DirectorEmote::Hop);
+                if !matches!(
+                    emote,
+                    spacewars_control::DirectorEmote::Hop
+                        | spacewars_control::DirectorEmote::Dive
+                        | spacewars_control::DirectorEmote::Look
+                ) {
+                    return Err(super::SceneBrainError::InvalidRequest(format!(
+                        "emote {:?} is not supported on clock.duck; supported emotes: hop, dive, look",
+                        emote.as_str()
+                    )));
+                }
+            }
             let pos = self.state.duck_scene_motion().map(|(p, _, _, _)| p);
             ("clock.duck".to_owned(), pos)
         } else if actor == "clock.crow" {
@@ -4125,12 +4451,33 @@ impl ClientScenario for ClockClientScenario {
                     directive.as_str()
                 )));
             }
-            // Flock-wide directives supersede any lingering per-member leases
-            // so the entire flock responds uniformly.
-            let superseded = self.leases.clear(Some("clock.crow"));
-            if !superseded.is_empty() {
-                self.release_expired_scripted_claims(&superseded);
+            if directive == DirectorDirective::Emote {
+                if self.is_crow_c3_active(None) {
+                    return Err(super::SceneBrainError::InvalidRequest(
+                        "expressive emote directives on clock.crow require the scripted controller"
+                            .into(),
+                    ));
+                }
+                let emote = request
+                    .goal
+                    .emote
+                    .unwrap_or(spacewars_control::DirectorEmote::Hop);
+                if !matches!(
+                    emote,
+                    spacewars_control::DirectorEmote::Hop
+                        | spacewars_control::DirectorEmote::Flap
+                        | spacewars_control::DirectorEmote::Look
+                ) {
+                    return Err(super::SceneBrainError::InvalidRequest(format!(
+                        "emote {:?} is not supported on clock.crow; supported emotes: hop, flap, look",
+                        emote.as_str()
+                    )));
+                }
             }
+            // Atomically supersede lingering per-member leases in the table
+            // without clearing physical scripted claims so perched birds stay
+            // perched when transferring ownership to a flock-wide lease.
+            let _ = self.leases.clear(Some("clock.crow"));
             let pos = self.state.crow_states().first().map(|c| {
                 [
                     c.position_milli[0] as f32 / 1000.0,
@@ -4164,6 +4511,29 @@ impl ClientScenario for ClockClientScenario {
                     "directive {:?} is not supported on clock.crow",
                     directive.as_str()
                 )));
+            }
+            if directive == DirectorDirective::Emote {
+                if self.is_crow_c3_active(Some(member)) {
+                    return Err(super::SceneBrainError::InvalidRequest(
+                        "expressive emote directives on clock.crow require the scripted controller"
+                            .into(),
+                    ));
+                }
+                let emote = request
+                    .goal
+                    .emote
+                    .unwrap_or(spacewars_control::DirectorEmote::Hop);
+                if !matches!(
+                    emote,
+                    spacewars_control::DirectorEmote::Hop
+                        | spacewars_control::DirectorEmote::Flap
+                        | spacewars_control::DirectorEmote::Look
+                ) {
+                    return Err(super::SceneBrainError::InvalidRequest(format!(
+                        "emote {:?} is not supported on clock.crow; supported emotes: hop, flap, look",
+                        emote.as_str()
+                    )));
+                }
             }
             let pos = self
                 .state
@@ -4217,7 +4587,6 @@ impl ClientScenario for ClockClientScenario {
         let lease = self
             .leases
             .set(canonical_actor.clone(), request.goal.clone(), self_pos);
-        self.state.set_director_auto_events_hold(true);
         self.evaluate_clock_lease_status_immediate(&canonical_actor);
         let status = self.leases.status(&canonical_actor).unwrap_or(lease);
         let note = match status.status.as_str() {
@@ -4295,6 +4664,13 @@ impl ClientScenario for ClockClientScenario {
     }
 
     fn trigger_clock_event_staged(&mut self, request: &spacewars_control::ClockTriggerRequest) {
+        let has_staging = request.crow_count.is_some()
+            || request.flat_stage.unwrap_or(false)
+            || request.entry_side.is_some();
+        if !has_staging && self.state.can_trigger_event() {
+            self.trigger_clock_event(request.event);
+            return;
+        }
         let actions = self.actions_for_now();
         if !actions.is_empty() {
             ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
@@ -4308,6 +4684,10 @@ impl ClientScenario for ClockClientScenario {
             request.flat_stage.unwrap_or(false),
             entry_right,
         );
+        // Run the same zero-duration post-admission synchronization as
+        // `ClockAction::trigger_event` so surfaces and arena fixtures publish
+        // immediately rather than waiting for the next tick.
+        ClockScenario::step(&mut self.state, &[], Duration::ZERO);
     }
 
     fn apply_clock_presents(&mut self, action: engine_common::ClockPresentsAction) {
@@ -7130,8 +7510,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_stage_director_co_stages_duck_and_crow_with_lit_perch_lamps_emotes_and_deadline_hold()
-    {
+    fn clock_stage_director_co_stages_duck_and_crow_with_lit_perch_lamps_emotes_and_auto_exit() {
         use spacewars_control::{
             CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorEmote,
             DirectorExitSide, DirectorGoal, DirectorTarget, SceneClearRequest, SceneDirectRequest,
@@ -7145,18 +7524,17 @@ mod tests {
         settings.clock.crow_brains = engine_common::ClockCrowBrainMode::Scripted;
         settings.clock.lamps = engine_common::ClockLampMode::Lively;
 
-        let mut clock_box = create(
+        // B6: Use deterministic scripted time (never host wall clock).
+        let reading = Arc::new(std::sync::Mutex::new(Some(
+            ClockReading::new(12, 34, 0).unwrap(),
+        )));
+        let mut clock = live(
             101,
             &settings,
             viewport,
             ScenarioStartMode::Normal,
-            &ScenarioAsset::None,
-        )
-        .unwrap();
-        let clock = clock_box
-            .as_any_mut()
-            .downcast_mut::<ClockClientScenario>()
-            .unwrap();
+            TimeSource::Scripted(Arc::clone(&reading)),
+        );
         clock.step(&[], dt);
 
         // 1. Co-stage a flat-stage Duck (entering left -> exiting right) AND a 2-crow flock.
@@ -7205,13 +7583,13 @@ mod tests {
             clock_summary
                 .digit_perches
                 .as_ref()
-                .is_some_and(|p| !p.is_empty())
+                .is_some_and(|p| p.len() == 4 && p.iter().all(Option::is_some))
         );
         assert!(snap.actors.iter().any(|a| a.id == "clock.lamp:left"));
         assert!(snap.actors.iter().any(|a| a.id == "clock.lamp:right"));
 
-        // 2. Direct crow:0 to perch on digit(0): must land (`perched`) on a real lit cell and
-        // STAY perched without pogo-bouncing off when autonomous timers elapse (#3).
+        // 2. Direct crow:0 to perch on digit(0): wait for touchdown, then verify
+        // >= 2 seconds of consecutive perched stability without pogo-bouncing.
         clock
             .direct_scene(&SceneDirectRequest::new(
                 "clock.crow:0",
@@ -7222,7 +7600,7 @@ mod tests {
                 ),
             ))
             .unwrap();
-        let mut landed_ticks = 0u32;
+        let mut landed = false;
         for _ in 0..420 {
             clock.step(&[], dt);
             if clock
@@ -7231,15 +7609,31 @@ mod tests {
                 .iter()
                 .any(|c| c.member == 0 && c.phase == engine_common::ClockCrowPhase::Perched)
             {
-                landed_ticks += 1;
+                landed = true;
+                break;
             }
         }
-        assert!(
-            landed_ticks >= 120,
-            "directed crow must stay stably perched on digit(0) for >= 2s, got {landed_ticks} perched ticks"
+        assert!(landed, "directed crow must land on digit(0)");
+        assert_eq!(
+            clock.leases.status("clock.crow:0").unwrap().status,
+            "arrived"
         );
+        let mut consecutive_perched = 0u32;
+        for _ in 0..150 {
+            clock.step(&[], dt);
+            assert!(
+                clock
+                    .state
+                    .crow_states()
+                    .iter()
+                    .any(|c| c.member == 0 && c.phase == engine_common::ClockCrowPhase::Perched),
+                "directed crow must not pogo-bounce off digit(0) at hold tick {consecutive_perched}"
+            );
+            consecutive_perched += 1;
+        }
+        assert!(consecutive_perched >= 150);
 
-        // 3. Flock-wide `scene direct clock.crow` supersedes lingering per-member leases (#2).
+        // 3. Flock-wide `scene direct clock.crow` supersedes lingering per-member leases.
         clock
             .direct_scene(&SceneDirectRequest::new(
                 "clock.crow",
@@ -7293,16 +7687,21 @@ mod tests {
             id: "clock.duck".into(),
         });
         clock
-            .direct_scene(&SceneDirectRequest::new("clock.crow:0", beside_duck))
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                beside_duck.clone(),
+            ))
             .unwrap();
         let mut landed_on_floor = false;
-        for _ in 0..420 {
+        let mut final_crow_x = 0.0f32;
+        for _ in 0..600 {
             clock.step(&[], dt);
             if let Some(c0) = clock.state.crow_states().iter().find(|c| c.member == 0)
                 && c0.phase == engine_common::ClockCrowPhase::Perched
                 && (c0.position_milli[1] as f32 / 1000.0) < floor_y + 3.0
             {
                 landed_on_floor = true;
+                final_crow_x = c0.position_milli[0] as f32 / 1000.0;
                 break;
             }
         }
@@ -7310,6 +7709,29 @@ mod tests {
             landed_on_floor,
             "directed crow must descend past digit perches and land on the stage floor beside the duck"
         );
+        let duck_x = clock.state.duck_scene_motion().unwrap().0[0];
+        assert!(
+            ((final_crow_x - duck_x).abs() - 9.0).abs() <= 3.0,
+            "crow should land ~9m beside duck (crow_x={final_crow_x:.1}, duck_x={duck_x:.1})"
+        );
+        // N6: Effective goal matches physical floor standoff and renewing immediately reports arrived.
+        let snap_beside = clock.scene_state().unwrap();
+        let c0_goal = snap_beside
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.crow:0")
+            .unwrap()
+            .current_goal
+            .as_ref()
+            .unwrap()
+            .pos
+            .unwrap();
+        assert!((c0_goal[1] - floor_y).abs() < 1.0);
+        assert!(((c0_goal[0] - duck_x).abs() - 9.0).abs() < 1.0);
+        let renewed = clock
+            .direct_scene(&SceneDirectRequest::new("clock.crow:0", beside_duck))
+            .unwrap();
+        assert_eq!(renewed.lease.status, "arrived");
 
         // 4. Direct both ceiling lamps to spotlight the duck and crow:0, and emote on duck.
         let mut left_lamp = DirectorGoal::new(
@@ -7384,5 +7806,565 @@ mod tests {
             .clear_scene_leases(&SceneClearRequest::new(None))
             .unwrap();
         assert!(!clock.state.scene_lamp_state(0).4);
+    }
+
+    #[test]
+    fn clock_stage_director_long_holds_preserve_monotonic_age_and_exit_cleanly() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorExitSide,
+            DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+        let dt = Duration::from_nanos(16_666_667);
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.duck_brains = engine_common::ClockDuckBrainMode::Scripted;
+        settings.clock.crow_brains = engine_common::ClockCrowBrainMode::Scripted;
+
+        let reading = Arc::new(std::sync::Mutex::new(Some(
+            ClockReading::new(12, 34, 0).unwrap(),
+        )));
+        let mut clock = live(
+            202,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::clone(&reading)),
+        );
+        clock.step(&[], dt);
+
+        // Co-stage flat-stage Duck + 1 scripted Crow.
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Duck,
+            expected_scenario_revision: 1,
+            expected_event_id: 0,
+            crow_count: None,
+            flat_stage: Some(true),
+            entry_side: Some(DirectorExitSide::Left),
+        });
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: 1,
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        });
+        for _ in 0..90 {
+            clock.step(&[], dt);
+            if clock.state.duck_scene_motion().is_some() && !clock.state.crow_states().is_empty() {
+                break;
+            }
+        }
+
+        // Hold Duck and scripted Crow well past both DUCK_TICKS (4080) and CROW_TICKS (~1320).
+        let floor_y = clock.state.scene_floor_y();
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point {
+                        pos: [-20.0, floor_y + 1.5],
+                    },
+                    120_000,
+                ),
+            ))
+            .unwrap();
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 0 },
+                    120_000,
+                ),
+            ))
+            .unwrap();
+
+        let mut prev_duck_tick = 0u64;
+        let mut prev_crow_age = 0u64;
+        for _ in 0..4_200 {
+            clock.step(&[], dt);
+            let duck_tick = clock
+                .state
+                .duck_visit_tick()
+                .expect("duck held past DUCK_TICKS");
+            assert!(
+                duck_tick >= prev_duck_tick,
+                "duck visit tick must stay monotonic ({duck_tick} < {prev_duck_tick})"
+            );
+            prev_duck_tick = duck_tick;
+            let crow_age = clock.state.crow_states()[0].age_ticks;
+            assert!(
+                crow_age >= prev_crow_age,
+                "crow age must stay monotonic ({crow_age} < {prev_crow_age})"
+            );
+            prev_crow_age = crow_age;
+        }
+        assert!(prev_duck_tick >= 4_200);
+        assert!(prev_crow_age >= 4_200);
+
+        // Command member-specific Crow exit: must NOT vanish on the next tick on its perch!
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Exit,
+                    DirectorTarget::Exit {
+                        side: DirectorExitSide::Right,
+                    },
+                    30_000,
+                ),
+            ))
+            .unwrap();
+        clock.step(&[], dt);
+        assert!(
+            clock.state.has_crow_visit(),
+            "long-held crow must fly off physically rather than disappearing on the first exit tick"
+        );
+        let mut crow_departed = false;
+        for _ in 0..700 {
+            clock.step(&[], dt);
+            if !clock.state.has_crow_visit() {
+                crow_departed = true;
+                break;
+            }
+        }
+        assert!(crow_departed, "long-held crow should finish physical exit");
+        assert_eq!(
+            clock.leases.status("clock.crow:0").unwrap().status,
+            "arrived"
+        );
+
+        // Command Duck exit(auto): tick must never rewind, and duck must physically exit.
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(
+                    DirectorDirective::Exit,
+                    DirectorTarget::Exit {
+                        side: DirectorExitSide::Auto,
+                    },
+                    30_000,
+                ),
+            ))
+            .unwrap();
+        let mut duck_exited = false;
+        for _ in 0..700 {
+            clock.step(&[], dt);
+            if let Some(t) = clock.state.duck_visit_tick() {
+                assert!(
+                    t >= prev_duck_tick,
+                    "duck tick must never rewind during exit ({t} < {prev_duck_tick})"
+                );
+                prev_duck_tick = t;
+            }
+            if clock
+                .state
+                .duck_state()
+                .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited))
+            {
+                duck_exited = true;
+                break;
+            }
+        }
+        assert!(
+            duck_exited,
+            "long-held duck must physically walk out the exit"
+        );
+        assert_eq!(clock.leases.status("clock.duck").unwrap().status, "arrived");
+
+        // Neural crow visit also honors long perch hold past CROW_TICKS (2100 ticks).
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        });
+        clock.step(&[], dt);
+        assert!(clock.state.claim_crow_visit_for_brain());
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 1 },
+                    60_000,
+                ),
+            ))
+            .unwrap();
+        for _ in 0..2_100 {
+            clock.step(&[], dt);
+        }
+        assert!(
+            clock.state.has_crow_visit(),
+            "neural crow under active 60s perch lease must stay alive past CROW_TICKS"
+        );
+    }
+
+    #[test]
+    fn clock_director_human_takeover_latches_and_blocks_fresh_visit_hijack() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorExitSide,
+            DirectorGoal, DirectorTarget, SceneClearRequest, SceneDirectRequest,
+        };
+        let dt = Duration::from_nanos(16_666_667);
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.duck_brains = engine_common::ClockDuckBrainMode::Scripted;
+        settings.clock.crow_brains = engine_common::ClockCrowBrainMode::Scripted;
+
+        let reading = Arc::new(std::sync::Mutex::new(Some(
+            ClockReading::new(12, 34, 0).unwrap(),
+        )));
+        let mut clock = live(
+            303,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(reading),
+        );
+        clock.step(&[], dt);
+
+        // 1. Duck lease -> human takeover latches human_overridden && !is_executing().
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Duck,
+            expected_scenario_revision: 1,
+            expected_event_id: 0,
+            crow_count: None,
+            flat_stage: Some(true),
+            entry_side: Some(DirectorExitSide::Left),
+        });
+        for _ in 0..60 {
+            clock.step(&[], dt);
+        }
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 30_000),
+            ))
+            .unwrap();
+        clock.step(&[ClockAction::toggle_player_duck(1)], dt);
+        assert!(clock.state.player_duck_session().is_some());
+        let duck_lease = clock.leases.get("clock.duck").unwrap();
+        assert!(duck_lease.human_overridden);
+        assert!(!duck_lease.is_executing());
+        let tick_before_clear = clock.state.duck_visit_tick().unwrap();
+        clock
+            .clear_scene_leases(&SceneClearRequest::new(Some("clock.duck".into())))
+            .unwrap();
+        assert_eq!(clock.state.duck_visit_tick().unwrap(), tick_before_clear);
+
+        // 2. Crow flock lease -> human takeover -> dismiss player crow -> fresh 2-crow visit
+        // must NOT be hijacked by the previously overridden flock lease.
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        });
+        clock.step(&[], dt);
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 0 },
+                    30_000,
+                ),
+            ))
+            .unwrap();
+        clock.step(&[ClockAction::toggle_player_crow(1)], dt);
+        assert!(clock.state.player_crow_session().is_some());
+        assert!(clock.leases.get("clock.crow").unwrap().human_overridden);
+        assert!(!clock.leases.get("clock.crow").unwrap().is_executing());
+
+        // Dismiss player crow and admit a fresh 2-crow visit.
+        clock.step(&[ClockAction::toggle_player_crow(1)], dt);
+        assert!(clock.state.player_crow_session().is_none());
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(2),
+            flat_stage: None,
+            entry_side: None,
+        });
+        for _ in 0..30 {
+            clock.step(&[], dt);
+        }
+        assert!(clock.leases.get("clock.crow").unwrap().human_overridden);
+        assert!(!clock.scripted_crow_lease_claimed[0]);
+        assert!(!clock.scripted_crow_lease_claimed[1]);
+    }
+
+    #[test]
+    fn clock_stage_director_edge_cases_sync_flock_emote_facing_blank_slot_and_lamps() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorEmote,
+            DirectorExitSide, DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+        let dt = Duration::from_nanos(16_666_667);
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.time_format = engine_common::ClockTimeFormat::TwelveHour;
+        settings.clock.duck_brains = engine_common::ClockDuckBrainMode::Scripted;
+        settings.clock.crow_brains = engine_common::ClockCrowBrainMode::Scripted;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+
+        // 5:15 in 12-hour mode leaves slot 0 blank (N6).
+        let reading = Arc::new(std::sync::Mutex::new(Some(
+            ClockReading::new(5, 15, 0).unwrap(),
+        )));
+        let mut clock = live(
+            404,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(reading),
+        );
+        clock.step(&[], dt);
+
+        // N6: digit_perches preserves slot indices (`[None, Some, Some, Some]`).
+        let snap = clock.scene_state().unwrap();
+        let perches = snap.clock.as_ref().unwrap().digit_perches.as_ref().unwrap();
+        assert_eq!(perches.len(), 4);
+        assert!(perches[0].is_none(), "blank slot 0 must stay None");
+        assert!(perches[1].is_some() && perches[2].is_some() && perches[3].is_some());
+
+        // N9: Lamp reports physical head as actor.pos and beam target as current_goal.pos.
+        let (left_head, _, _, _, _) = clock.state.scene_lamp_state(0);
+        let left_actor = snap
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.lamp:left")
+            .unwrap();
+        assert!((left_actor.pos[0] - left_head.x).abs() < 1e-3);
+        assert!((left_actor.pos[1] - left_head.y).abs() < 1e-3);
+        assert!(
+            left_actor
+                .current_goal
+                .as_ref()
+                .and_then(|g| g.pos)
+                .is_some()
+        );
+
+        // N9: Replacing a point spotlight with a follow on an absent duck clears the old setpoint.
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.lamp:left",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point { pos: [61.0, 0.0] },
+                    15_000,
+                ),
+            ))
+            .unwrap();
+        assert!(clock.state.scene_lamp_state(0).4);
+        let lost = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.lamp:left",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Actor {
+                        id: "clock.duck".into(),
+                    },
+                    15_000,
+                ),
+            ))
+            .unwrap();
+        assert_eq!(lost.lease.status, "target_lost");
+        assert!(
+            !clock.state.scene_lamp_state(0).4,
+            "target_lost on lamp must clear any superseded director setpoint"
+        );
+
+        // N5: Right-entry flat-stage duck reports world-space facing `left` on entry.
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Duck,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: Some(true),
+            entry_side: Some(DirectorExitSide::Right),
+        });
+        for _ in 0..75 {
+            clock.step(&[], dt);
+            if clock.state.duck_scene_motion().is_some() {
+                break;
+            }
+        }
+        assert_eq!(clock.state.duck_facing_right(), Some(false));
+        let duck_snap = clock.scene_state().unwrap();
+        assert_eq!(
+            duck_snap
+                .actors
+                .iter()
+                .find(|a| a.id == "clock.duck")
+                .and_then(|a| a.facing.as_deref()),
+            Some("left")
+        );
+
+        // N4: Reject unsupported actor+emote combinations explicitly.
+        let mut bad_duck =
+            DirectorGoal::new(DirectorDirective::Emote, DirectorTarget::SelfPos, 5_000);
+        bad_duck.emote = Some(DirectorEmote::Flap);
+        assert!(
+            clock
+                .direct_scene(&SceneDirectRequest::new("clock.duck", bad_duck))
+                .is_err()
+        );
+        let mut bad_crow =
+            DirectorGoal::new(DirectorDirective::Emote, DirectorTarget::SelfPos, 5_000);
+        bad_crow.emote = Some(DirectorEmote::Dive);
+        assert!(
+            clock
+                .direct_scene(&SceneDirectRequest::new("clock.crow", bad_crow))
+                .is_err()
+        );
+
+        // N6 + N3 + N5: Co-stage 2 crows, verify blank digit(0) returns target_lost,
+        // perch both on lit slots 1 and 2, verify facing is published, then supersede
+        // with flock-wide Hop and confirm BOTH birds stay perched and BOTH hop!
+        clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(2),
+            flat_stage: None,
+            entry_side: None,
+        });
+        clock.step(&[], dt);
+        let blank_res = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 0 },
+                    10_000,
+                ),
+            ))
+            .unwrap();
+        assert_eq!(blank_res.lease.status, "target_lost");
+
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 1 },
+                    20_000,
+                ),
+            ))
+            .unwrap();
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:1",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 2 },
+                    20_000,
+                ),
+            ))
+            .unwrap();
+        let mut both_perched = false;
+        for _ in 0..480 {
+            clock.step(&[], dt);
+            let states = clock.state.crow_states();
+            if states.len() == 2
+                && states
+                    .iter()
+                    .all(|c| c.phase == engine_common::ClockCrowPhase::Perched)
+            {
+                both_perched = true;
+                break;
+            }
+        }
+        assert!(both_perched, "both crows should perch on lit slots 1 and 2");
+        let crow_snap = clock.scene_state().unwrap();
+        for id in ["clock.crow:0", "clock.crow:1"] {
+            assert!(
+                crow_snap
+                    .actors
+                    .iter()
+                    .find(|a| a.id == id)
+                    .and_then(|a| a.facing.as_deref())
+                    .is_some(),
+                "{id} must publish facing"
+            );
+        }
+
+        let hops_before: [u32; 2] = [
+            clock.state.crow_states()[0].hops,
+            clock.state.crow_states()[1].hops,
+        ];
+        let mut flock_hop =
+            DirectorGoal::new(DirectorDirective::Emote, DirectorTarget::SelfPos, 10_000);
+        flock_hop.emote = Some(DirectorEmote::Hop);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.crow", flock_hop))
+            .unwrap();
+        // N3: Superseding per-member leases must NOT knock perched birds into Flying!
+        assert!(
+            clock
+                .state
+                .crow_states()
+                .iter()
+                .all(|c| c.phase == engine_common::ClockCrowPhase::Perched),
+            "atomic flock supersede must keep perched birds grounded before hopping"
+        );
+        for _ in 0..60 {
+            clock.step(&[], dt);
+        }
+        let hops_after: [u32; 2] = [
+            clock.state.crow_states()[0].hops,
+            clock.state.crow_states()[1].hops,
+        ];
+        assert_eq!(hops_after[0], hops_before[0] + 1);
+        assert_eq!(hops_after[1], hops_before[1] + 1);
+
+        // N1: Ordinary trigger through trigger_clock_event_staged synchronizes surfaces immediately.
+        let mut fresh = live(
+            505,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 34, 0).unwrap(),
+            )))),
+        );
+        fresh.step(&[], dt);
+        fresh.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Falling,
+            expected_scenario_revision: 1,
+            expected_event_id: fresh.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        });
+        assert!(
+            fresh
+                .state
+                .digit_surfaces()
+                .iter()
+                .any(|s| s.source == engine_common::ClockSurfaceSource::Rigid),
+            "trigger_clock_event_staged must synchronize Falling surfaces immediately"
+        );
     }
 }

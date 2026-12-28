@@ -207,15 +207,34 @@ impl crate::ClockState {
         }
     }
 
+    /// Extends an active duck visit's automatic deadline so a directed `exit`
+    /// has ample time to walk physically out of the stage without rewinding
+    /// its visit tick.
+    pub fn extend_duck_director_exit_window(&mut self) {
+        if let Some(duck) = self.duck_visit.as_mut() {
+            duck.extend_director_exit_window();
+        }
+    }
+
+    /// Remaining seconds before the active duck visit's automatic deadline.
+    pub fn duck_remaining_seconds(&self) -> Option<f32> {
+        self.duck_visit
+            .as_ref()
+            .map(|duck| duck.remaining_seconds())
+    }
+
     /// Which side the active duck visit's exit door opens on (`Some(true)` =
     /// right exit, `Some(false)` = left exit, `None` when no duck is visiting).
     pub fn duck_exit_side_right(&self) -> Option<bool> {
         self.duck_visit.as_ref().map(|duck| duck.exit_side_right())
     }
 
-    /// Current facing direction of the active duck visit (`Some(true)` = right).
+    /// Current world-space facing direction of the active duck visit
+    /// (`Some(true)` = facing right in world coordinates).
     pub fn duck_facing_right(&self) -> Option<bool> {
-        self.duck_visit.as_ref().map(|duck| duck.facing() >= 0.0)
+        self.duck_visit
+            .as_ref()
+            .map(|duck| duck.facing() * duck.direction > 0.0)
     }
 
     /// Applies ordinary creature controls to a brain-controlled live duck visit.

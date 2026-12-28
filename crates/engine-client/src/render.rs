@@ -251,27 +251,28 @@ pub(crate) fn frame_viewports(
 }
 
 /// Text is a Slint overlay above raster/GPU geometry in ordinary scenario views.
-/// Spacewars has a native HUD and deliberately omits world labels; do not
-/// flatten its translucent/clipped minimap groups into this overlay.
+/// Spacewars has a native HUD and deliberately omits world labels; only ephemeral
+/// director speech bubbles (`z >= SPEECH_BUBBLE_LAYER`) are projected onto its
+/// player panes, never onto minimaps.
 pub(crate) fn raster_text_overlay(
     frames: &[RenderFrame],
     viewport: Viewport,
     layout: FrameLayout,
 ) -> Vec<ScenePrimitive> {
-    if layout == FrameLayout::SpacewarsLocalPlay {
-        return Vec::new();
-    }
+    let speech_only = layout == FrameLayout::SpacewarsLocalPlay;
     let mut output = Vec::new();
     for (index, (frame, pane)) in frames
         .iter()
         .zip(frame_viewports(viewport, frames.len(), layout))
         .enumerate()
     {
-        if layout == FrameLayout::PlayerViewsWithMinimaps && layout.is_minimap(frames.len(), index)
-        {
+        if layout.is_minimap(frames.len(), index) {
             continue;
         }
         for layer in frame.ordered_layers() {
+            if speech_only && layer.z < crate::director::SPEECH_BUBBLE_LAYER {
+                continue;
+            }
             for primitive in &layer.primitives {
                 if let RenderPrimitive::Text(text) = primitive {
                     output.push(text_primitive(text, frame.camera, pane));

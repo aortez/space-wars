@@ -666,9 +666,10 @@ pub struct SceneClockSummary {
     /// Which side the active duck visit's exit door opens on (`"left"` or `"right"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_exit_side: Option<String>,
-    /// Representative top lit perch `[x, y]` for each digit slot (`0..3`), if lit.
+    /// Representative top lit perch `[x, y]` indexed by digit slot (`0..=3`),
+    /// with `None` for blank or unlit slots so slot indices never shift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digit_perches: Option<Vec<[f32; 2]>>,
+    pub digit_perches: Option<Vec<Option<[f32; 2]>>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub digits: Vec<SceneClockDigit>,
     /// Independent live resident visits currently active (e.g. `"duck"`,
@@ -1527,7 +1528,7 @@ mod tests {
                 arena_bounds: [-70.0, -40.0, 70.0, 40.0],
                 floor_y: Some(-40.0),
                 duck_exit_side: Some("right".into()),
-                digit_perches: Some(vec![[-48.0, 17.6]]),
+                digit_perches: Some(vec![Some([-48.0, 17.6]), None, None, None]),
                 digits: vec![SceneClockDigit {
                     slot: 0,
                     value: Some(1),

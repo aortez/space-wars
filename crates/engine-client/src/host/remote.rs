@@ -608,7 +608,7 @@ impl RemoteHostBridge {
             }
         }
         let targets = host.view_targets();
-        if let Some(per_guest) = scenario.inner.render_guest_views(&targets) {
+        if let Some(per_guest) = scenario.render_guest_views(&targets) {
             if !per_guest.is_empty() {
                 host.submit_frames(HostFrameSubmission::PerGuest(per_guest));
             }
@@ -627,7 +627,7 @@ impl RemoteHostBridge {
             return;
         }
         let targets = host.view_targets();
-        if let Some(per_guest) = scenario.inner.render_guest_views(&targets)
+        if let Some(per_guest) = scenario.render_guest_views(&targets)
             && !per_guest.is_empty()
         {
             host.submit_frames(HostFrameSubmission::PerGuest(per_guest));

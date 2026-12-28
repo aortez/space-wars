@@ -1459,7 +1459,7 @@ pub fn start_scenario_loop(
                     SceneMutationRequest::Brain(swap) => {
                         match scenario.inner.swap_scene_brain_before(&swap, Some(deadline)) {
                             Ok(mut result) => {
-                                scenario.speech.annotate_scene(&mut result.state);
+                                scenario.annotate_scene_state(&mut result.state);
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
                                 result.state.game_over |= scenario.is_game_over();
@@ -1474,7 +1474,7 @@ pub fn start_scenario_loop(
                     SceneMutationRequest::Direct(direct) => {
                         match scenario.inner.direct_scene_before(&direct, Some(deadline)) {
                             Ok(mut result) => {
-                                scenario.speech.annotate_scene(&mut result.state);
+                                scenario.annotate_scene_state(&mut result.state);
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
                                 result.state.game_over |= scenario.is_game_over();
@@ -1492,8 +1492,8 @@ pub fn start_scenario_loop(
                             .clear_scene_leases_before(&clear, Some(deadline))
                         {
                             Ok(mut result) => {
-                                scenario.speech.clear(clear.actor.as_deref());
-                                scenario.speech.annotate_scene(&mut result.state);
+                                scenario.clear_speech(clear.actor.as_deref());
+                                scenario.annotate_scene_state(&mut result.state);
                                 result.state.scenario_revision = scenario_revision;
                                 result.state.paused = paused;
                                 result.state.game_over |= scenario.is_game_over();
@@ -1505,10 +1505,9 @@ pub fn start_scenario_loop(
                             }),
                         }
                     }
-                    SceneMutationRequest::Say(say) => {
-                        let result = scenario.apply_say(&say, scenario_revision, paused);
-                        Ok(SceneMutationReply::Say(result))
-                    }
+                    SceneMutationRequest::Say(say) => scenario
+                        .apply_say(&say, scenario_revision, paused)
+                        .map(SceneMutationReply::Say),
                 }
             };
             controls.borrow_mut().answer_scene_mutation(serial, reply);
@@ -1604,7 +1603,10 @@ pub fn start_scenario_loop(
             now.elapsed().as_secs_f32() * 1000.0,
             &window,
         );
-        let worker_frame = scenario.inner.simulation_worker_frame().map(|frame| (frame, viewport));
+        let worker_frame = scenario
+            .inner
+            .simulation_worker_frame()
+            .map(|frame| (frame, viewport, scenario.speech_revision()));
         if scenario.has_realtime_runtime() {
             input_projections.clear();
             projection_viewport = viewport;
@@ -2575,10 +2577,11 @@ fn measured_diagnostics_label(value: Option<f32>) -> String {
 }
 
 /// A simulation worker publishes frames on its own schedule. One already
-/// presented at the current viewport stays on screen without presenting again.
+/// presented at the current viewport and speech overlay revision stays on
+/// screen without presenting again.
 fn worker_frame_on_screen(
-    frame: Option<(u64, Viewport)>,
-    presented: Option<(u64, Viewport)>,
+    frame: Option<(u64, Viewport, u64)>,
+    presented: Option<(u64, Viewport, u64)>,
 ) -> bool {
     frame.is_some() && frame == presented
 }
@@ -3332,7 +3335,7 @@ fn duration_ms(duration: Duration) -> f64 {
 pub(crate) struct HostedScenario {
     inner: Box<dyn ClientScenario>,
     asset: ScenarioAsset,
-    speech: crate::director::SpeechBubbleTable,
+    speech: std::cell::RefCell<crate::director::SpeechClockState>,
 }
 
 impl HostedScenario {
@@ -3370,8 +3373,51 @@ impl HostedScenario {
         Ok(Self {
             inner,
             asset: asset.clone(),
-            speech: crate::director::SpeechBubbleTable::default(),
+            speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
         })
+    }
+
+    /// Advances worker-backed speech TTL by the delta in authoritative
+    /// simulation ticks since the last observation (zero delta while paused).
+    fn sync_worker_speech_for_tick(&self, current_tick: u64) {
+        if !self.inner.has_simulation_worker() {
+            return;
+        }
+        let mut speech = self.speech.borrow_mut();
+        if speech.table.is_empty() {
+            speech.last_worker_tick = Some(current_tick);
+            return;
+        }
+        if let Some(prev) = speech.last_worker_tick {
+            let delta = current_tick.saturating_sub(prev);
+            if delta > 0 && speech.table.tick_by(delta) {
+                speech.revision = speech.revision.wrapping_add(1);
+            }
+        }
+        speech.last_worker_tick = Some(current_tick);
+    }
+
+    pub(crate) fn speech_revision(&self) -> u64 {
+        if self.inner.has_simulation_worker()
+            && !self.speech.borrow().table.is_empty()
+            && let Some(state) = self.inner.scene_state()
+        {
+            self.sync_worker_speech_for_tick(state.tick);
+        }
+        self.speech.borrow().revision
+    }
+
+    pub(crate) fn clear_speech(&self, actor: Option<&str>) {
+        let mut speech = self.speech.borrow_mut();
+        if !speech.table.is_empty() {
+            speech.table.clear(actor);
+            speech.revision = speech.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn annotate_scene_state(&self, state: &mut spacewars_control::SceneState) {
+        self.sync_worker_speech_for_tick(state.tick);
+        self.speech.borrow().table.annotate_scene(state);
     }
 
     pub(crate) fn scene_state_snapshot(
@@ -3393,7 +3439,7 @@ impl HostedScenario {
                 spacewars: None,
                 actors: Vec::new(),
             });
-        self.speech.annotate_scene(&mut state);
+        self.annotate_scene_state(&mut state);
         state.scenario_revision = revision;
         state.paused = paused;
         state.game_over |= self.is_game_over();
@@ -3405,20 +3451,45 @@ impl HostedScenario {
         request: &spacewars_control::SceneSayRequest,
         revision: u64,
         paused: bool,
-    ) -> spacewars_control::SceneSayResult {
+    ) -> Result<spacewars_control::SceneSayResult, SceneBrainFailure> {
         let actor = request.actor.trim().to_owned();
-        let text = self
-            .speech
-            .set(actor.clone(), &request.text, request.style, request.ttl_ms);
-        let state = self.scene_state_snapshot(revision, paused);
-        spacewars_control::SceneSayResult {
+        if actor.is_empty() {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: "scene say actor must not be empty".into(),
+            });
+        }
+        let mut state = self.scene_state_snapshot(revision, paused);
+        let trimmed = request.text.trim();
+        if !trimmed.is_empty() && !state.actors.iter().any(|a| a.id == actor) {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: format!("actor {actor:?} is not currently present in scene"),
+            });
+        }
+        let text = {
+            let mut speech = self.speech.borrow_mut();
+            let text = speech
+                .table
+                .set(actor.clone(), trimmed, request.style, request.ttl_ms);
+            if self.inner.has_simulation_worker() {
+                speech.last_worker_tick = Some(state.tick);
+            }
+            speech.revision = speech.revision.wrapping_add(1);
+            text
+        };
+        for a in &mut state.actors {
+            a.saying = None;
+        }
+        self.speech.borrow().table.annotate_scene(&mut state);
+        Ok(spacewars_control::SceneSayResult {
             schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
             actor,
             text,
             style: request.style,
             ttl_ms: request.ttl_ms,
             state,
-        }
+        })
     }
 
     pub(crate) fn registration(&self) -> &'static ScenarioRegistration {
@@ -3431,8 +3502,11 @@ impl HostedScenario {
 
     pub(crate) fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
         let result = self.inner.step(actions, dt);
-        if !dt.is_zero() {
-            self.speech.tick_all();
+        if !dt.is_zero() && !self.inner.has_simulation_worker() {
+            let mut speech = self.speech.borrow_mut();
+            if speech.table.tick_all() {
+                speech.revision = speech.revision.wrapping_add(1);
+            }
         }
         result
     }
@@ -3505,12 +3579,60 @@ impl HostedScenario {
         } else {
             self.inner.render_frames(viewport)
         };
-        if !self.speech.is_empty()
+        if !self.speech.borrow().table.is_empty()
             && let Some(state) = self.inner.scene_state()
         {
-            crate::director::overlay_speech_bubbles(&mut frames, viewport, &state, &self.speech);
+            self.sync_worker_speech_for_tick(state.tick);
+            let speech = self.speech.borrow();
+            if !speech.table.is_empty() {
+                crate::director::overlay_speech_bubbles(
+                    &mut frames,
+                    viewport,
+                    self.frame_layout(),
+                    &state,
+                    &speech.table,
+                );
+            }
         }
         frames
+    }
+
+    /// Renders per-guest tailored views with the same host-level speech bubble
+    /// composition applied to the host's own player views.
+    pub(crate) fn render_guest_views(
+        &mut self,
+        targets: &[crate::stations::remote::GuestViewTarget],
+    ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
+        let mut per_guest = self.inner.render_guest_views(targets)?;
+        if !self.speech.borrow().table.is_empty()
+            && let Some(state) = self.inner.scene_state()
+        {
+            self.sync_worker_speech_for_tick(state.tick);
+            let speech = self.speech.borrow();
+            if !speech.table.is_empty() {
+                let layout = self.frame_layout();
+                for (guest_id, frames) in &mut per_guest {
+                    let vp = targets
+                        .iter()
+                        .find(|t| t.guest_id == *guest_id)
+                        .map(|t| {
+                            Viewport::new(
+                                f32::from(t.viewport.0.max(160)),
+                                f32::from(t.viewport.1.max(120)),
+                            )
+                        })
+                        .unwrap_or_else(|| Viewport::new(800.0, 480.0));
+                    crate::director::overlay_speech_bubbles(
+                        frames,
+                        vp,
+                        layout,
+                        &state,
+                        &speech.table,
+                    );
+                }
+            }
+        }
+        Some(per_guest)
     }
 
     /// Hands back a picture the GPU scene has drawn: to the scenario, whose
@@ -4264,7 +4386,7 @@ mod tests {
                 holds_audio: true,
             }),
             asset: ScenarioAsset::None,
-            speech: crate::director::SpeechBubbleTable::default(),
+            speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
         };
 
         let failed = replace_scenario(&mut current, || {
@@ -4293,7 +4415,7 @@ mod tests {
                     holds_audio: true,
                 }),
                 asset: ScenarioAsset::None,
-                speech: crate::director::SpeechBubbleTable::default(),
+                speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
             })
         })
         .unwrap();
@@ -5892,5 +6014,182 @@ mod tests {
         );
         assert!(benchmark_active);
         assert_eq!(scenario.benchmark_counts().asteroids, 100);
+    }
+
+    #[test]
+    fn hosted_speech_validates_actors_expires_on_worker_ticks_and_overlays_guest_views() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct FakeWorkerScenario {
+            tick: Arc<AtomicU64>,
+            frame_gen: Arc<AtomicU64>,
+        }
+
+        impl ClientScenario for FakeWorkerScenario {
+            fn registration(&self) -> &'static ScenarioRegistration {
+                client_scenarios::registration("spacewars").unwrap()
+            }
+            fn tick_model(&self) -> TickModel {
+                TickModel::FixedTimestep { hz: 60 }
+            }
+            fn frame_layout(&self) -> render::FrameLayout {
+                render::FrameLayout::EqualHorizontal
+            }
+            fn step(&mut self, _actions: &[Action], _dt: Duration) -> StepResult {
+                StepResult::default()
+            }
+            fn map_input(&self, _input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
+                Vec::new()
+            }
+            fn is_game_over(&self) -> bool {
+                false
+            }
+            fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
+                let mut f = RenderFrame::default();
+                f.camera = engine_common::Camera2::new(engine_common::RenderPoint::ZERO, 120.0);
+                vec![f]
+            }
+            fn render_guest_views(
+                &mut self,
+                targets: &[crate::stations::remote::GuestViewTarget],
+            ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
+                Some(
+                    targets
+                        .iter()
+                        .map(|t| {
+                            let mut f = RenderFrame::default();
+                            f.camera = engine_common::Camera2::new(
+                                engine_common::RenderPoint::ZERO,
+                                120.0,
+                            );
+                            (t.guest_id, vec![f])
+                        })
+                        .collect(),
+                )
+            }
+            fn has_simulation_worker(&self) -> bool {
+                true
+            }
+            fn simulation_worker_frame(&self) -> Option<u64> {
+                Some(self.frame_gen.load(Ordering::Relaxed))
+            }
+            fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+                Some(spacewars_control::SceneState {
+                    schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+                    scenario: "spacewars".into(),
+                    scenario_revision: 1,
+                    tick: self.tick.load(Ordering::Relaxed),
+                    paused: false,
+                    game_over: false,
+                    clock: None,
+                    spacewars: None,
+                    actors: vec![spacewars_control::SceneActor {
+                        id: "spacewars.ship:0".into(),
+                        kind: spacewars_control::SceneActorKind::Ship,
+                        seat: Some(0),
+                        pos: [0.0, 0.0],
+                        vel: [0.0, 0.0],
+                        posture: "flying".into(),
+                        health: Some(1.0),
+                        energy: Some(1.0),
+                        controller: spacewars_control::SceneActorController::Scripted,
+                        brain: None,
+                        facing: None,
+                        saying: None,
+                        current_goal: None,
+                        lease: None,
+                    }],
+                })
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+        }
+
+        let tick = Arc::new(AtomicU64::new(10));
+        let frame_gen = Arc::new(AtomicU64::new(1));
+        let mut hosted = HostedScenario {
+            inner: Box::new(FakeWorkerScenario {
+                tick: Arc::clone(&tick),
+                frame_gen: Arc::clone(&frame_gen),
+            }),
+            asset: ScenarioAsset::None,
+            speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+        };
+
+        // N10: Nonempty speech for an absent actor is rejected; empty clear stays idempotent.
+        let absent = spacewars_control::SceneSayRequest::new("absent.actor", "unseen", 1_000);
+        let err = hosted.apply_say(&absent, 1, false).unwrap_err();
+        assert_eq!(
+            err.code,
+            spacewars_control::ControlFailureCode::InvalidRequest
+        );
+        let clear_absent = spacewars_control::SceneSayRequest::new("absent.actor", "", 1_000);
+        assert!(hosted.apply_say(&clear_absent, 1, false).is_ok());
+
+        // B4: Valid 300ms (18-tick) bubble on worker-backed actor bumps speech_revision
+        // so paused worker presentation repaints immediately, freezes while tick is unchanged,
+        // overlays onto guest views, and expires cleanly after 18 worker ticks.
+        let rev_before = hosted.speech_revision();
+        let req = spacewars_control::SceneSayRequest::new("spacewars.ship:0", "Engage!", 300);
+        let ok = hosted.apply_say(&req, 1, true).unwrap();
+        assert_eq!(ok.text.as_deref(), Some("Engage!"));
+        let rev_after_say = hosted.speech_revision();
+        assert_ne!(rev_after_say, rev_before);
+        let vp = Viewport::new(800.0, 480.0);
+        assert!(!worker_frame_on_screen(
+            Some((1, vp, rev_after_say)),
+            Some((1, vp, rev_before))
+        ));
+
+        // While paused (worker tick unchanged at 10), speech remains active.
+        assert_eq!(
+            hosted.scene_state_snapshot(1, true).actors[0]
+                .saying
+                .as_deref(),
+            Some("Engage!")
+        );
+        // Guest view receives the same speech bubble overlay (N7).
+        let guest_views = hosted
+            .render_guest_views(&[crate::stations::remote::GuestViewTarget {
+                guest_id: 99,
+                station: "guest-1".into(),
+                seats: vec![0],
+                viewport: (800, 480),
+            }])
+            .unwrap();
+        assert!(
+            guest_views[0].1[0]
+                .layers
+                .iter()
+                .any(|l| l.z == crate::director::SPEECH_BUBBLE_LAYER),
+            "guest views must include active speech bubble overlays"
+        );
+
+        // Advance worker by 10 ticks -> still alive (8 ticks remaining).
+        tick.store(20, Ordering::Relaxed);
+        assert_eq!(
+            hosted.scene_state_snapshot(1, false).actors[0]
+                .saying
+                .as_deref(),
+            Some("Engage!")
+        );
+
+        // Advance worker past 18 ticks (tick 35) -> expired in snapshot, frames, and revision!
+        tick.store(35, Ordering::Relaxed);
+        let snap = hosted.scene_state_snapshot(1, false);
+        assert_eq!(snap.actors[0].saying, None);
+        assert_ne!(hosted.speech_revision(), rev_after_say);
+        let frames = hosted.render_frames(vp);
+        assert!(
+            !frames[0]
+                .layers
+                .iter()
+                .any(|l| l.z >= crate::director::SPEECH_BUBBLE_LAYER)
+        );
     }
 }
