@@ -161,10 +161,50 @@ impl Bed {
                 p
             }
         };
-        if cross_section {
+        let exposed = |t: &Tissue| {
+            self.recovery
+                .as_ref()
+                .is_some_and(|g| t.support.is_none() || g.offsets.contains_key(&t.id))
+        };
+        if let Some(g) = &self.recovery {
+            // A short dotted tip shows unpaid growth at the actual joint.
+            // The new underground cell appears only after the purchase.
+            for &id in g.points.keys() {
+                let Some(a) = g.policy.attempt(id) else {
+                    continue;
+                };
+                if a.growth.is_zero() {
+                    continue;
+                }
+                let Some(m) = world
+                    .physics
+                    .world
+                    .motion(physics::primary_body(PhysicsId::new(a.site.support.body)))
+                else {
+                    continue;
+                };
+                let p = self.poses[&id].position;
+                let down = -vector(a.site.up).rotate_radians(m.angle);
+                let progress =
+                    a.growth.as_secs_f32() / f32::from(self.primary().traits.growth_interval_ticks);
+                for i in 0..(progress * 5.).ceil() as usize {
+                    let at = p + down * (0.1 * i as f32);
+                    strand(at, at + down * 0.055, 1.5);
+                }
+            }
+        }
+        if cross_section
+            || !self.clips.is_empty()
+            || self
+                .recovery
+                .as_ref()
+                .is_some_and(|g| !g.offsets.is_empty())
+        {
             let by_id: BTreeMap<_, _> = o.tissues.iter().map(|t| (t.id, t)).collect();
             for (a, b) in o.connections {
-                if by_id[&a].role == Role::Moss {
+                if by_id[&a].role == Role::Moss
+                    || (!cross_section && !(exposed(by_id[&a]) && exposed(by_id[&b])))
+                {
                     continue;
                 }
                 strand(joint(by_id[&a]), joint(by_id[&b]), 2.0);
@@ -172,7 +212,7 @@ impl Bed {
             for t in &o.tissues {
                 let up = self.poses[&t.id].up;
                 let right = Vec2::new(up.y, -up.x);
-                if t.role == Role::Root {
+                if t.role == Role::Root && (cross_section || exposed(t)) {
                     let p = joint(t);
                     for side in [-1., 1.] {
                         let fork = p + right * (side * 0.21) - up * 0.18;
@@ -190,7 +230,7 @@ impl Bed {
                 }
                 continue;
             }
-            if !cross_section && t.role != Role::Shoot {
+            if !cross_section && t.role != Role::Shoot && !exposed(t) {
                 continue;
             }
             let up = self.poses[&t.id].up;

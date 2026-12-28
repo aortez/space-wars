@@ -148,15 +148,24 @@ impl Bed {
                     .as_ref()
                     .and_then(|m| m.anchors.get(&clip.members[0]))
                     .map_or(0., |a| a.reach());
-                clip.advance(world, &mut self.poses, dt, reach, |p| {
-                    engine_gravity::sample_acceleration(p, &sources, config)
-                });
+                clip.advance(
+                    world,
+                    &mut self.poses,
+                    dt,
+                    reach,
+                    planting.is_some() && reach == 0.,
+                    |p| engine_gravity::sample_acceleration(p, &sources, config),
+                );
             }
         }
         self.refresh_poses(world);
+        if let Some(setup) = planting {
+            self.advance_contacts(world, setup, dt);
+        }
         if !world.tick.is_multiple_of(TICKS_PER_SECOND) {
             return;
         }
+        let mut traits = self.primary().traits.clone();
         let before = self.plants.observe();
         #[cfg(feature = "plant-qualification")]
         let start = std::time::Instant::now();
@@ -290,6 +299,7 @@ impl Bed {
         // Both brains see the same pre-tick occupancy and stores. Moss
         // has first choice on its sparse cadence. Only the chosen intent
         // reaches admission, so a deferred proposal never spends anything.
+        let mut moss_turn = false;
         let mut simultaneous = false;
         let mut checks = 0;
         if allow_growth
@@ -325,6 +335,7 @@ impl Bed {
                 });
                 checks += spread.decisions.len();
                 if !spread.intents.is_empty() {
+                    moss_turn = true;
                     simultaneous = !plan.intents.is_empty();
                     plan = spread;
                     break;
@@ -332,9 +343,37 @@ impl Bed {
                 env.target = grass_target;
             }
         }
-        self.plants
-            .tick(before.tick, false, 1, &plan.intents, &env)
-            .expect("one bounded plant update");
+        if let Some(ground) = &mut self.recovery {
+            // Keep the seed and sparse moss turns. Alternate ready clippings
+            // with established grass while both want the one available slot.
+            let ready = ground.policy.ready(&traits, before.tick / 2).filter(|_| {
+                allow_growth
+                    && !moss_turn
+                    && (plan.intents.is_empty() || before.tick.is_multiple_of(2))
+            });
+            if let Some((_, site)) = ready {
+                traits.max_tissues = limit(site.support, plants::grass::POLICY, None);
+                env.target = Some(site.support);
+                env.grass_up = Some(site.up);
+                plan.intents.clear();
+            }
+            let groups = ground
+                .policy
+                .tick_on(
+                    &mut self.plants,
+                    &traits,
+                    &plan.intents,
+                    &env,
+                    &ground.points,
+                    ready.map(|(id, _)| id),
+                )
+                .expect("one bounded plant update");
+            ground.attach(world, &mut self.clips, &self.poses, groups);
+        } else {
+            self.plants
+                .tick(before.tick, false, 1, &plan.intents, &env)
+                .expect("one bounded plant update");
+        }
         if planting.is_some() {
             // Keep the original observation anchor even after a complete
             // excavation. Retire other policies with their last tissue.
@@ -380,6 +419,9 @@ impl Bed {
         self.retired += expired.len();
         for id in expired {
             self.poses.remove(&id);
+            if let Some(ground) = &mut self.recovery {
+                ground.remove(id);
+            }
             if let Some(m) = self.moss.as_mut() {
                 m.anchors.remove(&id);
             }

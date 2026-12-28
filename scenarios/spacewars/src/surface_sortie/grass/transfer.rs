@@ -171,11 +171,15 @@ impl Bed {
             };
             trace.0.push(Sample {
                 tissue: t.id,
+                tip: false,
                 body,
                 material,
                 local: local_position(world, s, cell),
                 loose: world.terrain.field(body).is_none(),
             });
+        }
+        if let Some(ground) = &self.recovery {
+            ground.trace(world, &mut trace);
         }
         // Identical reinstalls before this boundary share one origin.
         // The next boundary starts with the newly reconciled handles.
@@ -194,8 +198,12 @@ impl Bed {
         &mut self,
         world: &mut SpacewarsState,
         before: plants::Observation,
+        planting: Option<&MatchPlanting>,
     ) {
         let trace = world.terrain.plant_transfers.take().unwrap();
+        if let Some(ground) = &mut self.recovery {
+            ground.reconcile(world, &trace, &mut self.clips);
+        }
         let mut stale = false;
         let mut arrivals = BTreeSet::new();
         let changes = self.plants.transfer_ground_plants(|t| {
@@ -272,15 +280,54 @@ impl Bed {
         }
         for id in changes.crushed {
             self.poses.remove(&id);
+            if let Some(ground) = &mut self.recovery {
+                ground.remove(id);
+            }
             if let Some(m) = self.moss.as_mut() {
                 m.anchors.remove(&id);
             }
             self.crushed += 1;
             self.detached += 1;
         }
+        let mut air = None;
         for group in changes.released {
+            if let (Some(ground), Some(setup)) = (&mut self.recovery, planting) {
+                for &id in &group {
+                    ground.remove(id);
+                    if let Some(t) = before
+                        .tissues
+                        .iter()
+                        .find(|t| t.id == id && t.role == Role::Root)
+                    {
+                        let mut rates = self.availability;
+                        let lit = self.habitat.iter().any(|s| s.tissue == id && s.sunlit);
+                        rates[1] = rates[1].min(climate::ambient_water(
+                            world,
+                            air.get_or_insert_with(|| world.atmosphere_field(0.).ok())
+                                .as_ref(),
+                            setup,
+                            t.support.unwrap(),
+                            self.poses[&id].position,
+                            lit,
+                        ));
+                        ground.policy.release(t, rates);
+                    }
+                }
+            }
             self.detached += group.len();
-            self.clips.push(Clipping::new(group));
+            let frame = self.recovery.as_ref().and_then(|_| {
+                let t = before.tissues.iter().find(|t| t.id == group[0])?;
+                let s = t.support.filter(|_| t.policy == plants::grass::POLICY)?;
+                let body = physics::primary_body(PhysicsId::new(s.body));
+                Some((
+                    s,
+                    world
+                        .physics
+                        .world
+                        .world_point_to_body(body, self.poses[&t.id].position)?,
+                ))
+            });
+            self.clips.push(Clipping::new(group, frame));
         }
         debug_assert!(self.clips.len() <= before.config.max_tissues);
     }
@@ -323,12 +370,19 @@ impl Bed {
             } else {
                 local
             };
+            let (local, up) = self
+                .recovery
+                .as_ref()
+                .and_then(|ground| ground.offsets.get(&t.id))
+                .map_or((local, vector(up).normalized()), |&(offset, direction)| {
+                    (local_position(world, s, t.cell) + offset, direction)
+                });
             let position = motion.position + local.rotate_radians(motion.angle);
             self.poses.insert(
                 t.id,
                 Pose {
                     position,
-                    up: vector(up).normalized().rotate_radians(motion.angle),
+                    up: up.rotate_radians(motion.angle),
                     velocity: physics.velocity_at_point(body, position).unwrap(),
                     spin: motion.angular_velocity,
                 },

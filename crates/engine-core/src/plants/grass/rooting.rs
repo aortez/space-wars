@@ -18,7 +18,7 @@ pub struct Site {
 }
 
 impl Site {
-    fn below(self) -> Option<[i32; 2]> {
+    pub fn below(self) -> Option<[i32; 2]> {
         let [x, y] = self.cell;
         let [i, j] = self.up;
         Some([x.checked_sub(i)?, y.checked_sub(j)?])
@@ -139,6 +139,53 @@ impl Recovery {
         physical: Duration,
         biology: Duration,
     ) -> Result<(), Rejection> {
+        self.advance_on(plants, traits, |_| env, points, physical, biology)?;
+        if !physical.is_zero() && !biology.is_zero() {
+            for t in plants.tissues.values().filter(|t| {
+                t.health > 0 && t.policy == POLICY && t.role == Role::Root && t.support.is_some()
+            }) {
+                let e = env.exposure(t);
+                if e.dirt_contact {
+                    self.earn(t.id, [e.nutrients, e.water], biology);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// On release, account once for the part of this second that a
+    /// previously attached root spent on the original support. Hosts using
+    /// advance() have already integrated that interval.
+    pub fn release(&mut self, before: &Tissue, rates: [u16; 2]) {
+        if before.role == Role::Root
+            && before.health > 0
+            && before.policy == POLICY
+            && before.support.is_some()
+            && !self.elapsed.is_zero()
+            && !self.supply.contains_key(&before.id)
+        {
+            self.earn(before.id, rates, self.elapsed);
+        }
+    }
+
+    fn earn(&mut self, id: TissueId, rates: [u16; 2], biology: Duration) {
+        let earned = self.supply.entry(id).or_default();
+        for i in 0..2 {
+            earned[i] += u64::from(rates[i].min(1000)) * biology.as_nanos() as u64;
+        }
+    }
+
+    /// For hosts with many supports and their own attached-root accounting.
+    /// Sample only the loose points, in each point's own material frame.
+    pub fn advance_on<E: Environment>(
+        &mut self,
+        plants: &Plants,
+        traits: &Traits,
+        habitat: impl Fn(Site) -> E,
+        points: &Points,
+        physical: Duration,
+        biology: Duration,
+    ) -> Result<(), Rejection> {
         if physical.is_zero() || biology.is_zero() {
             return Ok(());
         }
@@ -157,34 +204,18 @@ impl Recovery {
             plants.tissues.get(id).is_some_and(eligible) && points.contains_key(id)
         });
         self.supply.retain(|id, _| plants.tissues.contains_key(id));
-        for t in plants
-            .tissues
-            .values()
-            .filter(|t| t.health > 0 && t.policy == POLICY)
-        {
-            let point = points.get(&t.id).copied();
-            if t.role == Role::Root {
-                let soil = if t.support.is_some() {
-                    let e = env.exposure(t);
-                    e.dirt_contact.then_some([e.nutrients, e.water])
-                } else {
-                    point
-                        .filter(|p| {
-                            env.support_valid(Some(p.site.support), p.site.cell)
-                                && env.space_available(p.site.cell, t.role, t.size)
-                        })
-                        .and_then(|p| p.soil)
-                };
-                if let Some(rates) = soil {
-                    let earned = self.supply.entry(t.id).or_default();
-                    for i in 0..2 {
-                        earned[i] += u64::from(rates[i].min(1000)) * biology.as_nanos() as u64;
-                    }
-                }
-            }
-            let Some(p) = point.filter(|_| eligible(t)) else {
+        for (&id, &p) in points {
+            let Some(t) = plants.tissues.get(&id).filter(|t| eligible(t)) else {
                 continue;
             };
+            let env = habitat(p.site);
+            if t.role == Role::Root
+                && let Some(rates) = p.soil
+                && env.support_valid(Some(p.site.support), p.site.cell)
+                && env.space_available(p.site.cell, t.role, t.size)
+            {
+                self.earn(t.id, rates, biology);
+            }
             let fresh = Attempt {
                 site: p.site,
                 start: p.offset,
@@ -193,7 +224,7 @@ impl Recovery {
                 phase: Phase::Settling,
             };
             let a = self.attempts.entry(t.id).or_insert(fresh);
-            if let Err(phase) = candidate(plants, traits, t, p, points, env) {
+            if let Err(phase) = candidate(plants, traits, t, p, points, &env) {
                 *a = Attempt { phase, ..fresh };
                 continue;
             }
@@ -245,18 +276,74 @@ impl Recovery {
         if self.elapsed != Duration::from_secs(1) || traits.growth_interval_ticks == 0 {
             return Err(Rejection::Stale);
         }
-        plants.tick(plants.tick, false, 1, intents, &Integrated(self, env))?;
+        plants.tick(
+            plants.tick,
+            false,
+            1,
+            intents,
+            &Integrated(self, env, false),
+        )?;
+        Ok(self.finish(plants, traits, env, points, None))
+    }
+
+    /// Reserve one of a mixed habitat's growth turns for a ready clipping.
+    /// Rotate priority so a poor component cannot starve its neighbors.
+    pub fn ready(&self, traits: &Traits, turn: u64) -> Option<(TissueId, Site)> {
+        let ready = self.attempts.iter().filter(|(_, a)| a.ready(traits));
+        let count = ready.clone().count();
+        if count == 0 {
+            return None;
+        }
+        ready
+            .into_iter()
+            .nth((turn % count as u64) as usize)
+            .map(|(&id, a)| (id, a.site))
+    }
+
+    /// Normal physiology uses the host's attached supply, and the integrated
+    /// contact interval for loose roots. Only the selected parent may spend
+    /// this turn, and only if still alive after upkeep.
+    pub fn tick_on(
+        &mut self,
+        plants: &mut Plants,
+        traits: &Traits,
+        intents: &[Intent],
+        env: &impl Environment,
+        points: &Points,
+        chosen: Option<TissueId>,
+    ) -> Result<Vec<Vec<TissueId>>, Rejection> {
+        if self.elapsed != Duration::from_secs(1) || traits.growth_interval_ticks == 0 {
+            return Err(Rejection::Stale);
+        }
+        plants.tick(plants.tick, false, 1, intents, &Integrated(self, env, true))?;
+        if chosen.is_none() {
+            self.reset_interval(plants);
+            return Ok(Vec::new());
+        }
+        Ok(self.finish(plants, traits, env, points, chosen))
+    }
+
+    fn reset_interval(&mut self, plants: &Plants) {
         self.elapsed = Duration::ZERO;
         self.supply.clear();
+        self.attempts
+            .retain(|id, _| plants.tissues.get(id).is_some_and(eligible));
+    }
+
+    fn finish(
+        &mut self,
+        plants: &mut Plants,
+        traits: &Traits,
+        env: &impl Environment,
+        points: &Points,
+        chosen: Option<TissueId>,
+    ) -> Vec<Vec<TissueId>> {
         let mut attached = Vec::new();
         for group in plants.components() {
-            let Some(&parent) = group.iter().find(|id| {
-                eligible(&plants.tissues[id])
-                    && self.attempts.get(id).is_some_and(|a| {
-                        a.settled == SETTLE
-                            && a.growth
-                                >= Duration::from_secs(u64::from(traits.growth_interval_ticks))
-                    })
+            let Some(&parent) = group.iter().find(|&&id| {
+                chosen.is_none_or(|selected| selected == id)
+                    && eligible(&plants.tissues[&id])
+                    && self.attempts.get(&id).is_some_and(|a| a.ready(traits))
             }) else {
                 continue;
             };
@@ -290,16 +377,27 @@ impl Recovery {
                 }
             }
         }
-        self.attempts
-            .retain(|id, _| plants.tissues.get(id).is_some_and(eligible));
-        Ok(attached)
+        self.reset_interval(plants);
+        attached
     }
 }
 
-struct Integrated<'a, E>(&'a Recovery, &'a E);
+impl Attempt {
+    fn ready(&self, traits: &Traits) -> bool {
+        self.settled == SETTLE
+            && self.growth >= Duration::from_secs(u64::from(traits.growth_interval_ticks))
+    }
+}
+
+struct Integrated<'a, E>(&'a Recovery, &'a E, bool);
 impl<E: Environment> Environment for Integrated<'_, E> {
     fn exposure(&self, t: &Tissue) -> Exposure {
-        self.0.exposure(t, self.1.exposure(t))
+        let e = self.1.exposure(t);
+        if self.2 && t.support.is_some() {
+            e
+        } else {
+            self.0.exposure(t, e)
+        }
     }
     fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
         self.1.space_available(cell, role, size)
@@ -342,8 +440,9 @@ fn establish(
     if plants
         .tissues
         .values()
-        .filter(|t| t.policy == POLICY && (t.support == support || t.support.is_none()))
+        .filter(|t| t.policy == POLICY && t.support == support)
         .count()
+        + group.len()
         >= traits.max_tissues
     {
         return Err(Phase::Refused(Rejection::TissueLimit));

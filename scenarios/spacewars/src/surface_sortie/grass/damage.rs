@@ -1,4 +1,4 @@
-//! One material record per tissue. Only live, exposed shoots and cushions
+//! One material record per tissue. Live blades, exposed clippings and cushions
 //! enter weapon queries. A cover can transmit a real compressive load.
 use super::*;
 use engine_material::{
@@ -86,11 +86,24 @@ impl Bed {
         damage.footprints.clear();
         let physics = &world.physics.world;
         for t in observation.tissues {
-            if t.health == 0 || !matches!(t.role, Role::Shoot | Role::Moss) {
+            let loose = self.recovery.is_some() && t.support.is_none();
+            if t.health == 0
+                || !(matches!(t.role, Role::Shoot | Role::Moss)
+                    || loose && matches!(t.role, Role::Root | Role::Runner))
+            {
                 continue;
             }
+            let contact = loose
+                .then(|| {
+                    self.clips
+                        .iter()
+                        .find(|c| c.members.contains(&t.id))
+                        .and_then(|c| c.rest)
+                })
+                .flatten();
             let body = t
                 .support
+                .or(contact.map(|r| r.support))
                 .map(|s| physics::primary_body(PhysicsId::new(s.body)));
             let local = |point| {
                 body.and_then(|b| physics.world_point_to_body(b, point))
@@ -105,6 +118,8 @@ impl Bed {
                 // terrain. Only a solved press on its face can load the mat.
                 let reach = if covered { a.reach() } else { -a.reach() };
                 (pose.position + pose.up * reach, 0.17, !covered)
+            } else if matches!(t.role, Role::Root | Role::Runner) {
+                (pose.position, 0.10, true)
             } else {
                 (
                     pose.position - pose.up * 0.5,
@@ -137,6 +152,9 @@ impl Bed {
             self.plants
                 .damage(id, 100)
                 .expect("live tissue of this bed");
+            if let Some(ground) = &mut self.recovery {
+                ground.policy.interrupt(id);
+            }
             damage.stats.failures += 1;
         }
         let after = self.plants.observe().ledger.loss;
