@@ -42,6 +42,10 @@ fn face(
         duck_brain: None,
         crow_brain: None,
         tank_brain: None,
+        leases: crate::director::LeaseTable::default(),
+        scripted_duck_lease_claimed: false,
+        scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+        scripted_tank_lease_claimed: [false; 2],
     }
 }
 

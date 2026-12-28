@@ -125,6 +125,9 @@ pub struct TankTargetMarker {
 pub struct TankOrders<'a> {
     pub move_goal: Option<Vec2>,
     pub fire_targets: &'a [TankTargetMarker],
+    /// Optional world-space point target when engaging a non-tank target
+    /// (e.g. a coordinate or another Clock actor).
+    pub fire_point: Option<Vec2>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -204,6 +207,8 @@ pub fn observe_tank_into(
             motion.position,
             motion.linear_velocity,
         )
+    } else if let Some(point) = orders.fire_point {
+        NavigationGoal::target(0, point, Vec2::ZERO)
     } else {
         NavigationGoal::target(0, own.motion.position, Vec2::ZERO)
     };
@@ -230,11 +235,22 @@ pub fn observe_tank_into(
     }
     let shells_slice = &active_shells[..shell_count];
 
+    let point_landmark = (primary_fire_target.is_none())
+        .then_some(orders.fire_point)
+        .flatten()
+        .map(
+            |position| engine_rapier::world::polar::policy::CreatureLandmark {
+                kind: ObjectKind::ClockExit,
+                position,
+                velocity: Vec2::ZERO,
+                radius: 1.5 * scale,
+            },
+        );
     body.observe_with_landmarks_into(
         world,
         sensor,
         context,
-        &[],
+        point_landmark.as_slice(),
         |body_id| {
             if orders.fire_targets.iter().any(|t| t.body == body_id) {
                 ObjectKind::ClockExit
@@ -277,13 +293,20 @@ pub fn observe_tank_into(
         ctrl.power_fraction,
         if ctrl.reload_ready { 1.0 } else { 0.0 },
         ctrl.reload_progress,
-        primary_fire_target.map_or(0.0, |(t, _)| t.health_fraction.clamp(0.0, 1.0)),
+        primary_fire_target.map_or(
+            if orders.fire_point.is_some() {
+                1.0
+            } else {
+                0.0
+            },
+            |(t, _)| t.health_fraction.clamp(0.0, 1.0),
+        ),
         (ctrl.own_shells_in_flight as f32 / cannon::MAX_ROUNDS_PER_CANNON as f32).clamp(0.0, 1.0),
         (ctrl.enemy_shells_in_flight as f32 / cannon::MAX_ROUNDS_PER_CANNON as f32).clamp(0.0, 1.0),
         (last_shot_ticks_ago as f32 / 300.0).clamp(0.0, 1.0),
         (1.0 - took_hit_ticks_ago as f32 / 180.0).clamp(0.0, 1.0),
         if orders.move_goal.is_some() { 1.0 } else { 0.0 },
-        if primary_fire_target.is_some() {
+        if primary_fire_target.is_some() || orders.fire_point.is_some() {
             1.0
         } else {
             0.0
@@ -692,6 +715,7 @@ impl TankEpisode {
         let orders = TankOrders {
             move_goal: self.active_move_goal(),
             fire_targets: fire_target.as_slice(),
+            fire_point: None,
         };
         let remaining_seconds = VISIT_TICKS.saturating_sub(self.tick) as f32 * DT;
         let last_shot_ticks_ago = self
@@ -737,6 +761,7 @@ impl TankEpisode {
         let orders = TankOrders {
             move_goal: None,
             fire_targets: fire_target.as_slice(),
+            fire_point: None,
         };
         let remaining_seconds = VISIT_TICKS.saturating_sub(self.tick) as f32 * DT;
         let last_shot_ticks_ago = self
@@ -1621,7 +1646,24 @@ impl ClockState {
         })
     }
 
-    /// Populates a `tank_polar_v1` observation for live Clock tank `slot` (0 or 1),
+    /// Returns `(position, elevation_radians, facing)` for tank `slot` (0 or 1)
+    /// in the active live Tanks event, matching the simulation's exact turret
+    /// elevation and facing convention.
+    pub fn tank_scene_pose(&self, slot: usize) -> Option<(Vec2, f32, f32)> {
+        if slot >= 2 {
+            return None;
+        }
+        let world = self.arena.held(OWNER)?;
+        let event = tanks_event(self)?;
+        let tank = event.duel.tanks(world)[slot];
+        if !tank.present || tank.health <= 0.0 {
+            return None;
+        }
+        let ctrl = event.duel.tank_control_state(slot);
+        Some((tank.motion.position, ctrl.elevation, ctrl.facing))
+    }
+
+    /// Populates a `tank_polar_v2` observation for live Clock tank `slot` (0 or 1),
     /// targeting the opposing alive tank while obeying live Clock physics.
     pub fn tank_polar_observation_into(
         &self,
@@ -1630,6 +1672,35 @@ impl ClockState {
         prev_controls: TankControls,
         last_shot_ticks_ago: u64,
         took_hit_ticks_ago: u64,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        self.tank_polar_observation_with_orders_into(
+            slot,
+            sensor,
+            prev_controls,
+            last_shot_ticks_ago,
+            took_hit_ticks_ago,
+            None,
+            true,
+            None,
+            out,
+        )
+    }
+
+    /// Populates a `tank_polar_v2` observation for live Clock tank `slot` (0 or 1)
+    /// with optional executive move goal, weapons-free gating, and an explicit
+    /// world-space fire point (defaults to the opposing alive tank when `None`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tank_polar_observation_with_orders_into(
+        &self,
+        slot: usize,
+        sensor: &PolarSensor,
+        prev_controls: TankControls,
+        last_shot_ticks_ago: u64,
+        took_hit_ticks_ago: u64,
+        move_goal: Option<Vec2>,
+        weapons_free: bool,
+        fire_point_override: Option<Vec2>,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         if slot >= 2 {
@@ -1641,13 +1712,22 @@ impl ClockState {
         let tanks = event.duel.tanks(world);
         let enemy = tanks[enemy_slot];
         let enemy_ctrl = event.duel.tank_control_state(enemy_slot);
-        let fire_target = (enemy.present && enemy.health > 0.0).then_some(TankTargetMarker {
+        let use_enemy_body = weapons_free
+            && enemy.present
+            && enemy.health > 0.0
+            && fire_point_override
+                .is_none_or(|pt| (pt - enemy.motion.position).length_squared() <= 4.0);
+        let fire_target = use_enemy_body.then_some(TankTargetMarker {
             body: enemy.body,
             health_fraction: enemy_ctrl.health_fraction,
         });
+        let fire_point = (weapons_free && !use_enemy_body)
+            .then_some(fire_point_override)
+            .flatten();
         let orders = TankOrders {
-            move_goal: None,
+            move_goal,
             fire_targets: fire_target.as_slice(),
+            fire_point,
         };
         let remaining_seconds = VISIT_TICKS.saturating_sub(event.combat_ticks) as f32 * DT;
         observe_tank_into(

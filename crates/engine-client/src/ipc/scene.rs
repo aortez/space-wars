@@ -1,13 +1,13 @@
-//! Live scene inspection (`scene state`) and host-mediated brain hot-swap
-//! (`scene brain`) IPC handlers.
+//! Live scene inspection (`scene state`) and host-mediated scene mutations
+//! (`scene brain`, `scene direct`, `scene clear`) IPC handlers.
 
 use std::time::{Duration, Instant};
 
-use spacewars_control::{ControlFailure, ControlFailureCode, SceneBrainRequest};
+use spacewars_control::{ControlFailure, ControlFailureCode};
 
 use super::{MainWindow, ResponseWriter, UiStateTracker, host, ui_state};
 
-/// How long `scene brain` waits for the host loop to apply the hot-swap.
+/// Maximum time scene mutations wait for the host loop to apply them.
 const WAIT: Duration = Duration::from_secs(3);
 
 pub(super) fn handle_scene_state(
@@ -50,26 +50,29 @@ pub(super) fn handle_scene_state(
 }
 
 #[derive(Default)]
-pub(super) struct SceneBrainPending {
+pub(super) struct SceneMutationPending {
     waiting: Option<Waiting>,
 }
 
 struct Waiting {
     serial: u64,
+    label: &'static str,
     response: ResponseWriter,
     deadline: Instant,
     budget: Duration,
 }
 
-impl SceneBrainPending {
+impl SceneMutationPending {
     pub(super) fn ask(
         &mut self,
-        request: SceneBrainRequest,
+        request: host::SceneMutationRequest,
+        received_at: Instant,
         response: ResponseWriter,
         window: &MainWindow,
         controls: &host::SharedScenarioControls,
         tracker: &mut UiStateTracker,
     ) {
+        let label = request.label();
         let ui = match ui_state(window, controls, tracker) {
             Ok(state) => state,
             Err(error) => {
@@ -80,12 +83,12 @@ impl SceneBrainPending {
         if ui.active_scenario.is_none() || ui.screen.is_launcher() {
             response.control_failure(ControlFailure::new(
                 ControlFailureCode::ControlUnavailable,
-                "Scene brain swap requires an active scenario",
+                format!("{label} requires an active scenario"),
                 Some(ui),
             ));
             return;
         }
-        if let Some(expected) = request.expected_scenario_revision
+        if let Some(expected) = request.expected_scenario_revision()
             && Some(expected) != ui.scenario_revision
         {
             response.control_failure(ControlFailure::new(
@@ -98,26 +101,49 @@ impl SceneBrainPending {
             ));
             return;
         }
+        if let host::SceneMutationRequest::Direct(ref direct) = request
+            && let Err(error) = direct.goal.validate()
+        {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::InvalidRequest,
+                error.to_string(),
+                Some(ui),
+            ));
+            return;
+        }
         let budget = request
-            .timeout_ms
+            .timeout_ms()
             .map(|ms| Duration::from_millis(ms.max(1)).min(WAIT))
             .unwrap_or(WAIT);
-        let deadline = Instant::now() + budget;
+        // N4: Anchor the deadline to socket receipt time so queueing latency is
+        // counted against the caller's budget and expired requests never queue.
+        let deadline = received_at + budget;
+        if Instant::now() >= deadline {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::Timeout,
+                format!("{label} expired while queued (budget {budget:?})"),
+                Some(ui),
+            ));
+            return;
+        }
         let serial = if self.waiting.is_none() {
-            controls.borrow_mut().request_scene_brain(request, deadline)
+            controls
+                .borrow_mut()
+                .request_scene_mutation(request, deadline)
         } else {
             None
         };
         let Some(serial) = serial else {
             response.control_failure(ControlFailure::new(
                 ControlFailureCode::ActionUnavailable,
-                "Another scene brain swap is already pending",
+                "Another scene mutation is already pending",
                 Some(ui),
             ));
             return;
         };
         self.waiting = Some(Waiting {
             serial,
+            label,
             response,
             deadline,
             budget,
@@ -135,7 +161,7 @@ impl SceneBrainPending {
         };
         let answer = controls
             .borrow_mut()
-            .take_scene_brain_answer(waiting.serial);
+            .take_scene_mutation_answer(waiting.serial);
         if answer.is_none() && Instant::now() < waiting.deadline {
             return;
         }
@@ -156,12 +182,14 @@ impl SceneBrainPending {
                 ));
             }
             None => {
-                controls.borrow_mut().withdraw_scene_brain(waiting.serial);
+                controls
+                    .borrow_mut()
+                    .withdraw_scene_mutation(waiting.serial);
                 waiting.response.control_failure(ControlFailure::new(
                     ControlFailureCode::Timeout,
                     format!(
-                        "the host did not apply scene brain swap within {:?}",
-                        waiting.budget
+                        "the host did not apply {} within {:?}",
+                        waiting.label, waiting.budget
                     ),
                     ui,
                 ));
@@ -178,8 +206,10 @@ mod tests {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, PlatformError, WindowAdapter};
     use spacewars_control::{
-        SCENE_STATE_SCHEMA_VERSION, SceneActor, SceneActorController, SceneActorKind,
-        SceneBrainResult, SceneState,
+        DirectorDirective, DirectorGoal, DirectorTarget, SCENE_STATE_SCHEMA_VERSION, SceneActor,
+        SceneActorController, SceneActorKind, SceneBrainRequest, SceneBrainResult,
+        SceneClearRequest, SceneClearResult, SceneDirectRequest, SceneDirectResult,
+        SceneLeaseStatus, SceneState,
     };
 
     use super::super::{
@@ -248,7 +278,7 @@ mod tests {
         let (input, gamepads) = crate::input::new_shared_input();
         let mut input_automation = InputAutomation::new(input, gamepads);
         let mut chess = ChessActivation::default();
-        let mut scene_brain = SceneBrainPending::default();
+        let mut scene_mutation = SceneMutationPending::default();
         let mut tracker = UiStateTracker::default();
 
         // Parse & dispatch `scene state`.
@@ -260,12 +290,13 @@ mod tests {
             ControlRequest {
                 command: cmd,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
             &mut input_automation,
             &mut chess,
-            &mut scene_brain,
+            &mut scene_mutation,
         );
         let reply = read_reply(&mut reader);
         let state = SceneState::from_json(reply.trim().strip_prefix("ok ").unwrap()).unwrap();
@@ -286,34 +317,38 @@ mod tests {
             ControlRequest {
                 command: cmd,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
             &mut input_automation,
             &mut chess,
-            &mut scene_brain,
+            &mut scene_mutation,
         );
         // Pending until host applies it.
-        scene_brain.tick(&window, &controls, &mut tracker);
+        scene_mutation.tick(&window, &controls, &mut tracker);
         assert_eq!(read_reply(&mut reader), "");
 
         assert!(
             controls
                 .borrow_mut()
-                .answer_pending_scene_brain_for_test(|r| {
+                .answer_pending_scene_mutation_for_test(|r| {
+                    let host::SceneMutationRequest::Brain(r) = r else {
+                        panic!("expected brain request");
+                    };
                     assert_eq!(r.actor, "clock.duck");
                     assert_eq!(r.brain, "duck-champion");
-                    Ok(SceneBrainResult {
+                    Ok(host::SceneMutationReply::Brain(SceneBrainResult {
                         schema_version: SCENE_STATE_SCHEMA_VERSION,
                         actor: "clock.duck".into(),
                         controller: SceneActorController::C3,
                         brain: Some("duck-champion".into()),
                         note: Some("applied live".into()),
                         state: sample_scene(5, Some("duck-champion")),
-                    })
+                    }))
                 })
         );
-        scene_brain.tick(&window, &controls, &mut tracker);
+        scene_mutation.tick(&window, &controls, &mut tracker);
         let reply = read_reply(&mut reader);
         let result =
             SceneBrainResult::from_json(reply.trim().strip_prefix("ok ").unwrap()).unwrap();
@@ -323,6 +358,115 @@ mod tests {
             result.state.actors[0].brain.as_deref(),
             Some("duck-champion")
         );
+
+        // Parse & dispatch `scene direct`.
+        let direct_req = SceneDirectRequest {
+            expected_scenario_revision: Some(5),
+            ..SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point { pos: [12.0, -30.0] },
+                    4_000,
+                ),
+            )
+        };
+        let cmd = parse_command(&format!(
+            "scene direct\n{}\n",
+            direct_req.to_json().unwrap()
+        ))
+        .unwrap();
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: cmd,
+                response: ResponseWriter { stream },
+                received_at: Instant::now(),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        assert!(
+            controls
+                .borrow_mut()
+                .answer_pending_scene_mutation_for_test(|r| {
+                    let host::SceneMutationRequest::Direct(r) = r else {
+                        panic!("expected direct request");
+                    };
+                    assert_eq!(r.actor, "clock.duck");
+                    assert_eq!(r.goal.directive, DirectorDirective::GoTo);
+                    let mut state = sample_scene(5, Some("duck-champion"));
+                    let lease = SceneLeaseStatus {
+                        lease_id: 2,
+                        directive: "go_to".into(),
+                        target: "point(12.0,-30.0)".into(),
+                        status: "active".into(),
+                        remaining_ms: 4_000,
+                    };
+                    state.actors[0].lease = Some(lease.clone());
+                    Ok(host::SceneMutationReply::Direct(SceneDirectResult {
+                        schema_version: SCENE_STATE_SCHEMA_VERSION,
+                        actor: "clock.duck".into(),
+                        lease,
+                        note: None,
+                        state,
+                    }))
+                })
+        );
+        scene_mutation.tick(&window, &controls, &mut tracker);
+        let reply = read_reply(&mut reader);
+        let direct_res =
+            SceneDirectResult::from_json(reply.trim().strip_prefix("ok ").unwrap()).unwrap();
+        assert_eq!(direct_res.actor, "clock.duck");
+        assert_eq!(direct_res.lease.status, "active");
+
+        // Parse & dispatch `scene clear`.
+        let clear_req = SceneClearRequest {
+            expected_scenario_revision: Some(5),
+            ..SceneClearRequest::new(Some("clock.duck".into()))
+        };
+        let cmd =
+            parse_command(&format!("scene clear\n{}\n", clear_req.to_json().unwrap())).unwrap();
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: cmd,
+                response: ResponseWriter { stream },
+                received_at: Instant::now(),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        assert!(
+            controls
+                .borrow_mut()
+                .answer_pending_scene_mutation_for_test(|r| {
+                    let host::SceneMutationRequest::Clear(r) = r else {
+                        panic!("expected clear request");
+                    };
+                    assert_eq!(r.actor.as_deref(), Some("clock.duck"));
+                    Ok(host::SceneMutationReply::Clear(SceneClearResult {
+                        schema_version: SCENE_STATE_SCHEMA_VERSION,
+                        cleared: vec!["clock.duck".into()],
+                        state: sample_scene(5, Some("duck-champion")),
+                    }))
+                })
+        );
+        scene_mutation.tick(&window, &controls, &mut tracker);
+        let reply = read_reply(&mut reader);
+        let clear_res =
+            SceneClearResult::from_json(reply.trim().strip_prefix("ok ").unwrap()).unwrap();
+        assert_eq!(clear_res.cleared, vec!["clock.duck".to_owned()]);
     }
 
     #[test]
@@ -334,7 +478,7 @@ mod tests {
         let (input, gamepads) = crate::input::new_shared_input();
         let mut input_automation = InputAutomation::new(input, gamepads);
         let mut chess = ChessActivation::default();
-        let mut scene_brain = SceneBrainPending::default();
+        let mut scene_mutation = SceneMutationPending::default();
         let mut tracker = UiStateTracker::default();
 
         let (mut reader, stream) = UnixStream::pair().unwrap();
@@ -344,12 +488,13 @@ mod tests {
             ControlRequest {
                 command: ControlCommand::SceneState,
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
             &mut input_automation,
             &mut chess,
-            &mut scene_brain,
+            &mut scene_mutation,
         );
         let reply = read_reply(&mut reader);
         let failure =
@@ -370,16 +515,66 @@ mod tests {
             ControlRequest {
                 command: ControlCommand::SceneBrain(req),
                 response: ResponseWriter { stream },
+                received_at: Instant::now(),
             },
             &mut tracker,
             &controls,
             &mut input_automation,
             &mut chess,
-            &mut scene_brain,
+            &mut scene_mutation,
         );
         let reply = read_reply(&mut reader);
         let failure =
             ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
         assert_eq!(failure.code, ControlFailureCode::StaleRevision);
+
+        // Invalid TTL in `scene direct` fails immediately with InvalidRequest.
+        let bad_direct = SceneDirectRequest::new(
+            "clock.duck",
+            DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 10),
+        );
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: ControlCommand::SceneDirect(bad_direct),
+                response: ResponseWriter { stream },
+                received_at: Instant::now(),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        let reply = read_reply(&mut reader);
+        let failure =
+            ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
+        assert_eq!(failure.code, ControlFailureCode::InvalidRequest);
+
+        // N4: Request whose queueing time already exceeded `timeout_ms` fails immediately
+        // with Timeout instead of receiving a fresh budget.
+        let mut stale_clear = SceneClearRequest::new(None);
+        stale_clear.timeout_ms = Some(10);
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: ControlCommand::SceneClear(stale_clear),
+                response: ResponseWriter { stream },
+                received_at: Instant::now() - Duration::from_millis(40),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        let reply = read_reply(&mut reader);
+        let failure =
+            ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
+        assert_eq!(failure.code, ControlFailureCode::Timeout);
     }
 }

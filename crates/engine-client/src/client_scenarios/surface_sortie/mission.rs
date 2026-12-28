@@ -449,7 +449,10 @@ impl MaterialMissionClientScenario {
         let mut sample = profiling::Sample::default();
         let mut actions = Vec::new();
         for seat in 0..self.pilots.len() {
-            if !self.bots[seat] || self.sortie.has_active_c3_brain(seat) {
+            if !self.bots[seat]
+                || self.sortie.has_active_c3_brain(seat)
+                || self.sortie.has_active_director_lease(seat)
+            {
                 continue;
             }
             if self
@@ -1024,9 +1027,9 @@ impl ClientScenario for MaterialMissionClientScenario {
         };
         let started = Instant::now();
         let mut sample = sensed.sample;
-        // Human seats first, then the bots in seat order.
-        let mut actions = human_seat_actions(actions, &self.bots);
-        actions.extend(sensed.actions);
+        // Keep human-sourced actions separate from MissionBot actions so human
+        // override detection never misclassifies autonomous bots (N1).
+        let human = human_seat_actions(actions, &self.bots);
         let clock = Instant::now();
         #[cfg(feature = "plant-qualification")]
         if self.registration.id == MATCH_REGISTRATION.id
@@ -1040,7 +1043,9 @@ impl ClientScenario for MaterialMissionClientScenario {
                 .queue_qualification_cut()
                 .expect("plant qualification fixture");
         }
-        let result = self.sortie.step(&actions, dt);
+        let result = self
+            .sortie
+            .step_with_provenance(&human, &sensed.actions, dt);
         sample.scenario = clock.elapsed();
         sample.total = sensed.elapsed + started.elapsed();
         sample.world = self.sortie.state.last_step_metrics();
@@ -1203,6 +1208,41 @@ impl ClientScenario for MaterialMissionClientScenario {
             controller,
             brain,
             note,
+            state: self.scene_state().expect("mission scene state"),
+        })
+    }
+    fn direct_scene(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<spacewars_control::SceneDirectResult, super::super::SceneBrainError> {
+        let (_, seat) = self.sortie.parse_surface_actor_id(&request.actor)?;
+        let (actor, lease, note) = self.sortie.direct_surface_scene(request)?;
+        if let Some(sensed) = &mut self.sensed {
+            strip_seat_actions(&mut sensed.actions, seat);
+        }
+        Ok(spacewars_control::SceneDirectResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor,
+            lease,
+            note,
+            state: self.scene_state().expect("mission scene state"),
+        })
+    }
+    fn clear_scene_leases(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+    ) -> Result<spacewars_control::SceneClearResult, super::super::SceneBrainError> {
+        let cleared = self.sortie.clear_surface_leases(request.actor.as_deref())?;
+        if let Some(sensed) = &mut self.sensed {
+            for id in &cleared {
+                if let Ok((_, seat)) = self.sortie.parse_surface_actor_id(id) {
+                    strip_seat_actions(&mut sensed.actions, seat);
+                }
+            }
+        }
+        Ok(spacewars_control::SceneClearResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            cleared,
             state: self.scene_state().expect("mission scene state"),
         })
     }

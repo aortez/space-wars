@@ -237,6 +237,28 @@ impl SurfaceSortieState {
         let orders = self
             .ship_live_orders(player)
             .ok_or("ship orders unavailable")?;
+        self.ship_creature_observation_with_orders_into(
+            player,
+            sensor,
+            orders,
+            previous_controls,
+            took_hit_recently,
+            out,
+        )
+    }
+
+    /// Emits a `ship_polar_v1` observation for `player`'s live Spacewars ship
+    /// with caller-supplied executive [`ShipOrders`] (e.g. a leased
+    /// `DirectorGoal`).
+    pub fn ship_creature_observation_with_orders_into(
+        &self,
+        player: usize,
+        sensor: &PolarSensor,
+        orders: ShipOrders,
+        previous_controls: ShipControls,
+        took_hit_recently: f32,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
         let settle_progress = self.free_flight_observation(player).map_or(0.0, |f| {
             if f.landing.phase == LandingPhase::Landed {
                 1.0

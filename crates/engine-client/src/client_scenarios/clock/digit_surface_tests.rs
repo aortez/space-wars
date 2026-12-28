@@ -33,6 +33,10 @@ fn clock_state_publishes_the_digit_surfaces_and_their_lifecycle() {
         duck_brain: None,
         crow_brain: None,
         tank_brain: None,
+        leases: crate::director::LeaseTable::default(),
+        scripted_duck_lease_claimed: false,
+        scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+        scripted_tank_lease_claimed: [false; 2],
     };
     let clock = scenario.clock_state().unwrap();
     let surfaces = clock.digit_surfaces.as_ref().expect("the digit surfaces");
@@ -166,6 +170,10 @@ fn raster_frames_put_markers_on_the_lit_cells_they_ride() {
             duck_brain: None,
             crow_brain: None,
             tank_brain: None,
+            leases: crate::director::LeaseTable::default(),
+            scripted_duck_lease_claimed: false,
+            scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+            scripted_tank_lease_claimed: [false; 2],
         };
         let luminance = |pixels: &slint::SharedPixelBuffer<slint::Rgb8Pixel>,
                          (x, y): (f32, f32)| {
