@@ -528,7 +528,14 @@ mod tests {
             let (mut a, mut driver_a) = Driver::new(config, 7, 4.0 / 3.0);
             let (mut b, mut driver_b) = Driver::new(config, 7, 4.0 / 3.0);
             let mut active = 0;
-            for tick in 0..case.cycle_ticks(4.0 / 3.0) * 2 {
+            // Recovery is a single launch in an otherwise idle room. Run
+            // past its fourth biology tick to include the paid root.
+            let cycles = if case == ClockBenchmarkCase::GrassRecovery {
+                5
+            } else {
+                2
+            };
+            for tick in 0..case.cycle_ticks(4.0 / 3.0) * cycles {
                 let actions = driver_a.next_actions(&mut a);
                 assert_eq!(actions, driver_b.next_actions(&mut b));
                 for state in [&mut a, &mut b] {
@@ -584,13 +591,20 @@ mod tests {
             assert_eq!(
                 a.event_id(),
                 match case {
-                    ClockBenchmarkCase::Idle | ClockBenchmarkCase::Residents => 0,
+                    ClockBenchmarkCase::Idle
+                    | ClockBenchmarkCase::GrassRecovery
+                    | ClockBenchmarkCase::Residents => 0,
                     ClockBenchmarkCase::Grass => 1,
                     // Each cycle's crows are an admission of their own.
                     ClockBenchmarkCase::RainCrow | ClockBenchmarkCase::RainFlock => 4,
                     _ => 2,
                 }
             );
+            if case == ClockBenchmarkCase::GrassRecovery {
+                assert_eq!(a.grass_state().recovered, 1);
+                assert_eq!(a.grass_state().loose_tissues, 0);
+                assert_eq!(a.grass_state(), b.grass_state());
+            }
             if case == ClockBenchmarkCase::Grass {
                 let grass = a.grass_state();
                 assert_eq!(grass.ceiling_phase, "open");

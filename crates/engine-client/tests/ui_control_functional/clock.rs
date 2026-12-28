@@ -276,39 +276,49 @@ fn art_studio_tries_a_bird_without_saving_then_keeps_only_the_chosen_pack() {
 #[ignore = "requires an explicit display and real client"]
 fn grass_recovery_keeps_the_original_clock_resident() {
     for backend in ["winit-software", "winit-femtovg"] {
-        run_functional_test_with_seed("clock-grass-recovery", backend, 351, |h| {
-            let initial = start_clock(h).grass.unwrap();
-            let growing = h
-                .clock_until("root tip", Duration::from_secs(12), |s| {
-                    s.grass
-                        .as_ref()
-                        .and_then(|g| g.inspection.as_ref())
-                        .is_some_and(|v| v.rooting.iter().any(|a| a.growth_ms >= 300))
-                })
-                .grass
-                .unwrap();
-            assert_eq!(growing.loose_tissues, 2);
-            assert_eq!(growing.organisms, initial.organisms);
-            let tip = growing.inspection.as_ref().unwrap().rooting[0].tip;
-            h.capture_screenshot("growing.png");
-            let paid = h
-                .clock_until("new root", Duration::from_secs(12), |s| {
-                    s.grass.as_ref().is_some_and(|g| g.recovered == 1)
-                })
-                .grass
-                .unwrap();
-            assert_eq!(paid.loose_tissues, 0);
-            assert_eq!(paid.organisms, initial.organisms);
-            assert_eq!(paid.seeded, 0);
-            let view = paid.inspection.unwrap();
-            assert!(view.rooting.is_empty());
-            assert!(
-                view.tissues
-                    .iter()
-                    .any(|t| t.role == "root" && t.cell == tip && t.support.is_some())
-            );
-            h.capture_screenshot("paid.png");
-        });
+        let mut settings = engine_common::Settings::default();
+        settings.launch.scenario = "clock".into();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.audio.muted = true;
+        run_functional_test_with_settings(
+            "clock-grass-recovery",
+            backend,
+            351,
+            Some(settings),
+            |h| {
+                let initial = start_clock(h).grass.unwrap();
+                let growing = h
+                    .clock_until("root tip", Duration::from_secs(12), |s| {
+                        s.grass
+                            .as_ref()
+                            .and_then(|g| g.inspection.as_ref())
+                            .is_some_and(|v| v.rooting.iter().any(|a| a.growth_ms >= 300))
+                    })
+                    .grass
+                    .unwrap();
+                assert_eq!(growing.loose_tissues, 2);
+                assert_eq!(growing.organisms, initial.organisms);
+                let tip = growing.inspection.as_ref().unwrap().rooting[0].tip;
+                h.capture_screenshot("growing.png");
+                let paid = h
+                    .clock_until("new root", Duration::from_secs(12), |s| {
+                        s.grass.as_ref().is_some_and(|g| g.recovered == 1)
+                    })
+                    .grass
+                    .unwrap();
+                assert_eq!(paid.loose_tissues, 0);
+                assert_eq!(paid.organisms, initial.organisms);
+                assert_eq!(paid.seeded, 0);
+                let view = paid.inspection.unwrap();
+                assert!(view.rooting.is_empty());
+                assert!(
+                    view.tissues
+                        .iter()
+                        .any(|t| t.role == "root" && t.cell == tip && t.support.is_some())
+                );
+                h.capture_screenshot("paid.png");
+            },
+        );
     }
 }
 

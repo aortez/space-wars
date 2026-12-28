@@ -404,10 +404,11 @@ outside #211; no visible presentation or device performance is established here.
 
 ## Recovery of uprooted grass (#349)
 
-The [clipping trial](garden-lab.md#clipping-trial) and
+The [clipping trial](garden-lab.md#clipping-trial),
+[Clock dirt banks](clock-grass-inspection.md#recovering-a-clipping-351) and
 [planted Spacewars matches](#recovering-clippings-in-spacewars-352) use
 [grass recovery](../crates/engine-core/src/plants/grass/rooting.rs).
-Clock, the Orbit fixture and Scorched retain their earlier behavior. A clipping
+The Orbit fixture and Scorched retain their earlier behavior. A clipping
 keeps its living connections, tissue and organism IDs, grass policy
 `0x6772617373000002`, finite stores, health and deficit counters. A patch
 that keeps a living root in its soil continues on its support. A severed
