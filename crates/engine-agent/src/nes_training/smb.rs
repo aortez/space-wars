@@ -162,7 +162,12 @@ const ADDR_CAM_PAGE: usize = 0x071a;
 const ADDR_CAM_X: usize = 0x071c;
 const ADDR_LOADER_PAGE: usize = 0x0725;
 const ADDR_LOADER_COL: usize = 0x0726;
-const ADDR_AREA_POINTER: usize = 0x0750;
+// Current loaded area type (`0` water, `1` overworld, `2` underground, `3` castle)
+// and within-type area index (`0..31`), written only during area load (`$9C0F`/`$9C2E`).
+// Avoid `$0750` (`AreaPointer`), which SMB1's pipe parser (`$C242`) overwrites mid-level
+// with the next enterable pipe's destination pointer as soon as that pipe scrolls on screen.
+const ADDR_AREA_TYPE: usize = 0x074e;
+const ADDR_AREA_INDEX: usize = 0x074f;
 const ADDR_PLAYER_STATUS: usize = 0x0756;
 const ADDR_LIVES: usize = 0x075a;
 const ADDR_LEVEL: usize = 0x075c;
@@ -250,6 +255,17 @@ pub fn verify_rom_identity(image: &CartridgeImage, expected: &str) -> Result<(),
     Ok(())
 }
 
+fn has_smb1_filename_hint(filename_hint: Option<&str>) -> bool {
+    filename_hint.is_some_and(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("super mario bros")
+            || lower.contains("super_mario_bros")
+            || lower.contains("smb1")
+            || lower == "smb.nes"
+            || lower == "smb"
+    })
+}
+
 /// Checks whether a parsed cartridge matches the NTSC *Super Mario Bros.* (NROM 32K/8K)
 /// hardware profile and either carries SMB1's title signature or a matching filename hint.
 pub fn is_smb1_cartridge(image: &CartridgeImage, filename_hint: Option<&str>) -> bool {
@@ -268,14 +284,7 @@ pub fn is_smb1_cartridge(image: &CartridgeImage, filename_hint: Option<&str>) ->
     {
         return true;
     }
-    filename_hint.is_some_and(|name| {
-        let lower = name.to_ascii_lowercase();
-        lower.contains("super mario bros")
-            || lower.contains("super_mario_bros")
-            || lower.contains("smb1")
-            || lower == "smb.nes"
-            || lower == "smb"
-    })
+    has_smb1_filename_hint(filename_hint)
 }
 
 /// Loads and parses an external `.nes` file without modifying any process-global ROM state.
@@ -349,6 +358,7 @@ fn discover_smb_rom_in_dir_matching(
         .collect();
     paths.sort();
 
+    let mut named_sig_match: Option<Arc<CartridgeImage>> = None;
     let mut sig_match: Option<Arc<CartridgeImage>> = None;
     let mut fallback: Option<Arc<CartridgeImage>> = None;
     for path in paths {
@@ -362,16 +372,21 @@ fn discover_smb_rom_in_dir_matching(
         }
         let hint = path.file_name().and_then(|s| s.to_str());
         if is_smb1_cartridge(&arc, hint) {
-            // Prefer an exact PRG signature match over a filename-only match.
+            // Prefer an exact PRG signature + SMB filename match over a
+            // signature-only match (e.g. an SMB1 ROM hack sorted alphabetically earlier).
             if arc
                 .prg_rom()
                 .windows(SMB1_TITLE_SIGNATURE.len())
                 .any(|w| w == SMB1_TITLE_SIGNATURE)
             {
-                if expected_identity.is_none() {
-                    return Some(arc);
-                }
-                if sig_match.is_none() {
+                if has_smb1_filename_hint(hint) {
+                    if expected_identity.is_none() {
+                        return Some(arc);
+                    }
+                    if named_sig_match.is_none() {
+                        named_sig_match = Some(arc);
+                    }
+                } else if sig_match.is_none() {
                     sig_match = Some(arc);
                 }
             } else if fallback.is_none() {
@@ -379,7 +394,7 @@ fn discover_smb_rom_in_dir_matching(
             }
         }
     }
-    sig_match.or(fallback)
+    named_sig_match.or(sig_match).or(fallback)
 }
 
 /// Resolves an immutable SMB1 cartridge for a specific run without mutating
@@ -714,7 +729,7 @@ pub struct SmbAdapter {
     initial_lives: u8,
     prev_world_level: (u8, u8),
     prev_area: u8,
-    prev_area_pointer: u8,
+    prev_area_id: u8,
     was_gameplay_active: bool,
     last_active_x: i32,
     pending_new_level_start: bool,
@@ -743,7 +758,7 @@ impl SmbAdapter {
             initial_lives: 2,
             prev_world_level: (0, 0),
             prev_area: 0,
-            prev_area_pointer: 0,
+            prev_area_id: 0,
             was_gameplay_active: false,
             last_active_x: 0,
             pending_new_level_start: false,
@@ -769,7 +784,7 @@ impl SmbAdapter {
         self.initial_lives = ram[ADDR_LIVES];
         self.prev_world_level = (ram[ADDR_WORLD], ram[ADDR_LEVEL]);
         self.prev_area = ram[ADDR_AREA];
-        self.prev_area_pointer = ram[ADDR_AREA_POINTER];
+        self.prev_area_id = Self::current_area_id(ram);
         self.was_gameplay_active = Self::is_ram_gameplay_active(ram);
         self.last_active_x = x_i32;
         self.pending_new_level_start = false;
@@ -790,14 +805,23 @@ impl SmbAdapter {
         }
     }
 
+    /// Current loaded area ID `((AreaType & 3) << 5) | (AreaAddrsLOffset & 0x1F)`,
+    /// matching SMB1's un-flagged `AreaPointer` encoding (`0x40` = 1-2 underground,
+    /// `0x41` = 4-2 underground, `0x2F` = 4-2 cloud, `0x25` = 1-1 / exit overworld)
+    /// without being clobbered mid-level when enterable pipes scroll onto screen.
+    #[inline]
+    fn current_area_id(ram: &[u8]) -> u8 {
+        ((ram[ADDR_AREA_TYPE] & 0x03) << 5) | (ram[ADDR_AREA_INDEX] & 0x1f)
+    }
+
     /// For SMB1 areas containing an irreversible Warp Zone beyond the normal
     /// exit (`1-2` underground `0x40`, `4-2` underground `0x41`, and the `4-2`
     /// cloud Warp Zone `0x2F`), returns `(max_valid_x, warp_dead_end_x)` in
     /// world pixels. Progress is clamped at `max_valid_x` so ceiling bypasses
     /// earn zero extra distance, and crossing `warp_dead_end_x` fails the
     /// episode immediately as `warped_out`.
-    const fn warp_zone_area_bounds(area_pointer: u8) -> Option<(i32, i32)> {
-        match area_pointer & 0x7f {
+    const fn warp_zone_area_bounds(area_id: u8) -> Option<(i32, i32)> {
+        match area_id & 0x7f {
             // World 1-2 underground: L-shaped exit pipe at page 10 col 6 (x=2656),
             // floor-to-ceiling brick wall at col 9 (x=2704..2720), Warp Zone beyond.
             0x40 => Some((2_688, 2_720)),
@@ -1350,7 +1374,7 @@ impl SmbAdapter {
         let gameplay_active = Self::is_ram_gameplay_active(ram);
         let world_level = (ram[ADDR_WORLD], ram[ADDR_LEVEL]);
         let area = ram[ADDR_AREA];
-        let area_pointer = ram[ADDR_AREA_POINTER];
+        let area_id = Self::current_area_id(ram);
         let raw_x = Self::mario_world_x_u16(ram);
 
         if !self.has_raw_x {
@@ -1380,7 +1404,7 @@ impl SmbAdapter {
                 self.stage_offset_px = self.max_progress_px.max(self.stage_offset_px + 3_200);
                 self.prev_world_level = world_level;
                 self.prev_area = area;
-                self.prev_area_pointer = area_pointer;
+                self.prev_area_id = area_id;
                 self.pending_new_level_start = true;
                 self.stage_stall_anchor_px = self.stage_offset_px;
                 self.area_stall_anchor_x = 0;
@@ -1390,11 +1414,11 @@ impl SmbAdapter {
                 // all warp pipes are disallowed and terminate the episode without clearing.
                 self.warped_out = true;
             }
-        } else if area != self.prev_area || area_pointer != self.prev_area_pointer {
+        } else if area != self.prev_area || area_id != self.prev_area_id {
             // Sub-area transition within the same level (e.g. 1-1 bonus pipe,
             // 1-2/2-2 exit pipe -> flagpole room, or 8-4 pipe sections).
             self.prev_area = area;
-            self.prev_area_pointer = area_pointer;
+            self.prev_area_id = area_id;
             self.unwrapped_x = i32::from(raw_x);
             self.prev_raw_x = raw_x;
             self.area_stall_anchor_x = self.unwrapped_x;
@@ -1404,7 +1428,7 @@ impl SmbAdapter {
             }
         }
 
-        let warp_bounds = Self::warp_zone_area_bounds(area_pointer);
+        let warp_bounds = Self::warp_zone_area_bounds(area_id);
         if gameplay_active
             && !self.warped_out
             && !self.pending_new_level_start
