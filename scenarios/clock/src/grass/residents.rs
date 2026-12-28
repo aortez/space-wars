@@ -1,4 +1,5 @@
 //! Clock-owned grass, on the same paid one-second physiology as Garden Lab.
+mod clippings;
 use super::*;
 use engine_core::{
     lighting::{self, LightId, LightRay, Receiver, Visibility},
@@ -73,6 +74,8 @@ impl Policy {
 
 pub struct ClockPlants {
     pub plants: Plants,
+    pub(crate) clips: clippings::Clippings,
+    pub(crate) trial_at: Option<u64>,
     pub(crate) policies: BTreeMap<plants::OrganismId, Policy>,
     pub playback: PlantPlayback,
     /// Real incident source intensity; the ordinary room stays dim.
@@ -112,6 +115,8 @@ impl ClockPlants {
         Self {
             plants: Plants::new(config, seed).unwrap(),
             policies: BTreeMap::new(),
+            clips: Default::default(),
+            trial_at: None,
             playback: PlantPlayback::Normal,
             apertures: Vec::new(),
             lamps: Vec::new(),
@@ -219,6 +224,9 @@ impl ClockPlants {
             .count()
     }
     pub(crate) fn revalidate(&mut self, soil: &SoilHabitat) {
+        self.revalidate_at(soil, self.pending_ns());
+    }
+    fn revalidate_at(&mut self, soil: &SoilHabitat, elapsed: u128) {
         let env = HostEnvironment::new(
             soil,
             self.availability,
@@ -226,30 +234,56 @@ impl ClockPlants {
             self.lit_columns.as_deref(),
             self.moss_columns.as_deref(),
         );
-        engine_rapier::grass::detach_invalid(&mut self.plants, &env)
-            .expect("bounded material attachment loss");
         let before = self.plants.observe();
+        let mut lost = Vec::new();
+        let mut loose = Vec::new();
+        for t in &before.tissues {
+            if t.health == 0 {
+                lost.push(t.id);
+            } else if t.support.is_some() && !env.space_available(t.cell, t.role, t.size) {
+                // Exported soil takes its residents with it. A local hole
+                // in otherwise retained dirt can instead release a clipping.
+                if t.role != Role::Moss
+                    && soil.bank(t.cell[0]).is_some()
+                    && !env.roots.space_available(t.cell, t.role, t.size)
+                {
+                    loose.push(t.id);
+                } else {
+                    lost.push(t.id);
+                }
+            }
+        }
+        let mut cut = false;
         for (a, b) in &before.connections {
             let a_t = before.tissues.iter().find(|t| t.id == *a).unwrap();
             let b_t = before.tissues.iter().find(|t| t.id == *b).unwrap();
-            if !connected(soil, a_t.cell, b_t.cell) {
+            if a_t.support.is_some() && !connected(soil, a_t.cell, b_t.cell) {
                 self.plants.sever(*a, *b).expect("current tissue edge");
+                cut = true;
             }
         }
-        let dead: Vec<_> = before
-            .tissues
-            .iter()
-            .filter(|t| t.health == 0)
-            .map(|t| t.id)
-            .collect();
-        self.plants
-            .remove_many(&dead)
-            .expect("bounded dead tissue retirement");
+        self.clips.revalidate(soil, &lost);
+        if !lost.is_empty() {
+            self.plants
+                .remove_many(&lost)
+                .expect("bounded tissue retirement");
+        }
+        if cut || !lost.is_empty() || !loose.is_empty() {
+            self.release(soil, &loose, Vec2::ZERO, elapsed);
+        }
         let current = self.plants.observe();
         self.admitted_at
             .retain(|id, _| current.tissues.iter().any(|t| t.organism == *id));
         self.policies
             .retain(|id, _| self.admitted_at.contains_key(id));
+    }
+    pub(crate) fn pose(&self, t: &Tissue, soil: &SoilHabitat) -> Option<(Vec2, f32)> {
+        if t.support.is_none() {
+            return self.clips.pose(t.id);
+        }
+        let angle = soil.surface_at(t.cell[0])?.angle;
+        let offset = Vec2::X.rotate_radians(angle) * self.clips.offset(t.id);
+        Some((soil.world_point(t.cell)? + offset, angle))
     }
     /// Lightweight crushing affects exposed tissue, using current canonical
     /// actor shapes. Roots remain protected by actual soil rather than proximity.
@@ -267,10 +301,10 @@ impl ClockPlants {
             .map(|id| id.entity)
             .collect();
         for tissue in self.plants.observe().tissues {
-            if tissue.role == Role::Root || tissue.health == 0 {
+            if (tissue.role == Role::Root && tissue.support.is_some()) || tissue.health == 0 {
                 continue;
             }
-            if let Some(center) = soil.world_point(tissue.cell) {
+            if let Some((center, _)) = self.pose(&tissue, soil) {
                 let half = Vec2::new(0.4, 0.4) * soil.cell();
                 if !world.current_cuboid_is_clear(
                     center,
@@ -289,10 +323,10 @@ impl ClockPlants {
     }
     pub(crate) fn crush_polygons(&mut self, soil: &SoilHabitat, polygons: &[Vec<Vec2>]) {
         for t in self.plants.observe().tissues {
-            if t.role == Role::Root || t.health == 0 {
+            if (t.role == Role::Root && t.support.is_some()) || t.health == 0 {
                 continue;
             }
-            if let Some(center) = soil.world_point(t.cell) {
+            if let Some((center, _)) = self.pose(&t, soil) {
                 let half = soil.cell() * 0.4;
                 let square = [
                     center + Vec2::new(-half, -half),
@@ -329,6 +363,38 @@ impl ClockPlants {
         steps as usize
     }
 
+    /// Split a frame at existing biological boundaries. Differences of
+    /// cumulative durations keep fractional nanoseconds across speed changes.
+    pub(crate) fn intervals(
+        &mut self,
+        dt: Duration,
+    ) -> impl Iterator<Item = (Duration, Duration, bool)> + use<> {
+        let start = self.pending_ns();
+        let whole = self.steps(dt);
+        let second = Duration::from_secs(1).as_nanos();
+        let end = whole as u128 * second + self.pending_ns();
+        let mut last = start;
+        // An accelerated boundary can fall less than a nanosecond into
+        // the frame. Give that first interval the first real nanosecond.
+        let physical = move |at: u128| {
+            if at == start {
+                0
+            } else {
+                (dt.as_nanos() * (at - start) / (end - start)).max(1)
+            }
+        };
+        (0..=whole).filter_map(move |i| {
+            let next = ((i + 1) as u128 * second).min(end);
+            if next == last {
+                return None;
+            }
+            let span = Duration::from_nanos((physical(next) - physical(last)) as u64);
+            let biology = Duration::from_nanos((next - last) as u64);
+            last = next;
+            Some((span, biology, i < whole))
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn advance(
         &mut self,
@@ -338,8 +404,11 @@ impl ClockPlants {
         transparent: &[ColliderId],
         footprints: Vec<OpaqueFootprint>,
     ) {
-        for _ in 0..self.steps(dt) {
-            self.tick(soil, geometry, transparent, footprints.clone());
+        for (physical, bio, tick) in self.intervals(dt) {
+            self.advance_clips(soil, physical, bio);
+            if tick {
+                self.tick(soil, geometry, transparent, footprints.clone());
+            }
         }
     }
     pub(crate) fn tick(
@@ -383,7 +452,7 @@ impl ClockPlants {
                     .collect(),
             );
         }
-        self.revalidate(soil);
+        self.revalidate_at(soil, Duration::from_secs(1).as_nanos());
         let before = self.plants.observe();
         let mut polygons = optical_polygons(
             soil.quads()
@@ -391,7 +460,7 @@ impl ClockPlants {
                 .map(|q| q.to_vec())
                 .chain(self.host_polygons.iter().cloned()),
         );
-        polygons.extend(tissue_polygons(&before, soil));
+        polygons.extend(tissue_polygons(self, &before, soil));
         let mut receivers = Vec::new();
         let mut sampled = Vec::new();
         // Receivers sit at the same paid-development tips that are drawn
@@ -401,7 +470,7 @@ impl ClockPlants {
             .iter()
             .filter(|t| t.role == Role::Shoot && t.health > 0)
         {
-            if let Some(polygon) = shoot_polygon(t, &before, soil) {
+            if let Some(polygon) = shoot_polygon(self, t, &before, soil) {
                 receivers.push(Receiver {
                     position: polygon[2],
                     surface: Some(LightId(SOIL_PHYSICS_ID, t.id)),
@@ -471,7 +540,7 @@ impl ClockPlants {
         self.exposure = before
             .tissues
             .iter()
-            .map(|t| (t.id, env.exposure(t)))
+            .map(|t| (t.id, self.clips.exposure(t, env.exposure(t))))
             .collect();
         // Patches may meet. Admission checks occupancy again in ID order.
         let mut intents: Vec<_> = self
@@ -513,17 +582,41 @@ impl ClockPlants {
             }
             _ => true,
         });
-        self.plants
-            .tick(before.tick, false, 1, &intents, &env)
-            .expect("shared paid Clock physiology");
-        if let Some((child, grass)) = self.plants.reproduce_grass(&env, MAX_PLANT_TISSUES, |t| {
-            match self.policies.get(&t.organism)? {
-                Policy::Grass(g) => Some((g.clone(), 0.)),
-                Policy::Moss(_) => None,
-            }
+        self.clips
+            .tick(&mut self.plants, &env, &intents, room[0], before.tick);
+        // The seed policy counts attached tissue. Loose pieces still
+        // occupy Clock's grass slots until they leave the room or die.
+        let seed_limit = (MAX_GRASS_TISSUES + moss).saturating_sub(self.clips.len());
+        if let Some((child, grass)) = self.plants.reproduce_grass(&env, seed_limit, |t| match self
+            .policies
+            .get(&t.organism)?
+        {
+            Policy::Grass(g) => Some((g.clone(), 0.)),
+            Policy::Moss(_) => None,
         }) {
             self.admitted_at.insert(child, before.tick + 1);
             self.policies.insert(child, Policy::Grass(grass));
+        }
+        if self.trial_at == Some(before.tick + 1) {
+            self.trial_at = None;
+            let ids: Vec<_> = self
+                .plants
+                .observe()
+                .tissues
+                .iter()
+                .filter(|t| t.role != Role::Moss)
+                .map(|t| t.id)
+                .collect();
+            let flight = 0.6;
+            self.release(
+                soil,
+                &ids,
+                Vec2::new(
+                    3. * soil.cell() / flight,
+                    engine_rapier::SURFACE_GRAVITY * flight * 0.5,
+                ),
+                0,
+            );
         }
     }
 }
@@ -540,12 +633,12 @@ pub(crate) fn optical_polygons(
 }
 /// The same paid-development silhouette is used for drawing and occlusion.
 pub(crate) fn shoot_polygon(
+    residents: &ClockPlants,
     t: &Tissue,
     observation: &plants::Observation,
     soil: &SoilHabitat,
 ) -> Option<Vec<Vec2>> {
-    let center = soil.world_point(t.cell)?;
-    let surface = soil.surface_at(t.cell[0])?;
+    let (center, angle) = residents.pose(t, soil)?;
     let progress = t.development[0] as f32 / observation.config.development_per_size[0] as f32;
     // A quarter of a cell either side at the cell's foot, and a cell tall
     // for every size.
@@ -557,7 +650,7 @@ pub(crate) fn shoot_polygon(
             Vec2::new(0.25 * cell, -0.5 * cell),
             Vec2::new(0.0, height),
         ]
-        .map(|p| center + p.rotate_radians(surface.angle))
+        .map(|p| center + p.rotate_radians(angle))
         .to_vec(),
     )
 }
@@ -593,6 +686,7 @@ pub(crate) fn moss_polygon(t: &Tissue, soil: &SoilHabitat) -> Option<Vec<Vec2>> 
     )
 }
 pub(crate) fn tissue_polygons(
+    residents: &ClockPlants,
     observation: &plants::Observation,
     soil: &SoilHabitat,
 ) -> Vec<(LightId, Vec<Vec2>)> {
@@ -601,7 +695,8 @@ pub(crate) fn tissue_polygons(
         .iter()
         .filter(|t| t.role == Role::Shoot)
         .filter_map(|t| {
-            shoot_polygon(t, observation, soil).map(|p| (LightId(SOIL_PHYSICS_ID, t.id), p))
+            shoot_polygon(residents, t, observation, soil)
+                .map(|p| (LightId(SOIL_PHYSICS_ID, t.id), p))
         })
         .collect()
 }

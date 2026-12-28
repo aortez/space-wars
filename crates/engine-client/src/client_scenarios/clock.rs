@@ -3520,8 +3520,14 @@ fn live(
     state.set_viewport(viewport.width, viewport.height);
     // Both reference sequences measure one plant step per second. The
     // ceiling fixture keeps the room light and water supply unchanged.
-    if matches!(grass_fixture.as_str(), "shortage-v1" | "ceiling-v1") {
+    if matches!(
+        grass_fixture.as_str(),
+        "shortage-v1" | "ceiling-v1" | "recovery-v1"
+    ) {
         state.set_plant_playback(scenario_clock::grass::PlantPlayback::OnePerSecond);
+    }
+    if grass_fixture == "recovery-v1" {
+        state.start_grass_recovery_trial();
     }
     if grass_fixture == "shortage-v1" {
         state.set_plant_conditions(0, [0; 2]);

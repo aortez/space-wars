@@ -419,6 +419,30 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
             Some(exposure) if tissue.health > 0 => lamp::lit_plant(color, exposure.light),
             _ => color,
         };
+        // Show exposed tissue in flight. The optional inspection view
+        // follows the same tips below the surface.
+        for t in observation.tissues.iter().filter(|t| {
+            t.support.is_none()
+                && matches!(
+                    t.role,
+                    engine_core::plants::Role::Root | engine_core::plants::Role::Runner
+                )
+        }) {
+            if let Some((p, _)) = state.plants.clips.pose(t.id) {
+                frame.push_primitive(
+                    ARENA_LAYER,
+                    RenderPrimitive::Circle(RenderCircle::filled(
+                        RenderPoint::new(p.x, p.y),
+                        soil.cell() * 0.27,
+                        if t.role == engine_core::plants::Role::Root {
+                            RenderColor::rgb(0.85, 0.9, 1.)
+                        } else {
+                            RenderColor::rgb(1., 0.7, 0.12)
+                        },
+                    )),
+                );
+            }
+        }
         // Mats draw first: they lie on the floor line that the shoots rise from.
         for tissue in observation
             .tissues
@@ -456,7 +480,8 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
             .iter()
             .filter(|t| t.role == engine_core::plants::Role::Shoot)
         {
-            if let Some(points) = crate::grass::residents::shoot_polygon(tissue, &observation, soil)
+            if let Some(points) =
+                crate::grass::residents::shoot_polygon(&state.plants, tissue, &observation, soil)
             {
                 let flower = observation.grass_seeds.flower(
                     tissue,

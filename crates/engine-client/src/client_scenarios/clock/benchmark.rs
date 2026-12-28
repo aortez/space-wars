@@ -26,6 +26,8 @@ pub enum ClockBenchmarkCase {
     /// beam and biology continue for the whole 365-second hold, so longer
     /// measured windows sample a larger living patch.
     Grass,
+    /// A paid seed lifts off once, lands on ordinary soil and tries to root.
+    GrassRecovery,
     /// Idle, with the development arena fixture's two owners resting in the
     /// run's arena: five balls on the closed floor, stepped every tick while
     /// nothing else happens. They drop onto the floor as the run starts, and
@@ -60,7 +62,7 @@ pub enum ClockBenchmarkCase {
 
 impl ClockBenchmarkCase {
     #[cfg(test)]
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Idle,
         Self::Falling,
         Self::ColorCycle,
@@ -71,6 +73,7 @@ impl ClockBenchmarkCase {
         Self::Rain,
         Self::Aquarium,
         Self::Grass,
+        Self::GrassRecovery,
         Self::Residents,
         Self::Spider,
         Self::Tanks,
@@ -82,6 +85,7 @@ impl ClockBenchmarkCase {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::GrassRecovery => "grass-recovery",
             Self::Residents => "residents",
             Self::Crow => "crow",
             Self::Flock => "flock",
@@ -93,7 +97,9 @@ impl ClockBenchmarkCase {
 
     fn event(self) -> Option<ClockEventKind> {
         Some(match self {
-            Self::Idle | Self::Residents | Self::Crow | Self::Flock => return None,
+            Self::Idle | Self::GrassRecovery | Self::Residents | Self::Crow | Self::Flock => {
+                return None;
+            }
             Self::Falling => ClockEventKind::Falling,
             Self::ColorCycle => ClockEventKind::ColorCycle,
             Self::Meltdown => ClockEventKind::Meltdown,
@@ -267,6 +273,10 @@ impl Driver {
             &[ClockAction::set_reading(reading(config.case, 0, aspect))],
             std::time::Duration::ZERO,
         );
+        if config.case == ClockBenchmarkCase::GrassRecovery {
+            state.set_plant_playback(scenario_clock::grass::PlantPlayback::OnePerSecond);
+            state.start_grass_recovery_trial();
+        }
         let settings = state.settings();
         (
             state,
