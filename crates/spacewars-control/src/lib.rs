@@ -43,7 +43,11 @@ pub const UI_STATE_COMMAND: &str = "ui state";
 pub const UI_PRESS_COMMAND: &str = "ui press";
 pub const UI_ACTIVATE_COMMAND: &str = "ui activate";
 pub const HOST_PAUSE_COMMAND: &str = "host pause";
+pub const HOST_SCENARIOS_COMMAND: &str = "host scenarios";
+pub const HOST_LAUNCH_COMMAND: &str = "host launch";
+pub const HOST_TRAINING_COMMAND: &str = "host training";
 pub const UI_STATE_SCHEMA_VERSION: u32 = 1;
+pub const HOST_SCENARIOS_SCHEMA_VERSION: u32 = 1;
 pub const NO_ACTIVE_SCENARIO_DIAGNOSTICS: &str = "No active scenario diagnostics.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,6 +425,221 @@ impl HostPauseRequest {
 }
 
 impl Default for HostPauseRequest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScenarioCategory {
+    Main,
+    Extra,
+}
+
+impl fmt::Display for ScenarioCategory {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Main => formatter.write_str("main"),
+            Self::Extra => formatter.write_str("extra"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostScenarioInfo {
+    pub id: String,
+    pub display_name: String,
+    pub category: ScenarioCategory,
+    pub supports_clock_controls: bool,
+    pub supports_benchmark: bool,
+    pub active: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostScenariosState {
+    pub schema_version: u32,
+    pub active_scenario: Option<String>,
+    pub selected_scenario: String,
+    pub scenarios: Vec<HostScenarioInfo>,
+}
+
+impl HostScenariosState {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let state: Self = serde_json::from_str(json)?;
+        if state.schema_version != HOST_SCENARIOS_SCHEMA_VERSION {
+            return Err(ProtocolError::UnsupportedSchemaVersion {
+                found: state.schema_version,
+                supported: HOST_SCENARIOS_SCHEMA_VERSION,
+            });
+        }
+        Ok(state)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        if self.schema_version != HOST_SCENARIOS_SCHEMA_VERSION {
+            return Err(ProtocolError::UnsupportedSchemaVersion {
+                found: self.schema_version,
+                supported: HOST_SCENARIOS_SCHEMA_VERSION,
+            });
+        }
+        Ok(serde_json::to_string(self)?)
+    }
+
+    pub fn to_pretty_json(&self) -> Result<String, ProtocolError> {
+        if self.schema_version != HOST_SCENARIOS_SCHEMA_VERSION {
+            return Err(ProtocolError::UnsupportedSchemaVersion {
+                found: self.schema_version,
+                supported: HOST_SCENARIOS_SCHEMA_VERSION,
+            });
+        }
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostLaunchRequest {
+    pub schema_version: u32,
+    pub scenario: String,
+}
+
+impl HostLaunchRequest {
+    pub fn new(scenario: impl Into<String>) -> Self {
+        Self {
+            schema_version: UI_STATE_SCHEMA_VERSION,
+            scenario: scenario.into(),
+        }
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        validate_schema_version(request.schema_version)?;
+        if request.scenario.trim().is_empty() {
+            return Err(ProtocolError::InvalidRuntimeField {
+                field: "scenario",
+                value: request.scenario,
+            });
+        }
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_schema_version(self.schema_version)?;
+        if self.scenario.trim().is_empty() {
+            return Err(ProtocolError::InvalidRuntimeField {
+                field: "scenario",
+                value: self.scenario.clone(),
+            });
+        }
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrainingViewMode {
+    Current,
+    Best,
+    Split,
+}
+
+impl TrainingViewMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Best => "best",
+            Self::Split => "split",
+        }
+    }
+}
+
+impl fmt::Display for TrainingViewMode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrainingPanel {
+    Replay,
+    BrainCurrent,
+    BrainBest,
+    Insights,
+    Runs,
+    Steer,
+}
+
+impl TrainingPanel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Replay => "replay",
+            Self::BrainCurrent => "brain-current",
+            Self::BrainBest => "brain-best",
+            Self::Insights => "insights",
+            Self::Runs => "runs",
+            Self::Steer => "steer",
+        }
+    }
+}
+
+impl fmt::Display for TrainingPanel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostTrainingRequest {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub view: Option<TrainingViewMode>,
+    #[serde(default)]
+    pub panel: Option<TrainingPanel>,
+    #[serde(default)]
+    pub run: Option<String>,
+}
+
+impl HostTrainingRequest {
+    pub fn new() -> Self {
+        Self {
+            schema_version: UI_STATE_SCHEMA_VERSION,
+            view: None,
+            panel: None,
+            run: None,
+        }
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        validate_schema_version(request.schema_version)?;
+        if let Some(run) = &request.run
+            && run.trim().is_empty()
+        {
+            return Err(ProtocolError::InvalidRuntimeField {
+                field: "run",
+                value: run.clone(),
+            });
+        }
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_schema_version(self.schema_version)?;
+        if let Some(run) = &self.run
+            && run.trim().is_empty()
+        {
+            return Err(ProtocolError::InvalidRuntimeField {
+                field: "run",
+                value: run.clone(),
+            });
+        }
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+impl Default for HostTrainingRequest {
     fn default() -> Self {
         Self::new()
     }
@@ -817,6 +1036,42 @@ mod tests {
         assert_eq!(
             HostPauseRequest::from_json(&request.to_json().unwrap()).unwrap(),
             request
+        );
+
+        let launch_req = HostLaunchRequest::new("clock");
+        assert_eq!(
+            HostLaunchRequest::from_json(&launch_req.to_json().unwrap()).unwrap(),
+            launch_req
+        );
+        assert!(HostLaunchRequest::from_json(r#"{"schema_version":1,"scenario":"  "}"#).is_err());
+
+        let mut train_req = HostTrainingRequest::new();
+        train_req.view = Some(TrainingViewMode::Split);
+        train_req.panel = Some(TrainingPanel::Replay);
+        train_req.run = Some("live".into());
+        assert_eq!(
+            HostTrainingRequest::from_json(&train_req.to_json().unwrap()).unwrap(),
+            train_req
+        );
+        assert!(HostTrainingRequest::from_json(r#"{"schema_version":1,"run":"  "}"#).is_err());
+
+        let scenarios_state = HostScenariosState {
+            schema_version: HOST_SCENARIOS_SCHEMA_VERSION,
+            active_scenario: Some("clock".into()),
+            selected_scenario: "clock".into(),
+            scenarios: vec![HostScenarioInfo {
+                id: "clock".into(),
+                display_name: "Clock".into(),
+                category: ScenarioCategory::Main,
+                supports_clock_controls: true,
+                supports_benchmark: false,
+                active: true,
+                selected: true,
+            }],
+        };
+        assert_eq!(
+            HostScenariosState::from_json(&scenarios_state.to_json().unwrap()).unwrap(),
+            scenarios_state
         );
 
         let failure = ControlFailure::new(

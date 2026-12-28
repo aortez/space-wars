@@ -200,6 +200,7 @@ impl PilotAtmosphere {
     }
 
     pub fn refresh(&mut self, ship: PilotMotion, planets: &[PilotPlanetObservation]) {
+        self.field.advance_storms(DT, 0.);
         self.field.reframe(|i| {
             let m = planets[i].motion;
             (m.position, m.velocity, m.spin)

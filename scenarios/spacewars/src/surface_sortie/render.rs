@@ -1,6 +1,8 @@
 use super::*;
 use engine_common::RenderLine;
 
+mod storm;
+
 const LIGHT: RenderColor = RenderColor::rgb(0.86, 0.93, 0.97);
 const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.8);
 const ORANGE: RenderColor = RenderColor::rgb(1.0, 0.58, 0.23);
@@ -625,6 +627,24 @@ pub(super) fn minimap_with_camera(
                 1.8,
             );
         }
+        if outpost.stronghold {
+            circle(
+                &mut map,
+                3,
+                marker,
+                (half * 0.28).max(2.6),
+                RenderColor::rgb(0.35, 1.0, 0.58),
+            );
+        }
+        if outpost.foundry.anchored && outpost.base_waiting_minerals {
+            circle(
+                &mut map,
+                3,
+                marker + across * (half * 1.15) + up * (half * 0.25),
+                (half * 0.26).max(2.4),
+                AMBER,
+            );
+        }
         if let Some(t) = outpost.turret.filter(|t| t.anchored) {
             let flak_color = if t.target_locked {
                 RenderColor::rgba(1.0, 0.30, 0.16, 0.88)
@@ -1075,6 +1095,9 @@ fn draw_atmospheres(
         }
         // Keep the fast, circle-only atmosphere layer intact. The small
         // overview map needs the shell colors but has no room for trails.
+        if let Some(front) = layer.storm() {
+            storm::draw(frame, state, layer, front, show_wind);
+        }
         if show_wind && layer.wind_m_s != 0. {
             wind_trails(frame, state, layer, view);
         }
@@ -1097,8 +1120,6 @@ fn wind_trails(
         .round()
         .clamp(5., 24.) as usize;
     let travel = state.tick() as f32 * state.world.config.delta_time() * layer.wind_m_s;
-    let strength = layer.wind_m_s.abs() / atmosphere::MAX_WIND_M_S;
-    let length = 5. + 8. * strength;
     let z = WIND_LAYER;
     for i in 0..count {
         let lane = (i * 5 + layer.planet.index()) % 7;
@@ -1107,6 +1128,8 @@ fn wind_trails(
         let phase = i as f32 * TAU / count as f32 + planet.wrapper_angle + travel / radius;
         let up = Vec2::from_radians(phase);
         let head = layer.center + up * radius;
+        let strength = layer.flow_at(up).abs() / atmosphere::MAX_WIND_M_S;
+        let length = 5. + 8. * strength;
         if view.is_some_and(|v| {
             head.x + length < v.min.x
                 || head.x - length > v.max.x

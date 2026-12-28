@@ -3538,9 +3538,9 @@ fn planetary_start_multi_planet_forward_outpost_deploys_mines_fortifies_and_fire
         hud_before.prompt
     );
 
-    // Run canonical ForwardOutpostBuilder: Deploy Foundry -> Mine Planet 1 ORE
-    // -> Haul Boulder -> Smelt 72 kg DefenseTurret -> Carry & Anchor on Bedrock!
-    let mut builder = ForwardOutpostBuilder::new(0, planet1);
+    // Phase 1: Deploy Foundry -> Mine Planet 1 ORE -> Smelt & Bolt DefenseTurret
+    // -> Smelt & Bolt overhead 140 HP FoundryCanopy = hardened Stronghold!
+    let mut builder = ForwardOutpostBuilder::new(0, planet1).with_mineral_smelting(false);
     let mut saw_deploy = false;
     let mut saw_ore = false;
     let mut saw_turret_cast = false;
@@ -3618,7 +3618,130 @@ fn planetary_start_multi_planet_forward_outpost_deploys_mines_fortifies_and_fire
     assert!(saw_bedrock_ready, "should align turret on Planet 1 bedrock");
     assert!(
         builder.is_done(),
-        "forward DefenseTurret should be anchored"
+        "forward stronghold (turret + canopy) should complete"
+    );
+
+    // Phase 1 verified: anchored FieldFoundry + anchored 130 m DefenseTurret +
+    // anchored 140 HP overhead FoundryCanopy = hardened Stronghold!
+    let out_done = state
+        .forward_outpost_observations()
+        .into_iter()
+        .find(|o| o.planet == planet1)
+        .expect("completed forward outpost observation");
+    assert!(
+        out_done.stronghold,
+        "forward outpost must become a hardened stronghold (turret + canopy): {out_done:?}"
+    );
+    assert!(
+        out_done.canopy.is_some_and(|c| c.anchored),
+        "forward outpost must smelt and bolt overhead 140 HP FoundryCanopy"
+    );
+    // Verify landed/on-foot Stronghold capability badges appear in the HUD.
+    let hud_stronghold = state.player_hud(0);
+    assert!(
+        hud_stronghold
+            .prompt
+            .as_ref()
+            .is_some_and(|p| p.title.contains("Stronghold") || p.detail.contains("Flak")),
+        "HUD should show Stronghold capability badge beside completed outpost: {:?}",
+        hud_stronghold.prompt
+    );
+
+    // Phase 2: Once Planet 1's Base finishes constructing and enters a mineral
+    // shortage waiting for a defending tank, MissionObservationV1 advertises
+    // `needs_upgrade: true` (even without a Forward Foundry Kit), and returning
+    // with `ForwardOutpostBuilder` mines & hauls golden ORE underneath the live
+    // bolted FoundryCanopy and smelts MineralIngot loads directly into the Base
+    // ledger until the mineral shortage clears!
+    for _ in 0..3_600 {
+        if state
+            .forward_outpost_observations()
+            .into_iter()
+            .find(|o| o.planet == planet1)
+            .is_some_and(|o| o.base_operational && o.base_waiting_minerals)
+        {
+            break;
+        }
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let out_hungry = state
+        .forward_outpost_observations()
+        .into_iter()
+        .find(|o| o.planet == planet1)
+        .expect("forward outpost after base becomes operational");
+    assert!(
+        out_hungry.base_operational && out_hungry.base_waiting_minerals,
+        "Planet 1 Base should become operational and wait for minerals: {out_hungry:?}"
+    );
+    assert!(
+        state.pilots[0].outpost_kit_loaded,
+        "established forward stronghold (casts_completed > 0) should restock landed starship's Forward Foundry Kit"
+    );
+    // Verify `needs_upgrade: true` advertises even when the ship carries no kit.
+    state.pilots[0].outpost_kit_loaded = false;
+    let m0_upgrade = state.mission_observation(0, None);
+    assert!(
+        m0_upgrade.outpost_opportunities.iter().any(|opp| {
+            opp.planet == planet1 && !opp.needs_service && opp.needs_upgrade && !opp.kit_loaded
+        }),
+        "mineral-short Base at hardened forward outpost must advertise needs_upgrade=true without requiring a kit: {:?}",
+        m0_upgrade.outpost_opportunities
+    );
+    state.pilots[0].outpost_kit_loaded = true;
+    let mut econ_builder = ForwardOutpostBuilder::new(0, planet1);
+    let mut saw_smelt_minerals = false;
+    for _ in 0..4_800 {
+        let (act, fasten, mine) = econ_builder.step(&state);
+        if econ_builder.stage() == ForwardOutpostStage::SmeltMinerals {
+            saw_smelt_minerals = true;
+        }
+        let actions = [
+            act.encode(PlayerId::PLAYER_1),
+            SurfaceWingAction { closed: fasten }.encode(PlayerId::PLAYER_1),
+            mine.encode(PlayerId::PLAYER_1),
+        ];
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if econ_builder.is_done() {
+            break;
+        }
+    }
+    assert!(
+        saw_smelt_minerals && econ_builder.is_done(),
+        "ForwardOutpostBuilder must smelt MineralIngot under live bolted canopy: stage={:?}, out={:?}",
+        econ_builder.stage(),
+        state.forward_outpost_observations()
+    );
+    let out_fed = state
+        .forward_outpost_observations()
+        .into_iter()
+        .find(|o| o.planet == planet1)
+        .expect("forward outpost after mineral smelting");
+    assert!(
+        out_fed.foundry.minerals_smelted >= 25.0,
+        "forward outpost must refine >= 25 base minerals for mineral-short operational Base: {out_fed:?}"
+    );
+    assert!(
+        !out_fed.base_waiting_minerals,
+        "refining MineralIngot batches must clear Base mineral shortage: {out_fed:?}"
+    );
+    let base_stores = state
+        .base_project(planet1)
+        .and_then(|p| p.stores)
+        .expect("Planet 1 operational base stores");
+    assert!(
+        (base_stores.minerals.amount + base_stores.minerals.spent - base_stores.minerals.credited)
+            .abs()
+            < 1e-4,
+        "Base mineral ledger must conserve exact accounting (amount + spent == credited): {base_stores:?}"
+    );
+    let m0_after_fed = state.mission_observation(0, None);
+    assert!(
+        !m0_after_fed
+            .outpost_opportunities
+            .iter()
+            .any(|opp| opp.planet == planet1),
+        "cleared Base mineral shortage must remove needs_upgrade opportunity: {:?}",
+        m0_after_fed.outpost_opportunities
     );
 
     // Verify recipe cycling on the deployed Forward Outpost.
@@ -3678,13 +3801,20 @@ fn planetary_start_multi_planet_forward_outpost_deploys_mines_fortifies_and_fire
             .find(|o| o.planet == planet1)
             .unwrap();
         let t_pos = out.turret.unwrap().position;
+        let f_pos = out.foundry.position;
         let p1 = state.world.planets[planet1];
         let t_up = (t_pos - p1.position).normalized();
         let t_right = Vec2::new(t_up.y, -t_up.x);
+        let open_side = if (t_pos - f_pos).dot(t_right) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
         let f1 = state.planet_frame(planet1);
-        // Realistic ~60° overhead flak pass (~78 m < 130 m) clear of the pilot
-        // standing directly beside the turret muzzle.
-        state.world.ships[1].position = t_pos + t_up * 68.0 + t_right * 38.0 - SHIP_PIVOT;
+        // Realistic ~60° overhead flak pass (~78 m < 130 m) on the open-sky
+        // side of the turret clear of the outpost's own overhead FoundryCanopy.
+        state.world.ships[1].position =
+            t_pos + t_up * 68.0 + t_right * (open_side * 38.0) - SHIP_PIVOT;
         state.world.ships[1].velocity = f1.linear_velocity;
         state
             .world

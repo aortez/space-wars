@@ -612,3 +612,41 @@ fn wind_trails_move_in_the_player_view_and_stay_off_the_minimap() {
         SurfaceSortieScenario::player_frame(&state, 0).layers[1]
     );
 }
+
+#[test]
+fn crossing_a_storm_changes_a_real_landing_and_warns_on_the_map() {
+    let mut start = approach_in(
+        SurfaceMotionPreset::Orbit,
+        std::f32::consts::FRAC_PI_2,
+        18.,
+        0.,
+        5.,
+        0.,
+    );
+    set_profile(&mut start, Thick);
+    start.world.winds = vec![6; start.planets().len()].into();
+    // On the orbit fixture the front in seed 0 crosses the landing
+    // meridian at 26 seconds. Use the same instant for both descents.
+    start.world.tick = 26 * 60;
+    let mut gust = start.clone();
+    gust.enable_seeded_storms(0);
+    assert!(gust.world.local_storm(0).unwrap().gust_at(0.) > 5.7);
+    let map = |s| SurfaceSortieScenario::minimap_frame(s, 0, 0.6);
+    assert_ne!(map(&start), map(&gust));
+    let offsets = [start, gust].map(|mut state| {
+        for _ in 0..900 {
+            idle(&mut state, 1);
+            assert_eq!(state.last_step_metrics().drag.rejected, 0);
+            if state.vehicle_settled(0) {
+                break;
+            }
+        }
+        assert!(state.vehicle_settled(0));
+        assert_eq!(state.pilots[0].motion_metrics.ship_damage, 0.);
+        let p = state.planets()[0];
+        let arm = state.world.ships[0].position + SHIP_PIVOT - p.position;
+        arm.rotate_radians(-p.wrapper_angle).y
+    });
+    eprintln!("steady and storm landings in meters {offsets:?}");
+    assert!(offsets[1] > offsets[0] + 0.1);
+}

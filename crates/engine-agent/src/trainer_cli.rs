@@ -1839,6 +1839,7 @@ struct RemoteRunListEntry {
     queue_status: Option<String>,
     task: String,
     state: RemoteRunState,
+    display_state: String,
     completed_generations: u32,
     target_generations: u32,
     is_live: bool,
@@ -1874,13 +1875,34 @@ fn print_remote_runs(
         .map(|r| {
             let qitem =
                 queue.and_then(|qs| qs.items.iter().find(|i| queue_item_matches_run(i, &r.name)));
+            let is_parked = !r.is_live
+                && r.state == RemoteRunState::Stopped
+                && qitem.is_some_and(|item| {
+                    item.status == QueueJobStatus::Queued
+                        && !item.paused
+                        && queue.is_some_and(|qs| qs.in_active_window(item.id))
+                });
+            let display_state = if r.is_live {
+                "live".to_owned()
+            } else if is_parked {
+                "parked".to_owned()
+            } else {
+                format!("{:?}", r.state).to_ascii_lowercase()
+            };
             RemoteRunListEntry {
                 name: r.name.clone(),
                 queue_id: qitem.map(|i| i.id),
                 label: qitem.map(|i| i.label.clone()).filter(|s| !s.is_empty()),
-                queue_status: qitem.map(|i| i.status.label().to_owned()),
+                queue_status: qitem.map(|i| {
+                    if is_parked {
+                        "Parked (active slice window)".to_owned()
+                    } else {
+                        i.status.label().to_owned()
+                    }
+                }),
                 task: r.task.slug().to_owned(),
                 state: r.state,
+                display_state,
                 completed_generations: r.completed,
                 target_generations: r.generations,
                 is_live: r.is_live,
@@ -1924,11 +1946,6 @@ fn print_remote_runs(
             )?;
             for e in &entries {
                 let label = e.label.as_deref().unwrap_or("-");
-                let state = if e.is_live {
-                    "live".into()
-                } else {
-                    format!("{:?}", e.state).to_ascii_lowercase()
-                };
                 let progress = format!("{}/{}", e.completed_generations, e.target_generations);
                 let tier = e
                     .curriculum_tier
@@ -1936,7 +1953,7 @@ fn print_remote_runs(
                 writeln!(
                     out,
                     "  {:<28}  {:<14}  {:<14}  {:<10}  {:<12}  {:<6}  {}",
-                    e.name, label, e.task, state, progress, tier, e.mix_label
+                    e.name, label, e.task, e.display_state, progress, tier, e.mix_label
                 )?;
             }
         }
@@ -2005,6 +2022,7 @@ struct RemoteRunInspectReport {
     label: Option<String>,
     task: String,
     brain_contract: BrainContractSummary,
+    scoring_contract: creature_task::ScoringContract,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<RemoteRunState>,
     completed_generations: u32,
@@ -2227,6 +2245,7 @@ fn build_remote_inspect_report(
         label: qitem.map(|i| i.label.clone()).filter(|s| !s.is_empty()),
         task: task.slug().to_owned(),
         brain_contract: brain_contract_for_task(task),
+        scoring_contract: creature_task::scoring_contract(task, is_2d, &latest.config.case_mix),
         state: card.map(|c| c.state),
         completed_generations: card
             .map_or(latest.generation, |c| c.completed.max(latest.generation)),
@@ -2289,6 +2308,20 @@ fn print_remote_inspect(
                 report.brain_contract.decision_cadence,
                 report.brain_contract.controls.join(", "),
             )?;
+            writeln!(
+                out,
+                "  Scoring ({}): {} — {}",
+                report.scoring_contract.order,
+                report.scoring_contract.term_priority.join(" > "),
+                report.scoring_contract.tier_focus,
+            )?;
+            if !report.scoring_contract.inactive_terms.is_empty() {
+                writeln!(
+                    out,
+                    "  Inactive terms on this tier: {}",
+                    report.scoring_contract.inactive_terms.join(", ")
+                )?;
+            }
             writeln!(
                 out,
                 "  Latest best terms: {:?}",
@@ -3128,5 +3161,38 @@ mod tests {
             );
         }
         assert!(resolve_remote_run_name("nonexistent", &runs, Some(&queue)).is_err());
+    }
+
+    #[test]
+    fn scoring_contract_explains_lexicographic_resets_and_inactive_ship_terms() {
+        let ship_t0 = creature_task::scoring_contract(
+            CreatureTask::SpacewarsShip,
+            true,
+            &[CoursePattern::SpacewarsShip(
+                engine_common::SpacewarsShipCoursePattern::ShipFlight,
+            )],
+        );
+        assert_eq!(ship_t0.order, "lexicographic");
+        assert_eq!(ship_t0.inactive_terms, vec!["Hits"]);
+        assert!(ship_t0.tier_focus.contains("Hits is structurally 0"));
+
+        let ship_t3 = creature_task::scoring_contract(
+            CreatureTask::SpacewarsShip,
+            true,
+            &[CoursePattern::SpacewarsShip(
+                engine_common::SpacewarsShipCoursePattern::ShipGunnery,
+            )],
+        );
+        assert!(ship_t3.inactive_terms.is_empty());
+
+        let smb = creature_task::scoring_contract(
+            CreatureTask::NesSmb,
+            true,
+            &[CoursePattern::NesSmb(
+                engine_common::NesSmbCoursePattern::Smb1_2,
+            )],
+        );
+        assert!(smb.resetting_residual_terms.contains(&"Distance"));
+        assert!(smb.note.contains("reset to 0"));
     }
 }

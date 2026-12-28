@@ -14,7 +14,8 @@ use engine_common::DEFAULT_CONTROL_SOCKET;
 #[cfg(test)]
 use spacewars_control::UI_STATE_SCHEMA_VERSION;
 use spacewars_control::{
-    ControlClient, ControlClientError, ControlFailure, HostPauseRequest, UiAction,
+    ControlClient, ControlClientError, ControlFailure, HostLaunchRequest, HostPauseRequest,
+    HostScenariosState, HostTrainingRequest, TrainingPanel, TrainingViewMode, UiAction,
     UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState, UiStatePredicate,
     parse_runtime_status,
 };
@@ -303,8 +304,90 @@ impl From<UiScreenArg> for UiScreen {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TrainingViewArg {
+    Current,
+    Best,
+    Split,
+}
+
+impl From<TrainingViewArg> for TrainingViewMode {
+    fn from(arg: TrainingViewArg) -> Self {
+        match arg {
+            TrainingViewArg::Current => Self::Current,
+            TrainingViewArg::Best => Self::Best,
+            TrainingViewArg::Split => Self::Split,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TrainingPanelArg {
+    Replay,
+    #[value(name = "brain-current")]
+    BrainCurrent,
+    #[value(name = "brain-best")]
+    BrainBest,
+    Insights,
+    Runs,
+    Steer,
+}
+
+impl From<TrainingPanelArg> for TrainingPanel {
+    fn from(arg: TrainingPanelArg) -> Self {
+        match arg {
+            TrainingPanelArg::Replay => Self::Replay,
+            TrainingPanelArg::BrainCurrent => Self::BrainCurrent,
+            TrainingPanelArg::BrainBest => Self::BrainBest,
+            TrainingPanelArg::Insights => Self::Insights,
+            TrainingPanelArg::Runs => Self::Runs,
+            TrainingPanelArg::Steer => Self::Steer,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum HostCommand {
+    /// Open the live Training Viewer from any screen and optionally set its view, panel, or watched run.
+    Training {
+        /// Replay layout: current (latest), best (champion), or split (side-by-side).
+        #[arg(long, value_enum)]
+        view: Option<TrainingViewArg>,
+
+        /// Panel to display inside the Training Viewer.
+        #[arg(long, value_enum)]
+        panel: Option<TrainingPanelArg>,
+
+        /// Run to display: `live` (active training run), queue label (e.g. `smb-v3`), job ID, or run name.
+        #[arg(long)]
+        run: Option<String>,
+
+        /// Emit success or structured control failures as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List available launcher scenarios with category and capability metadata.
+    Scenarios {
+        /// Emit the versioned scenario list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Directly launch a named scenario from any screen and wait until gameplay is active.
+    Launch {
+        /// Scenario ID from `host scenarios` (e.g. `clock`, `spacewars`, `pizza`).
+        scenario: String,
+
+        /// Maximum time to wait for gameplay to start.
+        #[arg(long, default_value = "15s", value_parser = parse_timeout)]
+        timeout: Duration,
+
+        /// Emit success or structured control failures as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Pause active gameplay and wait for the pause menu.
     Pause {
         /// Reject the request unless this exact UI revision is current.
@@ -542,6 +625,34 @@ fn run() -> Result<(), CliError> {
             json,
         )
         .map_err(|error| control_error(error, json)),
+        Command::Host {
+            command:
+                HostCommand::Training {
+                    view,
+                    panel,
+                    run,
+                    json,
+                },
+        } => request_host_training(
+            &client,
+            view.map(Into::into),
+            panel.map(Into::into),
+            run,
+            json,
+        )
+        .map_err(|error| control_error(error, json)),
+        Command::Host {
+            command: HostCommand::Scenarios { json },
+        } => request_host_scenarios(&client, json).map_err(|error| control_error(error, json)),
+        Command::Host {
+            command:
+                HostCommand::Launch {
+                    scenario,
+                    timeout,
+                    json,
+                },
+        } => request_host_launch(&client, &scenario, timeout, json)
+            .map_err(|error| control_error(error, json)),
         Command::Host {
             command:
                 HostCommand::Pause {
@@ -813,6 +924,95 @@ fn request_ui_wait(
     print_ui_state(&client.wait_for_ui_state(&predicate, timeout)?, json)
 }
 
+fn request_host_training(
+    client: &ControlClient,
+    view: Option<TrainingViewMode>,
+    panel: Option<TrainingPanel>,
+    run: Option<String>,
+    json: bool,
+) -> Result<(), ControlClientError> {
+    let mut request = HostTrainingRequest::new();
+    request.view = view;
+    request.panel = panel;
+    request.run = run;
+    print_ui_state(&client.host_training(&request)?, json)
+}
+
+fn request_host_scenarios(client: &ControlClient, json: bool) -> Result<(), ControlClientError> {
+    let state = client.host_scenarios()?;
+    if json {
+        println!("{}", state.to_pretty_json()?);
+    } else {
+        println!("{}", format_host_scenarios(&state));
+    }
+    Ok(())
+}
+
+fn format_host_scenarios(state: &HostScenariosState) -> String {
+    let mut lines = Vec::with_capacity(state.scenarios.len() + 2);
+    lines.push(format!(
+        "active={} selected={}",
+        state.active_scenario.as_deref().unwrap_or("none"),
+        state.selected_scenario
+    ));
+    lines.push(format!(
+        "{:<34} {:<6} {:<6} {}",
+        "ID", "CAT", "CLOCK", "NAME"
+    ));
+    for s in &state.scenarios {
+        let marker = if s.active {
+            "*"
+        } else if s.selected {
+            ">"
+        } else {
+            " "
+        };
+        lines.push(format!(
+            "{marker}{:<33} {:<6} {:<6} {}",
+            s.id,
+            s.category,
+            if s.supports_clock_controls {
+                "yes"
+            } else {
+                "-"
+            },
+            s.display_name
+        ));
+    }
+    lines.join("\n")
+}
+
+fn request_host_launch(
+    client: &ControlClient,
+    scenario: &str,
+    timeout: Duration,
+    json: bool,
+) -> Result<(), ControlClientError> {
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        ControlClientError::Failure(Box::new(ControlFailure::new(
+            spacewars_control::ControlFailureCode::Timeout,
+            "host launch timeout is too large",
+            None,
+        )))
+    })?;
+    let initial = client.ui_state_before(deadline)?;
+    let request = HostLaunchRequest::new(scenario);
+    let after = client.host_launch_before(&request, deadline)?;
+    if after.screen == UiScreen::Gameplay
+        && after.active_scenario.as_deref() == Some(scenario)
+        && after.revision > initial.revision
+    {
+        return print_ui_state(&after, json);
+    }
+    let predicate = UiStatePredicate {
+        screen: Some(UiScreen::Gameplay),
+        scenario: Some(scenario.to_owned()),
+        revision_after: Some(initial.revision),
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    print_ui_state(&client.wait_for_ui_state(&predicate, remaining)?, json)
+}
+
 fn request_host_pause(
     client: &ControlClient,
     expected_revision: Option<u64>,
@@ -1041,6 +1241,64 @@ mod tests {
                     json: true,
                 }
             } if timeout == Duration::from_millis(750)
+        ));
+    }
+
+    #[test]
+    fn parses_host_scenarios_and_launch_subcommands() {
+        let scenarios =
+            Args::try_parse_from(["spacewars-cli", "host", "scenarios", "--json"]).unwrap();
+        assert!(matches!(
+            scenarios.command,
+            Command::Host {
+                command: HostCommand::Scenarios { json: true }
+            }
+        ));
+
+        let launch = Args::try_parse_from([
+            "spacewars-cli",
+            "host",
+            "launch",
+            "clock",
+            "--timeout",
+            "20s",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            launch.command,
+            Command::Host {
+                command: HostCommand::Launch {
+                    ref scenario,
+                    timeout,
+                    json: true,
+                }
+            } if scenario == "clock" && timeout == Duration::from_secs(20)
+        ));
+
+        let training = Args::try_parse_from([
+            "spacewars-cli",
+            "host",
+            "training",
+            "--view",
+            "split",
+            "--panel",
+            "replay",
+            "--run",
+            "smb-v3",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            training.command,
+            Command::Host {
+                command: HostCommand::Training {
+                    view: Some(TrainingViewArg::Split),
+                    panel: Some(TrainingPanelArg::Replay),
+                    ref run,
+                    json: true,
+                }
+            } if run.as_deref() == Some("smb-v3")
         ));
     }
 

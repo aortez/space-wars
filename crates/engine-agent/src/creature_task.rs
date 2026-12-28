@@ -1503,6 +1503,137 @@ pub const fn term_names(task: CreatureTask, is_2d: bool) -> [&'static str; 6] {
     }
 }
 
+/// Self-describing scoring contract emitted alongside inspection telemetry so
+/// CLI/chat consumers interpret lexicographic terms and tier-specific inactive
+/// metrics from the source of truth rather than hardcoding game rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScoringContract {
+    pub order: &'static str,
+    pub term_priority: [&'static str; 6],
+    pub resetting_residual_terms: Vec<&'static str>,
+    pub inactive_terms: Vec<&'static str>,
+    pub note: &'static str,
+    pub tier_focus: String,
+}
+
+pub fn scoring_contract(
+    task: CreatureTask,
+    is_2d: bool,
+    case_mix: &[CoursePattern],
+) -> ScoringContract {
+    let term_priority = term_names(task, is_2d);
+    let mix_list = if case_mix.is_empty() {
+        "default mix".to_owned()
+    } else {
+        case_mix
+            .iter()
+            .map(|p| p.slug())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let (resetting_residual_terms, inactive_terms, note, tier_focus) = match task {
+        CreatureTask::SpacewarsShip => {
+            use engine_common::SpacewarsShipCoursePattern as P;
+            let has_combat = case_mix.iter().any(|p| {
+                matches!(
+                    p,
+                    CoursePattern::SpacewarsShip(P::ShipGunnery | P::ShipDogfight)
+                )
+            });
+            let inactive = if has_combat { Vec::new() } else { vec!["Hits"] };
+            let focus = if case_mix
+                .iter()
+                .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipFlight)))
+                && !case_mix.is_empty()
+            {
+                "T0 open-space waypoint flight, braking dwell, and hold-fire discipline (no enemies or gunnery targets; Hits is structurally 0 on this tier).".to_owned()
+            } else if case_mix
+                .iter()
+                .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipTerrain)))
+                && !case_mix.is_empty()
+            {
+                "T1 planetary terrain navigation and gravity transfers (no enemies; Hits is structurally 0 on this tier).".to_owned()
+            } else if case_mix
+                .iter()
+                .all(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipLanding)))
+                && !case_mix.is_empty()
+            {
+                "T2 upright low-impact pad landing and tilted lift-off (no enemies; Hits is structurally 0 on this tier).".to_owned()
+            } else if case_mix
+                .iter()
+                .any(|p| matches!(p, CoursePattern::SpacewarsShip(P::ShipDogfight)))
+            {
+                format!(
+                    "Armed 1v1 combat around a destructible planet ({mix_list}); Success, Milestones, and Hits are all active."
+                )
+            } else if has_combat {
+                format!(
+                    "Armed gunnery target destruction ({mix_list}); Success, Milestones, and Hits are all active."
+                )
+            } else {
+                format!("Spacewars ship curriculum ({mix_list}).")
+            };
+            (
+                vec!["Zone", "Progress"],
+                inactive,
+                "Terms are compared lexicographically left-to-right (Success > Milestones > Hits > Zone > Progress > Tick score). Zone and Progress measure residual approach to the next milestone and reset whenever Milestones increments. When champion_review_terms is present, primary tier progress ranks ahead of review retention.",
+                focus,
+            )
+        }
+        CreatureTask::ClockTank => (
+            vec!["Near miss", "Bracket"],
+            Vec::new(),
+            "Terms are compared lexicographically left-to-right (Kills > Damage > Hits > Near miss > Bracket > Tick score). Near miss and Bracket measure residual shot precision toward the next Hit/Kill.",
+            format!("Clock tank ballistics & combat ({mix_list})."),
+        ),
+        CreatureTask::NesFalling => (
+            vec!["Stage progress"],
+            Vec::new(),
+            "Terms are compared lexicographically left-to-right (Survived > Stages > Coins > Lives > Stage progress > Ticks alive). Stage progress resets at each stage boundary.",
+            format!("NES Falling survival & stage progression ({mix_list})."),
+        ),
+        CreatureTask::ClockDuck => (
+            vec![term_priority[2], term_priority[3], term_priority[4]],
+            Vec::new(),
+            "Terms are compared lexicographically left-to-right (term 0 > term 1 > ... > term 5). Lower-order terms measure residual progress within the current higher-order waypoint/crossing and reset when a higher-order milestone increments; a champion with higher Waypoints/Crossings and lower residual Geodesic/Progress strictly outranks a population mean with lower Waypoints/Crossings.",
+            format!("Clock duck navigation ({mix_list})."),
+        ),
+        CreatureTask::ClockCrow => (
+            vec!["Milestones", "Zone reached", "Approach"],
+            Vec::new(),
+            "Terms are compared lexicographically left-to-right (Visits > Stops > Milestones > Zone reached > Approach > Tick score). Lower-order approach terms reset at each Stop/Milestone boundary.",
+            format!("Clock crow flight & foraging ({mix_list})."),
+        ),
+        CreatureTask::Spaceling => (
+            vec!["Obstacles", "Zone reached", "Progress"],
+            Vec::new(),
+            "Terms are compared lexicographically left-to-right (Exits > Legs > Obstacles > Zone reached > Progress > Tick score). Residual progress resets at each Leg/Obstacle boundary.",
+            format!("Spaceling locomotion & recovery ({mix_list})."),
+        ),
+        CreatureTask::NesSmb
+        | CreatureTask::NesContra
+        | CreatureTask::NesSmb2
+        | CreatureTask::NesBubbleBobble
+        | CreatureTask::NesSmb3
+        | CreatureTask::NesLifeForce => (
+            vec![term_priority[2], term_priority[3], term_priority[4]],
+            Vec::new(),
+            "Terms are compared lexicographically left-to-right (Clears > Zones > Segments/Milestones > Midpoint > Distance/Progress > Tick score). Distance/Progress and Segments reset to 0 whenever a higher-order Zone checkpoint or stage Clear increments; therefore a champion with higher Zones and smaller residual Distance strictly outranks a population mean with fewer Zones and larger Distance. When champion_review_terms is present, primary stage progress ranks ahead of review retention.",
+            format!("NES stage progression on {mix_list}."),
+        ),
+    };
+
+    ScoringContract {
+        order: "lexicographic",
+        term_priority,
+        resetting_residual_terms,
+        inactive_terms,
+        note,
+        tier_focus,
+    }
+}
+
 // Disjoint seed streams for training, robust check, and held-out qualification.
 const TRAINING: u64 = 0;
 const ROBUST: u64 = 1;

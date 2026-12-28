@@ -14,6 +14,8 @@ pub struct MatchSettings {
     pub atmospheres: bool,
     /// Set prevailing winds in occupied atmospheric layers at match start.
     pub wind: bool,
+    /// Allow occasional localized gusts when air and wind are on.
+    pub storms: bool,
     /// Establish grass and moss when a new material match is built.
     pub plants: bool,
     /// Climate for lake evaporation and plant growth in the next match.
@@ -29,6 +31,7 @@ impl Default for MatchSettings {
             starfield: Starfield::default(),
             atmospheres: true,
             wind: true,
+            storms: true,
             plants: false,
             climate: MatchClimate::default(),
             start: MatchStart::default(),
@@ -134,6 +137,7 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     assert_eq!(old.starfield, Starfield::Normal);
     assert!(old.atmospheres);
     assert!(old.wind);
+    assert!(old.storms);
     assert!(!old.plants);
     assert_eq!(old.climate, MatchClimate::Varied);
     let unknown: MatchSettings = toml::from_str("climate = 'future-climate'").unwrap();
@@ -165,7 +169,9 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     );
     let unknown_start: MatchSettings = toml::from_str("start = 'future-mode'").unwrap();
     assert_eq!(unknown_start.start, MatchStart::Ships);
-    let off: MatchSettings = toml::from_str("atmospheres = false\nwind = false").unwrap();
+    let off: MatchSettings =
+        toml::from_str("atmospheres = false\nwind = false\nstorms = false").unwrap();
+    assert!(!off.storms);
     assert!(!off.wind);
     assert!(!off.atmospheres);
     assert_eq!(

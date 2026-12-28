@@ -247,6 +247,7 @@ def atmosphere_profile(statuses):
         "setting": rows[0].get("match_atmospheres"),
         "profiles": rows[0].get("planet_atmospheres"),
         "wind": rows[0].get("match_wind"),
+        "storms": rows[0].get("match_storms"),
         "planet_wind_m_s": rows[0].get("planet_wind_m_s"),
         "seed": rows[0].get("match_seed"),
         "renderer": rows[0].get("kms_renderer"),

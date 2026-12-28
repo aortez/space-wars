@@ -287,6 +287,10 @@ impl SurfaceSortieState {
                 } else {
                     format!("FIELD REPAIR · {pct}% (+{:.0}%/s)", repair.rate_per_second)
                 }
+            } else if let Some((kind, badges)) =
+                self.foundry_capability_summary(repair.planet, player, repair.kit_loaded)
+            {
+                format!("{kind} · {badges}")
             } else {
                 "Foundry pad · Kit stowed".into()
             }
@@ -382,6 +386,74 @@ impl SurfaceSortieState {
         }
     }
 
+    /// Concise diegetic capability badges for a friendly anchored foundry
+    /// (homeworld pad or deployed forward outpost) on `planet`.
+    fn foundry_capability_summary(
+        &self,
+        planet: usize,
+        player: usize,
+        kit_loaded: bool,
+    ) -> Option<(&'static str, String)> {
+        if !self.is_planetary_start() || !self.has_anchored_foundry_on(planet, player) {
+            return None;
+        }
+        let owner = self.pilots.get(player)?.owner;
+        let base_operational = self
+            .base_project(planet)
+            .is_some_and(|p| self.base_operational_for(p, owner));
+        let base_waiting_minerals = self.base_waiting_for_minerals_for(planet, owner);
+        let outpost = self
+            .forward_outpost_observations()
+            .into_iter()
+            .find(|o| o.planet == planet && self.world.same_side(o.owner, player));
+        let (has_turret, has_canopy, is_forward) = if let Some(out) = outpost {
+            (
+                out.turret.is_some_and(|t| t.anchored),
+                out.canopy.is_some_and(|c| c.anchored),
+                true,
+            )
+        } else {
+            let pad = (0..self.player_count())
+                .filter(|&s| {
+                    self.world.same_side(s, player)
+                        && self
+                            .world
+                            .terrain
+                            .heavy_launch(s)
+                            .is_some_and(|h| h.planet == planet)
+                })
+                .find_map(|s| self.heavy_launch(s));
+            (
+                pad.is_some_and(|p| p.turret.is_some_and(|t| t.anchored)),
+                pad.is_some_and(|p| p.canopy.is_some_and(|c| c.anchored)),
+                false,
+            )
+        };
+        let kind = if has_turret && has_canopy {
+            "Stronghold"
+        } else if is_forward {
+            "Outpost"
+        } else {
+            "Foundry"
+        };
+        let mut tags: Vec<&'static str> = vec!["2x"];
+        if has_turret {
+            tags.push("Flak");
+        }
+        if has_canopy {
+            tags.push("Canopy");
+        }
+        if base_waiting_minerals {
+            tags.push("ORE +25");
+        } else if base_operational {
+            tags.push("Base 12%/s");
+        }
+        if kit_loaded {
+            tags.push("Kit");
+        }
+        Some((kind, tags.join(" · ")))
+    }
+
     fn forward_outpost_prompt(
         &self,
         player: usize,
@@ -404,11 +476,15 @@ impl SurfaceSortieState {
                 return Some(HudPrompt::new("Forward Foundry kit", reason));
             }
         }
-        let planet = o.pilot_support_planet?;
         let outpost = self
             .forward_outpost_observations()
             .into_iter()
-            .find(|out| out.planet == planet && self.world.same_side(out.owner, player))?;
+            .find(|out| {
+                self.world.same_side(out.owner, player)
+                    && (o.pilot_support_planet == Some(out.planet)
+                        || o.position.distance_to(out.foundry.position) <= 10.0)
+            })?;
+        let planet = outpost.planet;
         let f = outpost.foundry;
         if let Some(t) = outpost.turret.filter(|t| !t.anchored) {
             if t.anchoring {
@@ -451,8 +527,13 @@ impl SurfaceSortieState {
         }
         if let Some(recipe) = f.active_recipe {
             if f.ore_ready && f.bed_clear {
+                let title = if recipe == super::foundry::FoundryRecipe::MineralIngot {
+                    "Smelt +25 base minerals · Hold RB / J".into()
+                } else {
+                    format!("Smelt {} · Hold RB / J", recipe.short_label())
+                };
                 return Some(HudPrompt::new(
-                    format!("Smelt {} · Hold RB / J", recipe.short_label()),
+                    title,
                     "Y / T cycles Turret / Canopy / Minerals",
                 ));
             }
@@ -463,11 +544,43 @@ impl SurfaceSortieState {
                 ));
             }
             if o.position.distance_to(f.position) <= 10.0 {
-                return Some(HudPrompt::new(
-                    format!("Forward Foundry: {}", recipe.short_label()),
-                    "Mine golden ORE (RT / E) · Y / T cycles",
-                ));
+                let prefix = if outpost.stronghold {
+                    "Stronghold"
+                } else {
+                    "Forward Foundry"
+                };
+                let (title, detail) = if recipe == super::foundry::FoundryRecipe::MineralIngot
+                    && outpost.base_waiting_minerals
+                {
+                    (
+                        format!("{prefix}: +25 base minerals"),
+                        "Base needs minerals · Mine ORE (RT / E) · Y / T cycles",
+                    )
+                } else {
+                    (
+                        format!("{prefix}: {}", recipe.short_label()),
+                        "Mine golden ORE (RT / E) · Y / T cycles",
+                    )
+                };
+                return Some(HudPrompt::new(title, detail));
             }
+        } else if o.position.distance_to(f.position) <= 10.0 {
+            let kit_loaded = self
+                .pilots
+                .get(player)
+                .is_some_and(|p| p.outpost_kit_loaded);
+            let title = if outpost.stronghold {
+                "Stronghold operational"
+            } else {
+                "Forward Foundry operational"
+            };
+            let detail = self
+                .foundry_capability_summary(planet, player, kit_loaded)
+                .map_or_else(
+                    || "2x rebuild · Field repair · Y / T cycles".into(),
+                    |(_, badges)| format!("{badges} · Y / T cycles"),
+                );
+            return Some(HudPrompt::new(title, detail));
         }
         None
     }
@@ -707,25 +820,36 @@ impl SurfaceSortieState {
                 Some(HudPrompt::new("Pilot aboard", "A / Space to lift off"))
             }
             LandingPhase::Landed => {
-                if let Some(repair) = self.field_repair_observation(player)
-                    && repair.active
-                {
-                    let pct = (repair.health / repair.max_health.max(1.0) * 100.0).round() as u32;
-                    let detail = if repair.base_boosted {
-                        format!(
-                            "Foundry + Base +{:.0}%/s · {transfer_key} to exit",
-                            repair.rate_per_second
+                if let Some(repair) = self.field_repair_observation(player) {
+                    if repair.active {
+                        let pct =
+                            (repair.health / repair.max_health.max(1.0) * 100.0).round() as u32;
+                        let detail = if repair.base_boosted {
+                            format!(
+                                "Foundry + Base +{:.0}%/s · {transfer_key} to exit",
+                                repair.rate_per_second
+                            )
+                        } else {
+                            format!(
+                                "Anchored Foundry +{:.0}%/s · {transfer_key} to exit",
+                                repair.rate_per_second
+                            )
+                        };
+                        Some(
+                            HudPrompt::new(format!("FIELD REPAIR · {pct}%"), detail).progress(
+                                (repair.health / repair.max_health.max(1.0)).clamp(0.0, 1.0),
+                            ),
                         )
+                    } else if let Some((kind, badges)) =
+                        self.foundry_capability_summary(repair.planet, player, repair.kit_loaded)
+                    {
+                        Some(HudPrompt::new(
+                            format!("{kind} pad · 2x rebuild"),
+                            format!("{badges} · {transfer_key} to exit"),
+                        ))
                     } else {
-                        format!(
-                            "Anchored Foundry +{:.0}%/s · {transfer_key} to exit",
-                            repair.rate_per_second
-                        )
-                    };
-                    Some(
-                        HudPrompt::new(format!("FIELD REPAIR · {pct}%"), detail)
-                            .progress((repair.health / repair.max_health.max(1.0)).clamp(0.0, 1.0)),
-                    )
+                        Some(HudPrompt::new("Landed", format!("{transfer_key} to exit")))
+                    }
                 } else {
                     Some(HudPrompt::new("Landed", format!("{transfer_key} to exit")))
                 }

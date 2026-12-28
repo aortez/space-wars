@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write fresh, matched Spacewars settings for atmosphere, wind or plant checks."""
+"""Write fresh, matched Spacewars settings for atmosphere, wind, storm or plant checks."""
 
 import argparse
 from pathlib import Path
@@ -19,7 +19,7 @@ PLANT_PRESETS = {
 }
 
 
-def settings(name, air, plants=None, *, wind=False):
+def settings(name, air, plants=None, *, wind=False, storms=False):
     p1, p2, interval, mode = (PLANT_PRESETS if name in PLANT_PRESETS else PRESETS)[name]
     auto = name == "repeat"
     limit = {"match": 600, "cut": 60, "repeat": 12}.get(name, 60)
@@ -59,6 +59,7 @@ player_2_view_height = 320.0
 [spacewars_match]
 atmospheres = {str(air).lower()}
 wind = {str(wind).lower()}
+storms = {str(storms).lower()}
 {vegetation}starfield = "normal"
 time_limit_seconds = {limit}
 
@@ -74,12 +75,16 @@ def main():
     pairing = parser.add_mutually_exclusive_group()
     pairing.add_argument("--plants", action="store_true", help="pair Plants with calm air")
     pairing.add_argument("--wind", action="store_true", help="pair Wind with air and plants on")
+    pairing.add_argument("--storms", action="store_true", help="pair Storms with wind, water and plants on")
     args = parser.parse_args()
     args.output.mkdir(parents=True)
     for name in (PLANT_PRESETS if args.plants else PRESETS):
         for enabled in (False, True):
             tag = name + ("-on" if enabled else "-off")
-            if args.wind:
+            if args.storms:
+                tag = "weather-" + tag
+                text = settings(name, True, True, wind=True, storms=enabled)
+            elif args.wind:
                 tag = "wind-" + tag
                 text = settings(name, True, True, wind=enabled)
             elif args.plants:

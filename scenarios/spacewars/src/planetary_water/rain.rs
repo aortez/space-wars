@@ -143,6 +143,7 @@ impl Cloud {
         water: &mut PlanetaryWaterWorld,
         index: usize,
         wind_m_s: f32,
+        storm: Option<crate::atmosphere::Storm>,
         dt: f64,
     ) {
         let stored = water.planets()[index].cloud_volume();
@@ -152,6 +153,7 @@ impl Cloud {
         self.age += dt;
         // Wind replaces the calm weather pattern's slow inland progression.
         // Both the anchor and drop velocity are relative to the moving planet.
+        let wind_m_s = wind_m_s + storm.map_or(0., |front| front.gust_at(self.angle() as f32));
         let drift = if wind_m_s == 0. && !self.first_shower {
             3.
         } else {

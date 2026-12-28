@@ -173,7 +173,7 @@ impl Bed {
                 // Light blades reveal the prevailing direction even where
                 // the surface slows the air. Project it onto the local slope.
                 let radial = (p - layer.center).normalized();
-                let flow = -radial.dot(up) * layer.wind_m_s / atmosphere::MAX_WIND_M_S;
+                let flow = -radial.dot(up) * layer.flow_at(radial) / atmosphere::MAX_WIND_M_S;
                 let phase = tick as f32 * 0.057 + t.id as f32 * 0.17;
                 sway = flow * (0.24 + 0.10 * libm::sinf(phase) + 0.045 * libm::sinf(phase * 2.3));
             }

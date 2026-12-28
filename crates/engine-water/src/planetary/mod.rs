@@ -781,6 +781,50 @@ impl PlanetaryWaterWorld {
         Ok(())
     }
 
+    /// Couple a passing gust to open water. Sample the extra tangential air
+    /// velocity (m/s, CCW positive) at local face angles in radians. Only
+    /// velocities change here. The ordinary polar flux step moves the water.
+    pub fn drive_surface_wind(
+        &mut self,
+        planet: usize,
+        dt: f64,
+        gust: impl Fn(f64) -> f32,
+    ) -> Result<(), PlanetaryWaterError> {
+        if !dt.is_finite() || dt < 0. {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let n = pool.columns();
+        for face in 0..n {
+            let left = (face + n - 1) % n;
+            if pool.volume[left] <= 0. || pool.volume[face] <= 0. {
+                continue;
+            }
+            let wind = f64::from(gust(face as f64 * pool.dtheta()));
+            if wind == 0. || !wind.is_finite() {
+                continue;
+            }
+            let sill = pool.bed_radius[left].max(pool.bed_radius[face]);
+            let depth = pool
+                .surface_radius_at(left)
+                .min(pool.surface_radius_at(face))
+                - sill;
+            if depth <= 0. {
+                continue;
+            }
+            // Surface stress falls off in deep water. Bound the acceleration
+            // at 3 m/s² and never overshoot the driving speed in one step.
+            let speed = &mut pool.velocity[face];
+            let slip = wind - *speed;
+            let fraction = (0.12 * wind.abs() * dt.min(MAX_STEP) / depth.max(1.)).min(1.);
+            *speed += (slip * fraction).clamp(-3. * dt.min(MAX_STEP), 3. * dt.min(MAX_STEP));
+        }
+        Ok(())
+    }
+
     /// Extracts water from columns in `impulse.local_angle ± impulse.half_arc`
     /// on `planet`, launching compact ballistic splash droplets and imparting an
     /// outward tangential wave impulse to neighboring ocean columns. Strictly

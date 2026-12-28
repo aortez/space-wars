@@ -2807,6 +2807,18 @@ out=$(mktemp -d)
 SPACEWARS_RAIN_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored humid_lake_shower --nocapture
 ```
 
+### Storm waves (#1148)
+
+A [passing storm](spacewars-atmospheres.md#storms-1148) pushes the surface in
+the direction of the gust. Before each ocean step, `drive_surface_wind`
+samples the extra tangential wind speed at faces shared by two wet columns.
+Both sides must cover the higher bed. The coupling weakens in deep water
+and acceleration is limited to 3 m/s². Only face velocities change.
+The ordinary polar solver transports the water and damps the waves as the
+front moves on. Turning off storms leaves steady wind and lake behavior
+unchanged. Clouds inside a front also pick up its speed, and drops keep
+their launch velocity when they leave it.
+
 ### Soil moisture (#1147)
 
 With Water, Atmospheres and Plants enabled, the same ray that measures

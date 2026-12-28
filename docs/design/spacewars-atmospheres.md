@@ -56,10 +56,75 @@ through changes of ownership, excavations and pauses.
 Each player view draws short white arrows along the wind, with longer
 tails at higher speeds. The arrows follow the completed planet pose and
 the simulation tick. There are at most 24 per shell and four line segments
-per arrow. The minimap keeps just the tint. Living blades on a planet
+per arrow. The minimap omits the arrows. Living blades on a planet
 lean with the wind and sway at their tips. Their feet, damage geometry
 and growth rules stay fixed. Moisture can change as the wind carries
 [clouds and rain](water.md#clouds-and-rain-1147) across the ground.
+
+## Storms (#1148)
+
+The normal match reads `spacewars_match.storms` at startup. It defaults
+to true. Status reports `match_storms=on` when Storms, Wind and Atmospheres
+are enabled, even between fronts. Airless worlds always stay calm.
+
+Each planet gets a schedule from a separate random stream. The first
+front starts 6–34 seconds into play, then another starts every 92–140
+seconds. Each lasts 36 seconds including five seconds each to build and
+fade. The center moves downwind at the prevailing speed plus 3 m/s along
+the nominal surface. Each front starts farther around that same path.
+The simulation tick drives both timing and position, so pausing freezes
+the front and a rematch repeats it.
+
+In the center the gust adds 4–6 m/s at full strength. It tapers smoothly
+to zero over 32 m of arc on either side, with the half-angle limited to
+0.4–0.95 radians. Combined wind peaks at 12 m/s before the usual reduction
+near the ground. Ship and projectile drag, aiming and flight predictions
+use the same rotating field. The gust also changes cloud drift and the
+velocity of newly released rain. Storms do not create water.
+
+A pale band on the map shows the affected arc. Player views add a rolling
+blue-grey cloud bank, longer wind arrows and up to 24 dust or spray patches
+per active front. Dust follows dry exposed terrain. Water and damp soil
+suppress it. White streaks depend on the actual [surface current](water.md#storm-waves-1148).
+Dust, streaks and grass motion are visual. The waves and flight effects
+run independently of the camera.
+
+To compare the same rotating lake with steady wind and storms, use seed
+18 with Water and Mild climate. On the second planet the front crosses
+the lake about 14 seconds into play. The replay exports paired views
+from orbit, over the lake and above dry ground.
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib storm
+cargo test --locked --profile ci -p engine-water --lib gust
+cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored paired_storm_matches --nocapture
+out=$(mktemp -d)
+SPACEWARS_STORM_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored storm_crosses_a_lake_and_dry_ground
+```
+
+In the orbit fixture a ship descending through a gust of 5.87 m/s
+on top of a 6 m/s prevailing wind touched down 0.63 m farther downwind
+than it did in steady air. Both approaches ended without damage.
+In the paired seed 18 lake check, the largest measured rise above the
+steady run was 0.52 m and the peak current reached 1.43 m/s. The water
+total stayed within 0.000001 m² of its starting value. This comparison
+isolates the wind with evaporation and rain off.
+
+The five pilot pairs all took off and landed with storms both on and off.
+Three pairs landed within a minute. Seeds 2 and 42 needed the longer
+three-minute run in both conditions. A separate desktop check ran seed 18
+at 800×600 with the software renderer, water and plants. Across 24 samples
+per setting after the first two seconds, median frame rates were 59.9 fps
+in steady wind and 59.4 fps with storms. Both runs held about 60 simulation
+steps per second. This check covers the desktop only.
+
+For live comparisons, generate settings with
+`python3 tools/atmosphere-presets.py --storms "$out/presets"`.
+The `weather-quiet-on` and `weather-quiet-off` presets change only
+Storms. The `weather-shots` pair exercises weapons. As in the wind
+checks, the middle word in `weather-storm-on` and `weather-storm-off`
+refers to heavy asteroid arrivals. The original `--wind` presets
+explicitly disable weather fronts.
 
 ## Motion and sampling
 
