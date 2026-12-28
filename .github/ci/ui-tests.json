@@ -146,6 +146,10 @@
       "reason": "Complete rain/floating/drain lifecycle; shared Clock settings and other fluid-event controls stay on PRs."
     },
     {
+      "test": "garden_lab::garden_lab_clippings_show_contact_and_paid_growth",
+      "reason": "The full suite drives the five-column clipping trial step by step through both renderers. Headless Garden Lab and shared rooting tests run on PRs."
+    },
+    {
       "test": "garden_lab::garden_lab_moss_surfaces_light_motion_and_support_loss_in_both_renderers",
       "reason": "Moss placement, dim-room comparison, rock turning, breakage, removal and paid regrowth in both renderers; Garden Lab's headless scenario and client tests stay on PRs."
     },
