@@ -17,6 +17,21 @@ use scenario_spacewars::surface_sortie::{
 use spacewars_control::{DirectorDirective, DirectorGoal, SceneLeaseStatus};
 
 pub(crate) const SIM_HZ: u64 = 60;
+/// Continuous settled ticks inside `arrival_radius` required for `dwell` on
+/// Clock Duck and Spaceling Lab (1.0 s at 60 Hz).
+pub(crate) const CREATURE_DWELL_TICKS: u32 = 60;
+/// Continuous settled ticks inside `arrival_radius` required for `dwell` on
+/// Spacewars on-foot pilots (3.0 s at 60 Hz, matching Spacewars flag-claim dwell).
+pub(crate) const PILOT_DWELL_TICKS: u32 = 180;
+/// Maximum linear speed (m/s) counted as settled while accumulating `dwell`.
+pub(crate) const DWELL_MAX_SPEED: f32 = 1.0;
+
+/// Metadata for a lease removed by expiration or explicit `scene clear`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpiredLease {
+    pub actor: String,
+    pub human_overridden: bool,
+}
 
 /// Live execution status reported in `SceneActor.lease.status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,27 +58,45 @@ impl LeaseEvalStatus {
 /// One active bounded-TTL director lease on a live actor.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActiveLease {
+    pub lease_id: u64,
     pub goal: DirectorGoal,
     pub remaining_ticks: u64,
     pub latched_self_pos: Option<[f32; 2]>,
     /// Per-member latched `self` origins for flock-wide directives (e.g. `clock.crow`).
     pub per_member_self_pos: BTreeMap<usize, [f32; 2]>,
     pub status: LeaseEvalStatus,
+    /// True once the directed actor has been observed alive/present during this
+    /// lease so `exit` transitions to terminal `arrived` upon departure rather
+    /// than `blocked`.
+    pub saw_actor_active: bool,
+    /// Latched when a human provides manual control input so the lease stays
+    /// yielded in `human_override` until replaced by a new `scene direct`,
+    /// cleared, or expired.
+    pub human_overridden: bool,
+    /// Consecutive 60 Hz ticks settled inside `arrival_radius` for `dwell`.
+    pub dwell_ticks: u32,
     /// True after emitting one `interact_held` pulse for `board_ship`/`exit_ship`
     /// so the next tick releases cleanly and honors the transfer edge detector.
     pub transfer_edge_sent: bool,
+    /// Previous tick's jump output for scripted edge-triggered jumpers (Clock Duck).
+    pub prev_jump_held: bool,
 }
 
 impl ActiveLease {
-    pub(crate) fn new(goal: DirectorGoal, self_pos: Option<[f32; 2]>) -> Self {
+    pub(crate) fn new(lease_id: u64, goal: DirectorGoal, self_pos: Option<[f32; 2]>) -> Self {
         let ticks = (u64::from(goal.ttl_ms) * SIM_HZ).div_ceil(1000).max(1);
         Self {
+            lease_id,
             goal,
             remaining_ticks: ticks,
             latched_self_pos: self_pos,
             per_member_self_pos: BTreeMap::new(),
             status: LeaseEvalStatus::Active,
+            saw_actor_active: self_pos.is_some(),
+            human_overridden: false,
+            dwell_ticks: 0,
             transfer_edge_sent: false,
+            prev_jump_held: false,
         }
     }
 
@@ -73,11 +106,50 @@ impl ActiveLease {
 
     pub(crate) fn to_status(&self) -> SceneLeaseStatus {
         SceneLeaseStatus {
+            lease_id: self.lease_id,
             directive: self.goal.directive.as_str().into(),
             target: self.goal.target.format_compact(),
             status: self.status.as_str().into(),
             remaining_ms: self.remaining_ms(),
         }
+    }
+
+    /// True for one-shot transition directives (`exit_ship`, `board_ship`,
+    /// `exit`) once completed so they never re-trigger or drive a later visit.
+    pub(crate) fn is_terminal_complete(&self) -> bool {
+        matches!(
+            self.goal.directive,
+            DirectorDirective::ExitShip | DirectorDirective::BoardShip | DirectorDirective::Exit
+        ) && self.status == LeaseEvalStatus::Arrived
+    }
+
+    /// True while this lease is actively allowed to issue 60 Hz controls.
+    pub(crate) fn is_executing(&self) -> bool {
+        !self.human_overridden && !self.is_terminal_complete()
+    }
+
+    /// Latches human takeover on this lease until replaced, cleared, or expired.
+    pub(crate) fn latch_human_override(&mut self) {
+        self.human_overridden = true;
+        self.status = LeaseEvalStatus::HumanOverride;
+        self.transfer_edge_sent = false;
+        self.dwell_ticks = 0;
+    }
+
+    /// Advances or resets consecutive dwell progress and returns whether the
+    /// required dwell duration has been satisfied.
+    pub(crate) fn update_dwell(
+        &mut self,
+        in_radius: bool,
+        settled: bool,
+        required_ticks: u32,
+    ) -> bool {
+        if in_radius && settled {
+            self.dwell_ticks = self.dwell_ticks.saturating_add(1);
+        } else {
+            self.dwell_ticks = 0;
+        }
+        self.dwell_ticks >= required_ticks.max(1)
     }
 
     pub(crate) fn arrival_radius(&self, default_meters: f32) -> f32 {
@@ -99,6 +171,7 @@ impl ActiveLease {
 /// Per-scenario registry of active TTL leases keyed by canonical actor ID.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct LeaseTable {
+    next_lease_id: u64,
     leases: BTreeMap<String, ActiveLease>,
 }
 
@@ -110,18 +183,22 @@ impl LeaseTable {
         self_pos: Option<[f32; 2]>,
     ) -> SceneLeaseStatus {
         let actor = actor.into();
-        let lease = ActiveLease::new(goal, self_pos);
+        self.next_lease_id = self.next_lease_id.wrapping_add(1).max(1);
+        let lease = ActiveLease::new(self.next_lease_id, goal, self_pos);
         let status = lease.to_status();
         self.leases.insert(actor, lease);
         status
     }
 
-    pub(crate) fn clear(&mut self, actor: Option<&str>) -> Vec<String> {
+    pub(crate) fn clear(&mut self, actor: Option<&str>) -> Vec<ExpiredLease> {
         match actor {
             Some(id) => {
                 let mut removed = Vec::new();
-                if self.leases.remove(id).is_some() {
-                    removed.push(id.to_owned());
+                if let Some(lease) = self.leases.remove(id) {
+                    removed.push(ExpiredLease {
+                        actor: id.to_owned(),
+                        human_overridden: lease.human_overridden,
+                    });
                 }
                 // Also clear prefixed children (e.g. `clock.crow` clears `clock.crow:0`, ...).
                 let prefix = format!("{id}:");
@@ -132,15 +209,26 @@ impl LeaseTable {
                     .cloned()
                     .collect();
                 for key in keys {
-                    self.leases.remove(&key);
-                    removed.push(key);
+                    if let Some(lease) = self.leases.remove(&key) {
+                        removed.push(ExpiredLease {
+                            actor: key,
+                            human_overridden: lease.human_overridden,
+                        });
+                    }
                 }
                 removed
             }
             None => {
-                let keys: Vec<String> = self.leases.keys().cloned().collect();
+                let removed: Vec<ExpiredLease> = self
+                    .leases
+                    .iter()
+                    .map(|(actor, lease)| ExpiredLease {
+                        actor: actor.clone(),
+                        human_overridden: lease.human_overridden,
+                    })
+                    .collect();
                 self.leases.clear();
-                keys
+                removed
             }
         }
     }
@@ -163,18 +251,32 @@ impl LeaseTable {
         }
     }
 
+    /// Latches `human_override` on an active non-terminal lease for `actor`.
+    pub(crate) fn latch_human_override(&mut self, actor: &str) -> bool {
+        if let Some(lease) = self.leases.get_mut(actor)
+            && !lease.is_terminal_complete()
+        {
+            lease.latch_human_override();
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.leases.is_empty()
     }
 
     /// Advances all leases by one 60 Hz simulation tick and removes expired
-    /// entries, returning the actor IDs whose leases expired.
-    pub(crate) fn tick_all(&mut self) -> Vec<String> {
+    /// entries, returning metadata for the leases that expired.
+    pub(crate) fn tick_all(&mut self) -> Vec<ExpiredLease> {
         let mut expired = Vec::new();
         self.leases.retain(|actor, lease| {
             lease.remaining_ticks = lease.remaining_ticks.saturating_sub(1);
             if lease.remaining_ticks == 0 {
-                expired.push(actor.clone());
+                expired.push(ExpiredLease {
+                    actor: actor.clone(),
+                    human_overridden: lease.human_overridden,
+                });
                 false
             } else {
                 true
@@ -205,6 +307,7 @@ pub(crate) fn scripted_duck_controls(
     pos: Vec2,
     vel: Vec2,
     grounded: bool,
+    prev_jump_held: bool,
     goal_pos: Vec2,
     arrival_radius: f32,
 ) -> CreatureControls {
@@ -223,7 +326,10 @@ pub(crate) fn scripted_duck_controls(
     }
     let desired_dir = (dx / arrival_radius.max(1.0)).clamp(-1.0, 1.0);
     let want_run = dx.abs() > arrival_radius * 2.5;
-    let want_jump = grounded && (dy > 1.8 || (dx.abs() > 2.5 && vel.x.abs() < 0.35));
+    // Duck jump is strictly rising-edge triggered: release for one tick before
+    // tapping again when climbing steps or clearing obstacles.
+    let want_jump =
+        !prev_jump_held && grounded && (dy > 1.8 || (dx.abs() > 2.5 && vel.x.abs() < 0.35));
     let want_dive = !grounded && dy < -3.0 && vel.y > -2.0;
     CreatureControls {
         move_milli: (desired_dir * 1000.0).round() as i16,
@@ -519,6 +625,7 @@ mod tests {
             ),
             Some([0.0, -30.0]),
         );
+        assert_eq!(status.lease_id, 1);
         assert_eq!(status.directive, "go_to");
         assert_eq!(status.status, "active");
         // 100 ms at 60 Hz => ceil(6.0) = 6 ticks.
@@ -526,7 +633,13 @@ mod tests {
         for _ in 0..5 {
             assert!(table.tick_all().is_empty());
         }
-        assert_eq!(table.tick_all(), vec!["clock.duck".to_owned()]);
+        assert_eq!(
+            table.tick_all(),
+            vec![ExpiredLease {
+                actor: "clock.duck".to_owned(),
+                human_overridden: false,
+            }]
+        );
         assert!(table.get("clock.duck").is_none());
     }
 
@@ -534,17 +647,43 @@ mod tests {
     fn lease_table_clears_exact_prefix_and_all() {
         let mut table = LeaseTable::default();
         let goal = DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 5_000);
-        table.set("clock.crow:0", goal.clone(), None);
-        table.set("clock.crow:1", goal.clone(), None);
-        table.set("clock.duck", goal, None);
+        let s0 = table.set("clock.crow:0", goal.clone(), None);
+        let s1 = table.set("clock.crow:1", goal.clone(), None);
+        let s2 = table.set("clock.duck", goal, None);
+        assert_eq!([s0.lease_id, s1.lease_id, s2.lease_id], [1, 2, 3]);
 
         let cleared_crows = table.clear(Some("clock.crow"));
         assert_eq!(cleared_crows.len(), 2);
         assert!(table.get("clock.duck").is_some());
 
+        assert!(table.latch_human_override("clock.duck"));
+        assert!(!table.get("clock.duck").unwrap().is_executing());
         let cleared_all = table.clear(None);
-        assert_eq!(cleared_all, vec!["clock.duck".to_owned()]);
+        assert_eq!(
+            cleared_all,
+            vec![ExpiredLease {
+                actor: "clock.duck".to_owned(),
+                human_overridden: true,
+            }]
+        );
         assert!(table.is_empty());
+    }
+
+    #[test]
+    fn lease_dwell_counter_requires_continuous_settled_ticks() {
+        let mut lease = ActiveLease::new(
+            1,
+            DirectorGoal::new(DirectorDirective::Dwell, DirectorTarget::SelfPos, 5_000),
+            Some([0.0, 0.0]),
+        );
+        assert!(!lease.update_dwell(true, true, 3));
+        assert!(!lease.update_dwell(true, true, 3));
+        // Stepping outside resets the counter.
+        assert!(!lease.update_dwell(false, true, 3));
+        assert_eq!(lease.dwell_ticks, 0);
+        assert!(!lease.update_dwell(true, true, 3));
+        assert!(!lease.update_dwell(true, true, 3));
+        assert!(lease.update_dwell(true, true, 3));
     }
 
     #[test]

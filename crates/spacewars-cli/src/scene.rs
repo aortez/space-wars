@@ -127,6 +127,7 @@ pub enum SceneCommand {
                 "event_idle",
                 "planet_owner",
                 "match_over",
+                "lease_id",
                 "lease_status",
                 "tick_after",
             ])
@@ -162,6 +163,9 @@ pub enum SceneCommand {
         /// Match match-over status (`--match-over` or `--match-over false`).
         #[arg(long, num_args = 0..=1, default_missing_value = "true")]
         match_over: Option<bool>,
+        /// Match an actor's monotonic director lease ID.
+        #[arg(long)]
+        lease_id: Option<u64>,
         /// Match an actor's director lease status (e.g. active, arrived).
         #[arg(long)]
         lease_status: Option<String>,
@@ -298,6 +302,7 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             event_idle,
             planet_owner,
             match_over,
+            lease_id,
             lease_status,
             tick_after,
             expect_scenario_revision,
@@ -315,6 +320,7 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 event_idle,
                 planet_owner,
                 match_over,
+                lease_id,
                 lease_status,
                 tick_after,
             };
@@ -359,8 +365,9 @@ fn print_direct_result(result: &SceneDirectResult, json: bool) -> Result<(), Cli
         return Ok(());
     }
     println!(
-        "Directed {}: {}({}) status={} remaining={}ms{}",
+        "Directed {}: #{} {}({}) status={} remaining={}ms{}",
         result.actor,
+        result.lease.lease_id,
         result.lease.directive,
         result.lease.target,
         result.lease.status,
@@ -471,8 +478,8 @@ fn format_state_human(state: &SceneState) -> String {
             if let Some(lease) = &actor.lease {
                 let _ = write!(
                     details,
-                    " lease={}({})[{} {}ms]",
-                    lease.directive, lease.target, lease.status, lease.remaining_ms
+                    " lease=#{}:{}({})[{} {}ms]",
+                    lease.lease_id, lease.directive, lease.target, lease.status, lease.remaining_ms
                 );
             }
             let _ = writeln!(out, "{details}");
@@ -538,6 +545,10 @@ mod tests {
             "--planet-owner",
             "1:neutral",
             "--match-over",
+            "--lease-id",
+            "4",
+            "--lease-status",
+            "arrived",
             "--timeout",
             "5s",
         ])
@@ -551,10 +562,13 @@ mod tests {
                     controller: Some(ControllerArg::C3),
                     planet_owner: Some((1, None)),
                     match_over: Some(true),
+                    lease_id: Some(4),
+                    ref lease_status,
                     ..
                 }
             } if actor.as_deref() == Some("spacewars.ship:0")
                 && posture.as_deref() == Some("landed")
+                && lease_status.as_deref() == Some("arrived")
         ));
 
         // `scene wait` requires at least one condition.

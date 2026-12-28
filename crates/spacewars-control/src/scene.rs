@@ -104,6 +104,11 @@ pub struct SceneGoalSummary {
 /// channel; omitted when no director lease is active).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SceneLeaseStatus {
+    /// Monotonic lease identifier allocated by the host on each `scene direct`
+    /// call so callers and `scene wait --lease-id` can distinguish renewed
+    /// leases from prior completions.
+    #[serde(default)]
+    pub lease_id: u64,
     pub directive: String,
     pub target: String,
     pub status: String,
@@ -833,6 +838,7 @@ pub struct SceneStatePredicate {
     pub event_idle: bool,
     pub planet_owner: Option<(usize, Option<usize>)>,
     pub match_over: Option<bool>,
+    pub lease_id: Option<u64>,
     pub lease_status: Option<String>,
     pub tick_after: Option<u64>,
 }
@@ -848,6 +854,7 @@ impl SceneStatePredicate {
             && !self.event_idle
             && self.planet_owner.is_none()
             && self.match_over.is_none()
+            && self.lease_id.is_none()
             && self.lease_status.is_none()
             && self.tick_after.is_none()
     }
@@ -913,6 +920,7 @@ impl SceneStatePredicate {
             || self.posture.is_some()
             || self.controller.is_some()
             || self.brain.is_some()
+            || self.lease_id.is_some()
             || self.lease_status.is_some();
         if needs_actor {
             let actor_matches = state.actors.iter().any(|actor| {
@@ -930,6 +938,12 @@ impl SceneStatePredicate {
                         .brain
                         .as_deref()
                         .is_none_or(|brain| actor.brain.as_deref() == Some(brain))
+                    && self.lease_id.is_none_or(|id| {
+                        actor
+                            .lease
+                            .as_ref()
+                            .is_some_and(|lease| lease.lease_id == id)
+                    })
                     && self.lease_status.as_deref().is_none_or(|status| {
                         actor
                             .lease
@@ -976,6 +990,9 @@ impl SceneStatePredicate {
         }
         if let Some(match_over) = self.match_over {
             parts.push(format!("match-over={match_over}"));
+        }
+        if let Some(lease_id) = self.lease_id {
+            parts.push(format!("lease-id={lease_id}"));
         }
         if let Some(lease_status) = &self.lease_status {
             parts.push(format!("lease-status={lease_status}"));
@@ -1272,6 +1289,7 @@ mod tests {
                         label: None,
                     }),
                     lease: Some(SceneLeaseStatus {
+                        lease_id: 7,
                         directive: "go_to".into(),
                         target: "point(64.0,-36.0)".into(),
                         status: "active".into(),
@@ -1677,6 +1695,7 @@ mod tests {
             assert_eq!(req.actor, "clock.duck");
             assert!(req.timeout_ms.is_some());
             let lease = SceneLeaseStatus {
+                lease_id: 3,
                 directive: "go_to".into(),
                 target: "point(8.0,-30.0)".into(),
                 status: "active".into(),
@@ -1730,7 +1749,29 @@ mod tests {
             )
             .unwrap();
         assert_eq!(direct.actor, "clock.duck");
+        assert_eq!(direct.lease.lease_id, 3);
         assert_eq!(direct.lease.status, "active");
+
+        // Verify SceneStatePredicate matches lease_id unambiguously.
+        let clock = sample_clock_scene();
+        assert!(
+            SceneStatePredicate {
+                actor: Some("clock.duck".into()),
+                lease_id: Some(7),
+                lease_status: Some("active".into()),
+                ..Default::default()
+            }
+            .matches(&clock)
+        );
+        assert!(
+            !SceneStatePredicate {
+                actor: Some("clock.duck".into()),
+                lease_id: Some(8),
+                lease_status: Some("active".into()),
+                ..Default::default()
+            }
+            .matches(&clock)
+        );
 
         let cleared = client
             .scene_clear_before(

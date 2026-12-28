@@ -153,7 +153,9 @@ impl SpacelingLabClientScenario {
         let arrival_radius = lease.arrival_radius(1.5);
         let dist = (goal_pos - snap.motion.position).length();
         let want_grip = lease.goal.directive == spacewars_control::DirectorDirective::Grip;
-        let arrived = dist <= arrival_radius && (!want_grip || self.state.grip().is_some());
+        let is_dwell = lease.goal.directive == spacewars_control::DirectorDirective::Dwell;
+        let arrived =
+            !is_dwell && dist <= arrival_radius && (!want_grip || self.state.grip().is_some());
         self.leases.set_status(
             "spaceling_lab.spaceling",
             if arrived {
@@ -231,17 +233,19 @@ impl ClientScenario for SpacelingLabClientScenario {
             }
         }
 
-        // Priority 1: human input always overrides active director leases.
+        // Priority 1: human input always overrides active director leases and
+        // latches `human_override` until replaced by a new `scene direct`,
+        // cleared, or expired so releasing keys never fights the player.
         let mut injected = false;
         if human_took_over {
-            if self.leases.get("spaceling_lab.spaceling").is_some() {
-                self.leases.set_status(
-                    "spaceling_lab.spaceling",
-                    crate::director::LeaseEvalStatus::HumanOverride,
-                );
-            }
+            self.leases.latch_human_override("spaceling_lab.spaceling");
         } else if !incoming.switch_held && !incoming.counterweight_held {
-            if let Some(lease) = self.leases.get("spaceling_lab.spaceling").cloned() {
+            if let Some(lease) = self
+                .leases
+                .get("spaceling_lab.spaceling")
+                .filter(|l| l.is_executing())
+                .cloned()
+            {
                 // Active director lease strictly outranks autonomous demo/builder
                 // routines, even when emitting neutral controls (e.g. `hold self`).
                 self.state.suppress_autonomous_demo();
@@ -262,7 +266,23 @@ impl ClientScenario for SpacelingLabClientScenario {
                     let want_grip =
                         lease.goal.directive == spacewars_control::DirectorDirective::Grip;
                     let already_gripping = self.state.grip().is_some();
-                    let arrived = dist <= arrival_radius && (!want_grip || already_gripping);
+                    let arrived =
+                        if lease.goal.directive == spacewars_control::DirectorDirective::Dwell {
+                            let settled = snap.grounded()
+                                && snap.motion.linear_velocity.length()
+                                    <= crate::director::DWELL_MAX_SPEED;
+                            self.leases
+                                .get_mut("spaceling_lab.spaceling")
+                                .is_some_and(|live| {
+                                    live.update_dwell(
+                                        dist <= arrival_radius,
+                                        settled,
+                                        crate::director::CREATURE_DWELL_TICKS,
+                                    )
+                                })
+                        } else {
+                            dist <= arrival_radius && (!want_grip || already_gripping)
+                        };
                     self.leases.set_status(
                         "spaceling_lab.spaceling",
                         if arrived {
@@ -373,7 +393,9 @@ impl ClientScenario for SpacelingLabClientScenario {
             self.state.brain_goal = None;
         } else {
             let expired = self.leases.tick_all();
-            if !expired.is_empty() && self.brain.as_ref().is_none_or(|b| !b.active) {
+            if expired.iter().any(|e| !e.human_overridden)
+                && self.brain.as_ref().is_none_or(|b| !b.active)
+            {
                 self.state.brain_goal = None;
                 self.state.control = Default::default();
                 self.state.grip_held = false;
@@ -446,8 +468,7 @@ impl ClientScenario for SpacelingLabClientScenario {
             engine_rapier::spaceling::SpacelingBalance::Balanced => "airborne",
         };
         let active_lease = self.leases.get("spaceling_lab.spaceling");
-        let lease_driving = active_lease
-            .is_some_and(|l| l.status != crate::director::LeaseEvalStatus::HumanOverride);
+        let lease_driving = active_lease.is_some_and(crate::director::ActiveLease::is_executing);
         let (controller, brain) = match &self.brain {
             Some(host) if host.active => (
                 spacewars_control::SceneActorController::C3,
@@ -468,6 +489,7 @@ impl ClientScenario for SpacelingLabClientScenario {
             None => (spacewars_control::SceneActorController::Human, None),
         };
         let current_goal = active_lease
+            .filter(|l| l.is_executing())
             .and_then(|lease| {
                 self.resolve_spaceling_target(lease)
                     .map(|p| spacewars_control::SceneGoalSummary {
@@ -647,14 +669,16 @@ impl ClientScenario for SpacelingLabClientScenario {
             )));
         }
         let cleared = self.leases.clear(actor);
-        if !cleared.is_empty() && self.brain.as_ref().is_none_or(|b| !b.active) {
+        if cleared.iter().any(|e| !e.human_overridden)
+            && self.brain.as_ref().is_none_or(|b| !b.active)
+        {
             self.state.brain_goal = None;
             self.state.control = Default::default();
             self.state.grip_held = false;
         }
         Ok(spacewars_control::SceneClearResult {
             schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
-            cleared,
+            cleared: cleared.into_iter().map(|e| e.actor).collect(),
             state: self.scene_state().expect("spaceling-lab scene state"),
         })
     }
@@ -1470,7 +1494,8 @@ mod tests {
         assert_eq!(mid.actors[0].controller, SceneActorController::Scripted);
         assert!(mid.actors[0].lease.is_some());
 
-        // Human input strictly overrides active lease and reports human_override.
+        // Human input strictly overrides active lease and latches `human_override`
+        // across released frames so releasing keys never fights the player.
         lab.step(&[SpacelingLabAction::control(-1.0, false)], dt);
         let overridden = lab.scene_state().unwrap();
         assert_eq!(
@@ -1479,14 +1504,23 @@ mod tests {
         );
         assert_eq!(overridden.actors[0].controller, SceneActorController::Human);
 
-        // Remaining 2 ticks expire the 6-tick lease cleanly and neutralize controls.
-        for _ in 0..2 {
-            lab.step(&[], dt);
-        }
+        // Releasing keys on the next tick stays in `human_override` and keeps human control.
+        lab.step(&[SpacelingLabAction::default().encode()], dt);
+        let released = lab.scene_state().unwrap();
+        assert_eq!(
+            released.actors[0].lease.as_ref().unwrap().status,
+            "human_override"
+        );
+        assert_eq!(released.actors[0].controller, SceneActorController::Human);
+        assert_eq!(lab.state.control.walk, 0.0);
+
+        // Final tick expires the 6-tick lease cleanly without fighting human input.
+        lab.step(&[SpacelingLabAction::default().encode()], dt);
         assert!(lab.scene_state().unwrap().actors[0].lease.is_none());
         assert_eq!(lab.state.control.walk, 0.0);
 
-        // C3 brain executes leased goal and restores autonomous beacon on clear.
+        // C3 brain executes leased goal, latches human override cleanly without falling
+        // back to scripted, re-arms on a new `scene direct`, and restores beacon on clear.
         let mut c3_lab = lab_with_brain();
         let goal_pt = [start_pos.x + 2.5, start_pos.y];
         let res = c3_lab
@@ -1499,6 +1533,7 @@ mod tests {
                 ),
             ))
             .unwrap();
+        assert_eq!(res.lease.lease_id, 1);
         assert_eq!(res.lease.status, "active");
         for _ in 0..10 {
             c3_lab.step(&[], dt);
@@ -1508,6 +1543,28 @@ mod tests {
             c3_lab.state.brain_goal,
             Some(engine_core::Vec2::new(goal_pt[0], goal_pt[1]))
         );
+        // Human touches control -> latches human_override; releasing keys must NOT fall back to scripted.
+        c3_lab.step(&[SpacelingLabAction::control(-1.0, false)], dt);
+        c3_lab.step(&[SpacelingLabAction::default().encode()], dt);
+        let after_release = c3_lab.scene_state().unwrap();
+        assert_eq!(
+            after_release.actors[0].lease.as_ref().unwrap().status,
+            "human_override"
+        );
+        assert_eq!(
+            after_release.actors[0].controller,
+            SceneActorController::Human
+        );
+        // A new `scene direct` allocates lease_id 2 and re-arms the installed C3 brain.
+        let res2 = c3_lab
+            .direct_scene(&SceneDirectRequest::new(
+                "spaceling_lab.spaceling",
+                DirectorGoal::new(DirectorDirective::Dwell, DirectorTarget::SelfPos, 4_000),
+            ))
+            .unwrap();
+        assert_eq!(res2.lease.lease_id, 2);
+        assert_eq!(res2.lease.status, "active");
+        assert!(c3_lab.brain.as_ref().unwrap().active);
         let cleared = c3_lab
             .clear_scene_leases(&SceneClearRequest::new(Some(
                 "spaceling_lab.spaceling".into(),
@@ -1515,6 +1572,46 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.cleared, vec!["spaceling_lab.spaceling".to_owned()]);
         assert!(c3_lab.scene_state().unwrap().actors[0].lease.is_none());
+
+        // Real Dwell on scripted spaceling stays `active` before CREATURE_DWELL_TICKS and
+        // transitions to `arrived` after holding still inside arrival_radius.
+        let mut dwell_lab = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::init(SpacelingLabConfig::default(), 7),
+            brain: None,
+            leases: crate::director::LeaseTable::default(),
+        };
+        for _ in 0..20 {
+            dwell_lab.step(&[], dt);
+        }
+        let d_res = dwell_lab
+            .direct_scene(&SceneDirectRequest::new(
+                "spaceling_lab.spaceling",
+                DirectorGoal::new(DirectorDirective::Dwell, DirectorTarget::SelfPos, 4_000),
+            ))
+            .unwrap();
+        assert_eq!(d_res.lease.status, "active");
+        for _ in 0..30 {
+            dwell_lab.step(&[], dt);
+        }
+        assert_eq!(
+            dwell_lab.scene_state().unwrap().actors[0]
+                .lease
+                .as_ref()
+                .unwrap()
+                .status,
+            "active"
+        );
+        for _ in 0..90 {
+            dwell_lab.step(&[], dt);
+        }
+        assert_eq!(
+            dwell_lab.scene_state().unwrap().actors[0]
+                .lease
+                .as_ref()
+                .unwrap()
+                .status,
+            "arrived"
+        );
     }
 
     #[test]

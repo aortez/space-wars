@@ -402,6 +402,7 @@ mod tests {
                     assert_eq!(r.goal.directive, DirectorDirective::GoTo);
                     let mut state = sample_scene(5, Some("duck-champion"));
                     let lease = SceneLeaseStatus {
+                        lease_id: 2,
                         directive: "go_to".into(),
                         target: "point(12.0,-30.0)".into(),
                         status: "active".into(),

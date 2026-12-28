@@ -910,25 +910,32 @@ impl ClockDuckBrainHost {
         }
     }
 
+    fn reconcile_visit_end(&mut self, state: &ClockState) {
+        if state.has_duck_visit() {
+            return;
+        }
+        if self.last_visit_tick.is_some() {
+            if let Some(idx) = self.active.take()
+                && let Some(roster) = &mut self.roster
+                && let Some(driver) = roster.drivers_mut().get_mut(idx)
+            {
+                driver.reset();
+            }
+            self.last_visit_tick = None;
+            self.sensor = None;
+        }
+        if let Some(pending) = self.pending_mode.take() {
+            self.apply_mode(pending);
+        }
+    }
+
     fn update_with_goal(
         &mut self,
         state: &mut ClockState,
         goal_override: Option<engine_rapier::navigation::NavigationGoal>,
     ) -> bool {
         if !state.has_duck_visit() {
-            if self.last_visit_tick.is_some() {
-                if let Some(idx) = self.active.take()
-                    && let Some(roster) = &mut self.roster
-                    && let Some(driver) = roster.drivers_mut().get_mut(idx)
-                {
-                    driver.reset();
-                }
-                self.last_visit_tick = None;
-                self.sensor = None;
-            }
-            if let Some(pending) = self.pending_mode.take() {
-                self.apply_mode(pending);
-            }
+            self.reconcile_visit_end(state);
             return false;
         }
         if state.player_duck_session().is_some() {
@@ -1376,6 +1383,21 @@ impl ClockCrowBrainHost {
         }
     }
 
+    fn reconcile_visit_end(&mut self, state: &ClockState) {
+        if state.has_crow_visit() {
+            return;
+        }
+        if self.last_visit_id.is_some() {
+            self.active_base = None;
+            self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
+            self.last_visit_id = None;
+            self.sensor = None;
+        }
+        if let Some(pending) = self.pending_mode.take() {
+            self.apply_mode(pending);
+        }
+    }
+
     fn update_with_goals(
         &mut self,
         state: &mut ClockState,
@@ -1384,15 +1406,7 @@ impl ClockCrowBrainHost {
     ) -> [bool; engine_common::CLOCK_MAX_CROWS] {
         let mut driven = [false; engine_common::CLOCK_MAX_CROWS];
         if !state.has_crow_visit() {
-            if self.last_visit_id.is_some() {
-                self.active_base = None;
-                self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
-                self.last_visit_id = None;
-                self.sensor = None;
-            }
-            if let Some(pending) = self.pending_mode.take() {
-                self.apply_mode(pending);
-            }
+            self.reconcile_visit_end(state);
             return driven;
         }
         if state.player_crow_session().is_some() {
@@ -1828,6 +1842,25 @@ impl ClockTankBrainHost {
         }
     }
 
+    fn reconcile_visit_end(&mut self, state: &ClockState) {
+        if state.has_tanks_event() {
+            return;
+        }
+        if self.last_event_seed.is_some() {
+            self.seat_drivers = [None, None];
+            self.last_shots = [0, 0];
+            self.last_shot_tick = [None, None];
+            self.last_health = [None, None];
+            self.last_hit_tick = [None, None];
+            self.event_tick = 0;
+            self.last_event_seed = None;
+            self.sensor = None;
+        }
+        if let Some(pending) = self.pending_mode.take() {
+            self.apply_mode(pending);
+        }
+    }
+
     fn update_with_orders(
         &mut self,
         state: &mut ClockState,
@@ -1835,19 +1868,7 @@ impl ClockTankBrainHost {
     ) -> [bool; 2] {
         let mut driven = [false; 2];
         if !state.has_tanks_event() {
-            if self.last_event_seed.is_some() {
-                self.seat_drivers = [None, None];
-                self.last_shots = [0, 0];
-                self.last_shot_tick = [None, None];
-                self.last_health = [None, None];
-                self.last_hit_tick = [None, None];
-                self.event_tick = 0;
-                self.last_event_seed = None;
-                self.sensor = None;
-            }
-            if let Some(pending) = self.pending_mode.take() {
-                self.apply_mode(pending);
-            }
+            self.reconcile_visit_end(state);
             return driven;
         }
         let event_seed = state.tanks_event_seed();
@@ -2050,9 +2071,12 @@ impl ClockClientScenario {
             }
             DirectorTarget::Exit { side } => {
                 let [min_x, min_y, max_x, max_y] = self.state.scene_arena_bounds();
+                // Place exit targets well past the doorway threshold (`+2 * radius`) and
+                // outside the default arrival radius so both C3 and scripted actors walk
+                // cleanly through the open exit instead of braking on the doorframe.
                 let x = match side {
-                    DirectorExitSide::Left => min_x - 2.0,
-                    DirectorExitSide::Right => max_x + 2.0,
+                    DirectorExitSide::Left => min_x - 8.0,
+                    DirectorExitSide::Right => max_x + 8.0,
                 };
                 let y = if ground_exit {
                     min_y + 1.0
@@ -2100,8 +2124,9 @@ impl ClockClientScenario {
         }
     }
 
-    fn release_expired_scripted_claims(&mut self, actors: &[String]) {
-        for id in actors {
+    fn release_expired_scripted_claims(&mut self, expired: &[crate::director::ExpiredLease]) {
+        for entry in expired {
+            let id = entry.actor.as_str();
             if id == "clock.duck" {
                 if self.scripted_duck_lease_claimed {
                     self.state.release_duck_from_brain();
@@ -2171,8 +2196,10 @@ impl ClockClientScenario {
             } else {
                 raw
             };
-            let arrived = lease.goal.directive != DirectorDirective::Exit
-                && (goal - pos).length() <= lease.arrival_radius(2.0);
+            let arrived = !matches!(
+                lease.goal.directive,
+                DirectorDirective::Exit | DirectorDirective::Dwell
+            ) && (goal - pos).length() <= lease.arrival_radius(2.0);
             self.leases.set_status(
                 canonical_actor,
                 if arrived {
@@ -2290,16 +2317,35 @@ impl ClockClientScenario {
         // 1. Duck: human > active lease (C3 or scripted) > autonomous fallback.
         let mut duck_goal_override: Option<NavigationGoal> = None;
         let mut scripted_duck_goal: Option<Option<(Vec2, f32)>> = None;
-        if let Some(mut lease) = self.leases.get("clock.duck").cloned() {
+        let duck_exited = self
+            .state
+            .duck_state()
+            .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited));
+        if let Some(mut lease) = self.leases.get("clock.duck").cloned()
+            && !lease.is_terminal_complete()
+        {
             if human_duck_taking_over {
                 self.leases
                     .set_status("clock.duck", LeaseEvalStatus::HumanOverride);
+                self.scripted_duck_lease_claimed = false;
+            } else if duck_exited
+                && lease.goal.directive == DirectorDirective::Exit
+                && lease.saw_actor_active
+            {
+                self.leases
+                    .set_status("clock.duck", LeaseEvalStatus::Arrived);
                 self.scripted_duck_lease_claimed = false;
             } else if !self.state.has_duck_visit() {
                 self.leases
                     .set_status("clock.duck", LeaseEvalStatus::Blocked);
                 self.scripted_duck_lease_claimed = false;
-            } else if let Some((pos, _, _, _)) = self.state.duck_scene_motion() {
+            } else if let Some((pos, vel, _, _)) = self.state.duck_scene_motion() {
+                if !lease.saw_actor_active {
+                    lease.saw_actor_active = true;
+                    if let Some(live) = self.leases.get_mut("clock.duck") {
+                        live.saw_actor_active = true;
+                    }
+                }
                 // N3: Latch `self` position when an absent duck enters the room.
                 if lease.goal.target == DirectorTarget::SelfPos && lease.latched_self_pos.is_none()
                 {
@@ -2316,8 +2362,23 @@ impl ClockClientScenario {
                         raw_target
                     };
                     let arrival = lease.arrival_radius(2.0);
-                    let arrived = lease.goal.directive != DirectorDirective::Exit
-                        && (goal_pos - pos_v).length() <= arrival;
+                    let in_radius = (goal_pos - pos_v).length() <= arrival;
+                    let arrived = match lease.goal.directive {
+                        DirectorDirective::Exit => false,
+                        DirectorDirective::Dwell => {
+                            let grounded = self.state.duck_state().is_some_and(|d| d.grounded);
+                            let settled = grounded
+                                && vel[0].hypot(vel[1]) <= crate::director::DWELL_MAX_SPEED;
+                            self.leases.get_mut("clock.duck").is_some_and(|live| {
+                                live.update_dwell(
+                                    in_radius,
+                                    settled,
+                                    crate::director::CREATURE_DWELL_TICKS,
+                                )
+                            })
+                        }
+                        _ => in_radius,
+                    };
                     self.leases.set_status(
                         "clock.duck",
                         if arrived {
@@ -2338,6 +2399,12 @@ impl ClockClientScenario {
                     scripted_duck_goal = Some(None);
                 }
             } else {
+                if !lease.saw_actor_active {
+                    lease.saw_actor_active = true;
+                    if let Some(live) = self.leases.get_mut("clock.duck") {
+                        live.saw_actor_active = true;
+                    }
+                }
                 self.leases
                     .set_status("clock.duck", LeaseEvalStatus::Blocked);
             }
@@ -2361,15 +2428,26 @@ impl ClockClientScenario {
                     && let Some((pos, vel, _, _)) = self.state.duck_scene_motion()
                 {
                     let grounded = self.state.duck_state().is_some_and(|d| d.grounded);
+                    let prev_jump = self
+                        .leases
+                        .get("clock.duck")
+                        .is_some_and(|l| l.prev_jump_held);
                     let controls = crate::director::scripted_duck_controls(
                         Vec2::new(pos[0], pos[1]),
                         Vec2::new(vel[0], vel[1]),
                         grounded,
+                        prev_jump,
                         goal_pos,
                         arrival,
                     );
+                    if let Some(live) = self.leases.get_mut("clock.duck") {
+                        live.prev_jump_held = controls.jump;
+                    }
                     self.state.set_brain_duck_controls(controls);
                 } else {
+                    if let Some(live) = self.leases.get_mut("clock.duck") {
+                        live.prev_jump_held = false;
+                    }
                     self.state.set_brain_duck_controls(
                         engine_common::brain_controls::CreatureControls::default(),
                     );
@@ -2385,29 +2463,67 @@ impl ClockClientScenario {
         let mut scripted_crow_orders: [Option<ScriptedCrowOrder>; engine_common::CLOCK_MAX_CROWS] =
             [None; engine_common::CLOCK_MAX_CROWS];
         if human_crow_taking_over {
-            self.leases
-                .set_status("clock.crow", LeaseEvalStatus::HumanOverride);
+            if let Some(live) = self.leases.get_mut("clock.crow")
+                && !live.is_terminal_complete()
+            {
+                live.status = LeaseEvalStatus::HumanOverride;
+            }
             for m in 0..engine_common::CLOCK_MAX_CROWS {
-                self.leases
-                    .set_status(&format!("clock.crow:{m}"), LeaseEvalStatus::HumanOverride);
+                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                    && !live.is_terminal_complete()
+                {
+                    live.status = LeaseEvalStatus::HumanOverride;
+                }
                 self.state.set_neural_crow_directed_goal(m, None);
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
         } else if !self.state.has_crow_visit() {
-            self.leases
-                .set_status("clock.crow", LeaseEvalStatus::Blocked);
+            if let Some(live) = self.leases.get_mut("clock.crow")
+                && !live.is_terminal_complete()
+            {
+                live.status =
+                    if live.goal.directive == DirectorDirective::Exit && live.saw_actor_active {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Blocked
+                    };
+            }
             for m in 0..engine_common::CLOCK_MAX_CROWS {
-                self.leases
-                    .set_status(&format!("clock.crow:{m}"), LeaseEvalStatus::Blocked);
+                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                    && !live.is_terminal_complete()
+                {
+                    live.status = if live.goal.directive == DirectorDirective::Exit
+                        && live.saw_actor_active
+                    {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Blocked
+                    };
+                }
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
         } else {
             let active_members = self.state.crow_visit_members();
-            // Mark any targeted member lease not in the active flock as Blocked.
+            if !active_members.is_empty()
+                && let Some(live) = self.leases.get_mut("clock.crow")
+                && !live.is_terminal_complete()
+            {
+                live.saw_actor_active = true;
+            }
+            // Mark any targeted member lease not in the active flock as Arrived (if exiting) or Blocked.
             for m in 0..engine_common::CLOCK_MAX_CROWS {
                 let key = format!("clock.crow:{m}");
-                if self.leases.get(&key).is_some() && !active_members.contains(&m) {
-                    self.leases.set_status(&key, LeaseEvalStatus::Blocked);
+                if !active_members.contains(&m)
+                    && let Some(live) = self.leases.get_mut(&key)
+                    && !live.is_terminal_complete()
+                {
+                    live.status = if live.goal.directive == DirectorDirective::Exit
+                        && live.saw_actor_active
+                    {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Blocked
+                    };
                 }
             }
             let mut flock_status: Option<LeaseEvalStatus> = None;
@@ -2416,14 +2532,29 @@ impl ClockClientScenario {
                     continue;
                 }
                 let member_key = format!("clock.crow:{member}");
-                let (lease_key, mut lease) = if let Some(l) = self.leases.get(&member_key).cloned()
+                let (lease_key, mut lease) = if let Some(l) = self
+                    .leases
+                    .get(&member_key)
+                    .filter(|l| !l.is_terminal_complete())
+                    .cloned()
                 {
                     (member_key, l)
-                } else if let Some(l) = self.leases.get("clock.crow").cloned() {
+                } else if let Some(l) = self
+                    .leases
+                    .get("clock.crow")
+                    .filter(|l| !l.is_terminal_complete())
+                    .cloned()
+                {
                     ("clock.crow".to_owned(), l)
                 } else {
                     continue;
                 };
+                if !lease.saw_actor_active {
+                    lease.saw_actor_active = true;
+                    if let Some(live) = self.leases.get_mut(&lease_key) {
+                        live.saw_actor_active = true;
+                    }
+                }
                 let pos_arr = self
                     .state
                     .crow_scene_kinematics(member)
@@ -2455,7 +2586,7 @@ impl ClockClientScenario {
                     };
                     let [min_x, min_y, max_x, max_y] = self.state.scene_arena_bounds();
                     let exit_pt = Vec2::new(
-                        if right { max_x + 2.0 } else { min_x - 2.0 },
+                        if right { max_x + 8.0 } else { min_x - 8.0 },
                         0.5 * (min_y + max_y),
                     );
                     crow_goal_overrides[member] =
@@ -2668,17 +2799,87 @@ impl ClockClientScenario {
 
     fn advance_leases_post_step(&mut self) {
         use crate::director::LeaseEvalStatus;
+        use spacewars_control::DirectorDirective;
+        // Immediately flush ended visits / pending brain mode switches right after
+        // `ClockScenario::step` so back-to-back events triggered before the next
+        // tick observe the updated mode cleanly.
+        if let Some(brain) = &mut self.duck_brain {
+            brain.reconcile_visit_end(&self.state);
+        }
+        if let Some(brain) = &mut self.crow_brain {
+            brain.reconcile_visit_end(&self.state);
+        }
+        if let Some(brain) = &mut self.tank_brain {
+            brain.reconcile_visit_end(&self.state);
+        }
+        // Mark `exit` leases as terminal `arrived` as soon as the visitor leaves the room.
+        // For Clock Duck, `ClockDuckOutcome::Exited` fires immediately when the duck walks
+        // out the open doorway even while `EventPhase::Resetting` holds the visit envelope.
+        let duck_exited = self
+            .state
+            .duck_state()
+            .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited));
+        if duck_exited {
+            if let Some(live) = self.leases.get_mut("clock.duck")
+                && live.goal.directive == DirectorDirective::Exit
+                && live.saw_actor_active
+            {
+                live.status = LeaseEvalStatus::Arrived;
+            }
+            self.scripted_duck_lease_claimed = false;
+        } else if !self.state.has_duck_visit() {
+            self.scripted_duck_lease_claimed = false;
+        }
+        if !self.state.has_crow_visit() {
+            if let Some(live) = self.leases.get_mut("clock.crow")
+                && live.goal.directive == DirectorDirective::Exit
+                && live.saw_actor_active
+            {
+                live.status = LeaseEvalStatus::Arrived;
+            }
+            for m in 0..engine_common::CLOCK_MAX_CROWS {
+                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                    && live.goal.directive == DirectorDirective::Exit
+                    && live.saw_actor_active
+                {
+                    live.status = LeaseEvalStatus::Arrived;
+                }
+            }
+            self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
+        } else {
+            let active_members = self.state.crow_visit_members();
+            for m in 0..engine_common::CLOCK_MAX_CROWS {
+                if !active_members.contains(&m) {
+                    if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                        && live.goal.directive == DirectorDirective::Exit
+                        && live.saw_actor_active
+                    {
+                        live.status = LeaseEvalStatus::Arrived;
+                    }
+                    self.scripted_crow_lease_claimed[m] = false;
+                }
+            }
+        }
         if self.state.player_duck_session().is_some() {
-            self.leases
-                .set_status("clock.duck", LeaseEvalStatus::HumanOverride);
+            if let Some(live) = self.leases.get_mut("clock.duck")
+                && !live.is_terminal_complete()
+            {
+                live.status = LeaseEvalStatus::HumanOverride;
+            }
             self.scripted_duck_lease_claimed = false;
         }
         if self.state.player_crow_session().is_some() {
-            self.leases
-                .set_status("clock.crow", LeaseEvalStatus::HumanOverride);
+            if let Some(live) = self.leases.get_mut("clock.crow")
+                && !live.is_terminal_complete()
+            {
+                live.status = LeaseEvalStatus::HumanOverride;
+            }
             for m in 0..engine_common::CLOCK_MAX_CROWS {
-                self.leases
-                    .set_status(&format!("clock.crow:{m}"), LeaseEvalStatus::HumanOverride);
+                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                    && !live.is_terminal_complete()
+                {
+                    live.status = LeaseEvalStatus::HumanOverride;
+                }
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
         }
@@ -3791,7 +3992,7 @@ impl ClientScenario for ClockClientScenario {
         }
         Ok(spacewars_control::SceneClearResult {
             schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
-            cleared,
+            cleared: cleared.into_iter().map(|e| e.actor).collect(),
             state: self.scene_state().expect("clock scene state"),
         })
     }
@@ -6464,6 +6665,171 @@ mod tests {
                 .tank_combat_telemetry(1)
                 .is_some_and(|(shots, _)| shots > shots1_before),
             "left-facing scripted tank (slot 1) must align and fire in engage directive (B9)"
+        );
+    }
+
+    #[test]
+    fn clock_duck_exit_marks_terminal_arrived_and_dwell_requires_settled_ticks() {
+        use spacewars_control::{
+            DirectorDirective, DirectorExitSide, DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+
+        let viewport = Viewport::new(800.0, 480.0);
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        let state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: viewport.aspect_ratio(),
+                duck_course_pattern: Some(engine_common::ClockDuckCoursePattern::Terraces),
+                event_profile: engine_common::ClockEventProfile::Off,
+                ..ClockConfig::default()
+            },
+            51,
+        );
+        let mut clock = ClockClientScenario {
+            state,
+            time: TimeSource::Host,
+            last_emitted: Cell::new(None),
+            benchmark: None,
+            stations: ClockStationBridge::default(),
+            duck_brain: None,
+            crow_brain: None,
+            tank_brain: None,
+            leases: crate::director::LeaseTable::default(),
+            scripted_duck_lease_claimed: false,
+            scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+            scripted_tank_lease_claimed: [false; 2],
+        };
+        clock.trigger_clock_event(engine_common::ClockEventKind::Duck);
+        // Let the native duck traverse the course onto the far landing near its exit doorway.
+        for _ in 0..2400 {
+            clock.step(&[], dt);
+            if let Some((pos, _, _, _)) = clock.state.duck_scene_motion()
+                && let Some(ds) = clock.state.duck_state()
+                && ds.grounded
+            {
+                let near_far = if ds.left_to_right {
+                    pos[0] > 42.0
+                } else {
+                    pos[0] < -42.0
+                };
+                if near_far {
+                    break;
+                }
+            }
+        }
+        assert!(clock.state.duck_scene_motion().is_some());
+
+        // 1. `dwell self` starts `active`, stays `active` before CREATURE_DWELL_TICKS,
+        // and becomes `arrived` once the duck settles for a full second.
+        let dwell_res = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(DirectorDirective::Dwell, DirectorTarget::SelfPos, 4_000),
+            ))
+            .unwrap();
+        assert_eq!(dwell_res.lease.lease_id, 1);
+        assert_eq!(dwell_res.lease.status, "active");
+        for _ in 0..30 {
+            clock.step(&[], dt);
+        }
+        assert_eq!(
+            clock.leases.status("clock.duck").unwrap().status,
+            "active",
+            "dwell must not report arrived before CREATURE_DWELL_TICKS"
+        );
+        for _ in 0..120 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .status("clock.duck")
+                .is_some_and(|l| l.status == "arrived")
+            {
+                break;
+            }
+        }
+        assert_eq!(clock.leases.status("clock.duck").unwrap().status, "arrived");
+
+        // 2. `exit` through the duck's open far doorway gets lease_id 2; once the duck
+        // walks out (`ClockDuckOutcome::Exited`), status flips immediately to terminal
+        // `arrived` (even while `EventPhase::Resetting` holds the visit envelope) and
+        // never forces a subsequent visit out.
+        let exit_side = if clock.state.duck_state().is_none_or(|d| d.left_to_right) {
+            DirectorExitSide::Right
+        } else {
+            DirectorExitSide::Left
+        };
+        let exit_res = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(
+                    DirectorDirective::Exit,
+                    DirectorTarget::Exit { side: exit_side },
+                    20_000,
+                ),
+            ))
+            .unwrap();
+        assert_eq!(exit_res.lease.lease_id, 2);
+        assert_eq!(exit_res.lease.status, "active");
+        for _ in 0..600 {
+            clock.step(&[], dt);
+            if clock
+                .state
+                .duck_state()
+                .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited))
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            clock.state.duck_state().and_then(|d| d.outcome),
+            Some(engine_common::ClockDuckOutcome::Exited),
+            "directed exit near the far doorway should walk the duck out"
+        );
+        assert_eq!(
+            clock.leases.status("clock.duck").unwrap().status,
+            "arrived",
+            "completed exit lease must immediately report `arrived` rather than `blocked`"
+        );
+        // Advancing while `Resetting` keeps the completed exit lease terminal `arrived`.
+        for _ in 0..45 {
+            clock.step(&[], dt);
+        }
+        assert!(!clock.scripted_duck_lease_claimed);
+        assert_eq!(clock.leases.status("clock.duck").unwrap().status, "arrived");
+
+        // 3. Crow `exit left` also transitions to terminal `arrived` once the flock departs.
+        clock.trigger_clock_event(engine_common::ClockEventKind::Crow);
+        for _ in 0..90 {
+            clock.step(&[], dt);
+            if !clock.state.crow_states().is_empty() {
+                break;
+            }
+        }
+        assert!(clock.state.has_crow_visit());
+        let crow_exit = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow",
+                DirectorGoal::new(
+                    DirectorDirective::Exit,
+                    DirectorTarget::Exit {
+                        side: DirectorExitSide::Left,
+                    },
+                    15_000,
+                ),
+            ))
+            .unwrap();
+        assert_eq!(crow_exit.lease.lease_id, 3);
+        for _ in 0..900 {
+            clock.step(&[], dt);
+            if !clock.state.has_crow_visit() {
+                break;
+            }
+        }
+        assert!(!clock.state.has_crow_visit());
+        assert_eq!(
+            clock.leases.status("clock.crow").unwrap().status,
+            "arrived",
+            "completed crow exit lease must report `arrived` rather than `blocked`"
         );
     }
 }
