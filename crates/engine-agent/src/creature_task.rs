@@ -1615,7 +1615,8 @@ pub fn scoring_contract(
         | CreatureTask::NesContra
         | CreatureTask::NesSmb2
         | CreatureTask::NesBubbleBobble
-        | CreatureTask::NesSmb3 => (
+        | CreatureTask::NesSmb3
+        | CreatureTask::NesLifeForce => (
             vec![term_priority[2], term_priority[3], term_priority[4]],
             Vec::new(),
             "Terms are compared lexicographically left-to-right (Clears > Zones > Segments/Milestones > Midpoint > Distance/Progress > Tick score). Distance/Progress and Segments reset to 0 whenever a higher-order Zone checkpoint or stage Clear increments; therefore a champion with higher Zones and smaller residual Distance strictly outranks a population mean with fewer Zones and larger Distance. When champion_review_terms is present, primary stage progress ranks ahead of review retention.",

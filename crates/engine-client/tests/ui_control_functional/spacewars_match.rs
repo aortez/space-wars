@@ -511,6 +511,12 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         assert_eq!(control_value(&state, wind), Some("On"));
         state = harness.press_guarded(UiAction::Right, &state);
         assert_eq!(control_value(&state, wind), Some("Off"));
+        state = harness.press_guarded(UiAction::Down, &state);
+        assert_eq!(selected_control(&state), "launcher.settings.match.storms");
+        let storms = "launcher.settings.match.storms.next";
+        assert_eq!(control_value(&state, storms), Some("On"));
+        state = harness.press_guarded(UiAction::Right, &state);
+        assert_eq!(control_value(&state, storms), Some("Off"));
         let plants = "launcher.settings.match.plants.next";
         assert_eq!(control_value(&state, plants), Some("Off"));
         state = harness.press_guarded(UiAction::Down, &state);
@@ -545,6 +551,7 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
             let status = performance::wait_status(harness, |s| s.contains_key("match_atmospheres"));
             assert_eq!(status["match_atmospheres"], "off");
             assert_eq!(status["match_wind"], "off");
+            assert_eq!(status["match_storms"], "off");
             assert_eq!(status["match_plants"], "on");
             assert_eq!(status["match_climate"], "Frost");
             assert_eq!(status["planet_climates"], "Frost,Frost,Frost");

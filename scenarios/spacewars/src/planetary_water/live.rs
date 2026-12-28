@@ -1010,6 +1010,14 @@ pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
         }
         let pose_end = completed_planet_pose(state, slot.planet_index);
         let _ = water.world.set_planet_pose(slot.water_index, pose_end);
+        if let Some(front) = state.local_storm(slot.planet_index) {
+            water
+                .world
+                .drive_surface_wind(slot.water_index, f64::from(dt), |angle| {
+                    front.gust_at(angle as f32)
+                })
+                .expect("registered ocean and finite step");
+        }
     }
 
     // Build post-step gravity sources matching Rapier's completed planet
@@ -1070,6 +1078,7 @@ pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
                     &mut water.world,
                     slot.water_index,
                     state.wind_m_s(slot.planet_index),
+                    state.local_storm(slot.planet_index),
                     f64::from(dt),
                 );
             }

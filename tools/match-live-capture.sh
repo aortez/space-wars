@@ -27,7 +27,9 @@
 # MATCH_CAPTURE_SNAPSHOTS=0 omits the two in-play screenshots while retaining
 # the final picture and any KMS trace recording.
 # wind-quiet-on/off, wind-storm-on/off and wind-shots-on/off use the
-# --wind presets. Both sides keep air, plants and water on.
+# --wind presets. Both sides keep air, plants and water on with storms off.
+# The --storms presets use the weather- prefix and leave wind on.
+# In both sets the middle word "storm" means heavy asteroid arrivals.
 # match-on/grass/off/missing and cut-on/grass/off use the plant qualification build.
 # The grass control uses the same Plants On settings with moss admission suppressed.
 # The cut controller requires seed 42 and queues its edit after 30 seconds.
@@ -58,6 +60,9 @@ if [[ -n "$preset" ]]; then
     cut-on|cut-grass|cut-off)
       [[ "$seed" == 42 ]]
       setting=match_plants ;;
+    weather-*)
+      [[ "$preset" =~ ^weather-(quiet|storm|shots)-(on|off)$ ]]
+      setting=match_storms ;;
     wind-*)
       [[ "$preset" =~ ^wind-(quiet|storm|shots)-(on|off)$ ]]
       setting=match_wind ;;
@@ -168,7 +173,12 @@ if [[ -n "$preset" ]]; then
     sleep 0.25
   done
   grep -qx "$setting=$expected" "$out/ready.txt"
-  if [[ "$setting" == match_wind ]]; then
+  if [[ "$setting" == match_wind || "$setting" == match_storms ]]; then
+    if [[ "$setting" == match_storms ]]; then
+      grep -qx 'match_wind=on' "$out/ready.txt"
+    else
+      grep -qx 'match_storms=off' "$out/ready.txt"
+    fi
     grep -qx 'match_atmospheres=on' "$out/ready.txt"
     grep -qx 'match_plants=on' "$out/ready.txt"
   fi
@@ -226,7 +236,7 @@ for ((i = 0; ; i++)); do
   if [[ -n "$preset" && "$snapshots" == 1 && ( "$i" == 1 || "$i" == 10 ) ]]; then
     "${cli[@]}" --socket "$socket" screenshot "$out/capture-$i.png" > "$out/shot-$i.txt" || true
   fi
-  if [[ "${preset#wind-}" == shots-* && "$i" == 0 ]]; then
+  if [[ "$preset" =~ ^(wind-|weather-)?shots- && "$i" == 0 ]]; then
     for seat in 1 2; do
       for button in south west left-shoulder; do
         "${cli[@]}" --socket "$socket" input press "$button" --player "$seat" --hold-ms 650 --expect-screen gameplay --json > "$out/pad-$seat-$button.json"
