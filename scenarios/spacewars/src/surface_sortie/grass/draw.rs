@@ -17,15 +17,20 @@ impl MatchPlanting {
         {
             return;
         }
-        for patch in &self.patches {
-            let Some(ground) = world.terrain.planets.get(&patch.planet) else {
+        let sites = self
+            .patches
+            .iter()
+            .map(|p| (p.planet, p.origin))
+            .chain(self.barren.iter().map(|b| (b.planet, b.origin)));
+        for (planet, [x, y]) in sites {
+            let Some(ground) = world.terrain.planets.get(&planet) else {
                 continue;
             };
             let Some(pose) = world.physics.world.motion(ground.assembly.body()) else {
                 continue;
             };
             let mut tint = |cell, vertices: &[Vec2]| {
-                let Some(wet) = moisture::at(world, patch.planet, cell) else {
+                let Some(wet) = moisture::at(world, planet, cell) else {
                     return;
                 };
                 let dry = crate::terrain_art::color(SOIL.id);
@@ -43,7 +48,6 @@ impl MatchPlanting {
             };
             // Interpolated surface triangles can extend outside their source
             // cell. Use the renderer's exact outline, including those tips.
-            let [x, y] = patch.origin;
             for chunk in ground.geometry.chunks() {
                 let bounds = ground.field.chunk_bounds(chunk.id).unwrap();
                 if x + HALF_WIDTH < bounds.min.x

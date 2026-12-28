@@ -384,6 +384,7 @@ fn changing_soil_to_rock_or_replacing_the_body_cannot_revive_the_patch() {
     assert_eq!(state.grass_observation().unwrap().offered, [0; 3]);
 }
 
+mod barren;
 mod damage_tests;
 mod habitats;
 mod matches;

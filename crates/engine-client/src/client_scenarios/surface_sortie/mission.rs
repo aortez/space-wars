@@ -1372,12 +1372,13 @@ impl ClientScenario for MaterialMissionClientScenario {
                 let _ = write!(
                     start_line,
                     concat!(
-                        "\nmatch_plants=on\nplant_hash={:016x}\nplant_policy={:016x}\nplant_patches={}\nplant_skipped={:?}\nplant_rejected_sites={}",
+                        "\nmatch_plants=on\nplant_hash={:016x}\nplant_policy={:016x}\nplant_patches={}\nplant_barren={:?}\nplant_skipped={:?}\nplant_rejected_sites={}",
                         "\nplant_moss_patches={}\nplant_moss_rejected_sites={}"
                     ),
                     setup.hash,
                     setup.policy,
                     setup.patches.len(),
+                    setup.barren.iter().map(|b| b.planet).collect::<Vec<_>>(),
                     setup.skipped_planets,
                     setup.rejected_sites,
                     setup.moss.len(),
@@ -2575,6 +2576,12 @@ mod tests {
         let initial = match_state(&*planted).grass_observation().unwrap();
         let sites = match_state(&*planted).match_planting().unwrap().clone();
         assert_eq!(sites.patches.len(), 2);
+        assert_eq!(sites.barren.len(), 1);
+        assert!(
+            planted
+                .runtime_diagnostics()
+                .contains(&format!("plant_barren=[{}]", sites.barren[0].planet))
+        );
         assert_eq!(sites.moss.len(), 3);
         assert!(planted.runtime_diagnostics().contains("plant_moss_cells=6"));
         assert!(

@@ -29,7 +29,7 @@ mod planting;
 #[cfg(feature = "plant-qualification")]
 pub mod qualification;
 use planting::PATCH_LIMIT;
-pub use planting::{InitialPatch, MatchPlanting};
+pub use planting::{BarrenSite, InitialPatch, MatchPlanting};
 mod transfer;
 use clipping::Clipping;
 pub use clipping::Pose;

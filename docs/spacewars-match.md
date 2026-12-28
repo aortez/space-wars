@@ -52,6 +52,12 @@ the [moss](plants.md#moss-in-material-matches-336) can keep growing on
 the moving rock. You can shoot it or crush it with a tank. Claiming a
 planet leaves both plants in place.
 
+Look for a short strip of brown soil on a planet with no grass or moss.
+It can soak up rain and darken just like the ground under a meadow.
+Even in a warm, wet climate it stays bare without a seed. Choose **Mild**
+with world seed 17 for an example on the third planet. Spacelings cannot
+carry seeds between planets yet.
+
 **Options → Wildlife (next match)** defaults to **On**. Turn on **Water**
 and fly close to a deep lake. Look for six fish with bright blue stripes
 and red tails. They swim together, dive when a storm crosses the water
