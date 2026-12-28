@@ -166,6 +166,7 @@ pub(super) fn frame_with_storage(
         camera,
         WATER_REFERENCE_VIEWPORT_HEIGHT,
         PLANET_LAYER + 2,
+        view,
         &mut frame,
     );
     if let Some(mining) = &observation.mining

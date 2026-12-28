@@ -52,6 +52,15 @@ the [moss](plants.md#moss-in-material-matches-336) can keep growing on
 the moving rock. You can shoot it or crush it with a tank. Claiming a
 planet leaves both plants in place.
 
+**Options → Wildlife (next match)** defaults to **On**. Turn on **Water**
+and fly close to a deep lake. Look for six fish with bright blue stripes
+and red tails. They swim together, dive when a storm crosses the water
+and come back up as it passes. Try opening a crater by the shore. The
+[fish](design/water.md#lake-wildlife-1151) seek deeper water as the lake
+recedes. If the lake drains completely, the school is gone for the rest of
+the match. A rematch starts with the same school. Turning Water off keeps
+your Wildlife preference for the next wet match.
+
 **Options → Climate (next match)** affects lakes even with **Plants**
 off. The default **Varied** gives each planet its own climate for that
 world seed. To compare the same beach across matches, pick one climate

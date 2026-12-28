@@ -105,6 +105,7 @@ pub(crate) struct SpacewarsWater {
     pub world: PlanetaryWaterWorld,
     pub slots: Vec<WaterPlanetSlot>,
     pub evaporation: Option<super::evaporation::Evaporation>,
+    pub(super) schools: Option<Vec<super::fish::School>>,
     /// Live body keys that have already consumed their entry splash and must
     /// emerge below [`ENTRY_SPLASH_REARM_SUBMERGED`] before splashing again.
     pub splash_disarmed: BTreeSet<u64>,
@@ -345,6 +346,7 @@ impl SpacewarsState {
                     cloud: None,
                 }],
                 evaporation: None,
+                schools: None,
                 splash_disarmed: BTreeSet::new(),
                 water_fixture: false,
                 follow_ship: false,
@@ -1084,6 +1086,13 @@ pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
             }
         }
     }
+    for school in water.schools.iter_mut().flatten() {
+        school.advance(
+            &water.world.planets()[school.water_index],
+            state.local_storm(school.planet),
+            dt,
+        );
+    }
     state.planetary_water = Some(water);
 }
 
@@ -1098,6 +1107,7 @@ pub(crate) fn render_in_world_with_viewport(
         camera,
         viewport_height,
         WATER_WORLD_BASE_LAYER,
+        None,
         frame,
     );
 }
@@ -1107,6 +1117,7 @@ pub(crate) fn render_in_world_on_layer(
     camera: Camera2,
     viewport_height: f32,
     base_layer: i32,
+    view: Option<engine_common::RenderRect>,
     frame: &mut RenderFrame,
 ) {
     let Some(water) = state.planetary_water.as_deref() else {
@@ -1127,6 +1138,9 @@ pub(crate) fn render_in_world_on_layer(
         !state.terrain.planets.is_empty() && !water.water_fixture,
         frame,
     );
+    for school in water.schools.iter().flatten() {
+        school.draw(&water.world.planets()[school.water_index], view, frame);
+    }
 }
 
 impl SpacewarsScenario {

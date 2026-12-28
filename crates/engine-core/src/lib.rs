@@ -7,6 +7,7 @@ pub mod canvas;
 pub mod color;
 pub mod config;
 pub mod constants;
+pub mod fish;
 pub mod lighting;
 pub mod math;
 pub mod parallel;

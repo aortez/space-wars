@@ -6,9 +6,11 @@
 //! drawing at Spacewars' meter/tonne/second world scale (`SURFACE_GRAVITY = 18 m/s²`).
 
 mod evaporation;
+mod fish;
 pub mod lakes;
 pub(crate) mod live;
 mod rain;
+pub use fish::LakeFish;
 pub use lakes::LakeBasinSpec;
 pub use live::{PlanetaryWaterDiagnostics, water_fixture_controls};
 
