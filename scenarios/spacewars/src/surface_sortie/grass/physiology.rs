@@ -159,17 +159,30 @@ impl Bed {
         let before = self.plants.observe();
         #[cfg(feature = "plant-qualification")]
         let start = std::time::Instant::now();
+        let pending = before.grass_seeds.pending.as_ref();
+        let probe = pending.and_then(|seed| {
+            let cell = seed.probe(before.tick)?;
+            let g = &seed.grass;
+            let r = field(world, g.support.body, self.availability)?;
+            if r.assembly.plant_support() != g.support
+                || biological_up(world, &r, g.origin)? != g.up
+            {
+                return None;
+            }
+            exposed_point(world, &r, cell, g.up)
+        });
         let light = self.sunlight.insert(Sunlight::measure(
             world,
             &self.poses,
             &before.tissues,
             before.config.max_tissues,
+            probe,
         ));
         #[cfg(feature = "plant-qualification")]
         self.profile.record_light(light, start.elapsed());
         // Rejecting a light batch supplies no energy. The cost of staying
         // alive and the cleanup clock still advance through heavy debris.
-        let allow_growth = !matches!(
+        let valid_light = !matches!(
             light.status,
             SunStatus::Capacity | SunStatus::InvalidGeometry
         );
@@ -180,14 +193,20 @@ impl Bed {
             .map(|sites| sites.sample(self.moss.as_deref(), &mut self.habitat));
         let mut env = Patch {
             sites,
-            grass_up: None,
+            grass_up: pending.map(|seed| seed.grass.up),
             habitat: &self.habitat,
             world,
             availability: self.availability,
             light,
-            target: None,
+            target: pending.map(|seed| seed.grass.support),
             moss: self.moss.as_deref(),
         };
+        // A viable landing takes this second's one growth opportunity.
+        // A dry or shaded seed leaves the turn to the rooted plants.
+        let allow_growth = valid_light
+            && !self
+                .plants
+                .grass_seed_ready(&env, light.seed_light, self.support_limit);
         // Each policy already counts its own cells. Reserve the space
         // occupied by the other species on the same moving surface too.
         let limit = |support, policy| {
@@ -205,7 +224,7 @@ impl Bed {
             .iter()
             .filter(|t| t.health > 0 && t.role == Role::Root)
             .filter_map(|t| Some((t.support?, t.cell, t.organism)))
-            .filter(|(s, _, _)| seen.insert(s.body))
+            .filter(|(s, _, organism)| seen.insert((s.body, *organism)))
             .collect();
         // Rotate first choice while retaining the world-wide one-intent cap.
         for i in 0..roots.len() {
@@ -227,7 +246,7 @@ impl Bed {
             policy.traits.max_tissues = limit(support, plants::grass::POLICY);
             env.target = Some(support);
             env.grass_up = Some(policy.up);
-            plan = policy.plan(&before, &env);
+            plan = policy.plan_for(organism, &before, &env);
             self.rejected_growth += plan
                 .decisions
                 .iter()
@@ -258,7 +277,7 @@ impl Bed {
             let grass_target = env.target;
             // Share the same population and four-neighbor limit even if
             // every surviving moss cell rides a different body.
-            seen.clear();
+            let mut seen = BTreeSet::new();
             let carriers: Vec<_> = before
                 .tissues
                 .iter()
@@ -290,6 +309,25 @@ impl Bed {
         self.plants
             .tick(before.tick, false, 1, &plan.intents, &env)
             .expect("one bounded plant update");
+        if planting.is_some() {
+            // Keep the original observation anchor even after a complete
+            // excavation. Retire other policies with their last tissue.
+            let anchor = *self.policies.first_key_value().unwrap().0;
+            self.policies
+                .retain(|id, _| *id == anchor || before.tissues.iter().any(|t| t.organism == *id));
+            if let Some(seed) = pending {
+                env.target = Some(seed.grass.support);
+                env.grass_up = Some(seed.grass.up);
+            }
+            if let Some((id, grass)) =
+                self.plants
+                    .reproduce_grass(&env, light.seed_light, self.support_limit, |t| {
+                        self.policies.get(&t.organism).cloned()
+                    })
+            {
+                self.policies.insert(id, grass);
+            }
+        }
         if let Some(m) = self.moss.as_mut() {
             m.report.neighbor_checks = checks;
             m.report.simultaneous += u64::from(simultaneous);

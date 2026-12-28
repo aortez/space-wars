@@ -96,6 +96,7 @@ pub enum Command {
     Wind,
     Dig,
     Fill,
+    SeedTrial,
 }
 impl Command {
     pub fn action(self) -> Action {
@@ -151,12 +152,13 @@ impl Command {
             Self::Wind,
             Self::Dig,
             Self::Fill,
+            Self::SeedTrial,
         ]
         .get(*v as usize)
         .copied()
     }
 }
-pub const CONTROLS: [(&str, Command); 24] = [
+pub const CONTROLS: [(&str, Command); 25] = [
     ("Pause / resume", Command::Pause),
     ("Single step", Command::Step),
     ("Faster (max 16x)", Command::Faster),
@@ -180,6 +182,7 @@ pub const CONTROLS: [(&str, Command); 24] = [
     ("Break rock edge", Command::BreakRock),
     ("Remove rock", Command::RemoveRock),
     ("Scrape moss strip", Command::ScrapeMoss),
+    ("Grass seed trial (fresh bed, 4x)", Command::SeedTrial),
     ("Tree bed: a conifer beside grass", Command::TreeBed),
 ];
 
@@ -385,6 +388,7 @@ pub struct GardenLabScenario;
 pub struct GardenLabState {
     pub plants: Plants,
     pub grass: Grass,
+    pub seed_trial: bool,
     /// Dirt moss on the bed, created only by deliberate placement.
     pub moss: Option<Moss>,
     pub moss_plan: Plan,
@@ -414,6 +418,31 @@ pub struct GardenLabState {
     assembly: TerrainAssembly,
     publisher: LightingPublisher,
 }
+// The trial's roots stay in place. The first root of each organism is
+// its own origin. Rotate the usual single grass work slot between patches.
+fn grass_plan(grass: &Grass, o: &plants::Observation, env: &impl Environment) -> Plan {
+    if o.parents.is_empty() {
+        return grass.plan(o, env);
+    }
+    let mut origins = BTreeMap::new();
+    for t in o
+        .tissues
+        .iter()
+        .filter(|t| t.policy == plants::grass::POLICY && t.role == Role::Root)
+    {
+        origins.entry(t.organism).or_insert(t.cell);
+    }
+    let turn = o.tick as usize % origins.len().max(1);
+    let Some((organism, origin)) = origins.into_iter().nth(turn) else {
+        return Plan::default();
+    };
+    Grass {
+        origin,
+        ..grass.clone()
+    }
+    .plan_for(organism, o, env)
+}
+
 impl GardenLabState {
     fn roots(&self) -> RootUptake<'_> {
         uptake(
@@ -475,7 +504,13 @@ impl GardenLabState {
             .expect("rock disks"),
             None => Vec::new(),
         };
-        let light = PlantLight::publish_with_occluders(
+        let probe = before
+            .grass_seeds
+            .pending
+            .as_ref()
+            .and_then(|seed| seed.probe(before.tick))
+            .filter(|[x, y]| self.terrain.cell(CellCoord::new(*x, *y)).is_some());
+        let light = PlantLight::publish_with_probes(
             &mut self.publisher,
             before.tick,
             before.tick,
@@ -489,6 +524,9 @@ impl GardenLabState {
                 footprints: &rock_disks,
                 transparent: &[],
             },
+            probe.as_slice(),
+            &|_| 0.,
+            &|_| None,
         )
         .expect("bounded garden light");
         self.work = light.work;
@@ -501,7 +539,7 @@ impl GardenLabState {
             .iter()
             .map(|t| (t.id, env.exposure(t)))
             .collect();
-        self.plan = self.grass.plan(&before, &env);
+        self.plan = grass_plan(&self.grass, &before, &env);
         let mut intents = self.plan.intents.clone();
         if let Some(moss) = &self.moss {
             self.moss_plan = moss.plan(&before, &env);
@@ -510,6 +548,15 @@ impl GardenLabState {
         self.plants
             .tick(before.tick, false, 1, &intents, &env)
             .unwrap();
+        if self.seed_trial {
+            let sunlight = probe.map_or(0, |cell| {
+                light.probe(cell, before.tick).unwrap().intensity.floor() as u16
+            });
+            self.plants
+                .reproduce_grass(&env, sunlight, self.grass.traits.max_tissues, |_| {
+                    Some(self.grass.clone())
+                });
+        }
         if let Some(rock) = self.rock.as_mut().filter(|r| !r.removed) {
             let bed = footprints(&roots, &before.tissues, BED_LIGHT).expect("bed disks");
             rock.tick(&self.world, source, self.availability, &bed);
@@ -524,7 +571,7 @@ impl GardenLabState {
             roots: &roots,
             physiology: &roots,
         };
-        self.grass.plan(&self.plants.observe(), &env)
+        grass_plan(&self.grass, &self.plants.observe(), &env)
     }
     pub fn current_moss_plan(&self) -> Option<Plan> {
         let roots = self.roots();
@@ -729,10 +776,19 @@ impl GardenLabState {
                 self.plants.remove_many(&ids).unwrap();
             }
             // A fresh grass bed; the tree bed is its own and stays as it is.
-            Command::Reset => {
+            Command::Reset | Command::SeedTrial => {
                 let tree_bed = self.tree_bed.take();
                 *self = GardenLabScenario::init((), self.seed);
                 self.tree_bed = tree_bed;
+                if c == Command::SeedTrial {
+                    self.seed_trial = true;
+                    self.grass.traits.radius = 1;
+                    self.speed = 4;
+                    self.control = CONTROLS
+                        .iter()
+                        .position(|(_, c)| *c == Command::Water)
+                        .unwrap();
+                }
             }
             Command::PlaceMoss => self.place_moss(),
             // Moss follows its support-local cells; turning changes only light.
@@ -945,6 +1001,7 @@ impl Scenario for GardenLabScenario {
         let mut state = GardenLabState {
             plants: Plants::new(plants::grass::physiology(), seed).unwrap(),
             grass,
+            seed_trial: false,
             moss: None,
             moss_plan: Plan::default(),
             rock: None,
@@ -1038,6 +1095,8 @@ impl Scenario for GardenLabScenario {
                 DEAD
             } else if t.shade_ticks > 0 || t.shortage_ticks > 0 {
                 STRESSED
+            } else if t.role == Role::Shoot && o.parents.contains_key(&t.organism) {
+                RenderColor::rgb(0.12, 0.97, 0.76)
             } else if t.role == Role::Shoot {
                 RenderColor::rgb(0.25, 1.0, 0.3)
             } else if t.role == Role::Wood {
@@ -1073,6 +1132,34 @@ impl Scenario for GardenLabScenario {
                 0.18
             };
             f.push_primitive(2, garden_segment(start, end, width, color));
+        }
+        if let Some(seed) = &o.grass_seeds.pending {
+            let a = p(seed.from);
+            let b = p(seed.grass.origin);
+            let height = 0.75 + 0.4 * f32::from(seed.shoot_size - 1);
+            let Vec2 { x, y } = seed.position(
+                o.tick,
+                s.pending_ns as f32 / 1e9,
+                Vec2::new(a.x + 0.15, a.y + height),
+                Vec2::new(b.x, b.y + 0.7),
+                Vec2::Y,
+            );
+            f.push_primitive(
+                4,
+                RenderPrimitive::Polygon(RenderPolygon::filled(
+                    [
+                        [-0.21, -0.11],
+                        [-0.12, 0.06],
+                        [0.04, 0.14],
+                        [0.17, 0.12],
+                        [0.14, -0.02],
+                        [0.02, -0.13],
+                    ]
+                    .map(|[dx, dy]| RenderPoint::new(x + dx, y + dy))
+                    .to_vec(),
+                    RenderColor::rgb(1., 0.78, 0.15),
+                )),
+            );
         }
         let rock_frame = s.standing_rock().map(|rock| {
             let motion = s.world.motion(rock.assembly.body()).unwrap();
@@ -1150,7 +1237,11 @@ impl Scenario for GardenLabScenario {
         f.push_primitive(
             3,
             RenderPrimitive::Circle(RenderCircle::filled(
-                RenderPoint::new(0.0, 2.0),
+                if s.seed_trial {
+                    RenderPoint::new(-7., 4.)
+                } else {
+                    RenderPoint::new(0.0, 2.0)
+                },
                 0.35,
                 RenderColor::rgb(1.0, 0.9, 0.3),
             )),
@@ -1199,6 +1290,23 @@ impl Scenario for GardenLabScenario {
                 s.work.rays, s.work.footprint_tests, s.work.collider_records, s.dropped_ms
             ),
         ];
+        if s.seed_trial {
+            let seeds = &o.grass_seeds;
+            let phase = match &seeds.pending {
+                Some(seed) if seed.flight(o.tick, 0.) < 1. => {
+                    format!("in flight from #{}", seed.parent)
+                }
+                Some(_) => "waiting for open, moist, sunlit soil".into(),
+                None => "no loose seed".into(),
+            };
+            lines.insert(
+                3,
+                format!(
+                    "Seeds | {phase} | sprouted {} (mint) | expired {}",
+                    seeds.sprouted, seeds.expired
+                ),
+            );
+        }
         lines.push(s.growth_summary());
         lines.push(s.admission_summary());
         if placed {
@@ -1275,7 +1383,13 @@ impl Scenario for GardenLabScenario {
         }
 
         for (i, line) in lines.into_iter().enumerate() {
-            let mut text = RenderText::new(RenderPoint::new(-13.5, 9.5 - i as f32 * 0.6), line);
+            // Leave the seed's path free of inspection text.
+            let y = if s.seed_trial && i >= 9 {
+                -5. - (i - 9) as f32 * 0.68
+            } else {
+                9.5 - i as f32 * 0.6
+            };
+            let mut text = RenderText::new(RenderPoint::new(-13.5, y), line);
             text.size = 13.0;
             f.push_primitive(10, RenderPrimitive::Text(text));
         }
@@ -2197,6 +2311,29 @@ mod garden_lab_contract_local_development {
 }
 
 #[cfg(test)]
+fn assert_conserved(before: &plants::Observation, after: &plants::Observation) {
+    for i in 0..3 {
+        let stored = |o: &plants::Observation| {
+            let loose = o
+                .grass_seeds
+                .pending
+                .as_ref()
+                .map_or(0, |s| s.grass.traits.starting_reserves[i]);
+            loose + o.tissues.iter().map(|t| t.stores[i]).sum::<u64>()
+        };
+        assert_eq!(
+            stored(before) + after.ledger.intake[i],
+            stored(after)
+                + after.ledger.maintenance[i]
+                + after.ledger.growth[i]
+                + after.ledger.loss[i],
+            "resource {i} on tick {}",
+            after.tick
+        );
+    }
+}
+
+#[cfg(test)]
 mod garden_lab_contract_moss {
     use super::*;
     fn moss_cells(p: &Plants) -> Vec<Tissue> {
@@ -2205,17 +2342,6 @@ mod garden_lab_contract_moss {
             .into_iter()
             .filter(|t| t.policy == moss::POLICY)
             .collect()
-    }
-    fn assert_conserved(before: &plants::Observation, after: &plants::Observation) {
-        for i in 0..3 {
-            assert_eq!(
-                before.tissues.iter().map(|t| t.stores[i]).sum::<u64>() + after.ledger.intake[i],
-                after.tissues.iter().map(|t| t.stores[i]).sum::<u64>()
-                    + after.ledger.maintenance[i]
-                    + after.ledger.growth[i]
-                    + after.ledger.loss[i]
-            );
-        }
     }
     /// Tick both runtimes, checking each boundary's ledger and work bounds.
     fn run(s: &mut GardenLabState, n: usize) {
@@ -2570,5 +2696,104 @@ mod garden_lab_contract_moss {
                 reference = Some(state);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod grass_seed_trial {
+    use super::*;
+
+    fn trial() -> GardenLabState {
+        let mut s = GardenLabScenario::init((), 42);
+        for action in [Command::Previous, Command::Previous, Command::Activate] {
+            GardenLabScenario::step(&mut s, &[action.action()], Duration::ZERO);
+        }
+        assert!(s.seed_trial);
+        assert_eq!(CONTROLS[s.control].1, Command::Water);
+        s
+    }
+
+    #[test]
+    fn an_opaque_shade_at_the_destination_delays_the_first_root() {
+        let mut bed = trial();
+        for _ in 0..36 {
+            bed.tick();
+        }
+        let seed = bed.plants.observe().grass_seeds.pending.unwrap();
+        assert_eq!(bed.shade_x, seed.grass.origin[0]);
+        bed.command(Command::Shade);
+        for _ in 0..6 {
+            bed.tick();
+        }
+        assert_eq!(bed.plants.observe().grass_seeds.pending, Some(seed));
+        bed.command(Command::Shade);
+        bed.tick();
+        assert_eq!(bed.plants.observe().grass_seeds.sprouted, 1);
+    }
+
+    #[test]
+    fn two_identical_beds_diverge_when_one_dries_and_reset_clears_the_trial() {
+        let mut wet = trial();
+        let mut dry = trial();
+        for _ in 0..120 {
+            let before = wet.plants.observe();
+            wet.tick();
+            dry.tick();
+            assert_conserved(&before, &wet.plants.observe());
+            assert_eq!(wet.plants, dry.plants);
+            if wet.plants.observe().grass_seeds.pending.is_some() {
+                break;
+            }
+        }
+        let seed = wet.plants.observe().grass_seeds.pending.unwrap();
+        assert_eq!((seed.released, seed.grass.origin), (36, [11, 3]));
+        dry.command(Command::Activate);
+        dry.command(Command::Pause);
+        let paused = dry.plants.clone();
+        dry.advance(Duration::from_secs(2));
+        assert_eq!(dry.plants, paused);
+        for age in 1..=12 {
+            let a = wet.plants.observe();
+            let b = dry.plants.observe();
+            wet.tick();
+            dry.command(Command::Step);
+            assert_conserved(&a, &wet.plants.observe());
+            assert_conserved(&b, &dry.plants.observe());
+            if age == 4 {
+                let first = wet.plants.observe();
+                assert_eq!(first.grass_seeds.sprouted, 1);
+                assert!(first.grass_seeds.pending.is_none());
+                assert_eq!(first.parents.len(), 1);
+                assert!(dry.plants.observe().grass_seeds.pending.is_some());
+            }
+        }
+        let success = wet.plants.observe();
+        let failure = dry.plants.observe();
+        assert_eq!(success.grass_seeds.sprouted, 2);
+        let (&child, &parent) = success.parents.first_key_value().unwrap();
+        assert_eq!(parent, seed.parent);
+        assert!(
+            success
+                .tissues
+                .iter()
+                .any(|t| t.organism == child && t.role == Role::Shoot)
+        );
+        assert_eq!(failure.grass_seeds.expired, 1);
+        assert!(failure.grass_seeds.pending.is_none());
+        assert!(failure.parents.is_empty());
+        assert_eq!(failure.grass_seeds.sprouted, 0);
+        dry.command(Command::Reset);
+        assert!(!dry.seed_trial);
+        assert_eq!(dry.plants, GardenLabScenario::init((), 42).plants);
+        while wet.plants.observe().tick < MAX_TICKS {
+            wet.tick();
+            let o = wet.plants.observe();
+            assert!(o.parents.len() <= plants::grass::MAX_OFFSPRING);
+            assert!(o.tissues.len() <= wet.grass.traits.max_tissues);
+        }
+        assert_eq!(
+            wet.plants.observe().parents.len(),
+            plants::grass::MAX_OFFSPRING
+        );
     }
 }

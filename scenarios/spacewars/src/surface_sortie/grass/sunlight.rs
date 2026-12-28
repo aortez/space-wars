@@ -25,6 +25,8 @@ pub struct Sunlight {
     pub status: SunStatus,
     pub sun: Option<Vec2>,
     pub samples: Vec<ShootLight>,
+    /// Light at the prospective blade, sampled without a casting disk.
+    pub seed_light: u16,
     pub collider_records: u64,
     pub footprint_tests: u64,
 }
@@ -54,12 +56,14 @@ impl Sunlight {
         poses: &BTreeMap<u64, Pose>,
         tissues: &[Tissue],
         capacity: usize,
+        probe: Option<Vec2>,
     ) -> Self {
         let mut light = Self {
             step: world.tick,
             status: SunStatus::Missing,
             sun: None,
             samples: Vec::new(),
+            seed_light: 0,
             collider_records: 0,
             footprint_tests: 0,
         };
@@ -75,7 +79,7 @@ impl Sunlight {
             return light;
         }
         light.sun = Some(sun.position);
-        light.status = match light.sample(sun, world, poses, tissues, capacity) {
+        light.status = match light.sample(sun, world, poses, tissues, capacity, probe) {
             Ok(()) => SunStatus::Sampled,
             Err(LightingError::Capacity) => SunStatus::Capacity,
             Err(_) => SunStatus::InvalidGeometry,
@@ -90,6 +94,7 @@ impl Sunlight {
         poses: &BTreeMap<u64, Pose>,
         tissues: &[Tissue],
         capacity: usize,
+        probe: Option<Vec2>,
     ) -> Result<(), LightingError> {
         if tissues.len() > capacity
             || capacity > PATCH_LIMIT * MAX_TISSUES
@@ -137,6 +142,12 @@ impl Sunlight {
                 },
                 blocker: blocker.map(|id| [id.0, id.1]),
             });
+        }
+        if let Some(point) = probe
+            && let Some((ray, _)) = solar::receiver_ray(sun, point, 0., None)
+            && visibility.blocker(ray).is_none()
+        {
+            self.seed_light = FULL_SUN as u16;
         }
         let work = visibility.counters();
         self.collider_records = work.collider_records;

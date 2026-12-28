@@ -25,8 +25,9 @@ pub const MAX_GRASS_TISSUES: usize = 64;
 /// trait rather than by this total, so raising it leaves the reference intact.
 pub const MAX_PLANT_TISSUES: usize = MAX_GRASS_TISSUES + super::MAX_MOSS_TISSUES;
 pub const MAX_BIOLOGY_STEPS_PER_UPDATE: usize = 16;
-/// Grass seeds plus retained moss mats, each one its own organism.
-pub const MAX_PLANT_ORGANISMS: usize = super::SEED_BATCH + super::MAX_MOSS_PATCHES;
+/// Deliberate plantings, their grass offspring and retained moss mats.
+pub const MAX_PLANT_ORGANISMS: usize =
+    super::SEED_BATCH + plants::grass::MAX_OFFSPRING + super::MAX_MOSS_PATCHES;
 pub const MAX_SHOOT_HEIGHT_CELLS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,16 +49,22 @@ impl PlantPlayback {
     }
 }
 
-/// One growth policy per planted patch, of either organism. Both plan against
-/// the whole shared observation and recognise their own tissue by policy and
-/// support, so the runtime keeps them in one list and spends one work slot.
+/// Each organism gets its own growth origin on the shared floor.
 pub(crate) enum Policy {
     Grass(Grass),
     Moss(Moss),
 }
 impl Policy {
-    fn plan(&self, o: &plants::Observation, env: &impl Environment) -> plants::Plan {
+    fn plan(
+        &self,
+        id: plants::OrganismId,
+        o: &plants::Observation,
+        env: &impl Environment,
+    ) -> plants::Plan {
         match self {
+            // The planted batch keeps its shared work order. Each new
+            // patch has its own turn and can spend only its own resources.
+            Self::Grass(grass) if o.parents.contains_key(&id) => grass.plan_for(id, o, env),
             Self::Grass(grass) => grass.plan(o, env),
             Self::Moss(moss) => moss.plan(o, env),
         }
@@ -66,13 +73,7 @@ impl Policy {
 
 pub struct ClockPlants {
     pub plants: Plants,
-    /// One policy per planted patch, grass or moss. A grass policy bounds
-    /// spread to its own origin and radius while planning for every tissue on
-    /// the shared soil support, so a single retained policy would refuse all
-    /// growth in a second lit patch and leave its seed to starve. A moss
-    /// policy carries no radius: contiguity and the retained corridor bound a
-    /// mat instead.
-    pub(crate) policies: Vec<Policy>,
+    pub(crate) policies: BTreeMap<plants::OrganismId, Policy>,
     pub playback: PlantPlayback,
     /// Real incident source intensity; the ordinary room stays dim.
     pub intensity: u16,
@@ -110,7 +111,7 @@ impl ClockPlants {
         config.max_organisms = MAX_PLANT_ORGANISMS;
         Self {
             plants: Plants::new(config, seed).unwrap(),
-            policies: Vec::new(),
+            policies: BTreeMap::new(),
             playback: PlantPlayback::Normal,
             apertures: Vec::new(),
             lamps: Vec::new(),
@@ -153,7 +154,7 @@ impl ClockPlants {
         let observation = self.plants.observe();
         let tissue = observation.tissues.iter().find(|t| t.id == id).unwrap();
         self.admitted_at.insert(tissue.organism, observation.tick);
-        self.policies.push(Policy::Grass(grass));
+        self.policies.insert(tissue.organism, Policy::Grass(grass));
         Ok(id)
     }
     /// A mat is placed in the first air row above the floor line, where its own
@@ -193,7 +194,7 @@ impl ClockPlants {
         let observation = self.plants.observe();
         let tissue = observation.tissues.iter().find(|t| t.id == id).unwrap();
         self.admitted_at.insert(tissue.organism, observation.tick);
-        self.policies.push(Policy::Moss(moss));
+        self.policies.insert(tissue.organism, Policy::Moss(moss));
         Ok(id)
     }
     /// Living mat cells, which outlast the grass they succeed.
@@ -247,23 +248,8 @@ impl ClockPlants {
         let current = self.plants.observe();
         self.admitted_at
             .retain(|id, _| current.tissues.iter().any(|t| t.organism == *id));
-        // A policy is retired with the last tissue of its own organism. Grass
-        // policies share one policy identity and support, so they cannot be
-        // told apart individually and retire together, as they always have.
-        // Retiring them by organism matters now that a mat outlives them:
-        // otherwise every later Grass event would stack three more dead
-        // policies onto a list that is planned through on every tick.
-        let living = |moss: bool| {
-            current
-                .tissues
-                .iter()
-                .any(|t| (t.role == Role::Moss) == moss)
-        };
-        let (grass, moss) = (living(false), living(true));
-        self.policies.retain(|policy| match policy {
-            Policy::Grass(_) => grass,
-            Policy::Moss(_) => moss,
-        });
+        self.policies
+            .retain(|id, _| self.admitted_at.contains_key(id));
     }
     /// Lightweight crushing affects exposed tissue, using current canonical
     /// actor shapes. Roots remain protected by actual soil rather than proximity.
@@ -447,6 +433,21 @@ impl ClockPlants {
             "shoots and mats share the receiver budget: {}",
             receivers.len()
         );
+        // A prospective blade reads its own patch of light. If the batch
+        // is full, living tissue keeps priority and the seed waits in shade.
+        if receivers.len() < lighting::MAX_RECEIVERS
+            && let Some(cell) = before
+                .grass_seeds
+                .pending
+                .as_ref()
+                .and_then(|seed| seed.probe(before.tick))
+            && let Some(position) = soil.world_point(cell)
+        {
+            receivers.push(Receiver {
+                position,
+                surface: None,
+            });
+        }
         let samples = if optical_overflow {
             Err(lighting::LightingError::Capacity)
         } else {
@@ -469,9 +470,13 @@ impl ClockPlants {
         if optical_overflow || samples.is_err() {
             self.optical_refusals += 1;
         }
+        let samples = samples.unwrap_or_default();
+        let seed_light = samples
+            .get(sampled.len())
+            .map_or(0, |e| e.intensity.floor() as u16);
         let light = sampled
             .into_iter()
-            .zip(samples.unwrap_or_default())
+            .zip(samples)
             .map(|(id, e)| (id, e.intensity.floor() as u16))
             .collect();
         let env = HostEnvironment::new(
@@ -486,12 +491,11 @@ impl ClockPlants {
             .iter()
             .map(|t| (t.id, env.exposure(t)))
             .collect();
-        // Each patch plans inside its own radius. Their origins are
-        // corridors apart, so no two policies can propose the same cell.
+        // Patches may meet. Admission checks occupancy again in ID order.
         let mut intents: Vec<_> = self
             .policies
             .iter()
-            .flat_map(|policy| policy.plan(&before, &env).intents)
+            .flat_map(|(&id, policy)| policy.plan(id, &before, &env).intents)
             .collect();
         intents.retain(|intent| match intent {
             plants::Intent::Grow { parent, cell, .. } => before
@@ -530,6 +534,18 @@ impl ClockPlants {
         self.plants
             .tick(before.tick, false, 1, &intents, &env)
             .expect("shared paid Clock physiology");
+        if let Some((child, grass)) =
+            self.plants
+                .reproduce_grass(&env, seed_light, MAX_PLANT_TISSUES, |t| {
+                    match self.policies.get(&t.organism)? {
+                        Policy::Grass(g) => Some(g.clone()),
+                        Policy::Moss(_) => None,
+                    }
+                })
+        {
+            self.admitted_at.insert(child, before.tick + 1);
+            self.policies.insert(child, Policy::Grass(grass));
+        }
     }
 }
 

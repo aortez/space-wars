@@ -11,6 +11,28 @@ R or the host Restart action creates a fresh world. The in-scene reset control
 also replaces all owned physics, light publication, tissue IDs, reserves,
 accumulation and diagnostics with a repeatable finite seed.
 
+## Grass seed trial
+
+From the initial control press **Up twice**, then **Space** or the bottom
+gamepad button. **Grass seed trial** starts a fresh bed at 4× with the
+runner radius set to one cell. The parent has room to send seeds beyond
+its runners. The trial leaves **Water on/off** selected.
+
+- Let the first run play. A gold seed hops from a green blade. Watch for
+  a separate white root and a mint shoot, with no cyan link to the parent.
+- Start the trial again. When the first gold seed lifts off, press **Space**
+  once to turn water off. The seed waits on the soil. Restore water before
+  it expires to give it another chance.
+- With world seed 42 the first hop starts at lab second 36 and the first
+  root appears at 40. The watered bed has two offspring by second 48.
+  Keeping the water off from launch makes the first seed expire at 48.
+
+The trial shows sprout and expiry counts. **Reset** returns to the ordinary
+grass bed. The [seed rules](plants.md#grass-seeds-218) also run in Clock
+and in Spacewars matches with plants.
+
+## Grass controls
+
 The control row supplies pause/resume, single step, faster/slower, light,
 independent nutrients and water, shade on/off and movement, underground
 inspection, cutting, fresh planting and tissue selection. Light cycles through

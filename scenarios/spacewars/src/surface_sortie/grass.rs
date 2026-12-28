@@ -388,6 +388,9 @@ pub struct GrassObservation {
     pub position: Vec2,
     pub up: Vec2,
     pub tissues: Vec<GrassTissue>,
+    pub seed_reserves: plants::Resources,
+    pub seeds_sprouted: u64,
+    pub seeds_expired: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moss: Option<MossObservation>,
     pub sunlight: Option<Sunlight>,
@@ -417,6 +420,8 @@ pub struct GrassObservation {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GrassTissue {
     pub id: u64,
+    pub organism: plants::OrganismId,
+    pub parent: Option<plants::OrganismId>,
     pub cell: [i32; 2],
     pub role: Role,
     pub size: u16,
@@ -446,6 +451,13 @@ impl SurfaceSortieState {
         };
         Some(GrassObservation {
             tick: o.tick,
+            seed_reserves: o
+                .grass_seeds
+                .pending
+                .as_ref()
+                .map_or([0; 3], |seed| seed.grass.traits.starting_reserves),
+            seeds_sprouted: o.grass_seeds.sprouted,
+            seeds_expired: o.grass_seeds.expired,
             origin: bed.primary().origin,
             position: position(&roots, bed.primary().origin),
             up: vector(bed.primary().up).rotate_radians(motion.angle),
@@ -454,6 +466,8 @@ impl SurfaceSortieState {
                 .iter()
                 .map(|t| GrassTissue {
                     id: t.id,
+                    organism: t.organism,
+                    parent: o.parents.get(&t.organism).copied(),
                     cell: t.cell,
                     role: t.role,
                     size: t.size,

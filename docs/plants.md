@@ -95,7 +95,8 @@ These host topology operations occur between ticks, and their losses appear
 immediately in the current ledger; consume that observation before the next
 ledger reset. Dead tissue retains its cell until explicitly removed.
 
-For a tick without external topology operations:
+On a tick without external topology operations, count the reserves of a
+pending grass seed in stores on both sides of the balance.
 
 `stores_before + intake = stores_after + paid_maintenance + growth + loss`.
 
@@ -324,8 +325,8 @@ planting endowment. Retain the full `Grass` value, including trait identity,
 origin, support and local up, with host replay inputs. Traits select geometry
 and initial planting reserves; they never replace `Config` costs or survival.
 `plant()` is an explicit host planting action, not part of policy updates. It
-creates one root representing the planted germinating seed. Reproduction and
-seed dispersal are absent. Dead patches never call planting automatically.
+creates one root with a finite host endowment. Grass can also pay to start a
+new patch through [seed dispersal](#grass-seeds-218).
 
 The policy consumes the shared owned `Observation` and a borrowed environment,
 returning a `Plan` of shared `Intent`s. It prioritizes establishing blades, then
@@ -400,6 +401,41 @@ restoration before death, underground shade exemption, paid cutting/regrowth,
 query ceilings and support-loss accounting. These are deterministic headless
 claims. Garden Lab visuals, device captures, reproduction and evolution remain
 outside #211; no visible presentation or device performance is established here.
+
+## Grass seeds (#218)
+
+Clock, Spacewars matches with plants, and the [Garden Lab seed trial](garden-lab.md#grass-seed-trial)
+use the [same seed rules](../crates/engine-core/src/plants/grass/seeds.rs).
+A runner extends a connected patch. A seed can cross a gap and start an
+independent patch with its own growth origin. Both use the same fixed grass
+policy, `0x6772617373000002`. The parent and offspring never share stores.
+
+Every sixth physiology tick, after upkeep and growth, a bed can choose one
+healthy, lit blade of size two or larger. It must have a connected root in
+dirt, room in the bed and enough stores. A separate random stream keyed by
+the bed seed and tick picks the blade and a direction along the surface.
+The seed hops three cells on its original support over four ticks. Camera
+motion and the number of frames drawn have no effect on its destination.
+
+With the shared grass profile the parent pays 24 units each of nutrients,
+water and energy. Six pay for the size-two root up front and appear in
+`growth`. The seed holds the other 18 of each in `Observation::grass_seeds`.
+Only its own bed can transfer those reserves into a root. Losing the parent
+after release leaves the seed intact. A bed holds at most one loose seed
+and two seed-grown organisms at once. Existing tissue limits still apply.
+
+At ages 4 through 11 the host measures sunlight at the prospective blade
+alongside its existing plants. The seed needs at least 250 light, a vacant
+root site in real dirt, positive water and nutrient supply, a free blade
+site and a current support. Clock also checks its lit floor windows.
+Spacewars checks local up, actor clearance, submersion and the same climate
+and soil moisture limits as runners. A viable landing uses that second's
+one growth opportunity in the match. Otherwise ordinary growth continues.
+
+A sprout gets a fresh organism ID. Its first upkeep and intake are due on
+the next tick. If it still has no place to grow at age 12, the loose seed
+expires and its entire reserve goes to `loss` once. Full beds never create
+extra soil or tissue slots. Seeds stay local to their support.
 
 ## Grass on a Spacewars planet (#299)
 
@@ -1167,7 +1203,7 @@ pay them. A refused release changes nothing. The runtime does not trace the
 seed's fall; the policy that releases it chooses the cell.
 
 `Observation::parents` maps each organism grown from a released seed to the
-organism whose cone dropped it. An entry lasts while its organism has tissue,
+tree or grass plant that produced it. An entry lasts while its organism has tissue,
 living or dead, and goes with the last of it. Planted organisms have no entry.
 `Plants::seed` is a host's trusted endowment from outside the plants; a release
 creates nothing, since the seed's reserves leave its parent's pool, and a tick

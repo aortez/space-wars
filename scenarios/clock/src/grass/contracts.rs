@@ -647,10 +647,14 @@ fn clock_grass_contract_connected_shade_dies_while_sunlit_shoot_survives() {
             .advance(Duration::from_secs(1), soil, None, &[], vec![]);
     }
     let before = s.plants.plants.observe();
+    // A seedling beyond an edge is independent. Shade the founder's
+    // outermost shoots to keep testing a single connected resource pool.
     let mut shoots: Vec<_> = before
         .tissues
         .iter()
-        .filter(|t| t.role == Role::Shoot && t.health > 0)
+        .filter(|t| {
+            t.role == Role::Shoot && t.health > 0 && t.organism == before.tissues[0].organism
+        })
         .collect();
     shoots.sort_by_key(|t| t.cell[0]);
     let shaded = shoots[0];
@@ -1008,4 +1012,32 @@ fn ceiling_light_contract_independent_shortages_recover_before_death() {
         assert_eq!(recovered.shade_ticks, 0);
         assert_eq!(recovered.shortage_ticks, 0);
     }
+}
+
+#[test]
+fn clock_grass_contract_seed_grows_as_a_new_resident_and_retires_its_policy() {
+    let mut s = fixture_in(800. / 480., 140);
+    let soil = s.soil.as_ref().unwrap();
+    for _ in 0..420 {
+        s.plants
+            .advance(Duration::from_secs(1), soil, None, &[], vec![]);
+        let o = s.plants.plants.observe();
+        if let Some((&child, &parent)) = o.parents.first_key_value() {
+            assert_eq!(parent, o.tissues[0].organism);
+            assert_eq!(s.plants.admitted_at[&child], o.tick);
+            assert!(s.plants.policies.contains_key(&child));
+            let root = o.tissues.iter().find(|t| t.organism == child).unwrap();
+            assert_eq!(root.role, Role::Root);
+            assert_eq!(root.support, Some(soil.material_support()));
+            s.plants.plants.remove(root.id).unwrap();
+            s.plants.revalidate(soil);
+            assert!(!s.plants.policies.contains_key(&child));
+            assert!(s.plants.policies.contains_key(&parent));
+            return;
+        }
+    }
+    panic!(
+        "No seedling in the lit bed: {:?}",
+        s.plants.plants.observe().grass_seeds
+    );
 }

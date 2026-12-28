@@ -481,6 +481,29 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
                 );
             }
         }
+        if let Some(seed) = &observation.grass_seeds.pending
+            && let Some(tip) = soil.world_point(seed.from)
+            && let Some(ground) = soil.world_point(seed.grass.origin)
+            && let Some(surface) = soil.surface_at(seed.from[0])
+        {
+            let up = Vec2::Y.rotate_radians(surface.angle) * soil.cell();
+            let fraction = state.plants.pending_ns() as f32 / 1e9;
+            let p = seed.position(
+                observation.tick,
+                fraction,
+                tip + up * f32::from(seed.shoot_size),
+                ground + up * 0.65,
+                up,
+            );
+            frame.push_primitive(
+                ARENA_LAYER,
+                RenderPrimitive::Circle(RenderCircle::filled(
+                    RenderPoint::new(p.x, p.y),
+                    soil.cell() * 0.23,
+                    RenderColor::rgb(1., 0.78, 0.15),
+                )),
+            );
+        }
     }
     if !capture && let Some(visit) = &state.chess_visit {
         chess::render(frame, visit, &state.chess);

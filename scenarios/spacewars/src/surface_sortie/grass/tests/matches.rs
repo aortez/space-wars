@@ -542,6 +542,7 @@ fn wind_flexes_shoot_tips_but_keeps_their_feet_and_plant_state() {
         game.grass.as_ref().unwrap().draw(
             &mut frame,
             false,
+            &game.world,
             &game.atmosphere_field().unwrap(),
             tick,
         );
@@ -591,4 +592,50 @@ fn wind_flexes_shoot_tips_but_keeps_their_feet_and_plant_state() {
     }));
     assert_ne!(windy, draw(&game, 0));
     assert_eq!(before.tissues, game.grass_observation().unwrap().tissues);
+}
+
+#[test]
+fn grass_seed_receives_local_light_and_roots_on_the_rotating_planet() {
+    let mut game = ordinary(6);
+    game.enable_match_plants_with_climate(MatchClimate::Mild);
+    advance(&mut game, 6 * 60);
+    let launch = game
+        .grass
+        .as_ref()
+        .unwrap()
+        .plants
+        .observe()
+        .grass_seeds
+        .pending
+        .unwrap();
+    let mut replay = game.clone();
+    for second in 7..=15 {
+        let before = game.grass_observation().unwrap();
+        advance(&mut game, 60);
+        advance(&mut replay, 60);
+        let after = game.grass_observation().unwrap();
+        assert_eq!(after, replay.grass_observation().unwrap());
+        assert!(after.tissues.len() <= before.tissues.len() + 1 && after.tissues.len() <= 42);
+        if second == 10 {
+            assert!(after.sunlight.unwrap().seed_light >= 250);
+            let t = after
+                .tissues
+                .iter()
+                .find(|t| t.parent == Some(launch.parent))
+                .unwrap();
+            assert_eq!(t.role, Role::Root);
+            assert_ne!(t.organism, launch.parent);
+            assert_eq!(t.cell, launch.grass.origin);
+            assert_eq!(t.support, Some(launch.grass.support.body));
+            assert_eq!(t.stores, [18; 3]);
+            assert_eq!(after.seed_reserves, [0; 3]);
+            assert_eq!(after.seeds_sprouted, 1);
+        }
+    }
+    let o = game.grass_observation().unwrap();
+    assert!(
+        o.tissues
+            .iter()
+            .any(|t| t.parent.is_some() && t.role == Role::Shoot)
+    );
 }

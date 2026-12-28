@@ -152,6 +152,7 @@ pub(super) fn frame_with_storage(
         bed.draw(
             &mut frame,
             state.planting.is_none(),
+            &state.world,
             &atmosphere,
             state.tick(),
         );
