@@ -134,7 +134,7 @@ mod tests {
         tracker: UiStateTracker,
         input: InputAutomation,
         chess: ChessActivation,
-        scene_brain: SceneBrainPending,
+        scene_brain: SceneMutationPending,
     }
 
     impl Socket {
@@ -156,7 +156,7 @@ mod tests {
                 tracker: UiStateTracker::default(),
                 input: InputAutomation::new(input, gamepads),
                 chess: ChessActivation::default(),
-                scene_brain: SceneBrainPending::default(),
+                scene_brain: SceneMutationPending::default(),
             }
         }
 
@@ -169,6 +169,7 @@ mod tests {
                 ControlRequest {
                     command,
                     response: ResponseWriter { stream },
+                    received_at: std::time::Instant::now(),
                 },
                 &mut self.tracker,
                 &self.controls,

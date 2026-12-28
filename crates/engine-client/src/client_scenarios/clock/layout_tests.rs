@@ -44,6 +44,10 @@ fn centered_clock_and_wooden_floor_render_across_formats_and_layouts() {
                 duck_brain: None,
                 crow_brain: None,
                 tank_brain: None,
+                leases: crate::director::LeaseTable::default(),
+                scripted_duck_lease_claimed: false,
+                scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+                scripted_tank_lease_claimed: [false; 2],
             };
             let normal = ClockScenario::render_frame(&scenario.state);
             let normal_pixels = raster(&normal, viewport);

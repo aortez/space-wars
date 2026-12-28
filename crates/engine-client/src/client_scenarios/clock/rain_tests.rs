@@ -83,6 +83,10 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
             duck_brain: None,
             crow_brain: None,
             tank_brain: None,
+            leases: crate::director::LeaseTable::default(),
+            scripted_duck_lease_claimed: false,
+            scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+            scripted_tank_lease_claimed: [false; 2],
         };
         let mut renderer = crate::raster::RasterRenderer::new();
         let normal_pixels = renderer

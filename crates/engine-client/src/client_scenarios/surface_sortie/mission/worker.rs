@@ -254,8 +254,27 @@ impl ClientScenario for MatchWorkerClientScenario {
         &mut self,
         request: &spacewars_control::SceneBrainRequest,
     ) -> Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError> {
-        self.worker
-            .submit(Command::SwapSceneBrain(request.clone()), true);
+        self.swap_scene_brain_before(request, None)
+    }
+
+    fn swap_scene_brain_before(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError> {
+        let cmd = Command::SwapSceneBrain {
+            request: request.clone(),
+            deadline,
+        };
+        if let Some(deadline) = deadline {
+            if !self.worker.submit_before(cmd, deadline) {
+                return Err(crate::client_scenarios::SceneBrainError::Timeout(
+                    "match worker did not apply scene brain swap before deadline".into(),
+                ));
+            }
+        } else {
+            self.worker.submit(cmd, true);
+        }
         let mut published = self.worker.published();
         let bots = published.bots;
         let reply = published.scene_brain_reply.take().unwrap_or_else(|| {
@@ -268,6 +287,78 @@ impl ClientScenario for MatchWorkerClientScenario {
         drop(published);
         self.bots.set(bots);
         reply
+    }
+
+    fn direct_scene(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+    ) -> Result<spacewars_control::SceneDirectResult, crate::client_scenarios::SceneBrainError>
+    {
+        self.direct_scene_before(request, None)
+    }
+
+    fn direct_scene_before(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneDirectResult, crate::client_scenarios::SceneBrainError>
+    {
+        let cmd = Command::DirectScene {
+            request: request.clone(),
+            deadline,
+        };
+        if let Some(deadline) = deadline {
+            if !self.worker.submit_before(cmd, deadline) {
+                return Err(crate::client_scenarios::SceneBrainError::Timeout(
+                    "match worker did not apply scene direct before deadline".into(),
+                ));
+            }
+        } else {
+            self.worker.submit(cmd, true);
+        }
+        let mut published = self.worker.published();
+        published.scene_direct_reply.take().unwrap_or_else(|| {
+            Err(
+                crate::client_scenarios::SceneBrainError::ControlUnavailable(
+                    "match worker did not answer scene direct request".into(),
+                ),
+            )
+        })
+    }
+
+    fn clear_scene_leases(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+    ) -> Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError> {
+        self.clear_scene_leases_before(request, None)
+    }
+
+    fn clear_scene_leases_before(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError> {
+        let cmd = Command::ClearSceneLeases {
+            request: request.clone(),
+            deadline,
+        };
+        if let Some(deadline) = deadline {
+            if !self.worker.submit_before(cmd, deadline) {
+                return Err(crate::client_scenarios::SceneBrainError::Timeout(
+                    "match worker did not apply scene clear before deadline".into(),
+                ));
+            }
+        } else {
+            self.worker.submit(cmd, true);
+        }
+        let mut published = self.worker.published();
+        published.scene_clear_reply.take().unwrap_or_else(|| {
+            Err(
+                crate::client_scenarios::SceneBrainError::ControlUnavailable(
+                    "match worker did not answer scene clear request".into(),
+                ),
+            )
+        })
     }
 
     fn render_guest_views(
@@ -359,6 +450,12 @@ struct MatchSimulation {
     scene_brain_reply: Option<
         Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError>,
     >,
+    scene_direct_reply: Option<
+        Result<spacewars_control::SceneDirectResult, crate::client_scenarios::SceneBrainError>,
+    >,
+    scene_clear_reply: Option<
+        Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError>,
+    >,
 }
 
 impl MatchSimulation {
@@ -378,6 +475,8 @@ impl MatchSimulation {
             guest_targets: Vec::new(),
             guest_views_dirty: false,
             scene_brain_reply: None,
+            scene_direct_reply: None,
+            scene_clear_reply: None,
         }
     }
 
@@ -442,6 +541,8 @@ impl Simulation for MatchSimulation {
             guest_frames: None,
             scene_state: self.scenario.scene_state(),
             scene_brain_reply: None,
+            scene_direct_reply: None,
+            scene_clear_reply: None,
         }
     }
 
@@ -492,7 +593,14 @@ impl Simulation for MatchSimulation {
                 self.guest_targets = targets;
                 self.guest_views_dirty = !self.guest_targets.is_empty();
             }
-            Command::SwapSceneBrain(request) => {
+            Command::SwapSceneBrain { request, deadline } => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    self.scene_brain_reply =
+                        Some(Err(crate::client_scenarios::SceneBrainError::Timeout(
+                            "scene brain swap expired before worker applied it".into(),
+                        )));
+                    return;
+                }
                 let target_seat = self
                     .scenario
                     .sortie
@@ -508,6 +616,36 @@ impl Simulation for MatchSimulation {
                     self.describe = true;
                 }
                 self.scene_brain_reply = Some(reply);
+            }
+            Command::DirectScene { request, deadline } => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    self.scene_direct_reply =
+                        Some(Err(crate::client_scenarios::SceneBrainError::Timeout(
+                            "scene direct expired before worker applied it".into(),
+                        )));
+                    return;
+                }
+                // B1: Preserve held human controls in `self.controls` across
+                // lease mutations; `mission.rs` strips only precomputed bot actions.
+                let reply = self.scenario.direct_scene(&request);
+                if reply.is_ok() {
+                    self.reconfigured = true;
+                }
+                self.scene_direct_reply = Some(reply);
+            }
+            Command::ClearSceneLeases { request, deadline } => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    self.scene_clear_reply =
+                        Some(Err(crate::client_scenarios::SceneBrainError::Timeout(
+                            "scene clear expired before worker applied it".into(),
+                        )));
+                    return;
+                }
+                let reply = self.scenario.clear_scene_leases(&request);
+                if reply.is_ok() {
+                    self.reconfigured = true;
+                }
+                self.scene_clear_reply = Some(reply);
             }
             #[cfg(test)]
             Command::Panic => panic!("requested by test"),
@@ -574,6 +712,12 @@ impl Simulation for MatchSimulation {
         if let Some(reply) = self.scene_brain_reply.take() {
             published.scene_brain_reply = Some(reply);
         }
+        if let Some(reply) = self.scene_direct_reply.take() {
+            published.scene_direct_reply = Some(reply);
+        }
+        if let Some(reply) = self.scene_clear_reply.take() {
+            published.scene_clear_reply = Some(reply);
+        }
     }
 
     /// Like the host, the worker stops updating once the round ends.
@@ -596,7 +740,18 @@ enum Command {
     },
     HandSeatToBot(usize),
     GuestViews(Vec<GuestViewTarget>),
-    SwapSceneBrain(spacewars_control::SceneBrainRequest),
+    SwapSceneBrain {
+        request: spacewars_control::SceneBrainRequest,
+        deadline: Option<Instant>,
+    },
+    DirectScene {
+        request: spacewars_control::SceneDirectRequest,
+        deadline: Option<Instant>,
+    },
+    ClearSceneLeases {
+        request: spacewars_control::SceneClearRequest,
+        deadline: Option<Instant>,
+    },
     #[cfg(test)]
     Panic,
 }
@@ -628,6 +783,12 @@ struct Published {
     /// Reply from the most recent synchronous `SwapSceneBrain` command.
     scene_brain_reply: Option<
         Result<spacewars_control::SceneBrainResult, crate::client_scenarios::SceneBrainError>,
+    >,
+    scene_direct_reply: Option<
+        Result<spacewars_control::SceneDirectResult, crate::client_scenarios::SceneBrainError>,
+    >,
+    scene_clear_reply: Option<
+        Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError>,
     >,
 }
 
@@ -1453,5 +1614,161 @@ mod tests {
         );
         assert!(pod_actor.health.unwrap_or(0.0) > 0.0);
         assert_eq!(pod_actor.controller, SceneActorController::Scripted);
+    }
+
+    #[test]
+    fn director_leases_cross_match_worker_and_override_mission_bot() {
+        use spacewars_control::{
+            DirectorDirective, DirectorGoal, DirectorTarget, SceneClearRequest, SceneDirectRequest,
+        };
+
+        let mut scenario = manual_adapter(&bot_settings());
+        scenario.worker().advance(10);
+
+        // Direct bot-controlled seat 1 to fly to an explicit point; MissionBot must yield
+        // without double-advancing surveys or crashing the worker.
+        let directed = scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.ship:1",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Point { pos: [0.0, 220.0] },
+                    2_000,
+                ),
+            ))
+            .unwrap();
+        assert_eq!(directed.actor, "spacewars.ship:1");
+        assert_eq!(directed.lease.status, "active");
+
+        scenario.worker().advance(20);
+        let mid = scenario.scene_state().unwrap();
+        let ship1 = mid
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:1")
+            .expect("seat 1 ship");
+        let lease = ship1.lease.as_ref().expect("active lease on seat 1");
+        assert_eq!(lease.directive, "go_to");
+        assert!(lease.remaining_ms < 2_000, "TTL must count down in worker");
+
+        // Clearing lease restores MissionBot cleanly without stalling or panicking.
+        let cleared = scenario
+            .clear_scene_leases(&SceneClearRequest::new(Some("spacewars.ship:1".into())))
+            .unwrap();
+        assert_eq!(cleared.cleared, vec!["spacewars.ship:1".to_owned()]);
+        assert!(
+            cleared
+                .state
+                .actors
+                .iter()
+                .find(|a| a.id == "spacewars.ship:1")
+                .unwrap()
+                .lease
+                .is_none()
+        );
+        scenario.worker().advance(15);
+        assert!(scenario.scene_state().is_some());
+
+        scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn director_worker_preserves_held_human_input_bot_provenance_and_deadlines() {
+        use spacewars_control::{
+            ControlFailureCode, DirectorDirective, DirectorGoal, DirectorTarget,
+            SceneActorController, SceneClearRequest, SceneDirectRequest,
+        };
+
+        // B1: MatchWorker preserves held human controls across direct & clear without republishing.
+        let mut human_p1 = Settings::default();
+        human_p1.spacewars.player_1_controller = SpacewarsController::Human;
+        human_p1.spacewars.player_2_controller = SpacewarsController::RuleBot;
+        let mut scenario = manual_adapter(&human_p1);
+        scenario.worker().advance(5);
+        scenario.publish_realtime_actions(
+            &[SurfaceSortieAction {
+                horizontal: 1.0,
+                ..SurfaceSortieAction::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+            Instant::now(),
+        );
+        scenario.worker().advance(2);
+
+        // Install `hold self` on human seat 0 WITHOUT republishing human controls.
+        scenario
+            .direct_scene(&SceneDirectRequest::new(
+                "spacewars.ship:0",
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 4_000),
+            ))
+            .unwrap();
+        scenario.worker().advance(3);
+        let state = scenario.scene_state().unwrap();
+        let ship0 = state
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:0")
+            .unwrap();
+        assert_eq!(
+            ship0.lease.as_ref().unwrap().status,
+            "human_override",
+            "held human controls in MatchWorker must survive direct_scene (B1)"
+        );
+        assert_eq!(ship0.controller, SceneActorController::Human);
+
+        // N1: RuleBot seat 1 must remain Scripted (never misclassified as Human).
+        let ship1 = state
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:1")
+            .unwrap();
+        assert_eq!(
+            ship1.controller,
+            SceneActorController::Scripted,
+            "MissionBot seat must not be mislabeled Human (N1)"
+        );
+
+        // Clear lease without republishing human controls; held human controls stay active.
+        scenario
+            .clear_scene_leases(&SceneClearRequest::new(Some("spacewars.ship:0".into())))
+            .unwrap();
+        scenario.worker().advance(2);
+        let after_clear = scenario.scene_state().unwrap();
+        assert_eq!(
+            after_clear
+                .actors
+                .iter()
+                .find(|a| a.id == "spacewars.ship:0")
+                .unwrap()
+                .controller,
+            SceneActorController::Human
+        );
+
+        // N4: Expired deadline returns Timeout immediately without mutating leases.
+        let expired = Instant::now() - Duration::from_millis(5);
+        let err = scenario
+            .direct_scene_before(
+                &SceneDirectRequest::new(
+                    "spacewars.ship:1",
+                    DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 3_000),
+                ),
+                Some(expired),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), ControlFailureCode::Timeout);
+        assert!(
+            scenario
+                .scene_state()
+                .unwrap()
+                .actors
+                .iter()
+                .find(|a| a.id == "spacewars.ship:1")
+                .unwrap()
+                .lease
+                .is_none(),
+            "expired worker request must not install a lease late (N4)"
+        );
+
+        scenario.shutdown_realtime();
     }
 }

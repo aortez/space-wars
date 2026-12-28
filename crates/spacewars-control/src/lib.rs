@@ -31,10 +31,13 @@ pub use input::{
     InputProfile, InputReleaseReason,
 };
 pub use scene::{
-    SCENE_BRAIN_COMMAND, SCENE_STATE_COMMAND, SCENE_STATE_SCHEMA_VERSION, SceneActor,
-    SceneActorController, SceneActorKind, SceneBrainRequest, SceneBrainResult,
-    SceneClockBrainConfig, SceneClockDigit, SceneClockSummary, SceneGoalSummary, SceneLeaseStatus,
-    ScenePlanetSummary, SceneSeatScore, SceneSpacewarsSummary, SceneState, SceneStatePredicate,
+    DIRECTOR_DEFAULT_TTL_MS, DIRECTOR_MAX_TTL_MS, DIRECTOR_MIN_TTL_MS, DirectorDirective,
+    DirectorExitSide, DirectorGoal, DirectorTarget, SCENE_BRAIN_COMMAND, SCENE_CLEAR_COMMAND,
+    SCENE_DIRECT_COMMAND, SCENE_STATE_COMMAND, SCENE_STATE_SCHEMA_VERSION, SceneActor,
+    SceneActorController, SceneActorKind, SceneBrainRequest, SceneBrainResult, SceneClearRequest,
+    SceneClearResult, SceneClockBrainConfig, SceneClockDigit, SceneClockSummary,
+    SceneDirectRequest, SceneDirectResult, SceneGoalSummary, SceneLeaseStatus, ScenePlanetSummary,
+    SceneSeatScore, SceneSpacewarsSummary, SceneState, SceneStatePredicate,
 };
 
 pub use client::{ControlClient, ControlClientError, UiStatePredicate};

@@ -151,9 +151,14 @@ pub(crate) struct NeuralCrowMember {
     last_pecks: u32,
     ground_visits: u32,
     perch_key: Option<[u8; 3]>,
+    directed_goal: Option<(StageKind, Vec2)>,
 }
 
 impl NeuralCrowMember {
+    pub(crate) fn set_directed_goal(&mut self, goal: Option<(StageKind, Vec2)>) {
+        self.directed_goal = goal;
+    }
+
     fn current_stage(&self) -> StageGoal {
         let idx = self.stage_index.min(self.stages.len() - 1);
         self.stages[idx]
@@ -185,6 +190,13 @@ impl NeuralCrowMember {
 
         let pecked = self.crow.pecks > self.last_pecks;
         self.last_pecks = self.crow.pecks;
+
+        if let Some((kind, target)) = self.directed_goal {
+            return match kind {
+                StageKind::Exit => (center - target).length() <= EXIT_REACH_PITCHES * pitch,
+                StageKind::Perch | StageKind::Peck => false,
+            };
+        }
 
         let stage = self.current_stage();
         match stage.kind {
@@ -256,7 +268,8 @@ impl NeuralCrowMember {
         water_tolerance: ClockCrowWaterTolerance,
     ) -> ClockCrowState {
         let stage = self.current_stage();
-        let phase = if stage.kind == StageKind::Exit && !self.crow.grounded {
+        let active_kind = self.directed_goal.map_or(stage.kind, |(k, _)| k);
+        let phase = if active_kind == StageKind::Exit && !self.crow.grounded {
             Phase::Leaving
         } else {
             self.crow.phase
@@ -366,6 +379,7 @@ impl NeuralCrowFlock {
                 last_pecks: 0,
                 ground_visits: 0,
                 perch_key: first_key,
+                directed_goal: None,
             });
         }
 
@@ -497,16 +511,18 @@ impl NeuralCrowFlock {
         ))
     }
 
-    pub(crate) fn observe_member_into(
+    pub(crate) fn observe_member_with_goal_into(
         &self,
         member: usize,
         world: &PhysicsWorld,
         sensor: &PolarSensor,
         prev_controls: CrowControls,
+        goal_override: Option<(StageKind, Vec2)>,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         let m = self.member(member).ok_or("no active neural crow member")?;
         let stage = m.current_stage();
+        let (stage_kind, stage_target) = goal_override.unwrap_or((stage.kind, stage.target));
         let remaining_seconds = CROW_TICKS.saturating_sub(m.crow.age) as f32 / 60.0;
         let settle_progress = (f32::from(m.settle_ticks)
             / f32::from(SETTLE_TICKS + LIVE_DWELL_TICKS))
@@ -515,9 +531,9 @@ impl NeuralCrowFlock {
             self.layout,
             world,
             &m.crow,
-            stage.kind,
+            stage_kind,
             m.stage_index,
-            stage.target,
+            stage_target,
             settle_progress,
             remaining_seconds,
             prev_controls,
@@ -662,7 +678,7 @@ impl crate::ClockState {
         PolarSensor::shared_for_body_length(diameter)
     }
 
-    /// Populates a `crow_polar_v1` observation for live neural crow `member`.
+    /// Populates a `crow_polar_v2` observation for live neural crow `member`.
     pub fn crow_polar_observation_into(
         &self,
         member: usize,
@@ -670,12 +686,75 @@ impl crate::ClockState {
         prev_controls: CrowControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
+        self.crow_polar_observation_with_goal_into(member, sensor, prev_controls, None, out)
+    }
+
+    /// Populates a `crow_polar_v2` observation for live neural crow `member`
+    /// with an optional executive goal override (`StageKind` + world target).
+    pub fn crow_polar_observation_with_goal_into(
+        &self,
+        member: usize,
+        sensor: &PolarSensor,
+        prev_controls: CrowControls,
+        goal_override: Option<(StageKind, Vec2)>,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
         let visit = self.crow_visit.as_ref().ok_or("no crow visit")?;
         let world = self
             .arena
             .held(Owner::Crow)
             .ok_or("crow arena unavailable")?;
-        visit.observe_member_into(member, world, sensor, prev_controls, out)
+        visit.observe_member_with_goal_into(
+            member,
+            world,
+            sensor,
+            prev_controls,
+            goal_override,
+            out,
+        )
+    }
+
+    /// Steers a live scripted crow member toward `point` in canonical meters.
+    /// `peck` distinguishes `Perch` (`Phase::Perched`) from `Peck` (`Phase::Pecking`).
+    pub fn direct_scripted_crow(&mut self, member: usize, point: Vec2, peck: bool) -> bool {
+        if self.player_crow.is_some() {
+            return false;
+        }
+        self.crow_visit
+            .as_mut()
+            .is_some_and(|visit| visit.direct_scripted_member(member, point, peck))
+    }
+
+    /// Records or clears an executive directed goal on live neural crow `member`
+    /// so exit completion and posture diagnostics track the directed goal.
+    pub fn set_neural_crow_directed_goal(
+        &mut self,
+        member: usize,
+        goal: Option<(StageKind, Vec2)>,
+    ) {
+        if self.player_crow.is_some() {
+            return;
+        }
+        if let Some(visit) = self.crow_visit.as_mut() {
+            visit.set_neural_member_directed_goal(member, goal);
+        }
+    }
+
+    /// Directs a live scripted crow member to exit to the left or right.
+    pub fn direct_scripted_crow_exit(&mut self, member: usize, right: bool) -> bool {
+        if self.player_crow.is_some() {
+            return false;
+        }
+        self.crow_visit
+            .as_mut()
+            .is_some_and(|visit| visit.direct_scripted_member_exit(member, right))
+    }
+
+    /// Releases a scripted crow member back to its autonomous itinerary.
+    pub fn clear_scripted_crow_direct(&mut self, member: usize) {
+        if let Some(visit) = self.crow_visit.as_mut() {
+            visit.clear_scripted_member_direct(member);
+        }
     }
 
     /// Applies ordinary `crow_controls_v1` controls to live neural crow `member`.

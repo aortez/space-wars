@@ -237,6 +237,28 @@ impl<S: Simulation> SimulationWorker<S> {
         }
     }
 
+    /// Queues a command and waits until it has been applied or `deadline`
+    /// elapses. Returns `true` if applied before `deadline`, `false` if the
+    /// deadline elapsed first (or the worker stopped before applying it).
+    pub(crate) fn submit_before(&self, command: S::Command, deadline: Instant) -> bool {
+        let mut control = lock(&self.shared.control);
+        if control.mode == Mode::Stopped || Instant::now() >= deadline {
+            return false;
+        }
+        control.commands.push(command);
+        control.queued += 1;
+        let ticket = control.queued;
+        self.shared.changed.notify_all();
+        while control.applied < ticket && control.mode != Mode::Stopped {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            control = wait_timeout_on(&self.shared.changed, control, remaining);
+        }
+        control.applied >= ticket
+    }
+
     /// Once pausing returns, no update is in progress or can start.
     pub(crate) fn set_paused(&self, paused: bool) {
         let mut control = lock(&self.shared.control);

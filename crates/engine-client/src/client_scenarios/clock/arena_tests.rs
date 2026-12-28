@@ -37,6 +37,10 @@ fn settled(viewport: Viewport, fixture: FixtureStart) -> ClockClientScenario {
         duck_brain: None,
         crow_brain: None,
         tank_brain: None,
+        leases: crate::director::LeaseTable::default(),
+        scripted_duck_lease_claimed: false,
+        scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+        scripted_tank_lease_claimed: [false; 2],
     }
 }
 
@@ -179,6 +183,10 @@ fn crowded(viewport: Viewport, x: [f32; 2]) -> ClockClientScenario {
         duck_brain: None,
         crow_brain: None,
         tank_brain: None,
+        leases: crate::director::LeaseTable::default(),
+        scripted_duck_lease_claimed: false,
+        scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+        scripted_tank_lease_claimed: [false; 2],
     };
     for _ in 0..120 {
         ClockScenario::step(&mut scenario.state, &[], Duration::from_millis(16));
@@ -436,6 +444,10 @@ fn both_adapters_draw_a_crow_resting_on_the_snowy_tree() {
         duck_brain: None,
         crow_brain: None,
         tank_brain: None,
+        leases: crate::director::LeaseTable::default(),
+        scripted_duck_lease_claimed: false,
+        scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+        scripted_tank_lease_claimed: [false; 2],
     };
     ClockScenario::step(
         &mut run.state,

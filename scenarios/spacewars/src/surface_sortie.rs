@@ -824,6 +824,31 @@ impl SurfaceSortieState {
         (hatch - planet.position).normalized()
     }
 
+    /// World-space boarding hatch position for `player`'s own ship or escape
+    /// pod when accessible.
+    pub fn ship_access_position(&self, player: usize) -> Option<Vec2> {
+        self.vehicle_accessible(player)
+            .then(|| self.access_position(player))
+    }
+
+    /// True when `player`'s on-foot spaceling is currently gripping a handle.
+    pub fn pilot_gripping(&self, player: usize) -> bool {
+        let Some(pilot) = self.pilots.get(player) else {
+            return false;
+        };
+        let Occupancy::OnFoot(body) = &pilot.occupancy else {
+            return false;
+        };
+        body.grip(&self.world.physics.world).is_some()
+    }
+
+    /// True when `player`'s raw grip/brake input was held on the previous tick.
+    pub fn pilot_brake_held(&self, player: usize) -> bool {
+        self.pilots
+            .get(player)
+            .is_some_and(|pilot| pilot.brake_was_held)
+    }
+
     fn access_position(&self, player: usize) -> Vec2 {
         if self
             .world
