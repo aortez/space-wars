@@ -100,20 +100,37 @@ fn by_day_the_lamps_keep_the_grass_the_ceiling_planted_and_after_dusk_it_dies_wh
     );
     seconds(&mut state, CLOSED_AT);
     assert_eq!(state.ceiling.phase, Phase::Closed);
-    let ids = |shoots: &[Tissue]| {
-        let mut ids: Vec<_> = shoots.iter().map(|t| t.id).collect();
-        ids.sort();
-        ids
-    };
     let planted = living(&state, Role::Shoot);
     assert!(!planted.is_empty());
 
-    // Without the lamps the grass has lost its shoots three minutes after
-    // the ceiling closes (see `ceiling_light_contract`). By day they keep it
-    // whole.
-    seconds(&mut state, 240);
-    let kept = living(&state, Role::Shoot);
-    assert_eq!(ids(&kept), ids(&planted));
+    // In daylight a shoot may retire after flowering. Track each departure
+    // so a new shoot cannot mask the loss of a blade to shade.
+    let mut kept = planted.clone();
+    for _ in 0..240 {
+        let before = state.plants().plants.observe();
+        let spent = before
+            .grass_seeds
+            .head
+            .filter(|h| h.stage(before.tick) == "withering")
+            .map(|h| h.shoot);
+        seconds(&mut state, 1);
+        let next = living(&state, Role::Shoot);
+        for shoot in &kept {
+            if !next.iter().any(|t| t.id == shoot.id) {
+                assert_eq!(Some(shoot.id), spent, "{shoot:?}");
+            }
+        }
+        kept = next;
+    }
+    for shoot in &planted {
+        assert!(kept.iter().any(|t| t.organism == shoot.organism));
+    }
+    assert!(kept.iter().any(|t| !planted.iter().any(|p| p.id == t.id)));
+    println!(
+        "{} shoots at closing, {} four minutes later",
+        planted.len(),
+        kept.len()
+    );
     for shoot in &kept {
         assert_eq!((shoot.health, shoot.shade_ticks), (100, 0), "{shoot:?}");
         assert!(light(&state, shoot) >= 500, "{shoot:?}");
