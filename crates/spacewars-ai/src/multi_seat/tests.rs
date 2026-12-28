@@ -666,3 +666,337 @@ fn three_seat_uneven_one_vs_two_legacy_bots_play_cleanly() {
         360,
     );
 }
+
+#[derive(Debug, Default)]
+struct PlanetaryMatchSummary {
+    seats_launched: Vec<Option<u32>>,
+    pads_crippled_by_enemy: u32,
+    canopies_forged: Vec<bool>,
+    turrets_armed: Vec<bool>,
+    flak_shots: u32,
+    raids_started: u32,
+    raid_cannon_shots: u32,
+    repairs_started: u32,
+    colonize_started: u32,
+    colonize_completed: u32,
+    forward_outposts_anchored: usize,
+    forward_strongholds: usize,
+    total_sorties: u32,
+    executed_ticks: u32,
+}
+
+fn run_planetary_multi_seat_bot_match(
+    seed: u64,
+    roster: MatchRoster,
+    max_ticks: u32,
+    with_water_and_plants: bool,
+) -> PlanetaryMatchSummary {
+    use crate::mission_pilot::MissionGoal;
+    use scenario_spacewars::surface_sortie::{ForwardOutpostBuilder, FoundryStage, PilotLocation};
+
+    let seat_count = roster.seat_count();
+    let mut state = if roster.is_standard_two_seat() {
+        SurfaceSortieScenario::init_material_match(seed)
+    } else {
+        SurfaceSortieScenario::init_material_match_roster(seed, roster)
+    };
+    state.set_match_time_limit(None);
+    state.enable_seeded_atmospheres(seed);
+    state.enable_seeded_wind(seed);
+    if with_water_and_plants {
+        state.enable_seeded_planet_water(seed);
+        state.enable_water_cycle(Default::default());
+    }
+    assert!(
+        state.enable_planetary_start(),
+        "seed {seed} ({seat_count} seats) must initialize Planetary Start cleanly"
+    );
+    if with_water_and_plants {
+        state.enable_match_plants_with_climate(Default::default());
+    }
+
+    let mut launchers: Vec<_> = (0..seat_count)
+        .map(|seat| state.foundry_controller_for(seat))
+        .collect();
+    let mut builders: Vec<Option<ForwardOutpostBuilder>> = vec![None; seat_count];
+    let mut bots: Vec<_> = (0..seat_count)
+        .map(|seat| {
+            MissionBot::new(
+                MissionPolicy::ValuePlanner,
+                BrainReset {
+                    actor: PlayerId::from_index(seat).unwrap(),
+                    episode_seed: seed,
+                },
+                CombatBreakSettings::default(),
+            )
+        })
+        .collect();
+    let mut eval = MissionEvaluator::new(seat_count);
+    let mut surveys = LiveObjectivePlanner::new(seat_count, OBSERVATION_WORK);
+    let mut flag_surveys = FlagSurveyPlanner::new(seat_count);
+    let mut flag_shadow = FlagValueShadow::new(seat_count);
+
+    let mut summary = PlanetaryMatchSummary {
+        seats_launched: vec![None; seat_count],
+        canopies_forged: vec![false; seat_count],
+        turrets_armed: vec![false; seat_count],
+        ..Default::default()
+    };
+    let mut seat_flak_max = vec![0u32; seat_count];
+    let started = Instant::now();
+
+    for tick in 0..max_ticks {
+        let mut actions: Vec<Action> = Vec::new();
+        for seat in 0..seat_count {
+            let actor = PlayerId::from_index(seat).unwrap();
+            if state
+                .observation(seat)
+                .pilot_vitals
+                .is_some_and(|v| !v.alive())
+            {
+                launchers[seat] = None;
+                builders[seat] = None;
+                continue;
+            }
+            if let Some(mut launcher) = launchers[seat] {
+                if state
+                    .heavy_launch(seat)
+                    .is_none_or(|obs| obs.boarded || obs.launch_phase_complete())
+                {
+                    launchers[seat] = None;
+                    summary.seats_launched[seat].get_or_insert(tick);
+                } else {
+                    if let Some(a) = state.foundry_actions(&mut launcher) {
+                        actions.extend(a);
+                    }
+                    if launcher.stage() == FoundryStage::Stopped {
+                        let obs = state.heavy_launch(seat);
+                        if obs.is_some_and(|o| o.launch_phase_complete()) {
+                            launchers[seat] = None;
+                            summary.seats_launched[seat].get_or_insert(tick);
+                        } else if obs.is_some_and(|o| {
+                            o.rival_in_orbit
+                                && (o.broken
+                                    || o.foundry.is_some_and(|f| !f.anchored)
+                                    || o.sills.iter().any(|s| s.is_none())
+                                    || o.height < -1.0)
+                        }) {
+                            // Rival orbital bombardment genuinely cratered or
+                            // unbolted this launch complex before liftoff.
+                            launchers[seat] = None;
+                            summary.pads_crippled_by_enemy += 1;
+                        } else {
+                            let suit = state.spaceling_snapshot(seat);
+                            let hand = state.hand(seat);
+                            let p_winds = state.planet_winds();
+                            panic!(
+                                "seed={seed} seat={seat} FoundryLauncher halted prematurely on intact pad at tick={tick}: suit={suit:?}, hand={hand:?}, winds={p_winds:?}, obs={obs:?}"
+                            );
+                        }
+                    } else {
+                        launchers[seat] = Some(launcher);
+                        continue;
+                    }
+                }
+            }
+
+            if builders[seat].is_none()
+                && bots[seat].telemetry().goal == MissionGoal::Colonize
+                && let Some(sortie) = bots[seat].telemetry().colonize
+                && state.location(seat) == PilotLocation::OnFoot
+            {
+                builders[seat] = state.forward_outpost_controller_for(seat, sortie.planet);
+            }
+            if let Some(mut builder) = builders[seat].take()
+                && state.location(seat) == PilotLocation::OnFoot
+                && !builder.is_done()
+            {
+                if let Some(a) = state.forward_outpost_actions(&mut builder) {
+                    actions.extend(a);
+                }
+                if !builder.is_done() {
+                    builders[seat] = Some(builder);
+                    continue;
+                }
+            }
+
+            let mut o = state.mission_observation_with_cadence(
+                seat,
+                bots[seat].sensor_request(),
+                LandingSurveyCadence::FourHz,
+            );
+            let intent = bots[seat].intent_with_evaluation(&o, &eval);
+            let telemetry = bots[seat].telemetry();
+
+            // Multi-seat team honesty invariants: teammates never raid or
+            // target each other's planets or launch sites.
+            if let Some(rival) = telemetry.rival {
+                assert_ne!(rival, actor);
+                assert!(
+                    !is_ally(&o, actor, rival),
+                    "seed={seed} seat={seat} chose teammate {rival:?} as rival"
+                );
+            }
+            if let Some(raid) = telemetry.raid {
+                assert!(
+                    !is_ally(&o, actor, raid.target_owner),
+                    "seed={seed} seat={seat} raided teammate {:?}'s launch site!",
+                    raid.target_owner
+                );
+                summary.raid_cannon_shots = summary.raid_cannon_shots.max(raid.cannon_shots);
+            }
+            if matches!(telemetry.goal, MissionGoal::Launch | MissionGoal::Transfer)
+                && let Some(target_planet) = telemetry.target
+                && let Some(owner) = o.planets[target_planet]
+                    .claim
+                    .as_ref()
+                    .and_then(|c| c.owner)
+            {
+                assert!(
+                    !is_ally(&o, actor, owner),
+                    "seed={seed} seat={seat} targeted teammate {owner:?}'s planet {target_planet}"
+                );
+            }
+
+            actions.extend(intent.encode(actor));
+            let alt = eval.alternative_request(&o, bots[seat].telemetry());
+            surveys.observe_destination_cover(&state, seat, &mut o, alt);
+            eval.observe(&o, bots[seat].telemetry());
+            let flag = eval.flag_request(&o, bots[seat].telemetry());
+            flag_surveys.observe(&state, seat, &o, flag);
+            flag_shadow.observe(&o, &eval, flag, &flag_surveys.samples());
+        }
+
+        let allocation = surveys.advance_with_state(&state).unwrap();
+        let evaluated = eval.advance(
+            state.tick(),
+            Work {
+                graph: OBSERVATION_WORK.graph - allocation.charged.graph,
+                physics_queries: OBSERVATION_WORK.physics_queries
+                    - allocation.charged.physics_queries,
+            },
+        );
+        let busy: Vec<_> = allocation
+            .jobs
+            .iter()
+            .filter(|j| j.charged.physics_queries > 0)
+            .map(|j| j.request.actor as usize)
+            .collect();
+        let remaining = Work {
+            graph: OBSERVATION_WORK.graph - allocation.charged.graph - evaluated.graph,
+            physics_queries: OBSERVATION_WORK.physics_queries - allocation.charged.physics_queries,
+        };
+        let surveyed = flag_surveys.advance(&state, remaining, &busy).unwrap();
+        flag_shadow.advance(
+            state.tick(),
+            Work {
+                graph: remaining.graph.saturating_sub(surveyed.charged.graph),
+                physics_queries: 0,
+            },
+        );
+
+        SurfaceSortieScenario::step(&mut state, &actions, DT);
+        summary.executed_ticks = tick + 1;
+
+        for seat in 0..seat_count {
+            if let Some(obs) = state.heavy_launch(seat) {
+                if obs.boarded {
+                    summary.seats_launched[seat].get_or_insert(tick + 1);
+                }
+                if obs.canopy.is_some_and(|c| c.anchored) {
+                    summary.canopies_forged[seat] = true;
+                }
+                if let Some(t) = obs.turret {
+                    if t.anchored {
+                        summary.turrets_armed[seat] = true;
+                    }
+                    seat_flak_max[seat] = seat_flak_max[seat].max(t.shots_fired);
+                }
+            }
+        }
+        if (tick + 1) % 300 == 0 || state.match_outcome().is_some() {
+            let audit = state.terrain_diagnostics();
+            assert!(
+                audit.issues.is_empty(),
+                "seed={seed} tick={} terrain audit failed: {audit:?}",
+                tick + 1
+            );
+            assert!(
+                audit.max_speed < 600.0,
+                "seed={seed} tick={} unstable physics velocity: {audit:?}",
+                tick + 1
+            );
+        }
+        if state.match_outcome().is_some() {
+            break;
+        }
+    }
+
+    summary.flak_shots = seat_flak_max.iter().sum();
+    for bot in &bots {
+        let t = bot.telemetry();
+        summary.total_sorties += t.completed_sorties;
+        for e in &t.events {
+            match e.kind {
+                "raid_started" => summary.raids_started += 1,
+                "repair_started" => summary.repairs_started += 1,
+                "colonize_started" => summary.colonize_started += 1,
+                "colonize_completed" => summary.colonize_completed += 1,
+                _ => {}
+            }
+        }
+    }
+    for out in state.forward_outpost_observations() {
+        if out.foundry.anchored {
+            summary.forward_outposts_anchored += 1;
+        }
+        if out.stronghold {
+            summary.forward_strongholds += 1;
+        }
+    }
+    let elapsed_s = started.elapsed().as_secs_f64();
+    eprintln!(
+        "PLANETARY MATCH seed={seed} seats={seat_count} ticks={} ({elapsed_s:.1}s wall) outcome={:?} summary={summary:?}",
+        summary.executed_ticks,
+        state.match_outcome()
+    );
+    summary
+}
+
+#[test]
+fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly() {
+    let ffa = run_planetary_multi_seat_bot_match(42, MatchRoster::free_for_all(4), 36_000, true);
+    let launched = ffa.seats_launched.iter().filter(|l| l.is_some()).count();
+    assert!(
+        launched >= 2 && launched + ffa.pads_crippled_by_enemy as usize >= 3,
+        "4-seat 5-planet FFA Planetary Start must launch multiple bots into space while remaining sites fight or get crippled under orbital raids: {ffa:?}"
+    );
+    assert!(
+        ffa.raids_started > 0 && ffa.raid_cannon_shots > 0,
+        "launched orbital bots in 4-seat FFA must actively raid pre-launch rival sites with live weapons: {ffa:?}"
+    );
+    assert!(
+        ffa.total_sorties > 0 || ffa.repairs_started > 0,
+        "launched orbital bots in 4-seat FFA must actively capture planets or field-repair: {ffa:?}"
+    );
+}
+
+#[test]
+fn four_seat_five_planet_two_vs_two_planetary_start_bots_launch_and_cooperate_cleanly() {
+    let team = run_planetary_multi_seat_bot_match(7, MatchRoster::two_vs_two(), 42_000, true);
+    let launched = team.seats_launched.iter().filter(|l| l.is_some()).count();
+    let team_a_launched = team.seats_launched[0].is_some() || team.seats_launched[1].is_some();
+    let team_b_launched = team.seats_launched[2].is_some() || team.seats_launched[3].is_some();
+    assert!(
+        launched >= 2 && team_a_launched && team_b_launched,
+        "4-seat 5-planet 2v2 Planetary Start must launch both teams into space cleanly: {team:?}"
+    );
+    assert!(
+        team.raids_started > 0,
+        "launched 2v2 orbital bots must raid rival launch sites without raiding teammates: {team:?}"
+    );
+    assert!(
+        team.total_sorties > 0,
+        "launched 2v2 orbital bots must capture planets cooperatively without targeting teammates: {team:?}"
+    );
+}

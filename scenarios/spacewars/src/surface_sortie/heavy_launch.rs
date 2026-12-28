@@ -3338,6 +3338,24 @@ impl SurfaceSortieState {
                 input.walk = input.walk.min(0.26);
             }
         }
+        // On windy planets, gently counter sideways wind drift while bracing to
+        // bolt the sled lock pin so gusts do not push the pilot over the 0.12 m/s
+        // fastening stillness threshold.
+        if self.combat_enabled()
+            && launcher.stage()
+                == engine_rapier::spaceling::shelter::crew_launch::CrewLaunchStage::LockSled
+            && input.walk == 0.0
+            && self
+                .world
+                .terrain
+                .heavy_launch(player)
+                .is_some_and(|h| self.planet_winds().get(h.planet).copied().unwrap_or(0) != 0)
+            && let Some(suit) = self.spaceling_snapshot(player)
+            && suit.grounded()
+            && suit.relative_speed.abs() > 0.06
+        {
+            input.walk = (-suit.relative_speed * 1.5).clamp(-0.18, 0.18);
+        }
         Some(SurfaceSortieAction::from_hand(input).with_launch(
             pilot.owner,
             launcher.tool_held(),

@@ -450,6 +450,17 @@ impl MaterialMissionClientScenario {
             if !self.bots[seat] || self.sortie.has_active_c3_brain(seat) {
                 continue;
             }
+            if self
+                .sortie
+                .state
+                .observation(seat)
+                .pilot_vitals
+                .is_some_and(|v| !v.alive())
+            {
+                self.planetary_launchers[seat] = None;
+                self.outpost_builders[seat] = None;
+                continue;
+            }
             if let Some(mut launcher) = self.planetary_launchers[seat] {
                 if self
                     .sortie
@@ -3330,4 +3341,67 @@ fn planetary_start_has_zero_pre_placed_ships_and_blocks_pre_launch_recovery() {
             .is_some_and(|r| r.rebuilds == 0),
         "human seat 0 must not conjure a free ship via recovery before launching"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn four_seat_all_bot_planetary_start_initializes_renders_and_anchors_cleanly() {
+    use engine_common::{MatchStart, SpacewarsController, SpacewarsMatchMode};
+
+    let vp = Viewport::new(1280.0, 720.0);
+    let dt = Duration::from_nanos(16_666_667);
+
+    for (mode, seed) in [
+        (SpacewarsMatchMode::FourPlayerFfa, 42u64),
+        (SpacewarsMatchMode::TwoVsTwo, 7u64),
+    ] {
+        let mut settings = Settings::default();
+        settings.spacewars.apply_match_mode(mode);
+        settings.spacewars_match.start = MatchStart::Planetary;
+        settings.spacewars.player_1_controller = SpacewarsController::ValueBot;
+        settings.spacewars.player_2_controller = SpacewarsController::ValueBot;
+        settings.spacewars.player_3_controller = SpacewarsController::ValueBot;
+        settings.spacewars.player_4_controller = SpacewarsController::ValueBot;
+
+        let mut match_box = MATCH_REGISTRATION
+            .create(seed, &settings, vp, ScenarioStartMode::Normal)
+            .expect("4-seat all-bot Planetary Start match");
+        let diag = match_box.runtime_diagnostics();
+        assert!(diag.contains("match_start=planetary"), "{diag}");
+        for seat in 1..=4 {
+            assert!(
+                diag.contains(&format!("planetary_p{seat}_stage=AnchorFoundry")),
+                "mode={mode:?} seed={seed} missing P{seat} planetary launcher: {diag}"
+            );
+        }
+
+        let host = match_box
+            .as_any_mut()
+            .downcast_mut::<MaterialMissionClientScenario>()
+            .expect("MaterialMissionClientScenario");
+        assert_eq!(host.sortie.state.player_count(), 4);
+        assert_eq!(host.bots, [true, true, true, true]);
+        assert!(host.planetary_launchers.iter().all(Option::is_some));
+        assert_eq!(host.frames(vp).len(), 5);
+        assert!(!host.render_frames(vp).is_empty());
+
+        for _ in 0..120 {
+            host.step(&[], dt);
+        }
+        for seat in 0..4 {
+            assert!(
+                host.sortie
+                    .state
+                    .heavy_launch(seat)
+                    .and_then(|o| o.foundry)
+                    .is_some_and(|f| f.anchored),
+                "mode={mode:?} seed={seed} seat {seat} must anchor its Field Foundry within 2 s"
+            );
+        }
+        let audit = host.sortie.state.terrain_diagnostics();
+        assert!(
+            audit.issues.is_empty(),
+            "mode={mode:?} seed={seed} terrain audit failed: {audit:?}"
+        );
+    }
 }
