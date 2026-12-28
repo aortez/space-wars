@@ -205,6 +205,101 @@ impl ClientScenario for SpacewarsClientScenario {
         false
     }
 
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        let planets = self
+            .state
+            .planets
+            .iter()
+            .enumerate()
+            .map(|(id, planet)| {
+                let orbit_vel = engine_core::Vec2::from_radians(planet.orbit_angle)
+                    .rotate_radians(std::f32::consts::FRAC_PI_2)
+                    * (planet.orbit_radius * planet.orbit_omega);
+                spacewars_control::ScenePlanetSummary {
+                    id,
+                    pos: [planet.position.x, planet.position.y],
+                    vel: [orbit_vel.x, orbit_vel.y],
+                    radius: planet.radius,
+                    owner: planet.owner_id,
+                    flag_pos: None,
+                }
+            })
+            .collect();
+        let scores = self
+            .state
+            .players
+            .iter()
+            .enumerate()
+            .map(|(seat, player)| spacewars_control::SceneSeatScore {
+                seat,
+                side: self.state.sides.get(seat).map_or(seat, |side| side.index()),
+                owned_planets: player.planet_count,
+                alive: !player.eliminated,
+            })
+            .collect();
+        let actors = self
+            .state
+            .ships
+            .iter()
+            .enumerate()
+            .map(|(seat, ship)| {
+                let posture = if ship.dead {
+                    "destroyed"
+                } else if ship.form == ShipForm::EscapePod {
+                    "pod_flying"
+                } else {
+                    "flying"
+                };
+                let (controller, brain) = if seat == 1 && self.player_2_rule_bot {
+                    (
+                        spacewars_control::SceneActorController::Scripted,
+                        Some("rule-bot".into()),
+                    )
+                } else {
+                    (spacewars_control::SceneActorController::Human, None)
+                };
+                let health = if ship.life_max > 0.0 {
+                    (ship.life / ship.life_max).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                spacewars_control::SceneActor {
+                    id: format!("spacewars.ship:{seat}"),
+                    kind: spacewars_control::SceneActorKind::Ship,
+                    seat: Some(seat),
+                    pos: [ship.position.x, ship.position.y],
+                    vel: [ship.velocity.x, ship.velocity.y],
+                    posture: posture.into(),
+                    health: Some(health),
+                    energy: None,
+                    controller,
+                    brain,
+                    current_goal: None,
+                    lease: None,
+                }
+            })
+            .collect();
+        Some(spacewars_control::SceneState {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            scenario: self.registration().id.into(),
+            scenario_revision: 0,
+            tick: self.state.tick,
+            paused: false,
+            game_over: self.state.winner.is_some(),
+            clock: None,
+            spacewars: Some(spacewars_control::SceneSpacewarsSummary {
+                planets,
+                scores,
+                match_over: self.state.winner.is_some(),
+                winner: self
+                    .state
+                    .winner
+                    .map(|idx| format!("Player {} wins", idx + 1)),
+            }),
+            actors,
+        })
+    }
+
     fn benchmark_counts(&self) -> Option<BenchmarkCounts> {
         let SpacewarsBenchmarkCounts {
             asteroids,
@@ -476,5 +571,33 @@ mod tests {
         }
         // Asteroids strike the ships, so the healing is needed.
         assert!(struck > 0);
+    }
+
+    #[test]
+    fn classic_spacewars_scene_state_reports_planet_orbital_velocity() {
+        let mut scenario = create(
+            7,
+            &Settings::default(),
+            Viewport::new(1280.0, 720.0),
+            ScenarioStartMode::Normal,
+            &ScenarioAsset::None,
+        )
+        .unwrap();
+        let dt = Duration::from_nanos(16_666_667);
+        let before = scenario.scene_state().expect("classic scene state");
+        let p0_before = &before.spacewars.as_ref().unwrap().planets[0];
+        let speed = p0_before.vel[0].hypot(p0_before.vel[1]);
+        assert!(
+            speed > 0.1,
+            "expected non-zero orbital velocity on classic planet 0, got {:?}",
+            p0_before.vel
+        );
+        for _ in 0..30 {
+            scenario.step(&[], dt);
+        }
+        let after = scenario.scene_state().unwrap();
+        let p0_after = &after.spacewars.as_ref().unwrap().planets[0];
+        let moved = (p0_after.pos[0] - p0_before.pos[0]).hypot(p0_after.pos[1] - p0_before.pos[1]);
+        assert!(moved > 0.05);
     }
 }

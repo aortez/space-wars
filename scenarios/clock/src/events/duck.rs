@@ -237,6 +237,29 @@ impl DuckEvent {
         self.player.is_some() && self.player_session().is_none()
     }
 
+    /// Returns a brain-controlled duck visit back to the native scripted
+    /// controller without disturbing a human player session.
+    pub fn disable_brain_control(&mut self, world: Option<&mut PhysicsWorld>) -> bool {
+        if !self.is_brain_controlled() || self.phase == EventPhase::Resetting {
+            return false;
+        }
+        self.player = None;
+        if let Some(world) = world {
+            self.sync_room_walls(world);
+        }
+        true
+    }
+
+    pub fn velocity(&self, world: Option<&PhysicsWorld>) -> Option<Vec2> {
+        world
+            .and_then(|w| w.motion(DUCK_BODY))
+            .map(|m| m.linear_velocity)
+    }
+
+    pub fn is_submerged(&self) -> bool {
+        self.water_report.submerged_fraction > 0.15
+    }
+
     /// Hands an automatic duck visit over to an external neural controller
     /// without altering the actor, course, or physics clock.
     pub fn enable_brain_control(&mut self, world: Option<&mut PhysicsWorld>) -> bool {

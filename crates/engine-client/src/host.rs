@@ -95,6 +95,13 @@ pub struct ScenarioControls {
     audio: Option<engine_common::AudioSettings>,
     request: Option<ScenarioControlRequest>,
     clock_state: Option<spacewars_control::ClockState>,
+    scene_state: Option<spacewars_control::SceneState>,
+    scene_brain_asked: u64,
+    scene_brain_pending: Option<(u64, spacewars_control::SceneBrainRequest, Instant)>,
+    scene_brain_answer: Option<(
+        u64,
+        Result<spacewars_control::SceneBrainResult, SceneBrainFailure>,
+    )>,
     pizza_status: Option<PizzaStatus>,
     chess_status: Option<client_scenarios::ChessStatus>,
     nes_status: Option<crate::stations::nes::Status>,
@@ -117,6 +124,12 @@ pub struct ScenarioControls {
 struct ChessAnswer {
     serial: u64,
     taken: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SceneBrainFailure {
+    pub code: spacewars_control::ControlFailureCode,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,6 +514,106 @@ impl ScenarioControls {
         });
     }
 
+    pub fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        self.scene_state.clone()
+    }
+
+    fn publish_scene_state(&mut self, scenario: &HostedScenario, revision: u64, paused: bool) {
+        let mut state =
+            scenario
+                .inner
+                .scene_state()
+                .unwrap_or_else(|| spacewars_control::SceneState {
+                    schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+                    scenario: scenario.registration().id.into(),
+                    scenario_revision: revision,
+                    tick: 0,
+                    paused,
+                    game_over: scenario.is_game_over(),
+                    clock: None,
+                    spacewars: None,
+                    actors: Vec::new(),
+                });
+        state.scenario_revision = revision;
+        state.paused = paused;
+        state.game_over |= scenario.is_game_over();
+        self.scene_state = Some(state);
+    }
+
+    pub(crate) fn request_scene_brain(
+        &mut self,
+        request: spacewars_control::SceneBrainRequest,
+        deadline: Instant,
+    ) -> Option<u64> {
+        if self.scene_brain_pending.is_some() {
+            return None;
+        }
+        self.scene_brain_asked += 1;
+        let serial = self.scene_brain_asked;
+        self.scene_brain_pending = Some((serial, request, deadline));
+        Some(serial)
+    }
+
+    fn take_scene_brain(&mut self) -> Option<(u64, spacewars_control::SceneBrainRequest, Instant)> {
+        self.scene_brain_pending.take()
+    }
+
+    fn answer_scene_brain(
+        &mut self,
+        serial: u64,
+        result: Result<spacewars_control::SceneBrainResult, SceneBrainFailure>,
+    ) {
+        self.scene_brain_answer = Some((serial, result));
+    }
+
+    pub(crate) fn take_scene_brain_answer(
+        &mut self,
+        serial: u64,
+    ) -> Option<Result<spacewars_control::SceneBrainResult, SceneBrainFailure>> {
+        if self
+            .scene_brain_answer
+            .as_ref()
+            .is_some_and(|(answered, _)| *answered == serial)
+        {
+            self.scene_brain_answer.take().map(|(_, result)| result)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn withdraw_scene_brain(&mut self, serial: u64) {
+        if self
+            .scene_brain_pending
+            .as_ref()
+            .is_some_and(|(waiting, _, _)| *waiting == serial)
+        {
+            self.scene_brain_pending = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_scene_state_for_test(&mut self, state: spacewars_control::SceneState) {
+        self.scene_state = Some(state);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answer_pending_scene_brain_for_test(
+        &mut self,
+        reply: impl FnOnce(
+            spacewars_control::SceneBrainRequest,
+        ) -> Result<spacewars_control::SceneBrainResult, SceneBrainFailure>,
+    ) -> bool {
+        let Some((serial, request, _)) = self.scene_brain_pending.take() else {
+            return false;
+        };
+        let result = reply(request);
+        if let Ok(ok) = &result {
+            self.scene_state = Some(ok.state.clone());
+        }
+        self.scene_brain_answer = Some((serial, result));
+        true
+    }
+
     pub fn request_pause(&mut self) {
         self.replace_request(ScenarioControlRequest::Pause);
     }
@@ -531,7 +644,17 @@ impl ScenarioControls {
 
     pub fn clear(&mut self) {
         self.drop_chess_request();
+        if let Some((serial, _, _)) = self.scene_brain_pending.take() {
+            self.scene_brain_answer = Some((
+                serial,
+                Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::ControlUnavailable,
+                    message: "scenario stopped before scene brain swap ran".into(),
+                }),
+            ));
+        }
         self.request = None;
+        self.scene_state = None;
         self.clock_activities.clear();
         self.pizza_status = None;
         self.chess_status = None;
@@ -967,6 +1090,9 @@ pub fn start_scenario_loop(
         .publish_clock_state(&scenario, scenario_revision, paused);
     controls
         .borrow_mut()
+        .publish_scene_state(&scenario, scenario_revision, paused);
+    controls
+        .borrow_mut()
         .publish_pizza_status(&scenario, scenario_revision, paused, window);
     controls
         .borrow_mut()
@@ -1221,7 +1347,43 @@ pub fn start_scenario_loop(
             )));
         }
 
+        let pending_scene_brain = controls.borrow_mut().take_scene_brain();
+        if let Some((serial, request, deadline)) = pending_scene_brain {
+            let reply = if Instant::now() >= deadline {
+                Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::Timeout,
+                    message: "scene brain swap expired before the host applied it".into(),
+                })
+            } else if request
+                .expected_scenario_revision
+                .is_some_and(|expected| expected != scenario_revision)
+            {
+                Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::StaleRevision,
+                    message: format!(
+                        "Scenario instance changed (expected {}, current {scenario_revision})",
+                        request.expected_scenario_revision.unwrap_or_default()
+                    ),
+                })
+            } else {
+                match scenario.inner.swap_scene_brain(&request) {
+                    Ok(mut result) => {
+                        result.state.scenario_revision = scenario_revision;
+                        result.state.paused = paused;
+                        result.state.game_over |= scenario.is_game_over();
+                        Ok(result)
+                    }
+                    Err(error) => Err(SceneBrainFailure {
+                        code: error.code(),
+                        message: error.into_message(),
+                    }),
+                }
+            };
+            controls.borrow_mut().answer_scene_brain(serial, reply);
+        }
+
         controls.borrow_mut().publish_clock_state(&scenario, scenario_revision, paused);
+        controls.borrow_mut().publish_scene_state(&scenario, scenario_revision, paused);
         // The activity pages say what each choice would do now.
         crate::clock_menu::publish_activities(&window, controls.borrow().clock_activities());
         controls.borrow_mut().publish_pizza_status(&scenario, scenario_revision, paused, &window);

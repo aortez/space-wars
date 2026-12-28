@@ -87,6 +87,8 @@ pub mod recovery_sensors;
 mod render;
 pub use render::{ATMOSPHERE_BANDS, ATMOSPHERE_LAYER};
 pub mod return_trial;
+mod scene;
+pub use scene::{SurfaceScenePlanet, SurfaceSceneSeat, SurfaceSceneSnapshot};
 #[cfg(feature = "sensor-profile")]
 pub mod sensor_profile;
 pub mod ship_episode;
@@ -655,6 +657,49 @@ impl SurfaceSortieState {
             Occupancy::OnFoot(_) => PilotLocation::OnFoot,
             Occupancy::Ship => PilotLocation::Aboard(pilot.vehicle),
             Occupancy::Tank(tank) => PilotLocation::InTank(tank),
+        }
+    }
+
+    /// True once the post-transfer neutral-input gate has rearmed for `player`.
+    pub fn controls_armed(&self, player: usize) -> bool {
+        self.pilots
+            .get(player)
+            .is_some_and(|pilot| pilot.controls_armed)
+    }
+
+    /// True when `player` is currently aboard a live full starship that can be
+    /// driven by the `ship_polar_v1` C3 controller (excludes escape pods).
+    pub fn can_drive_ship_c3(&self, player: usize) -> bool {
+        self.ship_live_orders(player).is_some()
+    }
+
+    /// True when `player`'s pilot is alive (or vitals are not enabled).
+    pub fn pilot_alive(&self, player: usize) -> bool {
+        self.pilots
+            .get(player)
+            .is_some_and(|pilot| pilot.vitals.is_none_or(|v| v.alive()))
+    }
+
+    /// Releases latched control inputs for `player` (used on live controller
+    /// handoffs so stale bot/C3/human commands do not keep moving the body).
+    pub fn release_seat_controls(&mut self, player: usize) {
+        let Some(pilot) = self.pilots.get_mut(player) else {
+            return;
+        };
+        pilot.input = SurfaceSortieAction::default();
+        pilot.flight_input = None;
+        pilot.wing_input = false;
+        pilot.control = SpacelingControl::default();
+        if let Some(combat) = &mut pilot.combat {
+            combat.input = combat::SurfaceWeaponAction::default();
+        }
+        if let Some(ship) = self.world.ships.get_mut(pilot.vehicle.0) {
+            ship.set_thrust(0.0);
+            ship.set_turn(0.0);
+            ship.set_brake(0.0);
+            ship.set_laser(false);
+            ship.set_cannon(false);
+            ship.laser_beam = None;
         }
     }
 

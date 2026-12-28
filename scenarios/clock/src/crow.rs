@@ -1138,6 +1138,32 @@ impl CrowVisit {
         }
     }
 
+    /// Lightweight canonical-meter kinematics and active goal for live crow
+    /// `member`: `(pos, vel, energy, optional (goal_kind, goal_pos))`.
+    pub(crate) fn member_scene_kinematics(
+        &self,
+        member: usize,
+    ) -> Option<(
+        [f32; 2],
+        [f32; 2],
+        Option<f32>,
+        Option<(&'static str, [f32; 2])>,
+    )> {
+        match &self.mode {
+            CrowVisitMode::Scripted { crows, .. } => {
+                let crow = crows.get(member)?.as_ref()?;
+                let goal = crow.destination().map(|pos| ("perch", [pos.x, pos.y]));
+                Some((
+                    [crow.position.x, crow.position.y],
+                    [crow.flight.velocity.x, crow.flight.velocity.y],
+                    None,
+                    goal,
+                ))
+            }
+            CrowVisitMode::Neural(flock) => flock.member_scene_kinematics(member),
+        }
+    }
+
     /// The scripted crows that have not left, by member.
     pub fn crows(&self) -> impl Iterator<Item = &Crow> {
         let slice: &[Option<Crow>] = match &self.mode {

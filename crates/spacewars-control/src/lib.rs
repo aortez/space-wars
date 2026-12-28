@@ -12,6 +12,7 @@ mod input;
 pub mod install;
 #[cfg(target_os = "linux")]
 pub mod network;
+mod scene;
 #[cfg(target_os = "linux")]
 pub mod update_check;
 pub use health::{
@@ -28,6 +29,12 @@ pub use clock::{
 pub use input::{
     INPUT_PRESS_COMMAND, INPUT_SCHEMA_VERSION, InputButton, InputPressRequest, InputPressResult,
     InputProfile, InputReleaseReason,
+};
+pub use scene::{
+    SCENE_BRAIN_COMMAND, SCENE_STATE_COMMAND, SCENE_STATE_SCHEMA_VERSION, SceneActor,
+    SceneActorController, SceneActorKind, SceneBrainRequest, SceneBrainResult,
+    SceneClockBrainConfig, SceneClockDigit, SceneClockSummary, SceneGoalSummary, SceneLeaseStatus,
+    ScenePlanetSummary, SceneSeatScore, SceneSpacewarsSummary, SceneState, SceneStatePredicate,
 };
 
 pub use client::{ControlClient, ControlClientError, UiStatePredicate};

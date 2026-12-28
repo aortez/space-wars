@@ -473,6 +473,30 @@ impl NeuralCrowFlock {
             .collect()
     }
 
+    pub(crate) fn member_scene_kinematics(
+        &self,
+        member: usize,
+    ) -> Option<(
+        [f32; 2],
+        [f32; 2],
+        Option<f32>,
+        Option<(&'static str, [f32; 2])>,
+    )> {
+        let m = self.member(member)?;
+        let stage = m.current_stage();
+        let goal_kind = match stage.kind {
+            StageKind::Perch => "perch",
+            StageKind::Peck => "peck",
+            StageKind::Exit => "exit",
+        };
+        Some((
+            [m.crow.position.x, m.crow.position.y],
+            [m.crow.velocity.x, m.crow.velocity.y],
+            Some(m.crow.energy.clamp(0.0, 1.0)),
+            Some((goal_kind, [stage.target.x, stage.target.y])),
+        ))
+    }
+
     pub(crate) fn observe_member_into(
         &self,
         member: usize,
@@ -663,6 +687,19 @@ impl crate::ClockState {
             return false;
         };
         visit.set_brain_controls(member, controls)
+    }
+
+    /// Lightweight canonical-meter kinematics and goal for active crow `member`.
+    pub fn crow_scene_kinematics(
+        &self,
+        member: usize,
+    ) -> Option<(
+        [f32; 2],
+        [f32; 2],
+        Option<f32>,
+        Option<(&'static str, [f32; 2])>,
+    )> {
+        self.crow_visit.as_ref()?.member_scene_kinematics(member)
     }
 }
 

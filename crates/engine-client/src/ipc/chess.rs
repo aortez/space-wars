@@ -134,6 +134,7 @@ mod tests {
         tracker: UiStateTracker,
         input: InputAutomation,
         chess: ChessActivation,
+        scene_brain: SceneBrainPending,
     }
 
     impl Socket {
@@ -155,6 +156,7 @@ mod tests {
                 tracker: UiStateTracker::default(),
                 input: InputAutomation::new(input, gamepads),
                 chess: ChessActivation::default(),
+                scene_brain: SceneBrainPending::default(),
             }
         }
 
@@ -172,6 +174,7 @@ mod tests {
                 &self.controls,
                 &mut self.input,
                 &mut self.chess,
+                &mut self.scene_brain,
             );
             reader
         }
