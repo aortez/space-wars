@@ -61,6 +61,12 @@ recedes. If the lake drains completely, the school is gone for the rest of
 the match. A rematch starts with the same school. Turning Water off keeps
 your Wildlife preference for the next wet match.
 
+Try splashing down near the school, then stop paddling. The nearest fish
+dart away, regroup and sometimes circle back for a closer look. Watch the
+spaceling’s visor turn toward them. A fast asteroid hitting the water or
+a crater throwing up spray can also startle them. [Clock’s aquarium](fish-swimming.md#how-fish-respond-to-swimmers)
+uses the same swimming behavior.
+
 **Options → Climate (next match)** affects lakes even with **Plants**
 off. The default **Varied** gives each planet its own climate for that
 world seed. To compare the same beach across matches, pick one climate

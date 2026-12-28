@@ -25,6 +25,31 @@ two corydoras retain bottom feeding pauses. This first pass changes posture,
 turn presentation and route smoothing; a new propulsion/coasting model is not
 included.
 
+## How fish respond to swimmers
+
+Clock and [Spacewars lakes](design/water.md#lake-wildlife-1151) use the
+same fish behavior in `engine_core::fish`. Each fish reacts to the previous
+positions and velocities of its neighbors, so the order in which the fish
+move cannot give the leader a head start. Fish give other species room.
+Nearby tetras also follow one another’s heading and draw together.
+
+A close swimmer or splash sends nearby fish darting away. The burst fades
+over half a second. The school then draws together more strongly for
+another three quarters of a second. A swimmer who stays quiet for 0.7 s
+can attract a fish for a short look. It leaves room for the swimmer and
+resumes its route even if the swimmer stays put.
+
+Clock checks sight lines against the digits and course. The exit route
+takes priority when the school gathers at the port. Spacewars checks for
+water around the arc between fish and swimmers on the rotating planet.
+A dry bank blocks the signal. A crater or impact must throw water into
+the air to trigger a splash response.
+
+The spaceling’s visor can follow the fish while it swims. Watching leaves
+the suit’s steering, grip, energy and air supply alone. In Spacewars,
+paddling or jumping takes precedence. In Clock, the spaceling keeps
+working toward a safe place to breathe.
+
 ## Interactive comparison
 
 ![Before and after swimming, following the same tetra at eight seconds](images/fish-swimming/comparison.png)

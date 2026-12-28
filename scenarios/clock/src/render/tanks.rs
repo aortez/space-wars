@@ -441,6 +441,7 @@ fn survivors(
         };
         let hopping = survivor.phase == Phase::Hopping;
         let pose = Pose {
+            look: None,
             hand: None,
             wave: (survivor.phase == Phase::Waving
                 || (survivor.phase == Phase::BeamedUp && survivor.stood_up && flag == 0.0))
@@ -599,6 +600,7 @@ fn escape_pod(
 /// flag beside it, its arm out to the stick as far as `plant` says.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Pose {
+    pub look: Option<Vec2>,
     pub wave: Option<f32>,
     pub flag: Option<(f32, f32)>,
     pub stride: Option<f32>,
@@ -803,7 +805,14 @@ fn draw_pilot(
     if let Some(art) = art {
         let corner = |x: usize, y: usize| {
             at(
-                facing * (x as f32 - 6.0) / PIXELS,
+                pose.look.map_or(facing, |v| {
+                    if v.x.abs() < 0.2 {
+                        facing
+                    } else {
+                        v.x.signum()
+                    }
+                }) * (x as f32 - 6.0)
+                    / PIXELS,
                 (15.0 - y as f32) / PIXELS,
             )
         };
@@ -845,7 +854,10 @@ fn draw_pilot(
     disc(
         frame,
         layer,
-        at(facing * 0.1, 0.65),
+        pose.look.map_or_else(
+            || at(facing * 0.1, 0.65),
+            |v| at(0.1 * v.x, 0.63 + 0.1 * v.y),
+        ),
         0.14 * size,
         bounds,
         faded(VISOR, color.a),

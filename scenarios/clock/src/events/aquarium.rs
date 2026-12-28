@@ -309,6 +309,14 @@ impl AquariumEvent {
         self.tick - start
     }
 
+    pub fn set_swimmer(&mut self, swimmer: Option<(Vec2, f32)>) {
+        self.school.swimmer = swimmer;
+    }
+
+    pub fn watch_school(&self, center: Vec2, angle: f32) -> Option<Vec2> {
+        self.school.watch(center, angle, self.layout)
+    }
+
     pub fn fish(&self) -> &[Fish] {
         &self.school.fish
     }

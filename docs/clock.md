@@ -5439,11 +5439,14 @@ penultimate tick, 96.39% has drained, 3.60% has been reclaimed, and 0.02% remain
 The final three seconds explicitly recover residual water, rather than treating
 all cleanup as drainage.
 
-#### Fish, digits and the duck
+#### Fish, digits and swimmers
 
 There are at most 12 steering actors, with no native fish bodies. A bounded
 96×64 navigation grid routes around lit cells, colon, AM/PM and retained course
-geometry. Fish sample water current, scatter gently near the duck, and regroup.
+geometry. Fish sample the current and share their [schooling behavior](fish-swimming.md#how-fish-respond-to-swimmers)
+with Spacewars. A duck or a stranded spaceling can startle them. If the
+swimmer stays still, a fish may come closer. The spaceling can watch the
+school while it treads water. Solid digits block the view in both directions.
 Their bodies retain a bounded pitch while facing changes through a narrowed
 turn silhouette; clear-path lookahead smooths routes between glyphs. See the
 [swimming review](fish-swimming.md) for behavior and the interactive comparison.

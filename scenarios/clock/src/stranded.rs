@@ -931,6 +931,11 @@ impl Stranded {
         }
     }
 
+    pub(crate) fn swimmer_hull(&self) -> Option<(Vec2, f32)> {
+        (self.phase == Phase::Swimming)
+            .then(|| (self.motion().position, spec(self.scale).half_height()))
+    }
+
     pub(crate) fn is_alive(&self) -> bool {
         self.phase != Phase::Dead
     }

@@ -941,6 +941,7 @@ pub(super) fn draw_spaceling(
     phase: f32,
     color: RenderColor,
     hand: Option<SurfaceHand>,
+    look: Option<Vec2>,
 ) {
     let center = snapshot.motion.position;
     let scale = spaceling_geometry::SCALE;
@@ -1014,7 +1015,10 @@ pub(super) fn draw_spaceling(
     circle(
         frame,
         5,
-        local(facing * 0.1, 0.65),
+        look.map_or_else(
+            || local(facing * 0.1, 0.65),
+            |v| local(v.x * 0.1, 0.63 + v.y * 0.1),
+        ),
         0.14 * scale,
         RenderColor::rgb(0.09, 0.16, 0.23),
     );
@@ -1260,6 +1264,15 @@ fn draw_actor(
             state.pilots[player].gait_phase,
             pilot_color(state, player),
             hand,
+            if snapshot.swimming
+                && state.pilots[player].control.walk.abs() <= 0.01
+                && !state.pilots[player].control.jump_held
+                && hand.is_none()
+            {
+                state.watch_lake_fish(snapshot.motion.position, snapshot.motion.angle)
+            } else {
+                None
+            },
         );
         if let Some(pack) = state.pilots[player].body().and_then(|body| body.jetpack()) {
             let position = snapshot.motion.position;

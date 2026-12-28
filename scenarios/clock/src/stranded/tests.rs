@@ -1599,3 +1599,39 @@ fn it_can_wait_out_a_meltdown_on_the_moving_floor() {
     assert!(visitor.holds(&blocks_of(&state), state.stranded_view()));
     assert!(visitor.leaving.is_none());
 }
+
+#[test]
+fn a_swimmer_and_the_aquarium_school_notice_one_another() {
+    use engine_core::fish::Behavior;
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 600);
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Aquarium),
+    );
+    let mut watched = 0;
+    let mut reactions = [0; 3];
+    for _ in 0..40 * 60 {
+        tick(&mut state);
+        let Some(ActiveEvent::Aquarium(aquarium)) = &state.active_event else {
+            unreachable!()
+        };
+        let visitor = spaceling(&state);
+        if let Some((center, _)) = visitor.swimmer_hull() {
+            if let Some(look) = aquarium.watch_school(center, visitor.angle) {
+                watched += 1;
+                assert!((look.length() - 1.).abs() < 1e-5);
+            }
+            for f in aquarium.fish() {
+                match f.instinct.behavior() {
+                    Behavior::Fleeing => reactions[0] += 1,
+                    Behavior::Regrouping => reactions[1] += 1,
+                    Behavior::Curious => reactions[2] += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(watched > 60);
+    assert!(reactions.iter().all(|&count| count > 0), "{reactions:?}");
+}

@@ -1,5 +1,8 @@
-//! Shared fish posture and native artwork. Hosts provide their own water,
+//! Shared schooling, fish posture and native artwork. Hosts provide their own water,
 //! navigation, world transform and clipping.
+mod schooling;
+pub use schooling::{Behavior, Instinct, Neighbors, Visitors, watch_school};
+
 use crate::Vec2;
 use engine_common::RenderColor;
 
