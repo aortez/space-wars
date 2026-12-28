@@ -170,7 +170,7 @@ impl Site {
         })
     }
 
-    fn install_soil(self, world: &mut SpacewarsState, planet: usize) -> u64 {
+    fn install_soil(self, world: &mut SpacewarsState, planet: usize, bare: bool) -> u64 {
         let cells: Vec<_> = (-HALF_WIDTH..=HALF_WIDTH)
             .flat_map(|a| (0..DEPTH).map(move |d| self.cell(a, -d)))
             .collect();
@@ -179,6 +179,25 @@ impl Site {
             .field
             .register_material(SOIL)
             .expect("reserved soil material");
+        // Keep the original founding pass intact. Adding bare soil to
+        // another planet must not reorder existing launch-pad contacts.
+        if bare
+            && world.terrain.colliders == engine_rapier::terrain::TerrainColliders::ChunkCompound
+        {
+            let changed = ground
+                .assembly
+                .replace_compound_material(
+                    &world.physics.world,
+                    &mut ground.field,
+                    &mut ground.geometry,
+                    &cells,
+                    SOIL.id,
+                )
+                .expect("current planet terrain");
+            assert_eq!(changed, cells.len());
+            ground.hash = ground.field.hash();
+            return ground.hash;
+        }
         let changed = ground
             .field
             .replace_material(&cells, SOIL.id)
@@ -236,7 +255,7 @@ impl Bed {
                             planet,
                             origin: [site.origin.x, site.origin.y],
                             up,
-                            terrain_hash: site.install_soil(world, planet),
+                            terrain_hash: site.install_soil(world, planet, true),
                         });
                         return Some(());
                     }
@@ -258,7 +277,7 @@ impl Bed {
                         up,
                         reserves: admitted.reserves,
                         sizes: admitted.sizes,
-                        terrain_hash: site.install_soil(world, planet),
+                        terrain_hash: site.install_soil(world, planet, false),
                     });
                     return Some(());
                 }
