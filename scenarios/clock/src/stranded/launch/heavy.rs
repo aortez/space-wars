@@ -33,7 +33,9 @@ use super::*;
 use engine_common::{ClockCrewLaunch, ClockCrewLaunchStage};
 use engine_material::{Beam, Connection, HULL};
 use engine_rapier::{
+    navigation::NavigationGoal,
     spaceling::{
+        jetpack::Carry,
         joinery::{
             CrawlerSled, CrewedFlight, HeavyLaunchPad, PayloadStage,
             heavy_launch::{
@@ -128,6 +130,43 @@ const STAGE_SEPARATION_DV: f32 = 2.5;
 /// Hold duration (seconds) to physically re-bolt a sheared heavy trestle
 /// floor anchor back into `ARENA_FLOOR`.
 const TRESTLE_REPAIR_SECONDS: f32 = 1.0;
+/// Hold duration (seconds) to physically unbolt a spent Stage-1 `HeavyTank`
+/// from its returned booster before airlifting it back to the spaceport.
+const UNCLAMP_SECONDS: f32 = 1.0;
+/// Maximum quiet ticks spent attempting Stage-1 tank salvage before honestly
+/// giving up and calling a normal multi-ingot resupply.
+const SALVAGE_TIMEOUT_TICKS: u64 = 95 * SECOND;
+
+#[derive(Default)]
+pub(crate) struct MonumentSalvage {
+    pub(crate) unclamp_elapsed: f32,
+    pub(crate) hand: Option<Vec2>,
+    pub(crate) carry: Option<Carry>,
+    pub(crate) carry_target: Option<Vec2>,
+    pub(crate) carry_lip_x: f32,
+    pub(crate) carry_lip_boost: f32,
+    pub(crate) carry_cleared: bool,
+    pub(crate) carry_airborne_ticks: u32,
+    pub(crate) grip_cooldown: u8,
+    pub(crate) elapsed_ticks: u64,
+    pub(crate) abandoned: bool,
+}
+
+impl MonumentSalvage {
+    pub(crate) fn reset_transient(&mut self) {
+        self.unclamp_elapsed = 0.0;
+        self.hand = None;
+        self.carry = None;
+        self.carry_target = None;
+        self.carry_lip_boost = 0.0;
+        self.carry_cleared = false;
+        self.carry_airborne_ticks = 0;
+    }
+
+    pub(crate) fn unclamp_progress(&self) -> f32 {
+        (self.unclamp_elapsed / UNCLAMP_SECONDS).clamp(0.0, 1.0)
+    }
+}
 
 /// Local `(offset, half_extents)` parts of `HEAVY_LEFT_TRESTLE` relative to its
 /// body origin at `(pad_x + HEAVY_LEFT_CENTER_X, floor_y)`.
@@ -331,6 +370,11 @@ pub(crate) struct HeavyMonument {
     pub(crate) repair_elapsed: f32,
     pub(crate) repair_bent: Option<usize>,
     pub(crate) repair_hand: Option<Vec2>,
+    /// Usable interior Clock floor X bounds (`[min_x, max_x]`) kept up to date
+    /// by `HeavyMonument::step` so salvageability checks stay honest on resize.
+    pub(crate) floor_span: [f32; 2],
+    /// Live Stage-1 `HeavyTank` salvage tool and `Carry::over_ledge` state.
+    pub(crate) salvage: MonumentSalvage,
 }
 
 impl HeavyMonument {
@@ -338,10 +382,156 @@ impl HeavyMonument {
         self.deck_y - HEAVY_DECK_TOP
     }
 
+    pub(crate) fn gantry_top(&self) -> f32 {
+        self.deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002
+    }
+
     pub(crate) fn reset_repair(&mut self) {
         self.repair_elapsed = 0.0;
         self.repair_bent = None;
         self.repair_hand = None;
+    }
+
+    pub(crate) fn reset_salvage(&mut self) {
+        self.salvage.reset_transient();
+    }
+
+    pub(crate) fn tank_clamped(&self, world: &PhysicsWorld) -> bool {
+        self.tank.as_ref().is_some_and(|tank| {
+            world.connection(self.clamp).is_some_and(|c| {
+                c.failure.is_none() && c.root_body == tank.body() && c.body == self.booster.body()
+            })
+        })
+    }
+
+    /// True once Spaceling #1's returned empty `45 kg` `HeavyTank` has been
+    /// unbolted from its spent booster and staged upright in the clear right
+    /// loading bay of `gantry_deck` (in front of the `HEAVY_FEEDSTOCK` slots).
+    pub(crate) fn tank_salvaged(&self, world: &PhysicsWorld) -> bool {
+        if self.stage_removed || self.tank_clamped(world) {
+            return false;
+        }
+        let Some(tank) = &self.tank else {
+            return false;
+        };
+        if !world.contains_body(tank.body()) || tank.fuel() > 1e-4 {
+            return false;
+        }
+        let Some(pose) = world.motion(tank.body()) else {
+            return false;
+        };
+        let loc = pose.position - Vec2::new(self.pad_x, self.deck_y);
+        let gantry_local_y = SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
+        let in_gantry_bay = loc.x >= -1.85
+            && loc.x <= -0.80
+            && loc.y >= gantry_local_y + 0.14
+            && loc.y <= gantry_local_y + 0.32;
+        let settled_upright = libm::sinf(pose.angle).abs() >= 0.98
+            && pose.linear_velocity.length() <= 0.15
+            && pose.angular_velocity.abs() <= 0.30;
+        in_gantry_bay && settled_upright
+    }
+
+    /// True while the prior flight's spent Stage-1 hull is still descending
+    /// back down toward the Clock floor after Stage-1 separation.
+    pub(crate) fn stage_returning(&self, world: &PhysicsWorld, layout: Layout) -> bool {
+        if self.stage_removed || self.salvage.abandoned || self.tank_salvaged(world) {
+            return false;
+        }
+        let Some(tank) = &self.tank else {
+            return false;
+        };
+        if !world.contains_body(tank.body()) || tank.fuel() > 1e-4 {
+            return false;
+        }
+        let Some(pose) = world.motion(tank.body()) else {
+            return false;
+        };
+        pose.position.y <= layout.bounds_max.y + DEPARTURE_MARGIN
+            && (pose.position.y > self.gantry_top() + 1.50
+                || (self.tank_clamped(world) && pose.linear_velocity.length() > 0.35))
+    }
+
+    /// True when the prior flight's returned empty `HeavyTank` is physically
+    /// intact inside usable Clock floor bounds and ready to be unbolted/carried
+    /// onto the spaceport loading bay.
+    pub(crate) fn tank_salvageable(&self, world: &PhysicsWorld) -> bool {
+        if self.stage_removed
+            || self.salvage.abandoned
+            || !self.intact(world)
+            || self.tank_salvaged(world)
+        {
+            return false;
+        }
+        let Some(tank) = &self.tank else {
+            return false;
+        };
+        if !world.contains_body(tank.body()) || tank.fuel() > 1e-4 {
+            return false;
+        }
+        let Some(pose) = world.motion(tank.body()) else {
+            return false;
+        };
+        let min_x = self.floor_span[0] + 0.40;
+        let max_x = self.floor_span[1] - 0.40;
+        let floor_y = self.floor_y();
+        let in_bounds = pose.position.x >= min_x
+            && pose.position.x <= max_x
+            && pose.position.y >= floor_y - 0.20
+            && pose.position.y <= self.gantry_top() + 5.5;
+        let settled_if_clamped = !self.tank_clamped(world)
+            || (pose.position.y <= self.gantry_top() + 1.50
+                && pose.linear_velocity.length() <= 0.35);
+        in_bounds && settled_if_clamped
+    }
+
+    /// Advance physical `1.0 s` unbolting of `self.clamp` between the spent
+    /// Stage-1 booster and its empty `HeavyTank`. Returns `true` once detached.
+    pub(crate) fn step_unclamp_tank(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        half_h: f32,
+        holding: bool,
+        dt: f32,
+    ) -> bool {
+        if !self.tank_clamped(world) {
+            self.salvage.unclamp_elapsed = 0.0;
+            self.salvage.hand = None;
+            return true;
+        }
+        let Some(tank) = &self.tank else {
+            self.reset_salvage();
+            return false;
+        };
+        let (Some(booster_pose), Some(tank_pose)) =
+            (world.motion(self.booster.body()), world.motion(tank.body()))
+        else {
+            self.reset_salvage();
+            return false;
+        };
+        if !suit.grounded() || suit.needs_get_up() || suit.relative_speed.abs() > 0.20 || holding {
+            self.salvage.unclamp_elapsed = 0.0;
+            self.salvage.hand = None;
+            return false;
+        }
+        let seam = (booster_pose.position + tank_pose.position) * 0.5;
+        let feet_y = suit.motion.position.y - half_h;
+        if (suit.motion.position.x - seam.x).abs() > 1.20 || (feet_y - self.floor_y()).abs() > 4.2 {
+            self.salvage.unclamp_elapsed = 0.0;
+            self.salvage.hand = None;
+            return false;
+        }
+        self.salvage.unclamp_elapsed += dt;
+        self.salvage.hand = Some(seam);
+        if self.salvage.unclamp_elapsed >= UNCLAMP_SECONDS {
+            world.remove_connection(self.clamp);
+            world.set_damping(tank.body(), DRAG, DRAG);
+            self.salvage.unclamp_elapsed = 0.0;
+            self.salvage.hand = None;
+            return !self.tank_clamped(world);
+        }
+        false
     }
 
     pub(crate) fn repair_progress(&self) -> f32 {
@@ -590,10 +780,16 @@ impl HeavyMonument {
             foundry_anchored: self.foundry_anchored(world),
             canopy_intact: self.canopy_intact(world),
             sled_locked: self.sled_locked(world),
+            tank_salvageable: self.tank_salvageable(world),
+            tank_salvaged: self.tank_salvaged(world),
         }
     }
 
     pub(crate) fn step(&mut self, world: &mut PhysicsWorld, layout: Layout) {
+        self.floor_span = [
+            layout.bounds_min.x + layout.frame_width,
+            layout.bounds_max.x - layout.frame_width,
+        ];
         if self.stage_removed {
             return;
         }
@@ -626,7 +822,7 @@ pub(crate) enum RecoveryDropKind {
     InitialHeavyKit,
     /// Lightweight orbital resupply capsule touching down on an existing
     /// standing `HeavyMonument`'s right trestle apron with only expendable
-    /// flight hardware (fresh dry booster, two ingots, two timber blocks).
+    /// flight hardware (fresh dry booster, required alloy ingots, two timber blocks).
     SpaceportResupply,
 }
 
@@ -1004,10 +1200,11 @@ impl HeavyPadLaunch {
     /// earlier spaceling who escaped by rocket: reuses the exact physical
     /// trestles, `ClockFoundry` (skipping `AnchorFoundry` when its `HULL`
     /// pin is still intact, or honestly re-anchoring if a storm broke it),
-    /// cantilevered gantry, and `CrawlerSled` (skipping `RollSled`/`LockSled`
-    /// when its lock is still intact), loading only fresh expendable flight
-    /// consumables (dry `HeavyBooster`, two `75 kg` ingots, two `75 kg`
-    /// timber fuel blocks).
+    /// cantilevered gantry, `CrawlerSled` (skipping `RollSled`/`LockSled`
+    /// when its lock is still intact), and any salvaged `HeavyTank` carried
+    /// back onto `gantry_deck`, loading only fresh expendable flight
+    /// consumables (dry `HeavyBooster`, 1-3 `75 kg` ingots as needed, two
+    /// `75 kg` timber fuel blocks).
     pub(crate) fn recommission_monument(
         monument: HeavyMonument,
         world: &mut PhysicsWorld,
@@ -1017,6 +1214,7 @@ impl HeavyPadLaunch {
             return None;
         }
         let was_anchored = monument.foundry_anchored(world);
+        let tank_was_salvaged = monument.tank_salvaged(world);
         let canopy = if monument.canopy_intact(world) {
             monument.canopy
         } else {
@@ -1031,14 +1229,23 @@ impl HeavyPadLaunch {
         let deck_y = monument.deck_y;
         let gantry_top_y = deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
 
-        // Clear only spent Stage-1 debris and leftover consumables; every
-        // structural body and surviving joint from the prior engineer stays
-        // untouched in place.
+        // Clear spent Stage-1 booster and leftover consumables; preserve every
+        // surviving structural body/joint AND Spaceling #1's salvaged `HeavyTank`
+        // when the next engineer physically carried it back onto the spaceport.
         world.remove_connection(monument.clamp);
         world.remove_entity(monument.booster.body().entity);
-        if let Some(old_tank) = monument.tank {
-            world.remove_entity(old_tank.body().entity);
-        }
+        let salvaged_tank = if tank_was_salvaged {
+            if let Some(ref tank) = monument.tank {
+                world.set_damping(tank.body(), DRAG, DRAG);
+                world.clear_body_forces(tank.body());
+            }
+            monument.tank
+        } else {
+            if let Some(old_tank) = monument.tank {
+                world.remove_entity(old_tank.body().entity);
+            }
+            None
+        };
         world.remove_entity(CLOCK_STARSHIP_CORE);
         for old_ingot in &monument.ore_ingots {
             world.remove_entity(old_ingot.body.entity);
@@ -1061,10 +1268,9 @@ impl HeavyPadLaunch {
             0.0,
         )?;
 
-        // Two alloy ingots when the standing blast canopy survived intact;
-        // three ingots when the canopy was sheared off so the next engineer
-        // can honestly re-forge it before smelting the flight stack.
-        let ingot_count = if canopy.is_some() { 2 } else { 3 };
+        // Pack only the alloy ingots actually needed: 1 for StarshipCore, plus
+        // 1 if the blast canopy broke, plus 1 if no salvaged HeavyTank was staged.
+        let ingot_count = usize::from(canopy.is_none()) + usize::from(salvaged_tank.is_none()) + 1;
         let mut ore_ingots = Vec::with_capacity(ingot_count);
         for (&id, &offset_x) in CLOCK_ORE_INGOTS
             .iter()
@@ -1122,7 +1328,7 @@ impl HeavyPadLaunch {
             deck_joint: monument.deck_joint,
             pad,
             booster,
-            tank: None,
+            tank: salvaged_tank,
             starship_core: None,
             feedstock,
             flight: None,
@@ -1298,6 +1504,17 @@ impl HeavyPadLaunch {
         }
         if !self.pad.sled_locked(world) {
             return Vec2::new(self.pad_x + 1.88, self.deck_y);
+        }
+        if !tank_mounted && tank_on_gantry {
+            let tx = world
+                .motion(tank.body())
+                .map_or(self.pad_x - 1.65, |m| m.position.x);
+            let land_x = if tx > self.pad_x - 1.50 {
+                (tx - 0.72).clamp(self.pad_x - 2.40, self.pad_x - 1.00)
+            } else {
+                (tx + 0.72).clamp(self.pad_x - 2.40, self.pad_x - 0.90)
+            };
+            return Vec2::new(land_x, gantry_top);
         }
         let needs_core_smelt =
             tank_mounted && tank.remaining_capacity() <= 1e-4 && self.starship_core.is_none();
@@ -1526,7 +1743,7 @@ impl HeavyPadLaunch {
         false
     }
 
-    pub(crate) fn into_monument(self) -> HeavyMonument {
+    pub(crate) fn into_monument(self, layout: Layout) -> HeavyMonument {
         HeavyMonument {
             pad_x: self.pad_x,
             deck_y: self.deck_y,
@@ -1551,6 +1768,11 @@ impl HeavyPadLaunch {
             repair_elapsed: 0.0,
             repair_bent: None,
             repair_hand: None,
+            floor_span: [
+                layout.bounds_min.x + layout.frame_width,
+                layout.bounds_max.x - layout.frame_width,
+            ],
+            salvage: MonumentSalvage::default(),
         }
     }
 }
@@ -1624,13 +1846,13 @@ impl Stranded {
         };
         let walk = (step_dx * 2.2).clamp(-0.55, 0.55);
         self.facing = walk.signum();
+        if self.phase != Phase::Walking {
+            self.enter(Phase::Walking);
+        }
         self.control = SpacelingControl {
             walk,
             jump_held: false,
         };
-        if self.phase != Phase::Walking {
-            self.enter(Phase::Walking);
-        }
         self.place = Place::Floor(self.feet);
         true
     }
@@ -1643,14 +1865,11 @@ impl Stranded {
         world: &mut PhysicsWorld,
         suit: SpacelingSnapshot,
         around: Surroundings<'_>,
-        monument: Option<&mut HeavyMonument>,
+        monument: &mut HeavyMonument,
     ) -> bool {
         if self.heavy_launch.is_some() || self.launch.is_some() || self.launch_prep.is_some() {
             return false;
         }
-        let Some(monument) = monument else {
-            return false;
-        };
         if !around.quiet_floor() {
             monument.reset_repair();
             return false;
@@ -1807,6 +2026,790 @@ impl Stranded {
                 return true;
             }
             // Recharge in place rather than wandering away from a repairable monument.
+            self.control = SpacelingControl::default();
+            if self.phase != Phase::Standing {
+                self.enter(Phase::Standing);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Walk or fly to Spaceling #1's returned spent Stage-1 booster on the
+    /// Clock floor, physically unbolt `monument.clamp` (`1.0 s`), grip the
+    /// empty `45 kg` `HeavyTank`, and jetpack-carry it upright back onto the
+    /// clear right loading bay of `gantry_deck` before `SpaceportResupply` is
+    /// dispatched.
+    pub(in crate::stranded) fn tend_monument_salvage(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        around: Surroundings<'_>,
+        monument: &mut HeavyMonument,
+    ) -> bool {
+        if self.heavy_launch.is_some() || self.launch.is_some() || self.launch_prep.is_some() {
+            return false;
+        }
+        monument.salvage.grip_cooldown = monument.salvage.grip_cooldown.saturating_sub(1);
+        if !around.quiet_floor() || !monument.intact(world) {
+            monument.reset_salvage();
+            return false;
+        }
+        let Some(tank) = monument.tank.as_ref() else {
+            monument.reset_salvage();
+            return false;
+        };
+        let tank_body = tank.body();
+        let tank_collider = tank.collider();
+        let holding_tank = self
+            .spaceling
+            .grip(world)
+            .is_some_and(|g| g.collider == tank_collider);
+        if !holding_tank {
+            if monument.stage_returning(world, self.layout) {
+                monument.reset_salvage();
+                return false;
+            }
+            if monument.tank_salvaged(world) || !monument.tank_salvageable(world) {
+                monument.reset_salvage();
+                // Wait calmly on the spaceport or clear outer floor while
+                // SpaceportResupply descends so idle wandering never drops
+                // into the sealed exhaust pit underneath the trestle.
+                let on_spaceport = suit.grounded()
+                    && !suit.needs_get_up()
+                    && suit.support.is_some_and(|s| {
+                        let e = s.collider.entity;
+                        e == HEAVY_GANTRY_DECK
+                            || e == HEAVY_LEFT_TRESTLE
+                            || e == CLOCK_FOUNDRY
+                            || e == HEAVY_RIGHT_TRESTLE
+                            || e == HEAVY_SLED
+                    });
+                let on_clear_outer_floor = suit.grounded()
+                    && !suit.needs_get_up()
+                    && (self.feet.y - monument.floor_y()).abs() <= 0.45
+                    && (self.feet.x <= monument.pad_x - HEAVY_LEFT_OUTER - 0.40
+                        || self.feet.x >= monument.pad_x + HEAVY_RIGHT_OUTER + 0.40);
+                if on_spaceport || on_clear_outer_floor {
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                return false;
+            }
+        }
+        let Some(tank_pose) = world.motion(tank_body) else {
+            monument.reset_salvage();
+            return false;
+        };
+
+        monument.salvage.elapsed_ticks += 1;
+        if monument.salvage.elapsed_ticks > SALVAGE_TIMEOUT_TICKS {
+            if holding_tank {
+                self.spaceling.release_grip(world);
+            }
+            monument.reset_salvage();
+            monument.salvage.abandoned = true;
+            return false;
+        }
+
+        let floor_y = monument.floor_y();
+        let deck_y = monument.deck_y;
+        let gantry_top = monument.gantry_top();
+        let gantry_local_y = SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
+        let half_h = self.spaceling.spec().half_height();
+        let pad_left = monument.pad_x - HEAVY_LEFT_OUTER;
+        let pad_right = monument.pad_x + HEAVY_RIGHT_OUTER;
+
+        // 1. Holding the unbolted 45 kg HeavyTank: carry it back onto the
+        //    clear right loading bay of `gantry_deck` and stage it upright.
+        if holding_tank {
+            monument.salvage.unclamp_elapsed = 0.0;
+            monument.salvage.hand = None;
+            let loc = tank_pose.position - Vec2::new(monument.pad_x, deck_y);
+            let on_deck = suit
+                .support
+                .is_some_and(|s| s.collider.entity == HEAVY_GANTRY_DECK);
+            let on_right_trestle = suit.support.is_some_and(|s| {
+                s.collider.entity == HEAVY_RIGHT_TRESTLE || s.collider.entity == HEAVY_SLED
+            });
+            let on_left_trestle = suit.support.is_some_and(|s| {
+                s.collider.entity == HEAVY_LEFT_TRESTLE || s.collider.entity == CLOCK_FOUNDRY
+            });
+            let over_gantry_tip = on_deck
+                || (!suit.grounded()
+                    && monument.salvage.carry.is_none()
+                    && self.feet.x >= monument.pad_x - 4.05
+                    && self.feet.x <= monument.pad_x - 0.55
+                    && self.feet.y >= gantry_top - 0.10
+                    && self.feet.y <= gantry_top + 1.05);
+            let in_gantry_bay = over_gantry_tip
+                && loc.x >= -3.85
+                && loc.x <= -0.65
+                && loc.y >= gantry_local_y - 0.15;
+
+            if in_gantry_bay {
+                monument.salvage.carry = None;
+                monument.salvage.carry_target = None;
+                monument.salvage.carry_airborne_ticks = 0;
+                let upright_sin = libm::sinf(tank_pose.angle).abs();
+                if upright_sin >= 0.92 {
+                    if on_deck && loc.x > -1.05 {
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: -0.28,
+                            jump_held: false,
+                        };
+                    } else if on_deck && loc.x < -1.72 {
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: 0.35,
+                            jump_held: false,
+                        };
+                    } else {
+                        // Hold steady until boots are planted on `gantry_deck`
+                        // and tank velocity decays, then release cleanly inside
+                        // `[-1.72, -1.05]` (well clear of `-2.65` feedstock and
+                        // `-0.284` right lip so `CrewLauncher::GripTank` stands
+                        // flat on open deck).
+                        if on_deck
+                            && monument.salvage.grip_cooldown == 0
+                            && suit.relative_speed.abs() <= 0.20
+                            && tank_pose.linear_velocity.length() <= 0.30
+                        {
+                            self.spaceling.release_grip(world);
+                            monument.salvage.grip_cooldown = 36;
+                        }
+                        if self.phase != Phase::Standing {
+                            self.enter(Phase::Standing);
+                        }
+                        self.control = SpacelingControl::default();
+                    }
+                } else if upright_sin >= 0.84
+                    && loc.x >= -3.55
+                    && loc.x <= -0.95
+                    && loc.y <= gantry_local_y + 0.95
+                    && self.feet.y <= gantry_top + 1.05
+                    && monument.salvage.grip_cooldown == 0
+                {
+                    // Rotated decisively past 57 deg (well past the 40.6 deg
+                    // corner equilibrium) on `gantry_deck`: release grip now so
+                    // gravity snaps the tank flat onto its wide 0.56 m base.
+                    self.spaceling.release_grip(world);
+                    monument.salvage.grip_cooldown = 36;
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.control = SpacelingControl::default();
+                } else if suit.motion.position.x > tank_pose.position.x {
+                    // Never tip-pull RIGHT toward the `-0.284` exhaust-pit cliff!
+                    // Release cleanly on `gantry_deck` so section 2 hops over
+                    // to the tank's LEFT side and tips it safely INLAND (`-1.0`).
+                    if on_deck && monument.salvage.grip_cooldown == 0 {
+                        self.spaceling.release_grip(world);
+                        monument.salvage.grip_cooldown = 20;
+                    }
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.control = SpacelingControl::default();
+                } else if on_deck && loc.x < -1.50 {
+                    // Push the sideways tank rightward to `-1.45` first so an
+                    // inland leftward tip-pull has ample safe deck to the left.
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.38,
+                        jump_held: false,
+                    };
+                } else {
+                    // Standing LEFT of a sideways tank (`loc.x >= -1.50`):
+                    // lift its top-left corner ~0.55 m and pull INLAND (`-1.0`)
+                    // so it rotates cleanly past 57 deg onto its `0.56 m` base.
+                    let phase = monument.salvage.elapsed_ticks % 48;
+                    let jump_held = phase < 6
+                        && self.feet.y < gantry_top + 0.55
+                        && self.spaceling.energy() >= 0.25;
+                    let walk = if phase < 18 { -0.70 } else { 0.0 };
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl { walk, jump_held };
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Continue active Carry hop until it launches, flies, and lands back
+            // down cleanly on a surface.
+            if let (Some(carry), Some(target)) = (
+                monument.salvage.carry.as_mut(),
+                monument.salvage.carry_target,
+            ) {
+                if carry.launched() {
+                    monument.salvage.carry_airborne_ticks += 1;
+                    let moving_left = target.x < monument.salvage.carry_lip_x;
+                    let past_lip = if moving_left {
+                        self.feet.x <= monument.salvage.carry_lip_x
+                    } else {
+                        self.feet.x >= monument.salvage.carry_lip_x
+                    };
+                    if past_lip && suit.motion.position.y >= target.y + 0.15 {
+                        monument.salvage.carry_cleared = true;
+                    }
+                }
+                let landed_after_flight = monument.salvage.carry_airborne_ticks >= 25
+                    && suit.grounded()
+                    && ((suit.motion.position.x - target.x).abs() <= 0.85
+                        || monument.salvage.carry_airborne_ticks >= 140);
+                if landed_after_flight || monument.salvage.carry_airborne_ticks >= 260 {
+                    monument.salvage.carry = None;
+                    monument.salvage.carry_target = None;
+                    monument.salvage.carry_lip_boost = 0.0;
+                    monument.salvage.carry_cleared = false;
+                    monument.salvage.carry_airborne_ticks = 0;
+                    self.control = SpacelingControl::default();
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let goal_y = if monument.salvage.carry_cleared {
+                    target.y
+                } else {
+                    target.y + monument.salvage.carry_lip_boost
+                };
+                if let Some(pack) = self.spaceling.jetpack() {
+                    let ctrl = carry.control(
+                        &suit,
+                        pack,
+                        NavigationGoal {
+                            id: 0,
+                            position: Vec2::new(target.x, goal_y),
+                            velocity: Vec2::ZERO,
+                            arrival: None,
+                            deadline_ticks: None,
+                        },
+                        DT,
+                    );
+                    let next_phase = if carry.launched() || ctrl.walk != 0.0 || ctrl.jump_held {
+                        Phase::Walking
+                    } else {
+                        Phase::Standing
+                    };
+                    if self.phase != next_phase {
+                        self.enter(next_phase);
+                    }
+                    self.control = ctrl;
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+            }
+
+            if !suit.grounded() || suit.needs_get_up() {
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Grounded while holding HeavyTank: pick the next physical walk or
+            // Carry relay step into the loading bay.
+            if on_deck {
+                let walk = if loc.x > -1.05 {
+                    -0.28
+                } else if loc.x < -2.00 {
+                    0.25
+                } else {
+                    0.0
+                };
+                let next_phase = if walk == 0.0 {
+                    Phase::Standing
+                } else {
+                    Phase::Walking
+                };
+                if self.phase != next_phase {
+                    self.enter(next_phase);
+                }
+                self.control = SpacelingControl {
+                    walk,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            if on_right_trestle {
+                if tank_pose.position.x > suit.motion.position.x + 0.08 {
+                    if tank_pose.position.x > pad_right - 1.15
+                        && self.feet.x > monument.pad_x + 0.65
+                    {
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: -0.32,
+                            jump_held: false,
+                        };
+                        self.place = Place::Floor(self.feet);
+                        return true;
+                    }
+                    if monument.salvage.grip_cooldown == 0 {
+                        self.spaceling.release_grip(world);
+                        monument.salvage.grip_cooldown = 16;
+                    }
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if self.feet.x < monument.pad_x + 0.90 {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.35,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let target = Vec2::new(monument.pad_x - 1.60, gantry_top + half_h);
+                let approach = (monument.pad_x + 1.05 - target.x).max(2.2);
+                monument.salvage.carry = Some(Carry::over_ledge(approach));
+                monument.salvage.carry_target = Some(target);
+                monument.salvage.carry_lip_x = monument.pad_x - 1.05;
+                monument.salvage.carry_lip_boost = 0.42;
+                monument.salvage.carry_cleared = false;
+                monument.salvage.carry_airborne_ticks = 0;
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            if on_left_trestle {
+                if tank_pose.position.x < suit.motion.position.x - 0.08
+                    && monument.salvage.grip_cooldown == 0
+                {
+                    self.spaceling.release_grip(world);
+                    monument.salvage.grip_cooldown = 16;
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if self.feet.x < monument.pad_x - 6.65 {
+                    let target = Vec2::new(
+                        monument.pad_x - 5.55,
+                        deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y + half_h,
+                    );
+                    monument.salvage.carry = Some(Carry::default());
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = monument.pad_x - 6.60;
+                    monument.salvage.carry_lip_boost = 0.25;
+                    monument.salvage.carry_cleared = false;
+                    monument.salvage.carry_airborne_ticks = 0;
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if self.feet.x > monument.pad_x - 5.25 {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: -0.35,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                // Lift straight from ClockFoundry (`-5.55`) onto the empty
+                // right loading bay of `gantry_deck` (`-1.75`), identical to
+                // `AirliftTank`, before `SpaceportResupply` spawns fuel blocks.
+                let target = Vec2::new(monument.pad_x - 1.75, gantry_top + half_h);
+                let approach = (self.feet.x.min(monument.pad_x - 5.35) - target.x).min(-1.0);
+                monument.salvage.carry = Some(Carry::over_ledge(approach));
+                monument.salvage.carry_target = Some(target);
+                monument.salvage.carry_lip_x = monument.pad_x - 2.65;
+                monument.salvage.carry_lip_boost = 0.25;
+                monument.salvage.carry_cleared = false;
+                monument.salvage.carry_airborne_ticks = 0;
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Carrying HeavyTank on ARENA_FLOOR: relay toward the nearer
+            // elevated trestle wing and lift cleanly up onto its deck.
+            let on_right_floor = self.feet.x >= monument.pad_x;
+            let wrong_hand = if on_right_floor {
+                tank_pose.position.x > suit.motion.position.x + 0.08
+            } else {
+                tank_pose.position.x < suit.motion.position.x - 0.08
+            };
+            if wrong_hand && monument.salvage.grip_cooldown == 0 {
+                self.spaceling.release_grip(world);
+                monument.salvage.grip_cooldown = 16;
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            let drain = self.layout.drain_half_width() + 1.2;
+            if on_right_floor {
+                // Step back clear of the right trestle sill overhang so the
+                // forward-held 45 kg tank rises in 100% open sky.
+                if self.feet.x < pad_right + 1.60 {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.35,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let trestle_target = Vec2::new(monument.pad_x + 1.15, deck_y + half_h);
+                if self.feet.x <= pad_right + 4.8 {
+                    let approach = (pad_right + 1.45 - trestle_target.x).max(2.4);
+                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                    monument.salvage.carry_target = Some(trestle_target);
+                    monument.salvage.carry_lip_x = pad_right - 0.55;
+                    monument.salvage.carry_lip_boost = 0.45;
+                } else {
+                    let mut hop_x = (self.feet.x - 4.5).max(pad_right + 2.0);
+                    if hop_x.abs() < drain {
+                        hop_x = (-drain).max(pad_right + 2.0);
+                    }
+                    let target = Vec2::new(hop_x, floor_y + half_h);
+                    monument.salvage.carry = Some(Carry::default());
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = hop_x;
+                    monument.salvage.carry_lip_boost = 0.0;
+                }
+            } else {
+                // Step back clear of the left trestle sill overhang before climbing.
+                if self.feet.x > pad_left - 1.60 {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: -0.35,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let trestle_target = Vec2::new(monument.pad_x - 7.55, deck_y + half_h);
+                if self.feet.x >= pad_left - 4.8 {
+                    let approach = (pad_left - 1.45 - trestle_target.x).min(-2.4);
+                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                    monument.salvage.carry_target = Some(trestle_target);
+                    monument.salvage.carry_lip_x = pad_left + 0.55;
+                    monument.salvage.carry_lip_boost = 0.45;
+                } else {
+                    let mut hop_x = (self.feet.x + 4.5).min(pad_left - 2.0);
+                    if hop_x.abs() < drain {
+                        hop_x = drain.min(pad_left - 2.0);
+                    }
+                    let target = Vec2::new(hop_x, floor_y + half_h);
+                    monument.salvage.carry = Some(Carry::default());
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = hop_x;
+                    monument.salvage.carry_lip_boost = 0.0;
+                }
+            }
+            monument.salvage.carry_cleared = false;
+            monument.salvage.carry_airborne_ticks = 0;
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // 2. Not holding HeavyTank: approach its outward face, unbolt
+        //    `monument.clamp` (1.0 s) if still attached, and grip the tank.
+        monument.salvage.carry = None;
+        monument.salvage.carry_target = None;
+        // If the unbolted tank is ALREADY upright inside the gantry loading bay
+        // and simply finishing its slap-down settle, stand clear instead of
+        // walking or flying into it!
+        let tank_loc = tank_pose.position - Vec2::new(monument.pad_x, deck_y);
+        let tank_sin = libm::sinf(tank_pose.angle).abs();
+        let settling_in_bay = !monument.tank_clamped(world)
+            && tank_loc.x >= -3.80
+            && tank_loc.x <= -0.80
+            && tank_loc.y >= gantry_local_y - 0.15
+            && tank_loc.y <= gantry_local_y + 0.95
+            && ((tank_loc.x >= -1.85 && tank_sin >= 0.85)
+                || (tank_sin >= 0.82
+                    && (tank_pose.linear_velocity.length() > 0.12
+                        || tank_pose.angular_velocity.abs() > 0.25)));
+        if settling_in_bay {
+            if self.phase != Phase::Standing {
+                self.enter(Phase::Standing);
+            }
+            self.control = SpacelingControl::default();
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+        let on_deck = suit
+            .support
+            .is_some_and(|s| s.collider.entity == HEAVY_GANTRY_DECK);
+        let stand_y = if tank_pose.position.y >= gantry_top - 0.15 {
+            gantry_top
+        } else if tank_pose.position.y >= deck_y - 0.15 {
+            deck_y
+        } else {
+            floor_y
+        };
+        let outward = if stand_y >= gantry_top - 0.05 {
+            // Always grip a gantry-deck tank from its LEFT (inland) side so
+            // pushing right, pulling left, and tipping sideways upright ALL
+            // keep the pilot safely away from the `-0.284` exhaust-pit cliff.
+            -1.0_f32
+        } else if tank_pose.position.x >= monument.pad_x {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
+        let (min_x, max_x) = if stand_y >= gantry_top - 0.05 {
+            (monument.pad_x - 3.95, monument.pad_x - 0.85)
+        } else if stand_y >= deck_y - 0.05 {
+            if tank_pose.position.x >= monument.pad_x {
+                (monument.pad_x + 0.55, pad_right - 0.35)
+            } else {
+                (pad_left + 0.35, monument.pad_x - 0.55)
+            }
+        } else {
+            (monument.floor_span[0] + 0.45, monument.floor_span[1] - 0.45)
+        };
+        let stand_offset = if monument.tank_clamped(world) {
+            0.72
+        } else {
+            0.62
+        };
+        let prefer_x = tank_pose.position.x + outward * stand_offset;
+        let (stand_x, want_facing) = if prefer_x >= min_x && prefer_x <= max_x {
+            (prefer_x, -outward)
+        } else {
+            (
+                (tank_pose.position.x - outward * stand_offset).clamp(min_x, max_x),
+                outward,
+            )
+        };
+        let spot = Vec2::new(stand_x, stand_y);
+        let dx = spot.x - self.feet.x;
+        let dy = (self.feet.y - spot.y).abs();
+
+        if dx.abs() <= 0.65 && dy <= 0.45 && suit.grounded() && !suit.needs_get_up() {
+            if self.spaceling.grip(world).is_some() {
+                self.spaceling.release_grip(world);
+                monument.salvage.unclamp_elapsed = 0.0;
+                monument.salvage.hand = None;
+                return true;
+            }
+            let clamped = monument.tank_clamped(world);
+            let close_enough = dx.abs() <= 0.18
+                || (!clamped
+                    && self
+                        .spaceling
+                        .grip_target(world, want_facing, |id| id == tank_collider)
+                        .is_some());
+            if !close_enough {
+                monument.salvage.unclamp_elapsed = 0.0;
+                monument.salvage.hand = None;
+                let walk = (dx * 2.2).clamp(-0.45, 0.45);
+                self.facing = walk.signum();
+                self.control = SpacelingControl {
+                    walk,
+                    jump_held: false,
+                };
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if self.facing * want_facing < 0.0 {
+                monument.salvage.unclamp_elapsed = 0.0;
+                monument.salvage.hand = None;
+                self.facing = want_facing;
+                self.control = SpacelingControl {
+                    walk: 0.12 * want_facing,
+                    jump_held: false,
+                };
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if suit.relative_speed.abs() > 0.16 {
+                monument.salvage.unclamp_elapsed = 0.0;
+                monument.salvage.hand = None;
+                self.control = SpacelingControl::default();
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if clamped {
+                monument.step_unclamp_tank(world, suit, half_h, false, DT);
+                self.control = SpacelingControl::default();
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if monument.salvage.grip_cooldown == 0
+                && self
+                    .spaceling
+                    .grip_target(world, self.facing, |id| id == tank_collider)
+                    .is_some()
+            {
+                self.spaceling
+                    .control_grip(world, &mut self.facing, 0.0, true, |id| id == tank_collider);
+                monument.salvage.grip_cooldown = 14;
+                self.control = SpacelingControl::default();
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            // Gently nudge closer if just outside hand reach.
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl {
+                walk: 0.20 * want_facing,
+                jump_held: false,
+            };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // Navigate across open floor or via jetpack hop to the salvage stand spot.
+        monument.salvage.unclamp_elapsed = 0.0;
+        monument.salvage.hand = None;
+        let same_side_of_tank =
+            (self.feet.x - tank_pose.position.x) * (spot.x - tank_pose.position.x) >= 0.0;
+        let on_tank = suit
+            .support
+            .is_some_and(|s| s.collider.entity == HEAVY_TANK);
+        let past_tank_clearance = if spot.x < tank_pose.position.x {
+            self.feet.x <= tank_pose.position.x - 0.52
+        } else {
+            self.feet.x >= tank_pose.position.x + 0.52
+        };
+        let on_or_above_deck = stand_y >= gantry_top - 0.05
+            && self.feet.x >= monument.pad_x - 4.15
+            && self.feet.x <= monument.pad_x - 0.35
+            && self.feet.y >= gantry_top - 0.15
+            && self.feet.y <= gantry_top + 2.20
+            && !suit.needs_get_up();
+        if on_or_above_deck
+            && (on_tank || !same_side_of_tank || (!suit.grounded() && !past_tank_clearance))
+        {
+            // Hop cleanly OVER the tank on `gantry_deck` instead of letting
+            // low-altitude `Flight` bulldoze it horizontally across the deck.
+            self.spaceling.release_grip(world);
+            let dir = (spot.x - tank_pose.position.x).signum();
+            let clear_height = self.feet.y >= gantry_top + 0.75;
+            let walk = if clear_height { 0.80 * dir } else { 0.0 };
+            let jump_held = self.feet.y < gantry_top + 0.92;
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl { walk, jump_held };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+        if on_or_above_deck && !suit.grounded() {
+            self.control = SpacelingControl::default();
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+        let outer_clear = dy <= 0.45
+            && suit.grounded()
+            && !suit.needs_get_up()
+            && dx.abs() <= 6.0
+            && same_side_of_tank
+            && ((on_deck && stand_y >= gantry_top - 0.05)
+                || (spot.x <= pad_left - 0.10 && self.feet.x <= pad_left - 0.10)
+                || (spot.x >= pad_right + 0.10 && self.feet.x >= pad_right + 0.10));
+        if outer_clear {
+            self.spaceling.release_grip(world);
+            let walk = (dx * 1.8).clamp(-0.55, 0.55);
+            if walk != 0.0 {
+                self.facing = walk.signum();
+            }
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl {
+                walk,
+                jump_held: false,
+            };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        if suit.grounded() && !suit.needs_get_up() {
+            self.spaceling.release_grip(world);
+            if self.step_clear_of_trestle_sill(suit, monument.pad_x, floor_y, spot.x) {
+                return true;
+            }
+            let crossing_pad = (self.feet.x <= pad_left && spot.x >= pad_right)
+                || (self.feet.x >= pad_right && spot.x <= pad_left);
+            if self.spaceling.energy() >= 0.85 {
+                let gantry_hop = Vec2::new(monument.pad_x - 1.55, gantry_top);
+                let destination = if crossing_pad && self.reachable(world, gantry_hop) {
+                    gantry_hop
+                } else if !crossing_pad && self.reachable(world, spot) {
+                    spot
+                } else if self.reachable(world, gantry_hop)
+                    && (self.feet.x - gantry_hop.x).abs() > 1.2
+                    && (spot.x - gantry_hop.x).abs() < (spot.x - self.feet.x).abs()
+                {
+                    gantry_hop
+                } else {
+                    let pad_min = pad_left - 0.8;
+                    let pad_max = pad_right + 0.8;
+                    let mid_x = (self.feet.x + spot.x) * 0.5;
+                    let drain = self.layout.drain_half_width() + 1.2;
+                    let mut safe_x = if mid_x.abs() < drain {
+                        drain * (spot.x - self.feet.x).signum()
+                    } else {
+                        mid_x
+                    };
+                    if safe_x > pad_min && safe_x < pad_max {
+                        let right_clear = pad_max + 0.4;
+                        let left_clear = pad_min - 0.4;
+                        let min_bound = self.layout.bounds_min.x + self.layout.frame_width + 1.2;
+                        let max_bound = self.layout.bounds_max.x - self.layout.frame_width - 1.2;
+                        safe_x = if (self.feet.x - right_clear).abs()
+                            <= (self.feet.x - left_clear).abs()
+                            && right_clear <= max_bound
+                            && right_clear.abs() >= drain
+                        {
+                            right_clear
+                        } else if left_clear >= min_bound && left_clear.abs() >= drain {
+                            left_clear
+                        } else {
+                            right_clear.clamp(min_bound, max_bound)
+                        };
+                    }
+                    Vec2::new(safe_x, self.layout.floor_y)
+                };
+                self.fly(Place::Floor(destination));
+                return true;
+            }
             self.control = SpacelingControl::default();
             if self.phase != Phase::Standing {
                 self.enter(Phase::Standing);

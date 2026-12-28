@@ -2727,6 +2727,14 @@ pub struct ClockSpaceportMonument {
     pub canopy_intact: bool,
     /// True while the CrawlerSled remains locked over the exhaust blast shaft.
     pub sled_locked: bool,
+    /// True when the prior flight's returned empty Stage-1 `HeavyTank` is
+    /// physically intact on the Clock floor/trestle and ready to salvage.
+    #[serde(default)]
+    pub tank_salvageable: bool,
+    /// True once the returned Stage-1 `HeavyTank` has been unbolted and staged
+    /// onto the spaceport loading bay for direct reuse on the next flight.
+    #[serde(default)]
+    pub tank_salvaged: bool,
 }
 
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,

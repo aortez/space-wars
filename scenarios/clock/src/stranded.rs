@@ -1662,6 +1662,7 @@ impl Stranded {
             self.act(world, around, snapshot, flag, monument);
         } else if let Some(monument) = monument {
             monument.reset_repair();
+            monument.reset_salvage();
         }
         // The last stride of an unsuccessful search can itself bring
         // the missing piece into view.
@@ -1726,8 +1727,15 @@ impl Stranded {
             && snapshot.motion.angular_velocity.abs() < REST_SPIN;
         self.still = if standing { self.still + 1 } else { 0 };
         self.control = SpacelingControl::default();
-        if self.phase != Phase::GettingUp && snapshot.needs_get_up() {
+        let midair_salvage_carry = monument
+            .as_deref()
+            .is_some_and(|m| m.salvage.carry.is_some_and(|c| c.launched()) && !snapshot.grounded());
+        if self.phase != Phase::GettingUp && snapshot.needs_get_up() && !midair_salvage_carry {
             self.abandon_work(world);
+            if let Some(monument) = monument {
+                monument.reset_repair();
+                monument.reset_salvage();
+            }
             self.knockdowns += 1;
             self.pressed = None;
             return self.enter(Phase::GettingUp);
@@ -1740,9 +1748,16 @@ impl Stranded {
             return self.dodge(world, around);
         }
         self.try_start_launch_prep(world, snapshot, around);
-        if self.tend_heavy_launch(world, snapshot, around)
-            || self.tend_monument_repair(world, snapshot, around, monument)
-            || self.tend_launch(world, snapshot, around)
+        if self.tend_heavy_launch(world, snapshot, around) {
+            return;
+        }
+        if let Some(monument) = monument
+            && (self.tend_monument_repair(world, snapshot, around, monument)
+                || self.tend_monument_salvage(world, snapshot, around, monument))
+        {
+            return;
+        }
+        if self.tend_launch(world, snapshot, around)
             || self.tend_launch_prep(world, snapshot, around)
             || self.tend_workshop(world, snapshot, around)
             || self.tend_wood(world, snapshot, around)
@@ -2207,14 +2222,29 @@ impl Scene {
             .monument
             .as_ref()
             .is_some_and(|monument| monument.repairable_trestles(world));
+        let holding_monument_tank = self.monument.as_ref().is_some_and(|monument| {
+            spaceling.spaceling.grip(world).is_some_and(|g| {
+                monument
+                    .tank
+                    .as_ref()
+                    .is_some_and(|t| g.collider == t.collider())
+            })
+        });
+        let monument_salvaging = self.monument.as_ref().is_some_and(|monument| {
+            monument.intact(world)
+                && (monument.stage_returning(world, spaceling.layout)
+                    || monument.tank_salvageable(world)
+                    || holding_monument_tank)
+        });
         let monument_waiting = spaceling.heavy_launch.is_none()
             && spaceling.launch.is_none()
             && spaceling.launch_prep.is_none()
-            && monument_intact;
+            && monument_intact
+            && !monument_salvaging;
         let monument_repairing = spaceling.heavy_launch.is_none()
             && spaceling.launch.is_none()
             && spaceling.launch_prep.is_none()
-            && monument_repairable;
+            && (monument_repairable || monument_salvaging);
         spaceling.recovery_pending = self.recovery_drop.is_some()
             || beacon_waiting
             || monument_waiting
@@ -2277,11 +2307,18 @@ impl Scene {
                     spaceling.monument_quiet_ticks = 0;
                 }
             } else if monument_waiting {
-                if around.quiet_floor() {
+                let pilot_settled = spaceling
+                    .spaceling
+                    .snapshot(world)
+                    .is_some_and(|s| s.grounded() && !s.needs_get_up());
+                if around.quiet_floor() && pilot_settled {
                     spaceling.monument_quiet_ticks += 1;
                     if spaceling.monument_quiet_ticks >= launch::MONUMENT_SURVEY_DELAY
                         && let Some(monument) = &self.monument
                         && monument.intact(world)
+                        && !monument.stage_returning(world, spaceling.layout)
+                        && !monument.tank_salvageable(world)
+                        && spaceling.spaceling.grip(world).is_none()
                     {
                         self.recovery_drop = launch::RecoveryDrop::insert_resupply(
                             world,
@@ -2295,6 +2332,7 @@ impl Scene {
                     spaceling.monument_quiet_ticks = 0;
                 }
             } else if beacon_waiting {
+                spaceling.monument_quiet_ticks = 0;
                 if around.quiet_floor() {
                     spaceling.beacon_quiet_ticks += 1;
                     if spaceling.beacon_quiet_ticks >= launch::BEACON_RESPONSE_DELAY {
@@ -2322,6 +2360,8 @@ impl Scene {
                 } else {
                     spaceling.beacon_quiet_ticks = 0;
                 }
+            } else {
+                spaceling.monument_quiet_ticks = 0;
             }
         }
         let Some(gone) = gone else {
@@ -2366,7 +2406,7 @@ impl Scene {
             pilot.remove_perch(world);
             world.remove_entity(pilot.spaceling.body().entity);
             if let Some(heavy) = pilot.heavy_launch.take() {
-                self.monument = Some(heavy.into_monument());
+                self.monument = Some(heavy.into_monument(pilot.layout));
             }
             self.accounting.rockets_launched += 1;
             self.accounting.escaped_by_rocket += 1;
