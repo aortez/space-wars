@@ -2251,9 +2251,10 @@ impl ClientScenario for ClockClientScenario {
             }
             if let Some(crew) = state.spaceling.and_then(|p| p.crew_launch) {
                 diag.push_str(&format!(
-                    "\nclock_crew_launch_stage={:?}\nclock_crew_launch_foundry_anchored={}\nclock_crew_launch_casts={}\nclock_crew_launch_core_mounted={}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}",
+                    "\nclock_crew_launch_stage={:?}\nclock_crew_launch_foundry_anchored={}\nclock_crew_launch_canopy_mounted={}\nclock_crew_launch_casts={}\nclock_crew_launch_core_mounted={}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}",
                     crew.stage,
                     crew.foundry_anchored,
+                    crew.canopy_mounted,
                     crew.casts_completed,
                     crew.core_mounted,
                     crew.fuel_grams,
@@ -2264,10 +2265,11 @@ impl ClientScenario for ClockClientScenario {
             }
             if let Some(monument) = state.monument {
                 diag.push_str(&format!(
-                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_foundry_anchored={}\nclock_monument_sled_locked={}",
+                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_foundry_anchored={}\nclock_monument_canopy_intact={}\nclock_monument_sled_locked={}",
                     monument.launches_completed,
                     monument.intact,
                     monument.foundry_anchored,
+                    monument.canopy_intact,
                     monument.sled_locked,
                 ));
             }

@@ -797,6 +797,7 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
         let init_diag = spaceling(&state).diagnostics().crew_launch.unwrap();
         assert_eq!(init_diag.stage, ClockCrewLaunchStage::AnchorFoundry);
         assert!(!init_diag.foundry_anchored);
+        assert!(!init_diag.canopy_mounted);
         assert_eq!(init_diag.casts_completed, 0);
         assert!(!init_diag.core_mounted);
         assert_eq!(init_diag.fuel_grams, 0);
@@ -804,10 +805,12 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
         assert!(!init_diag.airborne);
         assert!(!init_diag.separated);
         assert!(!init_diag.escaped);
+        assert!(heavy_pad(&state).canopy.is_none());
         assert!(heavy_pad(&state).tank.is_none());
         assert!(heavy_pad(&state).starship_core.is_none());
 
         let mut saw_foundry_anchored = false;
+        let mut saw_canopy_mounted = false;
         let mut saw_tank_cast = false;
         let mut saw_sled_locked = false;
         let mut saw_press_one = false;
@@ -825,7 +828,7 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
         let mut escaped_tick = None;
 
         let mut last_stage = init_diag.stage;
-        for step in 0..140 * SECOND {
+        for step in 0..160 * SECOND {
             tick(&mut state);
             if state.stranded.spaceling.is_none() {
                 escaped_tick = Some(step);
@@ -855,7 +858,10 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
             if diag.foundry_anchored {
                 saw_foundry_anchored = true;
             }
-            if diag.casts_completed >= 1 {
+            if diag.canopy_mounted {
+                saw_canopy_mounted = true;
+            }
+            if diag.casts_completed >= 2 {
                 saw_tank_cast = true;
             }
             if matches!(
@@ -873,7 +879,7 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
             if diag.fuel_grams >= 149_000 {
                 saw_press_two = true;
             }
-            if diag.casts_completed >= 2 {
+            if diag.casts_completed >= 3 {
                 saw_core_cast = true;
             }
             if diag.core_mounted {
@@ -916,6 +922,10 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
         assert!(
             saw_foundry_anchored,
             "{label}: expected Field Foundry anchored"
+        );
+        assert!(
+            saw_canopy_mounted,
+            "{label}: expected 72 kg alloy blast canopy forged and mounted above hearth"
         );
         assert!(
             saw_tank_cast,
@@ -973,6 +983,10 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
                 .connection(monument.foundry_pin)
                 .is_some_and(|c| c.failure.is_none())
         );
+        assert!(
+            monument.canopy_intact(world),
+            "{label}: overhead blast canopy must persist intact on HeavyMonument"
+        );
         assert!(world.contains_body(monument.sled.body()));
         assert!(!world.contains_entity(PhysicsId::new(canonical::STRANDED.start)));
         assert!(!world.contains_entity(launch::heavy::CLOCK_STARSHIP_CORE));
@@ -989,9 +1003,9 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
 fn crewed_clock_launch_pauses_for_event_and_resumes_with_preserved_fuel() {
     let mut state = crewed_launch_clock(4.0 / 3.0, 42);
 
-    // Run until the foundry casts HeavyTank and the 1st 75 kg block is pressed.
+    // Run until the foundry casts the canopy & HeavyTank and the 1st 75 kg block is pressed.
     let mut pressed_first = false;
-    for _ in 0..95 * SECOND {
+    for _ in 0..115 * SECOND {
         tick(&mut state);
         if heavy_pad(&state)
             .tank
@@ -1157,10 +1171,10 @@ fn clock_foundry_refuses_broken_anchor_or_obstructed_casting_bed() {
     let diag = spaceling(&unbolted).diagnostics().crew_launch.unwrap();
     assert_eq!(diag.stage, ClockCrewLaunchStage::Stopped);
     assert_eq!(diag.casts_completed, 0);
-    assert_eq!(heavy_pad(&unbolted).ore_ingots.len(), 2);
+    assert_eq!(heavy_pad(&unbolted).ore_ingots.len(), 3);
 
-    // 2. Placing a fixed obstacle inside the casting bed above the hearth
-    //    prevents HeavyTank casting without consuming the staged 75 kg ingot.
+    // 2. Placing a fixed obstacle inside the overhead canopy casting bay
+    //    prevents Canopy casting without consuming the staged 75 kg ingot.
     let mut blocked_bed = crewed_launch_clock(4.0 / 3.0, 42);
     let mut reached_smelt = false;
     for _ in 0..25 * SECOND {
@@ -1170,7 +1184,7 @@ fn clock_foundry_refuses_broken_anchor_or_obstructed_casting_bed() {
             .crew_launch
             .unwrap()
             .stage
-            == ClockCrewLaunchStage::SmeltTank
+            == ClockCrewLaunchStage::SmeltCanopy
         {
             reached_smelt = true;
             break;
@@ -1180,7 +1194,7 @@ fn clock_foundry_refuses_broken_anchor_or_obstructed_casting_bed() {
     let pad_x = heavy_pad(&blocked_bed).pad_x;
     let deck_y = heavy_pad(&blocked_bed).deck_y;
     let (bed_pos, _, _) = launch::heavy::ClockFoundry::casting_geometry(
-        launch::heavy::ClockFoundryRecipe::HeavyTank,
+        launch::heavy::ClockFoundryRecipe::Canopy,
         pad_x,
         deck_y,
     );
@@ -1189,7 +1203,7 @@ fn clock_foundry_refuses_broken_anchor_or_obstructed_casting_bed() {
         BodyId::new(blocker, BodyRole::PRIMARY),
         BodySpec {
             kind: BodyKind::Fixed,
-            position: bed_pos + Vec2::Y * 0.25,
+            position: bed_pos,
             ..Default::default()
         },
         &[ColliderSpec::cuboid(
@@ -1202,8 +1216,8 @@ fn clock_foundry_refuses_broken_anchor_or_obstructed_casting_bed() {
         tick(&mut blocked_bed);
     }
     assert_eq!(heavy_pad(&blocked_bed).foundry.casts_completed, 0);
-    assert!(heavy_pad(&blocked_bed).tank.is_none());
-    assert_eq!(heavy_pad(&blocked_bed).ore_ingots.len(), 2);
+    assert!(heavy_pad(&blocked_bed).canopy.is_none());
+    assert_eq!(heavy_pad(&blocked_bed).ore_ingots.len(), 3);
 }
 
 #[test]
@@ -1215,12 +1229,13 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
     let mut saw_recovery_drop = false;
     let mut saw_heavy_pad = false;
     let mut saw_foundry_anchored = false;
+    let mut saw_canopy_mounted = false;
     let mut saw_core_mounted = false;
     let mut saw_separation = false;
     let mut saw_starship_climb = false;
     let mut escaped = false;
 
-    for step in 0..320 * SECOND {
+    for step in 0..350 * SECOND {
         advance_clock(&mut state);
         if state.stranded.accounting.rockets_launched >= 1 {
             saw_beacon_launch = true;
@@ -1255,6 +1270,9 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
             if diag.foundry_anchored {
                 saw_foundry_anchored = true;
             }
+            if diag.canopy_mounted {
+                saw_canopy_mounted = true;
+            }
             if diag.core_mounted {
                 saw_core_mounted = true;
             }
@@ -1286,6 +1304,10 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
     assert!(
         saw_foundry_anchored,
         "Act II: expected spaceling to anchor the Field Foundry"
+    );
+    assert!(
+        saw_canopy_mounted,
+        "Act II: expected spaceling to forge and bolt overhead blast canopy"
     );
     assert!(
         saw_core_mounted,
@@ -1353,7 +1375,7 @@ fn crewed_clock_launch_renders_assembly_staging_and_persistent_monument() {
     let mut burned = false;
     let mut separated = false;
     let mut escaped = false;
-    for _ in 0..140 * SECOND {
+    for _ in 0..160 * SECOND {
         tick(&mut state);
         if state.stranded.spaceling.is_none() {
             escaped = true;
@@ -1416,7 +1438,7 @@ fn crewed_clock_launch_renders_assembly_staging_and_persistent_monument() {
 
 fn run_first_crewed_escape(aspect: f32, seed: u64) -> ClockState {
     let mut state = crewed_launch_clock(aspect, seed);
-    for _ in 0..140 * SECOND {
+    for _ in 0..160 * SECOND {
         advance_clock(&mut state);
         if state.stranded.accounting.escaped_by_rocket == 1 {
             break;
@@ -1441,15 +1463,27 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
     assert_eq!(diag1.launches_completed, 1);
     assert!(diag1.intact);
     assert!(diag1.foundry_anchored);
+    assert!(diag1.canopy_intact);
     assert!(diag1.sled_locked);
 
-    let (trestles1, trestle_pins1, foundry1, foundry_pin1, pier1, deck1, sled1, sled_lock1) = {
+    let (
+        trestles1,
+        trestle_pins1,
+        foundry1,
+        foundry_pin1,
+        canopy1,
+        pier1,
+        deck1,
+        sled1,
+        sled_lock1,
+    ) = {
         let m = state.stranded.monument.as_ref().unwrap();
         (
             m.trestles,
             m.trestle_pins,
             m.foundry.body,
             m.foundry_pin,
+            m.canopy.expect("Spaceling #1 forged overhead blast canopy"),
             m.pier.body,
             m.gantry_deck.body,
             m.sled.body(),
@@ -1484,6 +1518,7 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
     let mut saw_resupply = false;
     let mut saw_recommissioned = false;
     let mut saw_anchor_foundry = false;
+    let mut saw_smelt_canopy = false;
     let mut saw_roll_or_lock_sled = false;
     let mut saw_smelt_tank = false;
     let mut saw_smelt_core = false;
@@ -1509,6 +1544,12 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
                 assert_eq!(heavy.trestle_pins, trestle_pins1);
                 assert_eq!(heavy.foundry.hearth.body, foundry1);
                 assert_eq!(heavy.foundry.pin, foundry_pin1);
+                let reused_canopy = heavy
+                    .canopy
+                    .expect("Spaceling #2 must inherit Spaceling #1's intact blast canopy");
+                assert_eq!(reused_canopy.body.body, canopy1.body.body);
+                assert_eq!(reused_canopy.joint, canopy1.joint);
+                assert_eq!(heavy.ore_ingots.len(), 2);
                 assert_eq!(heavy.pier.body, pier1);
                 assert_eq!(heavy.pad.gantry_deck.body, deck1);
                 assert_eq!(heavy.pad.sled.body(), sled1);
@@ -1528,11 +1569,16 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
             assert_ne!(
                 diag.stage,
                 ClockCrewLaunchStage::Stopped,
-                "Spaceling #2 halted while reusing spaceport at tick {step}: {diag:?}, trace={stage_trace:?}",
+                "Spaceling #2 halted while reusing spaceport at tick {step}: {diag:?}, pilot={:?}, core={:?}, trace={stage_trace:?}",
+                pilot.feet,
+                heavy
+                    .starship_core
+                    .and_then(|c| state.arena.world().unwrap().motion(c.body)),
             );
             if !heavy.paused {
                 match diag.stage {
                     ClockCrewLaunchStage::AnchorFoundry => saw_anchor_foundry = true,
+                    ClockCrewLaunchStage::SmeltCanopy => saw_smelt_canopy = true,
                     ClockCrewLaunchStage::RollSled | ClockCrewLaunchStage::LockSled => {
                         saw_roll_or_lock_sled = true;
                     }
@@ -1554,6 +1600,10 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
     assert!(
         !saw_anchor_foundry,
         "Spaceling #2 must skip AnchorFoundry because Spaceling #1's foundry pin is still bolted"
+    );
+    assert!(
+        !saw_smelt_canopy,
+        "Spaceling #2 must skip SmeltCanopy because Spaceling #1's overhead canopy survived intact"
     );
     assert!(
         !saw_roll_or_lock_sled,
@@ -1578,6 +1628,7 @@ fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_b
     assert_eq!(diag2.launches_completed, 2);
     assert!(diag2.intact);
     assert!(diag2.foundry_anchored);
+    assert!(diag2.canopy_intact);
     assert!(diag2.sled_locked);
 }
 
@@ -1822,4 +1873,188 @@ fn clock_arena_preserves_monument_across_falling_adoption_and_second_preview() {
     );
     state.start_spaceling_preview();
     assert!(state.stranded.spaceling.is_some());
+}
+
+#[test]
+fn clock_foundry_canopy_deflects_falling_bar_and_shelters_pilot_in_rain() {
+    let mut state = crewed_launch_clock(4.0 / 3.0, 42);
+
+    // Run until the pilot anchors ClockFoundry and forges the overhead 72 kg blast canopy.
+    let mut mounted = false;
+    for _ in 0..30 * SECOND {
+        tick(&mut state);
+        if spaceling(&state)
+            .diagnostics()
+            .crew_launch
+            .unwrap()
+            .canopy_mounted
+        {
+            mounted = true;
+            break;
+        }
+    }
+    assert!(
+        mounted,
+        "pilot must forge and bolt overhead blast canopy first (stage={:?})",
+        spaceling(&state).diagnostics().crew_launch
+    );
+
+    let (pad_x, canopy_y) = {
+        let hp = heavy_pad(&state);
+        let w = state.arena.world().unwrap();
+        let canopy = hp.canopy.expect("mounted ClockCanopy");
+        assert!(hp.canopy_intact(w));
+        (hp.pad_x, w.motion(canopy.body.body).unwrap().position.y)
+    };
+
+    // 1. Drop a live dynamic 25 kg falling bar straight down onto the roof above
+    //    the foundry hearth: the canopy collider must physically intercept it
+    //    above the hearth while keeping the pilot underneath alive and intact.
+    let drop_id = PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.end - 1);
+    let drop_body = BodyId::new(drop_id, BodyRole::PRIMARY);
+    let mut drop_collider = ColliderSpec::cuboid(
+        ColliderId::new(drop_id, ColliderRole::PRIMARY, 0),
+        0.35,
+        0.25,
+    );
+    drop_collider.mass_properties = Some(engine_rapier::world::ColliderMassProperties {
+        center: Vec2::ZERO,
+        mass: 0.025,
+        inertia: 0.002,
+    });
+    assert!(state.arena.world_mut().unwrap().insert_body(
+        drop_body,
+        BodySpec {
+            position: Vec2::new(pad_x + launch::heavy::CLOCK_FOUNDRY_X, canopy_y + 2.2),
+            linear_velocity: Vec2::new(0.0, -5.0),
+            ccd_enabled: true,
+            ..Default::default()
+        },
+        &[drop_collider],
+    ));
+    let mut min_drop_y = f32::INFINITY;
+    for _ in 0..2 * SECOND {
+        tick(&mut state);
+        if let Some(m) = state.arena.world().unwrap().motion(drop_body) {
+            min_drop_y = min_drop_y.min(m.position.y);
+        }
+    }
+    assert!(
+        min_drop_y > canopy_y - 0.15,
+        "overhead ClockCanopy must intercept falling block above the hearth (min_drop_y={min_drop_y:.2}, canopy_y={canopy_y:.2})"
+    );
+    assert_ne!(spaceling(&state).phase, Phase::Dead);
+    assert!(
+        heavy_pad(&state).canopy_intact(state.arena.world().unwrap()),
+        "ClockCanopy must remain bolted after catching a light falling bar"
+    );
+    state.arena.world_mut().unwrap().remove_entity(drop_id);
+
+    // 2. Start a live Rain shower while working at the roofed foundry: the pilot
+    //    must shelter dry right under its own ClockCanopy instead of abandoning
+    //    the spaceport for a digit block, then resume cleanly after Rain ends.
+    state.preview_event(ClockEventKind::Rain);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Rain));
+
+    let mut sheltered_under_canopy = false;
+    for _ in 0..20 * SECOND {
+        advance_clock(&mut state);
+        if state.event_kind() == Some(ClockEventKind::Rain) {
+            let world = state.arena.world().unwrap();
+            let pilot = spaceling(&state);
+            assert!(
+                pilot.perch.is_none(),
+                "pilot with an intact ClockCanopy should shelter on its spaceport rather than flee to a digit"
+            );
+            if pilot.under_foundry_canopy(world) && pilot.phase == Phase::Sheltering {
+                sheltered_under_canopy = true;
+                assert!(heavy_pad(&state).paused);
+                break;
+            }
+        }
+    }
+    assert!(
+        sheltered_under_canopy,
+        "pilot must shelter beneath its own forged ClockCanopy during Rain (feet={:?}, phase={:?})",
+        spaceling(&state).feet,
+        spaceling(&state).phase,
+    );
+}
+
+#[test]
+fn living_clock_second_spaceling_reforges_sheared_canopy_on_monument() {
+    let mut state = run_first_crewed_escape(4.0 / 3.0, 42);
+    let canopy_joint = state
+        .stranded
+        .monument
+        .as_ref()
+        .unwrap()
+        .canopy
+        .expect("Spaceling #1 left canopy on monument")
+        .joint;
+    assert!(
+        state
+            .arena
+            .world_mut()
+            .unwrap()
+            .remove_connection(canopy_joint)
+    );
+    let damaged_diag = state.stranded_state().unwrap().monument.unwrap();
+    assert!(damaged_diag.intact, "trestles + gantry remain intact");
+    assert!(damaged_diag.foundry_anchored, "foundry pin stays bolted");
+    assert!(
+        !damaged_diag.canopy_intact,
+        "sheared canopy joint must report canopy_intact = false"
+    );
+    assert!(damaged_diag.sled_locked);
+
+    state.start_spaceling_preview();
+    let mut saw_anchor_foundry = false;
+    let mut saw_smelt_canopy = false;
+    let mut saw_roll_or_lock_sled = false;
+    for step in 0..240 * SECOND {
+        advance_clock(&mut state);
+        if let Some(pilot) = &state.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Spaceling #2 halted while re-forging sheared canopy at tick {step}: {diag:?}"
+            );
+            if !heavy.paused {
+                match diag.stage {
+                    ClockCrewLaunchStage::AnchorFoundry => saw_anchor_foundry = true,
+                    ClockCrewLaunchStage::SmeltCanopy => saw_smelt_canopy = true,
+                    ClockCrewLaunchStage::RollSled | ClockCrewLaunchStage::LockSled => {
+                        saw_roll_or_lock_sled = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if state.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(
+        !saw_anchor_foundry,
+        "Spaceling #2 must skip AnchorFoundry when Spaceling #1's hearth stayed bolted"
+    );
+    assert!(
+        !saw_roll_or_lock_sled,
+        "Spaceling #2 must skip RollSled/LockSled when sled stayed locked"
+    );
+    assert!(
+        saw_smelt_canopy,
+        "Spaceling #2 must honestly re-forge the sheared ClockCanopy before smelting the rocket"
+    );
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 2);
+    let restored = state.stranded_state().unwrap().monument.unwrap();
+    assert_eq!(restored.launches_completed, 2);
+    assert!(restored.intact);
+    assert!(restored.foundry_anchored);
+    assert!(restored.canopy_intact);
+    assert!(restored.sled_locked);
 }

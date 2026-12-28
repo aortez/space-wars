@@ -1346,7 +1346,11 @@ impl Stranded {
         {
             self.remove_perch(world);
         }
-        let drier = self.better_shelter(world, &blocks, around);
+        let drier = if self.can_shelter_under_canopy(world) {
+            None
+        } else {
+            self.better_shelter(world, &blocks, around)
+        };
         if self.swim(world, around, &blocks) {
             return;
         }
@@ -1376,6 +1380,15 @@ impl Stranded {
             }
             return;
         }
+        // Under an intact Field Foundry blast canopy on the elevated trestle,
+        // ride out Rain or Falling bars right on the dry hearth unless a crow
+        // forces evacuation or a broken anchor invalidates the roof.
+        if !crowded
+            && (around.raining() || around.bars_falling())
+            && self.can_shelter_under_canopy(world)
+        {
+            return;
+        }
         // Postpone the pickup. The dry log can still give the pilot
         // a place to recharge before the climb to cover.
         if !crowded && around.raining() && self.landing_on_log(world, around) {
@@ -1383,7 +1396,9 @@ impl Stranded {
         }
         // An exposed pilot in rain tries its own step first. If the wood
         // moves during a return, choose again even if the digit still holds.
-        let covered = self.place.block().is_some_and(|block| block.covered);
+        let covered = self.place.block().is_some_and(|block| block.covered)
+            || self.under_foundry_canopy(world)
+            || self.can_shelter_under_canopy(world);
         let returning = self.flight.is_some_and(|f| f.step.is_some());
         if !crowded
             && (returning || step_back || (around.raining() && !covered))
@@ -1651,6 +1666,28 @@ impl Stranded {
         None
     }
 
+    /// True while the pilot stands directly beneath its own anchored overhead
+    /// Field Foundry blast canopy.
+    pub(crate) fn under_foundry_canopy(&self, world: &PhysicsWorld) -> bool {
+        self.heavy_launch
+            .as_ref()
+            .is_some_and(|heavy| heavy.canopy_covers(world, self.feet))
+    }
+
+    /// True while the pilot is at its heavy launch complex and an intact
+    /// overhead blast canopy is available right on the hearth to shelter under.
+    fn can_shelter_under_canopy(&self, world: &PhysicsWorld) -> bool {
+        self.heavy_launch.as_ref().is_some_and(|heavy| {
+            heavy.flight.is_none()
+                && heavy.canopy_intact(world)
+                && (heavy.near_complex(self.feet)
+                    || self
+                        .spaceling
+                        .snapshot(world)
+                        .is_some_and(|suit| heavy.on_complex(suit)))
+        })
+    }
+
     /// Its jetpack leaves a puff of smoke behind it.
     fn smoke(&mut self) {
         let nozzle = Vec2::new(-self.facing * 0.33, -0.9) * (survivor::SUIT_SCALE * self.scale);
@@ -1694,6 +1731,7 @@ impl Stranded {
         if self.bars_since.is_some()
             && matches!(self.place, Place::Floor(_))
             && matches!(self.phase, Phase::Standing | Phase::Dodging)
+            && !self.under_foundry_canopy(world)
         {
             return self.dodge(world, around);
         }

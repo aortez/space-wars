@@ -13,8 +13,8 @@ use crate::{
         launch::{
             HeavyMonument, LEFT_TRESTLE_PARTS, RIGHT_TRESTLE_PARTS, RecoveryDrop,
             heavy::{
-                CLOCK_FOUNDRY_HALF, HEAVY_LEFT_PARTS, HEAVY_RIGHT_PARTS, HeavyAscent,
-                RECOVERY_POD_HALF, STARSHIP_CORE_HALF,
+                CANOPY_HALF, CLOCK_FOUNDRY_HALF, ClockCanopy, HEAVY_LEFT_PARTS, HEAVY_RIGHT_PARTS,
+                HeavyAscent, RECOVERY_POD_HALF, STARSHIP_CORE_HALF,
             },
         },
     },
@@ -34,6 +34,10 @@ const ORE_GOLD: RenderColor = RenderColor::rgb(0.86, 0.67, 0.20);
 const ORE_TRIM: RenderColor = RenderColor::rgb(0.46, 0.33, 0.08);
 const FOUNDRY_STEEL: RenderColor = RenderColor::rgb(0.24, 0.28, 0.33);
 const FOUNDRY_BED: RenderColor = RenderColor::rgb(0.11, 0.13, 0.16);
+const CANOPY_STANCHION: RenderColor = RenderColor::rgb(0.20, 0.25, 0.31);
+const CANOPY_BRACE: RenderColor = RenderColor::rgb(0.32, 0.39, 0.46);
+const CANOPY_SHIELD: RenderColor = RenderColor::rgb(0.24, 0.30, 0.36);
+const CANOPY_CAP: RenderColor = RenderColor::rgb(0.36, 0.43, 0.50);
 const MOLTEN_GLOW: RenderColor = RenderColor::rgba(1.0, 0.56, 0.12, 0.94);
 const MOLTEN_CORE: RenderColor = RenderColor::rgba(1.0, 0.92, 0.62, 0.98);
 const TANK_SHELL: RenderColor = RenderColor::rgb(0.36, 0.42, 0.48);
@@ -572,6 +576,80 @@ fn draw_starship_core(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_canopy(
+    frame: &mut RenderFrame,
+    world: &PhysicsWorld,
+    bounds: Bounds,
+    hearth: LooseWood,
+    foundry_anchored: bool,
+    canopy: ClockCanopy,
+) {
+    let Some(pose) = world.motion(canopy.body.body) else {
+        return;
+    };
+    let layer = CREATURE_LAYER;
+    let right = Vec2::from_radians(pose.angle);
+    let up = Vec2::new(-right.y, right.x);
+    let half = CANOPY_HALF;
+
+    // Twin steel A-frame stanchions and diagonal braces when bolted to the hearth.
+    if canopy.anchored(world, foundry_anchored)
+        && let Some(hearth_pose) = world.motion(hearth.body)
+    {
+        let h_right = Vec2::from_radians(hearth_pose.angle);
+        let h_up = Vec2::new(-h_right.y, h_right.x);
+        for s in [-1.0_f32, 1.0] {
+            let foot = hearth_pose.position + h_right * (s * 0.76) + h_up * CLOCK_FOUNDRY_HALF.y;
+            let top = pose.position + right * (s * 0.84) - up * half.y;
+            let inner_brace = pose.position + right * (s * 0.42) - up * half.y;
+            let knee = foot + (top - foot) * 0.68;
+            strip(frame, layer, foot, top, 0.11, bounds, CANOPY_STANCHION);
+            strip(frame, layer, knee, inner_brace, 0.07, bounds, CANOPY_BRACE);
+        }
+    }
+
+    let cp = |x: f32, y: f32| pose.position + right * x + up * y;
+    // Sloped overhead blast shield polygon.
+    polygon(
+        frame,
+        layer,
+        vec![
+            cp(-half.x, -half.y),
+            cp(half.x, -half.y),
+            cp(half.x * 0.90, half.y),
+            cp(-half.x * 0.90, half.y),
+        ],
+        bounds,
+        CANOPY_SHIELD,
+    );
+    // Reinforced upper blast plate & cyan trim strip.
+    polygon(
+        frame,
+        layer,
+        vec![
+            cp(-half.x * 0.86, 0.0),
+            cp(half.x * 0.86, 0.0),
+            cp(half.x * 0.78, half.y + 0.04),
+            cp(-half.x * 0.78, half.y + 0.04),
+        ],
+        bounds,
+        CANOPY_CAP,
+    );
+    strip(
+        frame,
+        layer,
+        cp(-half.x + 0.04, -half.y + 0.03),
+        cp(half.x - 0.04, -half.y + 0.03),
+        0.045,
+        bounds,
+        FUEL_CYAN,
+    );
+    for rx in [-0.72_f32, -0.24, 0.24, 0.72] {
+        disc(frame, layer, cp(rx, -0.02), 0.035, bounds, BRASS);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_heavy_complex(
     frame: &mut RenderFrame,
     world: &PhysicsWorld,
@@ -579,9 +657,11 @@ fn draw_heavy_complex(
     trestles: [BodyId; 2],
     foundry: LooseWood,
     foundry_pin: JointId,
+    foundry_anchored: bool,
     foundry_smelting: bool,
     foundry_progress: f32,
     foundry_flash: f32,
+    canopy: Option<ClockCanopy>,
     ore_ingots: &[LooseWood],
     pier: LooseWood,
     gantry_deck: LooseWood,
@@ -633,6 +713,9 @@ fn draw_heavy_complex(
         foundry_progress,
         foundry_flash,
     );
+    if let Some(canopy) = canopy {
+        draw_canopy(frame, world, bounds, foundry, foundry_anchored, canopy);
+    }
     for &ingot in ore_ingots {
         draw_ore_ingot(frame, world, bounds, ingot);
     }
@@ -823,9 +906,11 @@ pub(super) fn render_heavy(
         heavy.trestles,
         heavy.foundry.hearth,
         heavy.foundry.pin,
+        heavy.foundry_anchored,
         heavy.foundry.smelting(),
         heavy.foundry.progress(),
         f32::from(heavy.foundry.cast_flash_ticks) / 30.0,
+        heavy.canopy,
         &heavy.ore_ingots,
         heavy.pier,
         heavy.pad.gantry_deck,
@@ -950,9 +1035,11 @@ fn render_monument(
         monument.trestles,
         monument.foundry,
         monument.foundry_pin,
+        monument.foundry_anchored(world),
         false,
         0.0,
         0.0,
+        monument.canopy,
         &monument.ore_ingots,
         monument.pier,
         monument.gantry_deck,
