@@ -598,9 +598,14 @@ mod tests {
         s.tick();
         let mut flight = GardenLabScenario::render_frame(&s);
         flight.layers.retain(|l| l.z == 4);
-        for _ in 0..4 {
+        // Root at 46, then each patch gets a turn. The first blade is paid at 48.
+        for _ in 43..48 {
             s.tick();
         }
+        let grown = s.plants.observe();
+        assert!(grown.tissues.iter().any(|t| {
+            grown.parents.contains_key(&t.organism) && t.role == engine_core::plants::Role::Shoot
+        }));
         let sprout = GardenLabScenario::render_frame(&s);
         for (w, h) in [(800., 480.), (1280., 720.)] {
             let viewport = Viewport::new(w, h);
