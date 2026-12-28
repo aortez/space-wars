@@ -23,9 +23,10 @@ use engine_rapier::{
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::{
-    CROW_TICKS, DEADLINE, MAX_CROWS, Perch, ROOM_ACROSS,
+    CROW_TICKS, CrowStepOutcome, DEADLINE, EXIT_TICKS, MAX_CROWS, Perch, ROOM_ACROSS,
     body::{Bird, RADIUS_PITCH},
     episode::{StageGoal, StageKind},
+    flight,
     joust::{CrowDigits, JUMP_HEIGHT_PITCHES, PlayerCrow},
 };
 use crate::{SegmentState, arena::Owner, layout::Layout};
@@ -152,10 +153,30 @@ pub(crate) struct NeuralCrowMember {
     ground_visits: u32,
     perch_key: Option<[u8; 3]>,
     directed_goal: Option<(StageKind, Vec2)>,
+    leave_deadline: u64,
+    hard_deadline: u64,
 }
 
 impl NeuralCrowMember {
     pub(crate) fn set_directed_goal(&mut self, goal: Option<(StageKind, Vec2)>) {
+        let was_directed = self.directed_goal.is_some();
+        let now_exit = matches!(goal, Some((StageKind::Exit, _)));
+        let was_exit = matches!(self.directed_goal, Some((StageKind::Exit, _)));
+        if now_exit && !was_exit {
+            let exit_window = EXIT_TICKS.saturating_mul(2);
+            self.hard_deadline = self
+                .hard_deadline
+                .max(self.crow.age.saturating_add(exit_window));
+        } else if was_directed && goal.is_none() {
+            // Keep `self.crow.age` monotonic and grant a short autonomous
+            // transition window when a director releases a long-held neural crow.
+            self.leave_deadline = self
+                .leave_deadline
+                .max(self.crow.age.saturating_add(flight::ticks(5 * 60)));
+            self.hard_deadline = self
+                .hard_deadline
+                .max(self.leave_deadline.saturating_add(EXIT_TICKS));
+        }
         self.directed_goal = goal;
     }
 
@@ -170,22 +191,30 @@ impl NeuralCrowMember {
         world: &mut PhysicsWorld,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
-    ) -> bool {
+    ) -> CrowStepOutcome {
         self.crow.step(world, event);
         let pitch = layout.pitch;
         let radius = pitch * RADIUS_PITCH;
         let center = self.crow.position + Vec2::new(0.0, radius);
 
-        // Enforce visit deadline so neural crows head for the exit cleanly and
-        // never outlast `CROW_TICKS`.
+        let held_on_stage = matches!(
+            self.directed_goal,
+            Some((StageKind::Perch | StageKind::Peck, _))
+        );
+        // Enforce visit deadline for unheld neural crows without rewinding age.
         let exit_idx = self.stages.len().saturating_sub(1);
-        if self.crow.age >= DEADLINE && self.stage_index < exit_idx {
-            self.stage_index = exit_idx;
-            self.settle_ticks = 0;
-            self.perch_key = None;
-        }
-        if self.crow.age >= CROW_TICKS {
-            return true;
+        if !held_on_stage {
+            if self.directed_goal.is_none()
+                && self.crow.age >= self.leave_deadline
+                && self.stage_index < exit_idx
+            {
+                self.stage_index = exit_idx;
+                self.settle_ticks = 0;
+                self.perch_key = None;
+            }
+            if self.crow.age >= self.hard_deadline {
+                return CrowStepOutcome::TimedOut;
+            }
         }
 
         let pecked = self.crow.pecks > self.last_pecks;
@@ -193,8 +222,14 @@ impl NeuralCrowMember {
 
         if let Some((kind, target)) = self.directed_goal {
             return match kind {
-                StageKind::Exit => (center - target).length() <= EXIT_REACH_PITCHES * pitch,
-                StageKind::Perch | StageKind::Peck => false,
+                StageKind::Exit => {
+                    if (center - target).length() <= EXIT_REACH_PITCHES * pitch {
+                        CrowStepOutcome::DepartedPhysically
+                    } else {
+                        CrowStepOutcome::Active
+                    }
+                }
+                StageKind::Perch | StageKind::Peck => CrowStepOutcome::Active,
             };
         }
 
@@ -241,7 +276,7 @@ impl NeuralCrowMember {
                     self.settle_ticks = 0;
                     self.perch_key = None;
                 }
-                false
+                CrowStepOutcome::Active
             }
             StageKind::Peck => {
                 let target_center = if stage.midair {
@@ -256,9 +291,15 @@ impl NeuralCrowMember {
                     self.stage_index = (self.stage_index + 1).min(exit_idx);
                     self.settle_ticks = 0;
                 }
-                false
+                CrowStepOutcome::Active
             }
-            StageKind::Exit => (center - stage.target).length() <= EXIT_REACH_PITCHES * pitch,
+            StageKind::Exit => {
+                if (center - stage.target).length() <= EXIT_REACH_PITCHES * pitch {
+                    CrowStepOutcome::DepartedPhysically
+                } else {
+                    CrowStepOutcome::Active
+                }
+            }
         }
     }
 
@@ -380,6 +421,8 @@ impl NeuralCrowFlock {
                 ground_visits: 0,
                 perch_key: first_key,
                 directed_goal: None,
+                leave_deadline: DEADLINE,
+                hard_deadline: CROW_TICKS,
             });
         }
 
@@ -458,27 +501,33 @@ impl NeuralCrowFlock {
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
         world: &mut PhysicsWorld,
-    ) -> bool {
-        let mut left = [false; MAX_CROWS];
-        for (idx, gone) in left.iter_mut().enumerate() {
+    ) -> (bool, [bool; MAX_CROWS]) {
+        let mut outcomes = [CrowStepOutcome::Active; MAX_CROWS];
+        let mut physical = [false; MAX_CROWS];
+        for (idx, outcome) in outcomes.iter_mut().enumerate() {
             if let Some(member) = &mut self.members[idx] {
-                *gone = member.step(self.layout, world, segments, event);
+                *outcome = member.step(self.layout, world, segments, event);
+                if *outcome == CrowStepOutcome::DepartedPhysically {
+                    physical[idx] = true;
+                }
             }
         }
         if self
             .members
             .iter()
-            .zip(left)
-            .all(|(slot, gone)| slot.is_none() || gone)
+            .zip(outcomes)
+            .all(|(slot, outcome)| slot.is_none() || outcome != CrowStepOutcome::Active)
         {
-            return true;
+            return (true, physical);
         }
-        for (slot, gone) in self.members.iter_mut().zip(left) {
-            if gone && let Some(mut member) = slot.take() {
+        for (slot, outcome) in self.members.iter_mut().zip(outcomes) {
+            if outcome != CrowStepOutcome::Active
+                && let Some(mut member) = slot.take()
+            {
                 member.crow.exit_body(world);
             }
         }
-        false
+        (false, physical)
     }
 
     pub(crate) fn diagnostics(&self) -> Vec<ClockCrowState> {
@@ -523,7 +572,16 @@ impl NeuralCrowFlock {
         let m = self.member(member).ok_or("no active neural crow member")?;
         let stage = m.current_stage();
         let (stage_kind, stage_target) = goal_override.unwrap_or((stage.kind, stage.target));
-        let remaining_seconds = CROW_TICKS.saturating_sub(m.crow.age) as f32 / 60.0;
+        let held_on_stage = matches!(
+            m.directed_goal,
+            Some((StageKind::Perch | StageKind::Peck, _))
+        );
+        let remaining_ticks = m.hard_deadline.saturating_sub(m.crow.age);
+        let remaining_seconds = if held_on_stage {
+            remaining_ticks.max(5 * 60) as f32 / 60.0
+        } else {
+            remaining_ticks as f32 / 60.0
+        };
         let settle_progress = (f32::from(m.settle_ticks)
             / f32::from(SETTLE_TICKS + LIVE_DWELL_TICKS))
         .clamp(0.0, 1.0);
@@ -748,6 +806,82 @@ impl crate::ClockState {
         self.crow_visit
             .as_mut()
             .is_some_and(|visit| visit.direct_scripted_member_exit(member, right))
+    }
+
+    /// Sets or clears a facing override on a live scripted crow member while landed.
+    pub fn direct_scripted_crow_face(&mut self, member: usize, right: Option<bool>) {
+        if self.player_crow.is_some() {
+            return;
+        }
+        if let Some(visit) = self.crow_visit.as_mut() {
+            visit.direct_scripted_member_face(member, right);
+        }
+    }
+
+    /// Triggers an expressive landed beat (`Hop`, `Flap`, or `Look`) on a live
+    /// scripted crow member.
+    pub fn direct_scripted_crow_emote(
+        &mut self,
+        member: usize,
+        emote: super::DirectedCrowEmote,
+    ) -> bool {
+        if self.player_crow.is_some() {
+            return false;
+        }
+        self.crow_visit
+            .as_mut()
+            .is_some_and(|visit| visit.direct_scripted_member_emote(member, emote))
+    }
+
+    /// Physical upper side exit point inside the frame for live neural crows.
+    pub fn scene_crow_exit_point(&self, right: bool) -> Vec2 {
+        let layout = Layout::new(self.aspect_ratio());
+        let pitch = layout.pitch;
+        let radius = pitch * RADIUS_PITCH;
+        let exit_x = if right {
+            layout.bounds_max.x - layout.frame_width - radius * 2.2
+        } else {
+            layout.bounds_min.x + layout.frame_width + radius * 2.2
+        };
+        let exit_y = (layout.canopy_y - pitch * 1.5).max(layout.floor_y + pitch * 4.0);
+        Vec2::new(exit_x, exit_y)
+    }
+
+    /// True if member `member` of crow visit `visit_id` physically flew out
+    /// through the room's exit bounds (as opposed to expiring by timeout).
+    pub fn crow_member_departed_physically(&self, visit_id: u64, member: usize) -> bool {
+        if member >= MAX_CROWS {
+            return false;
+        }
+        if let Some(visit) = &self.crow_visit
+            && visit.visit_id() == visit_id
+        {
+            return visit.departed_physically()[member];
+        }
+        self.last_crow_departures
+            .is_some_and(|(id, flags)| id == visit_id && flags[member])
+    }
+
+    /// True if all observed members (`member_mask`) of crow visit `visit_id`
+    /// physically flew out through the room's exit bounds.
+    pub fn crow_visit_departed_physically(&self, visit_id: u64, member_mask: u8) -> bool {
+        if member_mask == 0 {
+            return false;
+        }
+        let flags = if let Some(visit) = &self.crow_visit
+            && visit.visit_id() == visit_id
+        {
+            visit.departed_physically()
+        } else if let Some((id, flags)) = self.last_crow_departures
+            && id == visit_id
+        {
+            flags
+        } else {
+            return false;
+        };
+        (0..MAX_CROWS)
+            .filter(|&m| (member_mask & (1u8 << m)) != 0)
+            .all(|m| flags[m])
     }
 
     /// Releases a scripted crow member back to its autonomous itinerary.

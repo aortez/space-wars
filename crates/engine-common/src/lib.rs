@@ -5417,6 +5417,8 @@ impl ClockDuckPhase {
 /// The visit's clock is independent of any concurrent timed event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockDuckVisitState {
+    #[serde(default)]
+    pub visit_id: u64,
     pub phase: ClockDuckPhase,
     pub phase_tick: u64,
     pub tick: u64,

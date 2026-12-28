@@ -111,6 +111,16 @@ impl SceneMutationPending {
             ));
             return;
         }
+        if let host::SceneMutationRequest::Say(ref say) = request
+            && let Err(error) = say.validate()
+        {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::InvalidRequest,
+                error.to_string(),
+                Some(ui),
+            ));
+            return;
+        }
         let budget = request
             .timeout_ms()
             .map(|ms| Duration::from_millis(ms.max(1)).min(WAIT))
@@ -250,6 +260,8 @@ mod tests {
                     SceneActorController::Scripted
                 },
                 brain: brain.map(str::to_owned),
+                facing: None,
+                saying: None,
                 current_goal: None,
                 lease: None,
             }],
@@ -576,5 +588,37 @@ mod tests {
         let failure =
             ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
         assert_eq!(failure.code, ControlFailureCode::Timeout);
+
+        // `scene say` round-trips through parse_command and rejects invalid TTL.
+        let say_req = spacewars_control::SceneSayRequest::new("clock.duck", "Quack!", 3_000);
+        let wire = format!(
+            "{}\n{}\n",
+            spacewars_control::SCENE_SAY_COMMAND,
+            say_req.to_json().unwrap()
+        );
+        assert!(matches!(
+            parse_command(&wire),
+            Ok(ControlCommand::SceneSay(parsed)) if parsed == say_req
+        ));
+        let bad_say = spacewars_control::SceneSayRequest::new("clock.duck", "Too fast", 50);
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: ControlCommand::SceneSay(bad_say),
+                response: ResponseWriter { stream },
+                received_at: Instant::now(),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        let reply = read_reply(&mut reader);
+        let failure =
+            ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
+        assert_eq!(failure.code, ControlFailureCode::InvalidRequest);
     }
 }

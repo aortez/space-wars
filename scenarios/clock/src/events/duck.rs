@@ -203,6 +203,15 @@ pub(crate) struct DuckEvent {
     ledge: ledge::Ledge,
     visitor: Option<DuckVisitor>,
     departure_reported: bool,
+    /// Stable catalog admission identifier matching `ClockState::event_id` at
+    /// admission so concurrent visitors do not invalidate duck waits.
+    visit_id: u64,
+    /// Active executive director lease holds the automatic visit timeout open
+    /// until the director clears/expires leases or commands `exit`.
+    director_hold: bool,
+    /// Automatic visit envelope tick (normally [`DUCK_TICKS`]). Extended by
+    /// director holds and directed exits without ever rewinding [`Self::tick`].
+    deadline_tick: u64,
 }
 
 impl DuckEvent {
@@ -465,6 +474,57 @@ impl DuckEvent {
         event
     }
 
+    pub fn new_flat_stage(layout: Layout, seed: u64) -> Self {
+        let mut event = Self::new(layout, seed);
+        event.terrain.course = Some(planner::Course::flat_stage(event.width, event.radius));
+        event
+    }
+
+    pub fn set_visit_id(&mut self, visit_id: u64) {
+        self.visit_id = visit_id;
+    }
+
+    pub fn exit_side_right(&self) -> bool {
+        self.direction >= 0.0
+    }
+
+    pub fn set_director_hold(&mut self, hold: bool) {
+        const RELEASE_GRACE_TICKS: u64 = 8 * 60;
+        if self.director_hold && !hold {
+            // Keep `self.tick` strictly monotonic and extend the separate
+            // automatic deadline so a released duck gets a clean autonomous
+            // grace window instead of expiring on the next tick.
+            let min_deadline = self.tick.saturating_add(RELEASE_GRACE_TICKS + RESET_TICKS);
+            if self.deadline_tick < min_deadline {
+                self.deadline_tick = min_deadline;
+            }
+        }
+        self.director_hold = hold;
+    }
+
+    /// Grants enough remaining time on the automatic visit deadline for a
+    /// long-held duck to walk physically out through its exit door without
+    /// rewinding [`Self::tick`].
+    pub fn extend_director_exit_window(&mut self) {
+        const EXIT_GRACE_TICKS: u64 = 25 * 60;
+        let min_deadline = self.tick.saturating_add(EXIT_GRACE_TICKS + RESET_TICKS);
+        if self.deadline_tick < min_deadline {
+            self.deadline_tick = min_deadline;
+        }
+    }
+
+    /// Remaining seconds before the automatic visit deadline (floored at 5 s
+    /// while a director lease is actively holding the duck on stage).
+    pub fn remaining_seconds(&self) -> f32 {
+        let rem = self.deadline_tick.saturating_sub(self.tick);
+        let effective = if self.director_hold {
+            rem.max(5 * 60)
+        } else {
+            rem
+        };
+        effective as f32 / 60.0
+    }
+
     /// Move as a duck of this frame does. A player's duck, new to it, has a
     /// full dive at its pace.
     fn fit_movement(&mut self) {
@@ -530,6 +590,9 @@ impl DuckEvent {
             ledge: ledge::Ledge::default(),
             visitor: None,
             departure_reported: false,
+            visit_id: 0,
+            director_hold: false,
+            deadline_tick: DUCK_TICKS,
         }
     }
 
@@ -1452,15 +1515,18 @@ impl DuckEvent {
         }
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
-            // Open the far doorway under its lintel so both human players and
-            // brains exit through the open door while the solid wooden rail
-            // above the doorway stays touchable. Portal courses keep room walls closed.
-            if self.player.is_some()
-                && !self.uses_portals()
-                && let Some(world) = arena.held_mut(Owner::Visit)
-            {
-                self.open_far_doorway(world);
-            }
+        }
+        // Open the far doorway under its lintel so both human players and brains
+        // exit through the open door while the solid wooden rail above stays
+        // touchable. Re-sync while `Exiting` too so releasing and re-claiming a
+        // brain lease never leaves an invisible wall behind the open door flap.
+        if self.phase == EventPhase::Exiting
+            && self.exit_visible()
+            && self.player.is_some()
+            && !self.uses_portals()
+            && let Some(world) = arena.held_mut(Owner::Visit)
+        {
+            self.open_far_doorway(world);
         }
         if self.uses_portals() {
             self.advance_portals();
@@ -1522,7 +1588,8 @@ impl DuckEvent {
                     if exited {
                         self.reset(Some(world), ClockDuckOutcome::Exited);
                     } else if self.player_session().is_none()
-                        && self.tick >= DUCK_TICKS - RESET_TICKS
+                        && !self.director_hold
+                        && self.tick >= self.deadline_tick.saturating_sub(RESET_TICKS)
                     {
                         self.reset(Some(world), ClockDuckOutcome::TimedOut);
                     }
@@ -1537,7 +1604,10 @@ impl DuckEvent {
                                 }
                 {
                     self.reset(Some(world), ClockDuckOutcome::Exited);
-                } else if self.player_session().is_none() && self.tick >= DUCK_TICKS - RESET_TICKS {
+                } else if self.player_session().is_none()
+                    && !self.director_hold
+                    && self.tick >= self.deadline_tick.saturating_sub(RESET_TICKS)
+                {
                     self.reset(Some(world), ClockDuckOutcome::TimedOut);
                 }
             }
@@ -1687,6 +1757,7 @@ impl DuckEvent {
         let (entrance, exit) = self.door_openness();
         ClockDuckState {
             visit: Some(engine_common::ClockDuckVisitState {
+                visit_id: self.visit_id,
                 phase: match self.phase {
                     EventPhase::Opening => engine_common::ClockDuckPhase::Opening,
                     EventPhase::Running => engine_common::ClockDuckPhase::Running,

@@ -536,6 +536,8 @@ impl ClientScenario for SpacelingLabClientScenario {
                 energy: None,
                 controller,
                 brain,
+                facing: None,
+                saying: None,
                 current_goal,
                 lease: self.leases.status("spaceling_lab.spaceling"),
             }],

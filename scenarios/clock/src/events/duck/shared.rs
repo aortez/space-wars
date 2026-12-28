@@ -139,8 +139,10 @@ impl DuckEvent {
     }
 
     pub fn visit_finished(&self) -> bool {
-        if self.player_session().is_some() {
+        if self.player_session().is_some() || self.director_hold {
             self.player_finished()
+        } else if self.deadline_tick > DUCK_TICKS {
+            self.player_finished() || self.tick >= self.deadline_tick
         } else {
             self.tick >= DUCK_TICKS
         }

@@ -141,10 +141,22 @@ pub(crate) fn beam_from(lamp: usize, apex: Vec2, look: Look, layout: &Layout) ->
     }
 }
 
+/// Director-controlled spotlight setpoint and smoothly slewed state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DirectorLampState {
+    desired_target: Vec2,
+    desired_narrow: f32,
+    desired_brightness: f32,
+    current_target: Vec2,
+    current_narrow: f32,
+    current_brightness: f32,
+}
+
 pub(crate) struct Lamps {
     rng: StdRng,
     brain: brain::Brain,
     perception: perception::Perception,
+    director: [Option<DirectorLampState>; 2],
 }
 
 impl Lamps {
@@ -155,12 +167,74 @@ impl Lamps {
             rng,
             brain,
             perception: perception::Perception::default(),
+            director: [None, None],
         }
     }
 
     /// How `lamp` looks this tick: 0 is the left lamp, 1 the right.
     pub fn look(&self, lamp: usize) -> Look {
+        if let Some(d) = self.director.get(lamp).and_then(|entry| *entry) {
+            return Look {
+                brightness: d.current_brightness,
+                narrow: d.current_narrow,
+                target: d.current_target,
+                subject: None,
+            };
+        }
         self.brain.look(lamp)
+    }
+
+    /// Aims a ceiling lamp toward `target_world` with the requested `narrow`
+    /// (`0..=1`) and `brightness` (`0..=1.2`), smoothly slewing from its
+    /// current look.
+    pub fn set_director_look(
+        &mut self,
+        lamp: usize,
+        target_world: Vec2,
+        narrow: f32,
+        brightness: f32,
+        layout: &Layout,
+    ) {
+        if lamp >= 2 {
+            return;
+        }
+        let face_origin = Vec2::new(layout.face_origin.x, layout.face_origin.y);
+        let target_cells = (target_world - face_origin) / layout.pitch.max(1e-3);
+        let narrow = narrow.clamp(0.0, 1.0);
+        let brightness = brightness.clamp(0.0, 1.2);
+        match &mut self.director[lamp] {
+            Some(state) => {
+                state.desired_target = target_cells;
+                state.desired_narrow = narrow;
+                state.desired_brightness = brightness;
+            }
+            slot => {
+                let current = self.brain.look(lamp);
+                let start_target = if current.narrow > 0.05 {
+                    current.target
+                } else {
+                    target_cells
+                };
+                *slot = Some(DirectorLampState {
+                    desired_target: target_cells,
+                    desired_narrow: narrow,
+                    desired_brightness: brightness,
+                    current_target: start_target,
+                    current_narrow: current.narrow,
+                    current_brightness: current.brightness,
+                });
+            }
+        }
+    }
+
+    pub fn clear_director_look(&mut self, lamp: usize) {
+        if lamp < 2 {
+            self.director[lamp] = None;
+        }
+    }
+
+    pub fn director_active(&self, lamp: usize) -> bool {
+        self.director.get(lamp).is_some_and(Option::is_some)
     }
 
     pub fn spark_tick(&self, lamp: usize, burst: u32) -> Option<u32> {
@@ -185,6 +259,24 @@ impl Lamps {
     pub fn step(&mut self, stage: Stage, lively: bool) {
         self.brain
             .step(&mut self.rng, self.perception.percepts(), stage, lively);
+        // Smoothly slew any director-controlled spotlight with realistic weight
+        // (max ~35 face cells/sec and ~3.5 narrow/sec at 60 Hz).
+        const DT: f32 = 1.0 / 60.0;
+        const MAX_TARGET_STEP: f32 = 35.0 * DT;
+        const MAX_SCALAR_STEP: f32 = 3.5 * DT;
+        for entry in self.director.iter_mut().flatten() {
+            let delta = entry.desired_target - entry.current_target;
+            let dist = delta.length();
+            if dist <= MAX_TARGET_STEP || dist <= 1e-4 {
+                entry.current_target = entry.desired_target;
+            } else {
+                entry.current_target += delta * (MAX_TARGET_STEP / dist);
+            }
+            let dn = entry.desired_narrow - entry.current_narrow;
+            entry.current_narrow += dn.clamp(-MAX_SCALAR_STEP, MAX_SCALAR_STEP);
+            let db = entry.desired_brightness - entry.current_brightness;
+            entry.current_brightness += db.clamp(-MAX_SCALAR_STEP, MAX_SCALAR_STEP);
+        }
     }
 
     /// Starts `activity` on `lamp` now, for previews, fixtures and captures:

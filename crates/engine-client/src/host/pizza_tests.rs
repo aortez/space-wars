@@ -94,6 +94,7 @@ impl Session {
         session.scenario = HostedScenario {
             inner: Box::new(worker),
             asset: ScenarioAsset::None,
+            speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
         };
         session
     }
@@ -367,8 +368,22 @@ fn worker_frames_are_presented_once_per_frame_and_viewport() {
     let tall = Viewport::new(480.0, 800.0);
     // Scenarios without a worker present every tick.
     assert!(!worker_frame_on_screen(None, None));
-    assert!(!worker_frame_on_screen(Some((1, wide)), None));
-    assert!(worker_frame_on_screen(Some((1, wide)), Some((1, wide))));
-    assert!(!worker_frame_on_screen(Some((2, wide)), Some((1, wide))));
-    assert!(!worker_frame_on_screen(Some((2, tall)), Some((2, wide))));
+    assert!(!worker_frame_on_screen(Some((1, wide, 0)), None));
+    assert!(worker_frame_on_screen(
+        Some((1, wide, 0)),
+        Some((1, wide, 0))
+    ));
+    assert!(!worker_frame_on_screen(
+        Some((2, wide, 0)),
+        Some((1, wide, 0))
+    ));
+    assert!(!worker_frame_on_screen(
+        Some((2, tall, 0)),
+        Some((2, wide, 0))
+    ));
+    // Speech overlay changes while paused must trigger repaint even on the same worker frame.
+    assert!(!worker_frame_on_screen(
+        Some((2, wide, 1)),
+        Some((2, wide, 0))
+    ));
 }

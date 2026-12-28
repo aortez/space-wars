@@ -344,6 +344,10 @@ pub trait ClientScenario {
 
     fn trigger_clock_event(&mut self, _event: engine_common::ClockEventKind) {}
 
+    fn trigger_clock_event_staged(&mut self, request: &spacewars_control::ClockTriggerRequest) {
+        self.trigger_clock_event(request.event);
+    }
+
     fn apply_clock_presents(&mut self, _action: engine_common::ClockPresentsAction) {}
 
     fn configure_clock(&mut self, _settings: engine_common::ClockSettings) {}

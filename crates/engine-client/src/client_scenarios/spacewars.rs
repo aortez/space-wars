@@ -275,6 +275,8 @@ impl ClientScenario for SpacewarsClientScenario {
                     energy: None,
                     controller,
                     brain,
+                    facing: None,
+                    saying: None,
                     current_goal: None,
                     lease: None,
                 }

@@ -16,11 +16,17 @@ pub const SCENE_STATE_COMMAND: &str = "scene state";
 pub const SCENE_BRAIN_COMMAND: &str = "scene brain";
 pub const SCENE_DIRECT_COMMAND: &str = "scene direct";
 pub const SCENE_CLEAR_COMMAND: &str = "scene clear";
+pub const SCENE_SAY_COMMAND: &str = "scene say";
 pub const SCENE_STATE_SCHEMA_VERSION: u32 = 1;
 
 pub const DIRECTOR_MIN_TTL_MS: u32 = 100;
 pub const DIRECTOR_MAX_TTL_MS: u32 = 300_000;
 pub const DIRECTOR_DEFAULT_TTL_MS: u32 = 5_000;
+
+pub const SPEECH_MIN_TTL_MS: u32 = 300;
+pub const SPEECH_MAX_TTL_MS: u32 = 30_000;
+pub const SPEECH_DEFAULT_TTL_MS: u32 = 4_000;
+pub const SPEECH_MAX_CHARS: usize = 120;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -43,6 +49,7 @@ pub enum SceneActorKind {
     Tank,
     Ship,
     Spaceling,
+    Lamp,
 }
 
 impl SceneActorKind {
@@ -53,6 +60,7 @@ impl SceneActorKind {
             Self::Tank => "tank",
             Self::Ship => "ship",
             Self::Spaceling => "spaceling",
+            Self::Lamp => "lamp",
         }
     }
 }
@@ -135,10 +143,11 @@ pub enum DirectorDirective {
     Grip,
     BoardShip,
     ExitShip,
+    Emote,
 }
 
 impl DirectorDirective {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::GoTo,
         Self::Follow,
         Self::Hold,
@@ -152,6 +161,7 @@ impl DirectorDirective {
         Self::Grip,
         Self::BoardShip,
         Self::ExitShip,
+        Self::Emote,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -169,6 +179,7 @@ impl DirectorDirective {
             Self::Grip => "grip",
             Self::BoardShip => "board_ship",
             Self::ExitShip => "exit_ship",
+            Self::Emote => "emote",
         }
     }
 
@@ -190,10 +201,12 @@ impl DirectorDirective {
     /// Default target used when the CLI caller omits `[target]`, if any.
     pub fn default_target(self) -> Option<DirectorTarget> {
         match self {
-            Self::Hold | Self::BoardShip | Self::ExitShip => Some(DirectorTarget::SelfPos),
+            Self::Hold | Self::BoardShip | Self::ExitShip | Self::Emote => {
+                Some(DirectorTarget::SelfPos)
+            }
             Self::LandOn => Some(DirectorTarget::NearestUnownedPlanet),
             Self::Exit => Some(DirectorTarget::Exit {
-                side: DirectorExitSide::Right,
+                side: DirectorExitSide::Auto,
             }),
             _ => None,
         }
@@ -206,12 +219,88 @@ impl fmt::Display for DirectorDirective {
     }
 }
 
+/// Physical expressive beat executed through ordinary body controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectorEmote {
+    Hop,
+    Dive,
+    Flap,
+    Look,
+}
+
+impl DirectorEmote {
+    pub const ALL: [Self; 4] = [Self::Hop, Self::Dive, Self::Flap, Self::Look];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hop => "hop",
+            Self::Dive => "dive",
+            Self::Flap => "flap",
+            Self::Look => "look",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == normalized)
+            .ok_or_else(|| format!("unknown emote {raw:?}; choose from hop, dive, flap, look"))
+    }
+}
+
+impl fmt::Display for DirectorEmote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Visual presentation style for an ephemeral in-world speech bubble.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechBubbleStyle {
+    #[default]
+    Speech,
+    Thought,
+    Shout,
+}
+
+impl SpeechBubbleStyle {
+    pub const ALL: [Self; 3] = [Self::Speech, Self::Thought, Self::Shout];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Speech => "speech",
+            Self::Thought => "thought",
+            Self::Shout => "shout",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let normalized = raw.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == normalized)
+            .ok_or_else(|| {
+                format!("unknown speech style {raw:?}; choose from speech, thought, shout")
+            })
+    }
+}
+
+impl fmt::Display for SpeechBubbleStyle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Room exit side for Clock visitor `exit` directives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DirectorExitSide {
     Left,
     Right,
+    Auto,
 }
 
 impl DirectorExitSide {
@@ -219,6 +308,7 @@ impl DirectorExitSide {
         match self {
             Self::Left => "left",
             Self::Right => "right",
+            Self::Auto => "auto",
         }
     }
 }
@@ -308,9 +398,10 @@ impl DirectorTarget {
             let side = match inner.trim().to_ascii_lowercase().as_str() {
                 "left" => DirectorExitSide::Left,
                 "right" => DirectorExitSide::Right,
+                "auto" => DirectorExitSide::Auto,
                 other => {
                     return Err(format!(
-                        "invalid exit side {other:?} in target {raw:?}; expected left or right"
+                        "invalid exit side {other:?} in target {raw:?}; expected left, right, or auto"
                     ));
                 }
             };
@@ -423,6 +514,19 @@ pub struct DirectorGoal {
     pub arrival_radius: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stand_off: Option<f32>,
+    /// Optional target to turn/face toward while holding, dwelling, perching,
+    /// pecking, or emoting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<DirectorTarget>,
+    /// Optional expressive physical beat (used with `emote` directive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emote: Option<DirectorEmote>,
+    /// Optional spotlight narrow factor (`0.0..=1.0`, for `clock.lamp:*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrow: Option<f32>,
+    /// Optional spotlight brightness (`0.0..=1.2`, for `clock.lamp:*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f32>,
 }
 
 fn default_director_ttl_ms() -> u32 {
@@ -438,11 +542,18 @@ impl DirectorGoal {
             weapons_free: None,
             arrival_radius: None,
             stand_off: None,
+            face: None,
+            emote: None,
+            narrow: None,
+            brightness: None,
         }
     }
 
     pub fn validate(&self) -> Result<(), ProtocolError> {
         self.target.validate()?;
+        if let Some(face) = &self.face {
+            face.validate()?;
+        }
         if !(DIRECTOR_MIN_TTL_MS..=DIRECTOR_MAX_TTL_MS).contains(&self.ttl_ms) {
             return Err(ProtocolError::InvalidInput(format!(
                 "director lease ttl_ms {} out of range ({DIRECTOR_MIN_TTL_MS}..={DIRECTOR_MAX_TTL_MS})",
@@ -461,6 +572,20 @@ impl DirectorGoal {
         {
             return Err(ProtocolError::InvalidInput(
                 "director stand_off must be finite and >= 0".into(),
+            ));
+        }
+        if let Some(narrow) = self.narrow
+            && (!narrow.is_finite() || !(0.0..=1.0).contains(&narrow))
+        {
+            return Err(ProtocolError::InvalidInput(
+                "director narrow must be finite and within 0.0..=1.0".into(),
+            ));
+        }
+        if let Some(brightness) = self.brightness
+            && (!brightness.is_finite() || !(0.0..=1.2).contains(&brightness))
+        {
+            return Err(ProtocolError::InvalidInput(
+                "director brightness must be finite and within 0.0..=1.2".into(),
             ));
         }
         Ok(())
@@ -492,6 +617,12 @@ pub struct SceneActor {
     /// Active brain slug or scripted policy label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brain: Option<String>,
+    /// Horizontal facing (`"left"` or `"right"`) when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing: Option<String>,
+    /// Active ephemeral speech bubble text anchored to this actor, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saying: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_goal: Option<SceneGoalSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -529,6 +660,16 @@ pub struct SceneClockSummary {
     pub phase: Option<String>,
     /// Walkable room bounds `[min_x, floor_y, max_x, canopy_y]` in canonical meters.
     pub arena_bounds: [f32; 4],
+    /// Canonical stage floor surface height in meters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_y: Option<f32>,
+    /// Which side the active duck visit's exit door opens on (`"left"` or `"right"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck_exit_side: Option<String>,
+    /// Representative top lit perch `[x, y]` indexed by digit slot (`0..=3`),
+    /// with `None` for blank or unlit slots so slot indices never shift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digit_perches: Option<Vec<Option<[f32; 2]>>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub digits: Vec<SceneClockDigit>,
     /// Independent live resident visits currently active (e.g. `"duck"`,
@@ -811,6 +952,103 @@ pub struct SceneClearResult {
 }
 
 impl SceneClearResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let result: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(result.schema_version)?;
+        validate_scene_schema_version(result.state.schema_version)?;
+        Ok(result)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+fn default_speech_ttl_ms() -> u32 {
+    SPEECH_DEFAULT_TTL_MS
+}
+
+/// Request to attach (or clear, when `text` is empty) an ephemeral speech or
+/// thought bubble above a live actor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSayRequest {
+    pub schema_version: u32,
+    pub actor: String,
+    /// Speech text (`<= SPEECH_MAX_CHARS` chars). Empty string clears the actor's bubble.
+    pub text: String,
+    #[serde(default = "default_speech_ttl_ms")]
+    pub ttl_ms: u32,
+    #[serde(default)]
+    pub style: SpeechBubbleStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl SceneSayRequest {
+    pub fn new(actor: impl Into<String>, text: impl Into<String>, ttl_ms: u32) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            actor: actor.into(),
+            text: text.into(),
+            ttl_ms,
+            style: SpeechBubbleStyle::Speech,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        if self.actor.trim().is_empty() {
+            return Err(ProtocolError::InvalidInput(
+                "scene say actor must not be empty".into(),
+            ));
+        }
+        let trimmed = self.text.trim();
+        if trimmed.chars().count() > SPEECH_MAX_CHARS {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene say text exceeds {SPEECH_MAX_CHARS} characters"
+            )));
+        }
+        if !trimmed.is_empty() && !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(&self.ttl_ms) {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene say ttl_ms {} out of range ({SPEECH_MIN_TTL_MS}..={SPEECH_MAX_TTL_MS})",
+                self.ttl_ms
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        request.validate()?;
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        self.validate()?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Result of setting or clearing an actor's ephemeral speech bubble.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneSayResult {
+    pub schema_version: u32,
+    pub actor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub style: SpeechBubbleStyle,
+    pub ttl_ms: u32,
+    pub state: SceneState,
+}
+
+impl SceneSayResult {
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
         let result: Self = serde_json::from_str(json)?;
         validate_scene_schema_version(result.schema_version)?;
@@ -1153,6 +1391,36 @@ impl ControlClient {
         Ok(SceneClearResult::from_json(&response)?)
     }
 
+    pub fn scene_say(
+        &self,
+        request: &SceneSayRequest,
+    ) -> Result<SceneSayResult, ControlClientError> {
+        let payload = request.to_json()?;
+        Ok(SceneSayResult::from_json(
+            &self.request(&format!("{SCENE_SAY_COMMAND}\n{payload}\n"))?,
+        )?)
+    }
+
+    pub fn scene_say_before(
+        &self,
+        request: &SceneSayRequest,
+        deadline: Instant,
+    ) -> Result<SceneSayResult, ControlClientError> {
+        let mut wire = request.clone();
+        if wire.timeout_ms.is_none() {
+            let remaining_ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            wire.timeout_ms = Some(remaining_ms.max(1));
+        }
+        let payload = wire.to_json()?;
+        let response = self
+            .request_before(&format!("{SCENE_SAY_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_scene_mutation_timeout_error(error, "say", &wire.actor))?;
+        Ok(SceneSayResult::from_json(&response)?)
+    }
+
     pub fn wait_for_scene_state(
         &self,
         predicate: &SceneStatePredicate,
@@ -1258,6 +1526,9 @@ mod tests {
                 event_kind: Some("duck".into()),
                 phase: Some("running".into()),
                 arena_bounds: [-70.0, -40.0, 70.0, 40.0],
+                floor_y: Some(-40.0),
+                duck_exit_side: Some("right".into()),
+                digit_perches: Some(vec![Some([-48.0, 17.6]), None, None, None]),
                 digits: vec![SceneClockDigit {
                     slot: 0,
                     value: Some(1),
@@ -1283,6 +1554,8 @@ mod tests {
                     energy: Some(0.95),
                     controller: SceneActorController::C3,
                     brain: Some("duck-champion".into()),
+                    facing: Some("right".into()),
+                    saying: None,
                     current_goal: Some(SceneGoalSummary {
                         kind: "navigate".into(),
                         pos: Some([64.0, -36.0]),
@@ -1307,6 +1580,8 @@ mod tests {
                     energy: Some(1.0),
                     controller: SceneActorController::Scripted,
                     brain: Some("scripted".into()),
+                    facing: Some("left".into()),
+                    saying: None,
                     current_goal: None,
                     lease: None,
                 },
@@ -1370,6 +1645,8 @@ mod tests {
                 energy: None,
                 controller: SceneActorController::Human,
                 brain: None,
+                facing: None,
+                saying: None,
                 current_goal: None,
                 lease: None,
             }],
@@ -1792,5 +2069,49 @@ mod tests {
             Some(ControlFailureCode::Timeout)
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn scene_say_and_stage_goal_fields_round_trip_and_validate() {
+        let mut goal = DirectorGoal::new(DirectorDirective::Emote, DirectorTarget::SelfPos, 2_500);
+        goal.emote = Some(DirectorEmote::Hop);
+        goal.face = Some(DirectorTarget::Actor {
+            id: "clock.crow:0".into(),
+        });
+        goal.narrow = Some(0.9);
+        goal.brightness = Some(1.1);
+        assert!(goal.validate().is_ok());
+
+        let mut bad_narrow = goal.clone();
+        bad_narrow.narrow = Some(1.5);
+        assert!(bad_narrow.validate().is_err());
+
+        let mut bad_brightness = goal.clone();
+        bad_brightness.brightness = Some(-0.1);
+        assert!(bad_brightness.validate().is_err());
+
+        let mut say = SceneSayRequest::new("clock.duck", "Is that my snow?", 3_500);
+        say.style = SpeechBubbleStyle::Shout;
+        let json = say.to_json().unwrap();
+        assert_eq!(SceneSayRequest::from_json(&json).unwrap(), say);
+
+        let clear = SceneSayRequest::new("clock.duck", "", 0);
+        assert!(clear.validate().is_ok());
+
+        let too_long = SceneSayRequest::new("clock.duck", "x".repeat(SPEECH_MAX_CHARS + 1), 3_000);
+        assert!(too_long.validate().is_err());
+
+        assert_eq!(
+            DirectorDirective::Exit.default_target(),
+            Some(DirectorTarget::Exit {
+                side: DirectorExitSide::Auto
+            })
+        );
+        assert_eq!(
+            DirectorTarget::parse("exit(auto)").unwrap(),
+            DirectorTarget::Exit {
+                side: DirectorExitSide::Auto
+            }
+        );
     }
 }

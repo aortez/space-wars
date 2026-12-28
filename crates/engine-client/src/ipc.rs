@@ -23,10 +23,11 @@ use spacewars_control::{
     ControlFailureCode, HOST_LAUNCH_COMMAND, HOST_PAUSE_COMMAND, HOST_SCENARIOS_COMMAND,
     HOST_SCENARIOS_SCHEMA_VERSION, HOST_TRAINING_COMMAND, HostLaunchRequest, HostPauseRequest,
     HostScenarioInfo, HostScenariosState, HostTrainingRequest, ProtocolError, RuntimeStatus,
-    SCENE_BRAIN_COMMAND, SCENE_CLEAR_COMMAND, SCENE_DIRECT_COMMAND, SCENE_STATE_COMMAND,
-    ScenarioCategory, SceneBrainRequest, SceneClearRequest, SceneDirectRequest,
-    UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND, UI_STATE_SCHEMA_VERSION, UiAction,
-    UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState, parse_runtime_status,
+    SCENE_BRAIN_COMMAND, SCENE_CLEAR_COMMAND, SCENE_DIRECT_COMMAND, SCENE_SAY_COMMAND,
+    SCENE_STATE_COMMAND, ScenarioCategory, SceneBrainRequest, SceneClearRequest,
+    SceneDirectRequest, SceneSayRequest, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND,
+    UI_STATE_SCHEMA_VERSION, UiAction, UiActivateRequest, UiControl, UiPressRequest, UiScreen,
+    UiState, parse_runtime_status,
 };
 
 #[cfg(unix)]
@@ -82,6 +83,7 @@ enum ControlCommand {
     SceneBrain(SceneBrainRequest),
     SceneDirect(SceneDirectRequest),
     SceneClear(SceneClearRequest),
+    SceneSay(SceneSayRequest),
     HostBenchmark,
     RasterUpload(crate::raster::publication::UploadFormat),
     RasterTextures(crate::raster::texture_upload::Mode),
@@ -569,6 +571,19 @@ fn parse_command(body: &str) -> Result<ControlCommand, CommandParseError> {
                 .map(ControlCommand::SceneClear)
                 .map_err(|error| invalid_mutation_request(error.to_string()))
         }
+        Some(SCENE_SAY_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request("scene say requires a JSON request on the second line")
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "scene say accepts exactly one JSON request line",
+                ));
+            }
+            SceneSayRequest::from_json(payload)
+                .map(ControlCommand::SceneSay)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
         Some("host benchmark") => {
             if lines.next().is_some() {
                 return Err(CommandParseError::Legacy("too many command lines".into()));
@@ -907,6 +922,14 @@ fn handle_request(
         ),
         ControlCommand::SceneClear(clear) => scene_mutation_pending.ask(
             host::SceneMutationRequest::Clear(clear),
+            request.received_at,
+            request.response,
+            window,
+            scenario_controls,
+            ui_state_tracker,
+        ),
+        ControlCommand::SceneSay(say) => scene_mutation_pending.ask(
+            host::SceneMutationRequest::Say(say),
             request.received_at,
             request.response,
             window,
@@ -1410,7 +1433,9 @@ fn handle_clock_request(
             return;
         }
         let accepted = match mutation {
-            ClockMutation::Trigger(trigger) => controls.request_clock_event(trigger.event),
+            ClockMutation::Trigger(trigger) => {
+                controls.request_clock_trigger(host::ClockStagedTrigger::from_request(&trigger))
+            }
             ClockMutation::Message(message) => {
                 controls.request_clock_settings(engine_common::ClockSettings {
                     marquee_message: message.message,
@@ -1651,7 +1676,12 @@ fn validate_clock_trigger(
             unavailable.notice()
         };
         Some((ControlFailureCode::ActionUnavailable, notice))
-    } else if !clock.can_trigger {
+    } else if !clock.can_trigger
+        && !(request.event == engine_common::ClockEventKind::Crow
+            || (request.event == engine_common::ClockEventKind::Duck
+                && clock.lifecycle == "cooldown"
+                && clock.event_kind.is_none()))
+    {
         Some((
             ControlFailureCode::ActionUnavailable,
             "Clock is busy; wait for idle before triggering another event",
@@ -2991,6 +3021,7 @@ mod tests {
             | ControlCommand::SceneBrain(_)
             | ControlCommand::SceneDirect(_)
             | ControlCommand::SceneClear(_)
+            | ControlCommand::SceneSay(_)
             | ControlCommand::HostBenchmark
             | ControlCommand::ClockBenchmark(_)
             | ControlCommand::RasterTextures(_)
@@ -3089,6 +3120,9 @@ mod tests {
             event: engine_common::ClockEventKind::Falling,
             expected_scenario_revision: 9,
             expected_event_id: 2,
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
         };
         assert!(
             matches!(parse_command(&format!("clock trigger\n{}\n", request.to_json().unwrap())), Ok(ControlCommand::ClockTrigger(parsed)) if parsed == request)

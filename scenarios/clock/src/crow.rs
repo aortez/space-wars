@@ -236,6 +236,25 @@ fn perches(
     result
 }
 
+/// Top lit anchored perch foot positions for digit `slot`, ordered left to right.
+pub(crate) fn digit_perches(
+    layout: Layout,
+    segments: &[SegmentState],
+    event: Option<ClockEventKind>,
+    slot: usize,
+) -> Vec<Vec2> {
+    if slot >= DIGIT_SLOT_COUNT {
+        return Vec::new();
+    }
+    let all = perches(layout, segments, event);
+    let start = slot * 6;
+    all[start..start + 6]
+        .iter()
+        .flatten()
+        .map(|perch| perch.feet)
+        .collect()
+}
+
 /// One crow of a visit: where it is, what it is doing, and its own random
 /// stream, temperament and wetness.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,15 +264,35 @@ enum DirectedCrowMode {
     Exit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectedCrowEmote {
+    Hop,
+    Flap,
+    Look,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CrowStepOutcome {
+    Active,
+    DepartedPhysically,
+    TimedOut,
+}
+
 pub(crate) struct Crow {
     layout: Layout,
     visit_id: u64,
     /// The crow's identity in its visit, which it keeps when others leave.
     member: u8,
     body: body::Bird,
-    /// Ticks since the visit was admitted. Every crow comes with its visit
-    /// and steps with it, so this is the visit's age too.
+    /// Ticks since the visit was admitted. Strictly monotonic for the life of
+    /// the crow.
     age: u64,
+    /// Automatic departure deadline (normally [`DEADLINE`]), extended when a
+    /// director releases a long-held crow without rewinding [`Self::age`].
+    leave_deadline: u64,
+    /// Hard visit envelope (normally [`CROW_TICKS`]), extended when a director
+    /// commands an exit or releases a long-held crow.
+    hard_deadline: u64,
     pub phase: Phase,
     pub phase_tick: u64,
     pub position: Vec2,
@@ -278,6 +317,14 @@ pub(crate) struct Crow {
     on_snow: bool,
     /// Active executive director override for this scripted crow, if any.
     directed_mode: Option<DirectedCrowMode>,
+    /// Optional facing override while landed under a director lease.
+    directed_face: Option<bool>,
+    /// One-shot expressive beat requested by an active director lease.
+    directed_emote: Option<DirectedCrowEmote>,
+    /// Remaining ticks of an expressive perched wing-flare display.
+    directed_flap_ticks: u32,
+    /// Remaining ticks of an expressive perched forward look-lean display.
+    directed_look_ticks: u32,
 }
 
 impl Crow {
@@ -312,6 +359,8 @@ impl Crow {
             member: u8::try_from(member).expect("a visit's crow"),
             body: body::crow(member),
             age: 0,
+            leave_deadline: DEADLINE,
+            hard_deadline: CROW_TICKS,
             phase: Phase::Entering,
             phase_tick: 0,
             position,
@@ -333,6 +382,10 @@ impl Crow {
             wet_departures: 0,
             on_snow: false,
             directed_mode: None,
+            directed_face: None,
+            directed_emote: None,
+            directed_flap_ticks: 0,
+            directed_look_ticks: 0,
         };
         let target = visit.choose(candidates, false, environment);
         if let Some(target) = target {
@@ -452,8 +505,20 @@ impl Crow {
         }
     }
 
-    /// From a treetop the crow looks down into the room once before leaving.
+    /// Wing pose while airborne or during an active perched wing-flare emote.
+    pub fn wing_pose(&self) -> Option<f32> {
+        (matches!(self.phase, Phase::Entering | Phase::Flying | Phase::Leaving)
+            || self.directed_flap_ticks > 0)
+            .then_some(self.flight.wing)
+    }
+
+    /// From a treetop (or during a directed perched `look` beat) the crow leans
+    /// curiously forward.
     pub fn lean(&self) -> f32 {
+        if self.directed_look_ticks > 0 && matches!(self.phase, Phase::Perched | Phase::Pecking) {
+            let t = (45 - self.directed_look_ticks) as f32 / 45.0;
+            return libm::sinf(std::f32::consts::PI * t).powi(2);
+        }
         if self.phase == Phase::Perched && self.treetop().is_some() {
             let t = self.phase_tick as f32 / self.duration as f32;
             libm::sinf(std::f32::consts::PI * t).powi(2)
@@ -473,28 +538,73 @@ impl Crow {
         };
         self.directed_mode = Some(mode);
         let desired_landed_phase = if peck { Phase::Pecking } else { Phase::Perched };
-        let same_target = (self.to - point).length_squared() <= 0.25;
-        let already_there =
-            self.phase == desired_landed_phase && (self.position - point).length_squared() <= 1.0;
-        let retarget =
-            (!same_target || self.phase != Phase::Flying) && !(same_target && already_there);
+        let same_target = (self.to - point).length_squared() <= 1.0;
+        let already_landed = matches!(self.phase, Phase::Perched | Phase::Pecking)
+            && (self.position - point).length_squared() <= 4.0;
+        let hopping_in_place =
+            self.phase == Phase::Hopping && (self.to - point).length_squared() <= 4.0;
+        if same_target && hopping_in_place {
+            return;
+        }
+        if same_target && already_landed {
+            if self.phase != desired_landed_phase {
+                self.phase = desired_landed_phase;
+                self.phase_tick = 0;
+                self.duration = if peck { PECK_TICKS } else { *LOOK_TICKS.end() };
+            }
+            return;
+        }
         let grounded = matches!(self.phase, Phase::Perched | Phase::Pecking);
+        // Only restart a full Climb->Cross->Land arc when taking off from a
+        // perch, leaving another phase, or climbing up to a substantially
+        // higher target. While already flying toward a moving or lower target,
+        // update `self.to` smoothly so the bird never climbs back to the
+        // ceiling mid-descent.
+        let need_retarget = grounded
+            || self.phase != Phase::Flying
+            || point.y > self.position.y + self.layout.pitch * 1.5;
         self.target = Some(Target::Ground(point));
         self.to = point;
-        if retarget {
+        if need_retarget {
             self.from = self.position;
             self.phase = Phase::Flying;
             self.phase_tick = 0;
-            self.duration = CROW_TICKS.saturating_sub(self.age).max(60);
+            self.duration = self.hard_deadline.saturating_sub(self.age).max(180);
             self.flight.retarget(self.position, grounded, self.layout);
         }
     }
 
+    pub(crate) fn direct_face(&mut self, right: Option<bool>) {
+        self.directed_face = right;
+        if let Some(facing_right) = right
+            && matches!(self.phase, Phase::Perched | Phase::Pecking)
+        {
+            self.facing_right = facing_right;
+        }
+    }
+
+    pub(crate) fn direct_emote(&mut self, emote: DirectedCrowEmote) {
+        self.directed_emote = Some(emote);
+    }
+
     pub(crate) fn direct_exit(&mut self, right: bool) {
         self.directed_mode = Some(DirectedCrowMode::Exit);
+        self.directed_face = None;
+        self.directed_emote = None;
+        self.directed_flap_ticks = 0;
+        self.directed_look_ticks = 0;
+        // Give a directed exit full physical time to climb off any perch or
+        // floor spot and fly cleanly past the frame without rewinding `age`.
+        let exit_window = EXIT_TICKS.saturating_mul(2);
+        self.hard_deadline = self.hard_deadline.max(self.age.saturating_add(exit_window));
         if self.phase != Phase::Leaving || self.facing_right != right {
             self.facing_right = right;
             self.leave();
+            self.duration = self.duration.max(exit_window);
+        } else {
+            self.duration = self
+                .duration
+                .max(self.phase_tick.saturating_add(exit_window));
         }
     }
 
@@ -502,6 +612,19 @@ impl Crow {
     /// so the next `synchronize` immediately replans an autonomous perch.
     pub(crate) fn clear_directed(&mut self) {
         if self.directed_mode.take().is_some() {
+            self.directed_face = None;
+            self.directed_emote = None;
+            self.directed_flap_ticks = 0;
+            self.directed_look_ticks = 0;
+            // Keep `self.age` strictly monotonic and extend the separate
+            // automatic deadlines so a released crow gets a graceful autonomous
+            // transition instead of expiring on the next tick.
+            self.leave_deadline = self
+                .leave_deadline
+                .max(self.age.saturating_add(flight::ticks(5 * 60)));
+            self.hard_deadline = self
+                .hard_deadline
+                .max(self.leave_deadline.saturating_add(EXIT_TICKS));
             let grounded = matches!(self.phase, Phase::Perched | Phase::Pecking);
             self.target = None;
             self.phase = Phase::Flying;
@@ -531,7 +654,7 @@ impl Crow {
         self.phase = Phase::Leaving;
         self.phase_tick = 0;
         self.duration = if from_tree {
-            CROW_TICKS.saturating_sub(self.age)
+            self.hard_deadline.saturating_sub(self.age).max(EXIT_TICKS)
         } else {
             EXIT_TICKS
         };
@@ -643,7 +766,7 @@ impl Crow {
     ) -> bool {
         if self.member != 0
             || environment.treetops.iter().all(Option::is_none)
-            || self.age + MAX_FLIGHT_TICKS + *LOOK_TICKS.end() > DEADLINE
+            || self.age + MAX_FLIGHT_TICKS + *LOOK_TICKS.end() > self.leave_deadline
         {
             return false;
         }
@@ -668,7 +791,10 @@ impl Crow {
         self.travel(Target::Tree(top), Phase::Flying);
         // Portrait banks lie well below the face. Spend spare visit time
         // on the descent, leaving a look around and the flight home.
-        self.duration = DEADLINE - self.age - *LOOK_TICKS.end();
+        self.duration = self
+            .leave_deadline
+            .saturating_sub(self.age)
+            .saturating_sub(*LOOK_TICKS.end());
         true
     }
 
@@ -687,7 +813,7 @@ impl Crow {
         }
         // Allow the full approach timeout and two pecks before the ordinary
         // departure deadline, which already reserves the exit's time.
-        let available = DEADLINE.saturating_sub(self.age);
+        let available = self.leave_deadline.saturating_sub(self.age);
         // A tall layout must still allow a climb from the floor, at 5 pitches
         // a second at the old pull, and a short crossing offscreen, 1.5 s,
         // within that exit window.
@@ -745,6 +871,7 @@ impl Crow {
     /// to what holds its feet and to what the face and the water do, and
     /// chooses the velocity its body takes into the next step. Returns true
     /// when the visit is over.
+    #[cfg(test)]
     pub fn step(
         &mut self,
         segments: &[SegmentState],
@@ -752,6 +879,16 @@ impl Crow {
         environment: Environment<'_>,
         world: &PhysicsWorld,
     ) -> bool {
+        self.step_outcome(segments, event, environment, world) != CrowStepOutcome::Active
+    }
+
+    pub(crate) fn step_outcome(
+        &mut self,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        environment: Environment<'_>,
+        world: &PhysicsWorld,
+    ) -> CrowStepOutcome {
         if let Some((position, velocity)) = self.body.motion(world) {
             self.position = position;
             self.flight.velocity = velocity;
@@ -777,12 +914,18 @@ impl Crow {
             }
         }
         self.synchronize(segments, event, environment);
+        let held_on_stage = matches!(
+            self.directed_mode,
+            Some(DirectedCrowMode::Perch | DirectedCrowMode::Peck)
+        );
         self.age += 1;
-        if self.age >= CROW_TICKS {
-            return true;
-        }
-        if self.age >= DEADLINE && self.phase != Phase::Leaving {
-            self.leave();
+        if !held_on_stage {
+            if self.age >= self.hard_deadline {
+                return CrowStepOutcome::TimedOut;
+            }
+            if self.age >= self.leave_deadline && self.phase != Phase::Leaving {
+                self.leave();
+            }
         }
         let spray = environment.spray(self.position, self.layout);
         self.wetness = (self.wetness + spray / self.water_tolerance.soak_ticks
@@ -818,7 +961,7 @@ impl Crow {
             && (slipped || self.knocked_off(footing))
         {
             self.escape(&perches(self.layout, segments, event), environment);
-            return false;
+            return CrowStepOutcome::Active;
         }
         if self.phase == Phase::Pecking
             || (self.phase == Phase::Perched && self.treetop().is_some())
@@ -826,21 +969,47 @@ impl Crow {
             if self.phase == Phase::Pecking && self.phase_tick % PECK_PERIOD == flight::ticks(16) {
                 self.pecks += 1;
             }
+            if held_on_stage {
+                if let Some(facing_right) = self.directed_face {
+                    self.facing_right = facing_right;
+                }
+                if self.apply_directed_landed_emote() {
+                    return CrowStepOutcome::Active;
+                }
+                if self.phase_tick >= self.duration {
+                    self.phase_tick = 0;
+                }
+                self.stand();
+                return CrowStepOutcome::Active;
+            }
             if self.phase_tick >= self.duration {
                 // A ground or treetop excursion ends the visit.
                 self.leave();
             } else {
                 self.stand();
             }
-            return false;
+            return CrowStepOutcome::Active;
         }
         if self.phase == Phase::Perched {
+            if held_on_stage {
+                if let Some(facing_right) = self.directed_face {
+                    self.facing_right = facing_right;
+                }
+                if self.apply_directed_landed_emote() {
+                    return CrowStepOutcome::Active;
+                }
+                if self.phase_tick >= self.duration {
+                    self.phase_tick = 0;
+                }
+                self.stand();
+                return CrowStepOutcome::Active;
+            }
             // Consider one excursion from the face after a short look around,
             // before spending the visit's time budget on additional hops.
             if self.phase_tick >= EXCURSION_LOOK_TICKS
                 && self.try_excursion(segments, event, environment)
             {
-                return false;
+                return CrowStepOutcome::Active;
             }
             if self.phase_tick >= self.duration {
                 let candidates = perches(self.layout, segments, event);
@@ -863,7 +1032,7 @@ impl Crow {
             } else {
                 self.stand();
             }
-            return false;
+            return CrowStepOutcome::Active;
         }
         if self.phase == Phase::Hopping {
             if self.phase_tick < self.duration {
@@ -875,13 +1044,13 @@ impl Crow {
                 // of the way.
                 self.travel(target, Phase::Flying);
             }
-            return false;
+            return CrowStepOutcome::Active;
         }
         let leaving = self.phase == Phase::Leaving;
         if footing {
             if !leaving && supported && self.on_spot() && self.flight.touchdown(self.layout) {
                 self.land();
-                return false;
+                return CrowStepOutcome::Active;
             }
             // Retargeting or departure can interrupt a descent, and what the
             // feet came down on holds them: a perch, the floor or whatever
@@ -913,12 +1082,57 @@ impl Crow {
             self.facing_right = self.flight.velocity.x > 0.0;
         }
         if leaving {
-            return self.position.x < self.layout.bounds_min.x - self.layout.pitch * 1.5
+            if self.position.x < self.layout.bounds_min.x - self.layout.pitch * 1.5
                 || self.position.x > self.layout.bounds_max.x + self.layout.pitch * 1.5
-                || self.phase_tick >= self.duration;
+            {
+                return CrowStepOutcome::DepartedPhysically;
+            }
+            if self.phase_tick >= self.duration {
+                return CrowStepOutcome::TimedOut;
+            }
+            return CrowStepOutcome::Active;
         }
-        if self.phase_tick >= self.duration {
+        if !held_on_stage && self.phase_tick >= self.duration {
             self.leave();
+        }
+        CrowStepOutcome::Active
+    }
+
+    /// Triggers any pending landed director emote (`Hop`, `Flap`, or `Look`)
+    /// and animates active perched wing-flare / forward look-lean displays.
+    fn apply_directed_landed_emote(&mut self) -> bool {
+        if let Some(emote) = self.directed_emote.take() {
+            match emote {
+                DirectedCrowEmote::Hop => {
+                    self.hops += 1;
+                    self.from = self.position;
+                    self.to = self.position;
+                    self.phase = Phase::Hopping;
+                    self.phase_tick = 0;
+                    self.duration = HOP_TICKS;
+                    self.hop();
+                    return true;
+                }
+                DirectedCrowEmote::Flap => {
+                    self.directed_flap_ticks = 36;
+                }
+                DirectedCrowEmote::Look => {
+                    if self.directed_face.is_none() {
+                        self.facing_right = !self.facing_right;
+                    }
+                    self.directed_look_ticks = 45;
+                }
+            }
+        }
+        if self.directed_flap_ticks > 0 {
+            self.directed_flap_ticks -= 1;
+            let phase = (36 - self.directed_flap_ticks) as f32 / 36.0;
+            self.flight.wing = libm::sinf(phase * std::f32::consts::PI * 4.0);
+        } else {
+            self.flight.wing = 0.0;
+        }
+        if self.directed_look_ticks > 0 {
+            self.directed_look_ticks -= 1;
         }
         false
     }
@@ -1030,6 +1244,7 @@ pub(crate) struct CrowVisit {
     visit_id: u64,
     water_tolerance: ClockCrowWaterTolerance,
     from_left: bool,
+    departed_physically: [bool; MAX_CROWS],
     mode: CrowVisitMode,
 }
 
@@ -1101,6 +1316,7 @@ impl CrowVisit {
             visit_id,
             water_tolerance,
             from_left: entered_left,
+            departed_physically: [false; MAX_CROWS],
             mode: CrowVisitMode::Scripted {
                 crows,
                 perches: body::Perches::default(),
@@ -1110,6 +1326,10 @@ impl CrowVisit {
 
     pub fn visit_id(&self) -> u64 {
         self.visit_id
+    }
+
+    pub fn departed_physically(&self) -> [bool; MAX_CROWS] {
+        self.departed_physically
     }
 
     pub fn is_brain_controlled(&self) -> bool {
@@ -1225,6 +1445,29 @@ impl CrowVisit {
             return false;
         };
         crow.direct_exit(right);
+        true
+    }
+
+    pub(crate) fn direct_scripted_member_face(&mut self, member: usize, right: Option<bool>) {
+        if let CrowVisitMode::Scripted { crows, .. } = &mut self.mode
+            && let Some(crow) = crows.get_mut(member).and_then(Option::as_mut)
+        {
+            crow.direct_face(right);
+        }
+    }
+
+    pub(crate) fn direct_scripted_member_emote(
+        &mut self,
+        member: usize,
+        emote: DirectedCrowEmote,
+    ) -> bool {
+        let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
+            return false;
+        };
+        let Some(crow) = crows.get_mut(member).and_then(Option::as_mut) else {
+            return false;
+        };
+        crow.direct_emote(emote);
         true
     }
 
@@ -1386,9 +1629,20 @@ impl CrowVisit {
     ) {
         match &mut self.mode {
             CrowVisitMode::Scripted { crows, perches: p } => {
-                let feet = crows
-                    .each_ref()
-                    .map(|crow| crow.as_ref().map(|crow| crow.position));
+                let feet = crows.each_ref().map(|crow| {
+                    crow.as_ref().map(|crow| {
+                        // A directed crow descending to a lower perch or the stage floor
+                        // should pass cleanly past higher digit perches above its target.
+                        let effective_y = if crow.directed_mode.is_some()
+                            && !matches!(crow.phase, Phase::Perched | Phase::Pecking)
+                        {
+                            crow.position.y.min(crow.to.y)
+                        } else {
+                            crow.position.y
+                        };
+                        Vec2::new(crow.position.x, effective_y)
+                    })
+                });
                 p.place(
                     world,
                     &perches(self.layout, segments, event),
@@ -1417,31 +1671,42 @@ impl CrowVisit {
     ) -> bool {
         match &mut self.mode {
             CrowVisitMode::Scripted { crows, .. } => {
-                let mut left = [false; MAX_CROWS];
-                for (member, left) in left.iter_mut().enumerate() {
+                let mut outcomes = [CrowStepOutcome::Active; MAX_CROWS];
+                for (member, outcome) in outcomes.iter_mut().enumerate() {
                     let env = Environment {
                         claimed: Claimed::by_others(crows, member),
                         ..environment
                     };
                     if let Some(crow) = &mut crows[member] {
-                        *left = crow.step(segments, event, env, world);
+                        *outcome = crow.step_outcome(segments, event, env, world);
+                        if *outcome == CrowStepOutcome::DepartedPhysically {
+                            self.departed_physically[member] = true;
+                        }
                     }
                 }
                 if crows
                     .iter()
-                    .zip(left)
-                    .all(|(crow, left)| crow.is_none() || left)
+                    .zip(outcomes)
+                    .all(|(crow, outcome)| crow.is_none() || outcome != CrowStepOutcome::Active)
                 {
                     return true;
                 }
-                for (crow, left) in crows.iter_mut().zip(left) {
-                    if left && let Some(crow) = crow.take() {
+                for (crow, outcome) in crows.iter_mut().zip(outcomes) {
+                    if outcome != CrowStepOutcome::Active
+                        && let Some(crow) = crow.take()
+                    {
                         crow.exit(world);
                     }
                 }
                 false
             }
-            CrowVisitMode::Neural(flock) => flock.step(segments, event, world),
+            CrowVisitMode::Neural(flock) => {
+                let (finished, physical) = flock.step(segments, event, world);
+                for (slot, exited) in self.departed_physically.iter_mut().zip(physical) {
+                    *slot |= exited;
+                }
+                finished
+            }
         }
     }
 

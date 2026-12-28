@@ -196,6 +196,15 @@ pub struct ClockTriggerRequest {
     pub event: ClockEventKind,
     pub expected_scenario_revision: u64,
     pub expected_event_id: u64,
+    /// Optional explicit flock size (`1..=4`) when triggering `ClockEventKind::Crow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crow_count: Option<u8>,
+    /// Optional flat stage floor (no pits or raised obstacles) when triggering `ClockEventKind::Duck`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flat_stage: Option<bool>,
+    /// Optional entry side (`left` or `right`) when triggering `ClockEventKind::Duck`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_side: Option<crate::DirectorExitSide>,
 }
 
 impl ClockTriggerRequest {
@@ -223,16 +232,51 @@ impl ClockTriggerRequest {
             event,
             expected_scenario_revision: state.scenario_revision,
             expected_event_id: state.event_id,
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
         }
     }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_version(self.schema_version)?;
+        if let Some(count) = self.crow_count {
+            if self.event != ClockEventKind::Crow {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "crow_count is only valid for crow triggers, not {}",
+                    self.event.as_str()
+                )));
+            }
+            if !(1..=4).contains(&count) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "crow_count {count} out of range (expected 1..=4)"
+                )));
+            }
+        }
+        if (self.flat_stage.is_some() || self.entry_side.is_some())
+            && self.event != ClockEventKind::Duck
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "flat_stage and entry_side are only valid for duck triggers, not {}",
+                self.event.as_str()
+            )));
+        }
+        if matches!(self.entry_side, Some(crate::DirectorExitSide::Auto)) {
+            return Err(ProtocolError::InvalidInput(
+                "entry_side must be left or right".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
         validate_json_version(json)?;
         let request: Self = serde_json::from_str(json)?;
-        validate_version(request.schema_version)?;
+        request.validate()?;
         Ok(request)
     }
     pub fn to_json(&self) -> Result<String, ProtocolError> {
-        validate_version(self.schema_version)?;
+        self.validate()?;
         Ok(serde_json::to_string(self)?)
     }
 }
@@ -365,6 +409,17 @@ impl ClockStatePredicate {
                         spider.phase_tick,
                         spider.visit_id,
                     )
+                })
+                .collect(),
+            Some(ClockEventKind::Duck) => duck
+                .into_iter()
+                .map(|duck| {
+                    let id = if duck.visit_id != 0 {
+                        duck.visit_id
+                    } else {
+                        state.event_id
+                    };
+                    (Some(duck.phase.as_str()), duck.phase_tick, id)
                 })
                 .collect(),
             _ => Vec::new(),
@@ -1499,11 +1554,43 @@ mod tests {
             event: ClockEventKind::Falling,
             expected_scenario_revision: 7,
             expected_event_id: 3,
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
         };
         assert_eq!(
             ClockTriggerRequest::from_json(&request.to_json().unwrap()).unwrap(),
             request
         );
+        let staged_crow = ClockTriggerRequest {
+            crow_count: Some(3),
+            event: ClockEventKind::Crow,
+            ..request.clone()
+        };
+        assert_eq!(
+            ClockTriggerRequest::from_json(&staged_crow.to_json().unwrap()).unwrap(),
+            staged_crow
+        );
+        let bad_crow = ClockTriggerRequest {
+            crow_count: Some(5),
+            ..staged_crow
+        };
+        assert!(bad_crow.validate().is_err());
+        let staged_duck = ClockTriggerRequest {
+            event: ClockEventKind::Duck,
+            flat_stage: Some(true),
+            entry_side: Some(crate::DirectorExitSide::Left),
+            ..request.clone()
+        };
+        assert_eq!(
+            ClockTriggerRequest::from_json(&staged_duck.to_json().unwrap()).unwrap(),
+            staged_duck
+        );
+        let bad_entry = ClockTriggerRequest {
+            entry_side: Some(crate::DirectorExitSide::Auto),
+            ..staged_duck
+        };
+        assert!(bad_entry.validate().is_err());
         for json in [
             r#"{"schema_version":1}"#,
             r#"{"schema_version":2,"expected_scenario_revision":7,"expected_event_id":3}"#,
@@ -1933,6 +2020,7 @@ mod tests {
         state.phase = Some("raining".into());
         state.duck = Some(engine_common::ClockDuckState {
             visit: Some(engine_common::ClockDuckVisitState {
+                visit_id: 0,
                 phase: engine_common::ClockDuckPhase::Resetting,
                 phase_tick: 20,
                 tick: 1700,
@@ -2520,5 +2608,71 @@ mod tests {
                 .to_string()
             );
         }
+    }
+
+    #[test]
+    fn staged_trigger_validation_rejects_mismatched_options_and_duck_predicate_survives_co_staging()
+    {
+        let mut base = clock_state();
+        base.event_id = 0;
+
+        // Q1: Reject crow_count on duck and flat_stage/entry_side on crow.
+        let mut bad_duck = ClockTriggerRequest::new(&base, ClockEventKind::Duck);
+        bad_duck.crow_count = Some(2);
+        assert!(bad_duck.validate().is_err());
+
+        let mut bad_crow = ClockTriggerRequest::new(&base, ClockEventKind::Crow);
+        bad_crow.flat_stage = Some(true);
+        assert!(bad_crow.validate().is_err());
+
+        let mut bad_crow_side = ClockTriggerRequest::new(&base, ClockEventKind::Crow);
+        bad_crow_side.entry_side = Some(crate::DirectorExitSide::Left);
+        assert!(bad_crow_side.validate().is_err());
+
+        let mut auto_side = ClockTriggerRequest::new(&base, ClockEventKind::Duck);
+        auto_side.entry_side = Some(crate::DirectorExitSide::Auto);
+        assert!(auto_side.validate().is_err());
+
+        // Valid staged duck and crow triggers pass validation.
+        let mut duck_req = ClockTriggerRequest::new(&base, ClockEventKind::Duck);
+        duck_req.flat_stage = Some(true);
+        duck_req.entry_side = Some(crate::DirectorExitSide::Left);
+        assert!(duck_req.validate().is_ok());
+
+        let mut crow_req = ClockTriggerRequest::new(&base, ClockEventKind::Crow);
+        crow_req.crow_count = Some(2);
+        assert!(crow_req.validate().is_ok());
+
+        // N2: Duck started_predicate matches via duck.visit.visit_id even after a
+        // concurrent Crow admission increments the global state.event_id.
+        let pred = duck_req.started_predicate();
+        let mut after_co_stage = base.clone();
+        after_co_stage.event_id = 2; // Incremented by co-staged Crow admission.
+        after_co_stage.duck = Some(engine_common::ClockDuckState {
+            visit: Some(engine_common::ClockDuckVisitState {
+                visit_id: 1,
+                phase: engine_common::ClockDuckPhase::Running,
+                phase_tick: 5,
+                tick: 5,
+                submerged_milli: 0,
+                velocity_milli: None,
+            }),
+            left_to_right: true,
+            position_milli: Some([0, -40_000]),
+            grounded: true,
+            jumps: 0,
+            cleared_obstacles: 0,
+            obstacle_count: 0,
+            entrance_open_milli: 0,
+            exit_open_milli: 0,
+            flaps: Default::default(),
+            ledge: Default::default(),
+            outcome: None,
+            navigation: None,
+        });
+        assert!(
+            pred.matches(&after_co_stage),
+            "duck admission predicate must keep matching via duck.visit.visit_id after crow co-staging"
+        );
     }
 }
