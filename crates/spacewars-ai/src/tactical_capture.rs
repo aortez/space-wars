@@ -163,6 +163,20 @@ impl TacticalCapturePilot {
     pub fn combat_telemetry(&self) -> &crate::combat_pilot::CombatPilotTelemetry {
         self.base.combat_telemetry()
     }
+    pub(crate) fn selected_site(
+        &self,
+    ) -> Option<scenario_spacewars::surface_sortie::pilot::PilotLandingSite> {
+        self.base.selected_site()
+    }
+    pub(crate) fn approach_side(&self) -> f32 {
+        self.base.approach_side()
+    }
+    pub(crate) fn long_approach(&self) -> bool {
+        self.base.long_approach()
+    }
+    pub(crate) fn clearing_ground(&self) -> bool {
+        self.base.clearing_ground()
+    }
     pub fn telemetry(&self) -> &CaptureTelemetry {
         &self.telemetry
     }

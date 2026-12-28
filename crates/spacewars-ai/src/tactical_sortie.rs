@@ -250,6 +250,18 @@ impl TacticalSortiePilot {
     pub fn combat_telemetry(&self) -> &crate::combat_pilot::CombatPilotTelemetry {
         self.combat.telemetry()
     }
+    pub(crate) fn selected_site(&self) -> Option<PilotLandingSite> {
+        self.site
+    }
+    pub(crate) fn approach_side(&self) -> f32 {
+        self.side
+    }
+    pub(crate) fn long_approach(&self) -> bool {
+        self.long_approach
+    }
+    pub(crate) fn clearing_ground(&self) -> bool {
+        self.clearing_ground
+    }
     pub fn telemetry(&self) -> &TacticalTelemetry {
         &self.telemetry
     }

@@ -34,6 +34,7 @@ pub(crate) fn spacewars_bot_display_label(bot: SpacewarsController) -> &'static 
         SpacewarsController::DestinationBot => "Mission v12",
         SpacewarsController::LearnedFlightBot => "Learned flight v1",
         SpacewarsController::RecoveryBot => "Recovery v1",
+        SpacewarsController::C3ShipBot => "C3 ship",
     }
 }
 

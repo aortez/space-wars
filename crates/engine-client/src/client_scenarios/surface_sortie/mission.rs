@@ -23,6 +23,7 @@ const OBSERVATION_WORK: Work = Work {
 mod atmosphere_trials;
 #[cfg(test)]
 pub(super) mod base_trip;
+mod c3_ship;
 #[cfg(test)]
 mod guidance_approach;
 #[cfg(test)]
@@ -228,6 +229,10 @@ struct MaterialMissionClientScenario {
     /// Present when a seat's transfer and climb legs are flown by the
     /// learned stack.
     learned: Option<LearnedTransferHost>,
+    /// Present when a seat is configured as [`SpacewarsController::C3ShipBot`],
+    /// pairing `MissionBot`'s strategic [`ShipOrders`] with a unified C3 ship
+    /// brain.
+    c3_ship: Option<c3_ship::C3ShipHost>,
     /// The bots' part of the next update, when it was sensed ahead.
     sensed: Option<Sensed>,
     /// Player seats displayed on the host's own screen (empty = auto up to 2).
@@ -255,6 +260,12 @@ impl MaterialMissionClientScenario {
     fn controller_name(&self, seat: usize) -> &'static str {
         if !self.bots[seat] {
             "Human"
+        } else if self
+            .c3_ship
+            .as_ref()
+            .is_some_and(|host| host.seat_enabled(seat))
+        {
+            "C3 ship bot"
         } else if self.pilots[seat].learned_transfer() {
             "Learned flight bot v1"
         } else if self.recovery_profiles[seat]
@@ -414,7 +425,9 @@ impl MaterialMissionClientScenario {
             );
         }
         let mut label = self.pilots[seat].label();
-        if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
+        if let Some(line) = self.c3_ship.as_ref().and_then(|host| host.label(seat)) {
+            label = format!("{label} | {line}");
+        } else if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
             label = format!("{label} | {line}");
         }
         label
@@ -542,7 +555,14 @@ impl MaterialMissionClientScenario {
                     sample.policies[seat] = clock.elapsed();
                     (o, intent)
                 };
-            if let Some(learned) = &mut self.learned
+            if let Some(c3_ship) = &mut self.c3_ship
+                && c3_ship.seat_enabled(seat)
+            {
+                let clock = Instant::now();
+                let orders = self.pilots[seat].ship_orders();
+                actions.extend(c3_ship.actions(seat, &mut self.sortie.state, orders, intent));
+                sample.policies[seat] += clock.elapsed();
+            } else if let Some(learned) = &mut self.learned
                 && self.pilots[seat].learned_transfer()
             {
                 let clock = Instant::now();
@@ -769,6 +789,7 @@ fn with_seats(
                     controller,
                     engine_common::SpacewarsController::RecoveryBot
                         | engine_common::SpacewarsController::LearnedFlightBot
+                        | engine_common::SpacewarsController::C3ShipBot
                 )
             {
                 MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1
@@ -786,6 +807,12 @@ fn with_seats(
             uses_controllers && controller == engine_common::SpacewarsController::LearnedFlightBot
         })
         .collect();
+    let c3_ship_seats: Vec<bool> = controllers
+        .iter()
+        .map(|&controller| {
+            uses_controllers && controller == engine_common::SpacewarsController::C3ShipBot
+        })
+        .collect();
     let mut sortie = SurfaceSortieClientScenario::new(state);
     if arena || tank_lab {
         sortie.starfield =
@@ -795,6 +822,13 @@ fn with_seats(
         (seat < seat_count && bots[seat] && sortie.state.is_planetary_start())
             .then(|| sortie.state.foundry_controller_for(seat))
             .flatten()
+    });
+    let c3_ship = c3_ship_seats.contains(&true).then(|| {
+        c3_ship::C3ShipHost::new(
+            &c3_ship_seats,
+            &sortie.state,
+            settings.creature_brains.spacewars_ship_brain.as_deref(),
+        )
     });
     MaterialMissionClientScenario {
         sortie,
@@ -830,7 +864,8 @@ fn with_seats(
                             }
                             engine_common::SpacewarsController::ValueBot
                             | engine_common::SpacewarsController::RecoveryBot
-                            | engine_common::SpacewarsController::LearnedFlightBot => {
+                            | engine_common::SpacewarsController::LearnedFlightBot
+                            | engine_common::SpacewarsController::C3ShipBot => {
                                 MissionPolicy::ValuePlanner
                             }
                             _ => MissionPolicy::Legacy,
@@ -856,6 +891,7 @@ fn with_seats(
         learned: learned_seats.contains(&true).then(|| {
             LearnedTransferHost::new(seat_count).expect("the retained learned flight stack")
         }),
+        c3_ship,
         sensed: None,
         local_views: Vec::new(),
         single_view: is_material_match_registration(registration.id) && setup.autostart_single_view,
@@ -1154,6 +1190,9 @@ impl ClientScenario for MaterialMissionClientScenario {
         let (controller, brain, note) = if spec.eq_ignore_ascii_case("human") {
             if is_ship {
                 self.sortie.ship_brains[seat] = None;
+                if let Some(c3_ship) = &mut self.c3_ship {
+                    c3_ship.release_seat(seat, &mut self.sortie.state);
+                }
             } else {
                 self.sortie.on_foot_brains[seat] = None;
             }
@@ -1175,6 +1214,9 @@ impl ClientScenario for MaterialMissionClientScenario {
         } else if crate::creature_brain_host::is_scripted_spec(spec) {
             if is_ship {
                 self.sortie.ship_brains[seat] = None;
+                if let Some(c3_ship) = &mut self.c3_ship {
+                    c3_ship.release_seat(seat, &mut self.sortie.state);
+                }
             } else {
                 self.sortie.on_foot_brains[seat] = None;
             }
@@ -1194,6 +1236,40 @@ impl ClientScenario for MaterialMissionClientScenario {
                 spacewars_control::SceneActorController::Scripted,
                 Some(self.controller_name(seat).to_owned()),
                 Some(format!("handed {actor_id} to scripted MissionBot")),
+            )
+        } else if is_ship
+            && self.bots[seat]
+            && self
+                .c3_ship
+                .as_ref()
+                .is_some_and(|host| host.seat_enabled(seat))
+        {
+            let driver = crate::creature_brain_host::resolve_explicit_driver(
+                spec,
+                Some(engine_common::CreatureTask::SpacewarsShip),
+                BodyProfile::ship(),
+            )
+            .map_err(super::super::SceneBrainError::InvalidRequest)?
+            .ok_or_else(|| {
+                super::super::SceneBrainError::InvalidRequest(
+                    "expected a ship brain specifier".into(),
+                )
+            })?;
+            let slug = driver.slug().to_owned();
+            self.sortie.ship_brains[seat] = None;
+            self.c3_ship
+                .as_mut()
+                .expect("c3_ship host present")
+                .set_driver(seat, &mut self.sortie.state, driver);
+            if let Some(sensed) = &mut self.sensed {
+                strip_seat_actions(&mut sensed.actions, seat);
+            }
+            (
+                spacewars_control::SceneActorController::C3,
+                Some(slug.clone()),
+                Some(format!(
+                    "bound C3 ship brain '{slug}' to {actor_id} under MissionBot orders"
+                )),
             )
         } else {
             let (_, controller, brain, note) = self.sortie.swap_surface_brain(request)?;
@@ -1524,7 +1600,7 @@ impl ClientScenario for MaterialMissionClientScenario {
                 .match_result_message()
                 .unwrap_or_else(|| "in_progress".into()),
             format_args!(
-                "{}\nmission_recovery_profile_p1={}\nmission_recovery_profile_p2={}\nmission_hunt_clearance_handoff_p1={}\nmission_hunt_clearance_handoff_p2={}\nmission_learned_transfer_p1={}\nmission_learned_transfer_p2={}\nmission_evaluation_models={}\nmission_evaluation_work={}\nmission_evaluation_p1={}\nmission_evaluation_p2={}\nmission_alternative_survey={}\nmission_flag_survey={}\nmission_flag_value_shadow={}",
+                "{}\nmission_recovery_profile_p1={}\nmission_recovery_profile_p2={}\nmission_hunt_clearance_handoff_p1={}\nmission_hunt_clearance_handoff_p2={}\nmission_learned_transfer_p1={}\nmission_learned_transfer_p2={}\nmission_c3_ship_p1={}\nmission_c3_ship_p2={}\nmission_evaluation_models={}\nmission_evaluation_work={}\nmission_evaluation_p1={}\nmission_evaluation_p2={}\nmission_alternative_survey={}\nmission_flag_survey={}\nmission_flag_value_shadow={}",
                 self.profile.diagnostics(&self.pilots),
                 self.recovery_profiles[0].id(),
                 self.recovery_profiles[1].id(),
@@ -1538,6 +1614,8 @@ impl ClientScenario for MaterialMissionClientScenario {
                     .unwrap_or("off"),
                 self.learned_diagnostic(0),
                 self.learned_diagnostic(1),
+                self.c3_ship_diagnostic(0),
+                self.c3_ship_diagnostic(1),
                 serde_json::to_string(
                     &self
                         .pilots
@@ -1604,6 +1682,13 @@ impl MaterialMissionClientScenario {
                 serde_json::to_string(host.telemetry(seat)).unwrap()
             }
             _ => "off".into(),
+        }
+    }
+
+    fn c3_ship_diagnostic(&self, seat: usize) -> String {
+        match self.c3_ship.as_ref().and_then(|host| host.telemetry(seat)) {
+            Some(telemetry) => serde_json::to_string(telemetry).unwrap(),
+            None => "off".into(),
         }
     }
 }
@@ -3572,4 +3657,91 @@ fn autostart_single_view_four_bot_match_renders_one_pane_even_after_remote_sync(
             .runtime_diagnostics()
             .contains("match_visible_views=2")
     );
+}
+
+#[test]
+fn c3_ship_bot_flies_mission_orders_and_falls_back_cleanly_without_brain() {
+    use engine_agent::creature_brains::{
+        CreatureBrainEntry, CreatureBrainOrigin, LiveCreatureDriver,
+    };
+    use engine_common::{
+        CreatureTask, SpacewarsController::C3ShipBot, SpacewarsController::RecoveryBot,
+    };
+    use scenario_spacewars::surface_sortie::flight::FlightControlMode;
+    use spacewars_ai::c3::C3Genome;
+
+    let vp = Viewport::new(800.0, 480.0);
+
+    // 1. With a bound SpacewarsShip C3 brain, seat 0 drives live ticks under
+    //    MissionBot's ShipOrders and switches to FlightControlMode::Learned.
+    let mut settings = Settings::default();
+    settings.spacewars.player_1_controller = C3ShipBot;
+    settings.spacewars.player_2_controller = RecoveryBot;
+    // Pin explicit "scripted" in settings first so host library state never leaks into tests.
+    settings.creature_brains.spacewars_ship_brain = Some("scripted".into());
+    let mut scenario = MATCH_REGISTRATION
+        .create(42, &settings, vp, ScenarioStartMode::Normal)
+        .unwrap();
+    let host = scenario
+        .as_any_mut()
+        .downcast_mut::<MaterialMissionClientScenario>()
+        .unwrap();
+    assert_eq!(host.controller_name(0), "C3 ship bot");
+    assert_eq!(host.controller_name(1), "Recovery bot v1");
+    assert!(host.c3_ship.as_ref().is_some_and(|h| h.seat_enabled(0)));
+    assert!(host.c3_ship.as_ref().is_some_and(|h| !h.seat_enabled(1)));
+
+    // Step 15 ticks in fallback mode (no brain loaded) -> handback_ticks > 0, Standard mode.
+    for _ in 0..15 {
+        host.step(&[], Duration::from_nanos(16_666_667));
+    }
+    let fallback_tel = host.c3_ship.as_ref().unwrap().telemetry(0).unwrap().clone();
+    assert_eq!(fallback_tel.c3_ticks, 0);
+    assert!(fallback_tel.handback_ticks >= 15);
+    assert_eq!(fallback_tel.last_mode, "fallback");
+    assert_eq!(
+        host.sortie.state.flight_control_mode(0),
+        Some(FlightControlMode::Standard)
+    );
+
+    // Bind a synthetic SpacewarsShip brain directly and step 20 ticks -> C3 drives live orders.
+    let genome =
+        C3Genome::random_for_binding(7, 0, engine_common::brain_controls::BrainBinding::ship());
+    let entry = CreatureBrainEntry::new(
+        "test-ship",
+        CreatureBrainOrigin {
+            name: "Test Ship".into(),
+            task: CreatureTask::SpacewarsShip,
+            source_run_id: Some("test-run".into()),
+            generation: Some(42),
+            recipe: None,
+            notes: None,
+        },
+        genome,
+    )
+    .unwrap();
+    let driver = LiveCreatureDriver::from_entry(&entry, BodyProfile::ship()).unwrap();
+    host.c3_ship
+        .as_mut()
+        .unwrap()
+        .set_driver(0, &mut host.sortie.state, driver);
+    for _ in 0..20 {
+        host.step(&[], Duration::from_nanos(16_666_667));
+    }
+    let active_tel = host.c3_ship.as_ref().unwrap().telemetry(0).unwrap().clone();
+    assert_eq!(active_tel.brain.as_deref(), Some("test-ship"));
+    assert!(
+        active_tel.c3_ticks > 0,
+        "expected C3 ship brain to drive MissionBot orders, got {active_tel:?}"
+    );
+    assert_eq!(
+        host.sortie.state.flight_control_mode(0),
+        Some(FlightControlMode::Learned)
+    );
+    let diag = host.runtime_diagnostics();
+    assert!(
+        diag.contains("mission_c3_ship_p1={") && diag.contains("\"brain\":\"test-ship\""),
+        "{diag}"
+    );
+    assert!(diag.contains("mission_c3_ship_p2=off"), "{diag}");
 }

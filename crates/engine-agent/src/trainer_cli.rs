@@ -382,8 +382,13 @@ pub(super) enum QueueCommand {
 pub(super) enum BrainCommand {
     /// Promote a training run's champion (or a specific genome file/ID) into the C3 brain library.
     Promote {
-        /// Saved training run directory containing `checkpoint.json` and `genomes/`.
+        /// Saved training run directory containing `checkpoint.json` and `genomes/`,
+        /// or (with `--remote`) a remote run name, queue label (e.g. `ship-v5`), or job ID (`#35`).
         run_dir: PathBuf,
+        /// Pull the latest champion from a remote trainer daemon (e.g. `framework.local:7878`)
+        /// instead of reading a local run directory.
+        #[arg(long, value_name = "HOST:PORT")]
+        remote: Option<String>,
         /// Human-friendly name for this brain (also derives its slug).
         #[arg(long)]
         name: String,
@@ -2372,6 +2377,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
     match action {
         BrainCommand::Promote {
             run_dir,
+            remote,
             name,
             genome,
             library,
@@ -2380,8 +2386,46 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
             notes,
             overwrite,
         } => {
-            let entry =
-                creature_brains::build_entry_from_run(&run_dir, &name, genome.as_deref(), notes)?;
+            let entry = if let Some(remote_addr) = remote {
+                if genome.is_some() {
+                    return Err(
+                        "`--genome` is only supported for local run directories; `--remote` always promotes the run's latest champion"
+                            .into(),
+                    );
+                }
+                let addr = resolve_queue_remote(Some(remote_addr))?;
+                let (client, _welcome) =
+                    RemoteClient::connect_blocking(addr, true, std::time::Duration::from_secs(6))?;
+                let handle = client.handle();
+                let (runs, queue) = fetch_remote_catalog_and_queue(&client, &handle);
+                let query = run_dir.to_string_lossy();
+                let resolved_name = resolve_remote_run_name(&query, &runs, queue.as_ref())?;
+                let task = runs
+                    .iter()
+                    .find(|r| r.name == resolved_name)
+                    .map(|r| r.task)
+                    .ok_or_else(|| {
+                        format!("Resolved run '{resolved_name}' missing from remote catalog")
+                    })?;
+                let (generation, arc_genome, _sample_case) =
+                    handle.get_run_champion(&resolved_name)?;
+                client.disconnect();
+                let source_run_id = Path::new(&resolved_name)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&resolved_name)
+                    .to_owned();
+                creature_brains::build_entry_from_genome(
+                    &name,
+                    task,
+                    (*arc_genome).clone(),
+                    Some(generation),
+                    Some(source_run_id),
+                    notes,
+                )?
+            } else {
+                creature_brains::build_entry_from_run(&run_dir, &name, genome.as_deref(), notes)?
+            };
             if let Some(out_path) = out {
                 if out_path.as_os_str() == "-" {
                     let bytes = creature_brains::encode_entry_bytes(&entry, compress)?;
@@ -2809,6 +2853,36 @@ mod tests {
         assert_eq!(run_dir, PathBuf::from("/tmp/run-1"));
         assert_eq!(name, "Duck V13");
         assert_eq!(notes.as_deref(), Some("variable jump"));
+        assert!(overwrite);
+
+        let remote_promote = crate::Args::try_parse_from([
+            "engine-agent",
+            "brain",
+            "promote",
+            "--remote",
+            "framework.local:7878",
+            "ship-v5",
+            "--name",
+            "ship-v5",
+            "--overwrite",
+        ])
+        .unwrap();
+        let Some(Command::Brain {
+            action:
+                BrainCommand::Promote {
+                    run_dir,
+                    remote,
+                    name,
+                    overwrite,
+                    ..
+                },
+        }) = remote_promote.command
+        else {
+            panic!("remote brain promote");
+        };
+        assert_eq!(run_dir, PathBuf::from("ship-v5"));
+        assert_eq!(remote.as_deref(), Some("framework.local:7878"));
+        assert_eq!(name, "ship-v5");
         assert!(overwrite);
 
         assert!(matches!(

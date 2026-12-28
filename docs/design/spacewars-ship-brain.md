@@ -193,9 +193,27 @@ cannot cheat by turning or orbiting in one direction only.
 3. Ready to build (`deploy/build-garden.sh`), deploy to `framework.local` and
    `garden.local`, and queue `ship-v1`.
 
-### Slice 3 — Live Spacewars Match Integration & Benchmarks
-1. Add a `"c3 ship"` controller seat in Spacewars matches alongside native
-   `RulePilotV4` and Era 2 `"learned flight v1"` for direct head-to-head races
-   and dogfights, plus a standalone Ship Duel preset.
-2. Extend with future `T5` Clock Ship Arena and live Clock Ship visits when
-   ready.
+### Slice 3 — Live Spacewars Match Integration & Benchmarks (in progress)
+1. **Live `"c3 ship"` match seat (implemented):**
+   - `MaterialMissionPilot::ship_orders()` (`crates/spacewars-ai/src/mission_ship_orders.rs`)
+     translates `MissionBot`'s strategic executive (`Launch`, `Transfer`,
+     `Capture` orbital arc vs aligned `want_land = true` touchdown, `AvoidSun`,
+     `Disengage`, `Hunt`, `Assault`, `Raid`, `Repair`, `Colonize`) into
+     orthogonal `ShipOrders`, returning `None` on non-ship phases (on foot,
+     landed hatch exit, escape pod, tank, recovery) so scripted `MissionBot`
+     resumes cleanly.
+   - `SpacewarsController::C3ShipBot` (`"c3 ship"` in match launcher/settings)
+     runs `C3ShipHost` (`crates/engine-client/src/client_scenarios/surface_sortie/mission/c3_ship.rs`)
+     under `FlightControlMode::Learned` with automatic library selection of the
+     highest-generation `SpacewarsShip` brain (or `SPACEWARS_SHIP_BRAIN` /
+     `settings.creature_brains.spacewars_ship_brain`), graceful fallback to
+     scripted `MissionBot` when no ship brain is installed, live `scene brain`
+     hot-swap support, and optional `SPACEWARS_C3_SHIP_COMBAT=0` gating to
+     isolate nav+landing from combat.
+   - `engine-agent brain promote --remote <HOST:PORT> <RUN> --name <NAME>`
+     fetches a remote run's champion via `GetRunChampion` directly into the
+     local creature-brains library without needing SSH copies or a remote
+     server restart.
+2. Future follow-ups: standalone Ship Duel preset, head-to-head match
+   benchmarks against `"learned flight v1"` / `RecoveryBot`, and `T5` Clock
+   Ship Arena / live Clock Ship visits when ready.

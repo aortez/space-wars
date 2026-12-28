@@ -2131,6 +2131,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
         "value v13",
         "recovery v1",
         "learned flight v1",
+        "c3 ship",
     ];
     let bot_only = [
         "legacy bot",
@@ -2139,6 +2140,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
         "value v13",
         "recovery v1",
         "learned flight v1",
+        "c3 ship",
     ];
     let seat_count = window.get_launcher_match_seat_count().clamp(2, 4) as usize;
     let Some(&control_id) =
@@ -3173,6 +3175,7 @@ fn spacewars_controller_label(controller: SpacewarsController) -> &'static str {
         SpacewarsController::ValueBot => "value v13",
         SpacewarsController::RecoveryBot => "recovery v1",
         SpacewarsController::LearnedFlightBot => "learned flight v1",
+        SpacewarsController::C3ShipBot => "c3 ship",
     }
 }
 
@@ -3185,6 +3188,7 @@ fn spacewars_controller_from_label(label: &str) -> Result<SpacewarsController, S
         "value v13" => Ok(SpacewarsController::ValueBot),
         "recovery v1" => Ok(SpacewarsController::RecoveryBot),
         "learned flight v1" => Ok(SpacewarsController::LearnedFlightBot),
+        "c3 ship" | "c3 ship bot" => Ok(SpacewarsController::C3ShipBot),
         other => Err(format!("Unknown Spacewars controller {other:?}.")),
     }
 }

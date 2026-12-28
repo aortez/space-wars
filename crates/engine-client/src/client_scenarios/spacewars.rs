@@ -77,6 +77,7 @@ fn create(
                 | SpacewarsController::ValueBot
                 | SpacewarsController::RecoveryBot
                 | SpacewarsController::LearnedFlightBot
+                | SpacewarsController::C3ShipBot
         )
     {
         return Err(ScenarioCreateError::RuntimeInitialization { name: "spacewars-classic", detail: "Planner bot requires the material Spacewars match. Choose legacy bot or human for Classic.".into() });

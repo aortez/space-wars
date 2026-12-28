@@ -161,6 +161,102 @@ pub(crate) fn resolve_live_driver(
     }
 }
 
+/// Resolves the live C3 ship brain for a `"c3 ship"` match seat:
+/// 1. Explicit `SPACEWARS_SHIP_BRAIN` env override or `settings_spec`, if set
+///    (`"none"`, `"off"`, or `"scripted"` explicitly disables the brain).
+/// 2. Otherwise auto-selects the highest-generation compatible `SpacewarsShip`
+///    brain in the local library (falling back to any bundled built-in ship
+///    brain). Returns `None` when no ship brain is available so the match seat
+///    falls back cleanly to scripted `MissionBot`.
+pub(crate) fn resolve_c3_ship_driver(settings_spec: Option<&str>) -> Option<LiveCreatureDriver> {
+    let env_val = std::env::var(ENV_SPACEWARS_SHIP_BRAIN).ok();
+    let lib_dir = library_dir();
+    resolve_c3_ship_driver_with_dir(lib_dir.as_deref(), settings_spec, env_val.as_deref())
+}
+
+pub(crate) fn resolve_c3_ship_driver_with_dir(
+    lib_dir: Option<&Path>,
+    settings_spec: Option<&str>,
+    env_override: Option<&str>,
+) -> Option<LiveCreatureDriver> {
+    let raw = env_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings_spec.map(str::trim).filter(|s| !s.is_empty()));
+    if let Some(spec) = raw {
+        if is_scripted_spec(spec) {
+            return None;
+        }
+        return match resolve_explicit_driver_with_dir(
+            lib_dir,
+            spec,
+            Some(CreatureTask::SpacewarsShip),
+            BodyProfile::ship(),
+        ) {
+            Ok(driver) => {
+                if let Some(driver) = &driver {
+                    tracing::info!(
+                        slug = driver.slug(),
+                        label = driver.label(),
+                        genome_id = &driver.genome_id()[..12.min(driver.genome_id().len())],
+                        "bound configured C3 ship brain"
+                    );
+                }
+                driver
+            }
+            Err(error) => {
+                tracing::warn!(spec, %error, "failed to load configured C3 ship brain; falling back to scripted MissionBot");
+                None
+            }
+        };
+    }
+
+    if let Some(dir) = lib_dir {
+        let mut entries: Vec<CreatureBrainEntry> = creature_brains::list(dir)
+            .entries
+            .into_iter()
+            .filter(|entry| entry.origin.task == CreatureTask::SpacewarsShip)
+            .collect();
+        entries.sort_by(|a, b| {
+            b.origin
+                .generation
+                .unwrap_or(0)
+                .cmp(&a.origin.generation.unwrap_or(0))
+                .then_with(|| b.slug.cmp(&a.slug))
+        });
+        for entry in entries {
+            if let Ok(driver) = LiveCreatureDriver::from_entry(&entry, BodyProfile::ship()) {
+                tracing::info!(
+                    slug = driver.slug(),
+                    label = driver.label(),
+                    generation = entry.origin.generation,
+                    genome_id = &driver.genome_id()[..12.min(driver.genome_id().len())],
+                    "auto-selected C3 ship brain from library"
+                );
+                return Some(driver);
+            }
+        }
+    }
+
+    if let Some(driver) =
+        creature_brains::load_builtin_roster(Some(CreatureTask::SpacewarsShip), BodyProfile::ship())
+            .into_iter()
+            .next()
+    {
+        tracing::info!(
+            slug = driver.slug(),
+            label = driver.label(),
+            "auto-selected built-in C3 ship brain"
+        );
+        return Some(driver);
+    }
+
+    tracing::warn!(
+        "c3 ship controller selected with no SpacewarsShip brain installed; falling back to scripted MissionBot"
+    );
+    None
+}
+
 /// Resolves a live C3 brain roster for scenarios supporting multi-brain
 /// rotation (`"mix"`, `"roster"` / `"neural"` / `"all"`, `"builtin"`, or any
 /// single brain specifier accepted by [`resolve_live_driver`]).
@@ -444,6 +540,69 @@ mod tests {
                 Some("scripted"),
                 CreatureTask::ClockDuck,
                 BodyProfile::duck(),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn resolve_c3_ship_driver_auto_selects_highest_generation_and_respects_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        // Empty library returns None (graceful scripted fallback).
+        assert!(resolve_c3_ship_driver_with_dir(Some(dir.path()), None, None).is_none());
+
+        for (slug, generation, seed) in [("ship-gen-50", 50u32, 11u64), ("ship-gen-200", 200, 12)] {
+            let entry = CreatureBrainEntry::new(
+                slug,
+                CreatureBrainOrigin {
+                    name: slug.into(),
+                    task: CreatureTask::SpacewarsShip,
+                    source_run_id: None,
+                    generation: Some(generation),
+                    recipe: None,
+                    notes: None,
+                },
+                C3Genome::random_for_binding(
+                    seed,
+                    0,
+                    engine_common::brain_controls::BrainBinding::ship(),
+                ),
+            )
+            .unwrap();
+            creature_brains::save(dir.path(), &entry, false).unwrap();
+        }
+        // Unrelated ClockDuck entry must be ignored.
+        let duck = CreatureBrainEntry::new(
+            "duck-gen-999",
+            CreatureBrainOrigin {
+                name: "duck-gen-999".into(),
+                task: CreatureTask::ClockDuck,
+                source_run_id: None,
+                generation: Some(999),
+                recipe: None,
+                notes: None,
+            },
+            C3Genome::random(99, 0),
+        )
+        .unwrap();
+        creature_brains::save(dir.path(), &duck, false).unwrap();
+
+        // Auto-select picks the highest-generation SpacewarsShip brain.
+        let auto = resolve_c3_ship_driver_with_dir(Some(dir.path()), None, None)
+            .expect("auto-select ship brain");
+        assert_eq!(auto.slug(), "ship-gen-200");
+
+        // Explicit settings spec overrides auto-selection.
+        let pinned = resolve_c3_ship_driver_with_dir(Some(dir.path()), Some("ship-gen-50"), None)
+            .expect("pinned ship brain");
+        assert_eq!(pinned.slug(), "ship-gen-50");
+
+        // Explicit env "scripted" disables the brain even when settings pins one.
+        assert!(
+            resolve_c3_ship_driver_with_dir(
+                Some(dir.path()),
+                Some("ship-gen-50"),
+                Some("scripted"),
             )
             .is_none()
         );
