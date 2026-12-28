@@ -37,12 +37,15 @@ use std::f32::consts::FRAC_PI_2;
 
 pub(crate) const CLOCK_FOUNDRY: PhysicsId =
     PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 10);
-pub(crate) const CLOCK_ORE_INGOTS: [PhysicsId; 2] = [
+pub(crate) const CLOCK_ORE_INGOTS: [PhysicsId; 3] = [
     PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 11),
     PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 12),
+    PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 15),
 ];
 pub(crate) const CLOCK_STARSHIP_CORE: PhysicsId =
     PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 13);
+pub(crate) const CLOCK_FOUNDRY_CANOPY: PhysicsId =
+    PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 14);
 
 /// Center X of the Field Foundry hearth relative to `pad_x`.
 /// Leaves a `0.86 m` clear sky bay (`[-5.20, -4.34]`) between the hearth and
@@ -51,7 +54,14 @@ pub(crate) const CLOCK_STARSHIP_CORE: PhysicsId =
 pub(crate) const CLOCK_FOUNDRY_X: f32 = -6.05;
 pub(crate) const CLOCK_FOUNDRY_HALF: Vec2 = Vec2::new(0.85, 0.10);
 pub(crate) const CLOCK_ORE_HALF: Vec2 = Vec2::splat(0.25);
-pub(crate) const CLOCK_ORE_XS: [f32; 2] = [-7.30, -7.95];
+pub(crate) const CLOCK_ORE_XS: [f32; 3] = [-7.30, -7.95, -8.60];
+
+/// Overhead alloy blast canopy (`2.20 m x 0.22 m`, `72.0 kg`), bolted `4.65 m`
+/// above `ClockFoundry` (matching Spacewars `FoundryCanopy` dimensions & mass
+/// with extra vertical clearance above Clock's tall `1.48 m` gantry airlift arc).
+pub(crate) const CANOPY_HALF: Vec2 = Vec2::new(1.10, 0.11);
+pub(crate) const CANOPY_MASS: f32 = 0.072;
+pub(crate) const CANOPY_ELEVATION: f32 = 4.65;
 
 /// Forged upper-stage starship core capsule (`0.44 m x 0.44 m`, `45.0 kg`),
 /// identical in size, mass, and 4-way flat-face clamp symmetry to Spacewars
@@ -70,6 +80,7 @@ const STAGE_TICKS_LIMIT: u32 = 30 * FIXED_HZ;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClockFoundryRecipe {
+    Canopy,
     HeavyTank,
     StarshipCore,
 }
@@ -77,9 +88,109 @@ pub(crate) enum ClockFoundryRecipe {
 impl ClockFoundryRecipe {
     pub(crate) const fn output_mass(self) -> f32 {
         match self {
+            Self::Canopy => CANOPY_MASS,
             Self::HeavyTank => TankSpec::HEAVY.dry_mass,
             Self::StarshipCore => STARSHIP_CORE_MASS,
         }
+    }
+}
+
+/// Forged `72.0 kg` solid alloy blast canopy structurally bolted `3.90 m`
+/// above `ClockFoundry`, physically deflecting Falling bars and shielding the
+/// hearth during Rain while leaving `3.79 m` headroom for `Carry::over_ledge`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClockCanopy {
+    pub(crate) body: LooseWood,
+    pub(crate) joint: JointId,
+}
+
+impl ClockCanopy {
+    pub(crate) fn insert(
+        world: &mut PhysicsWorld,
+        hearth_body: BodyId,
+        position: Vec2,
+        angle: f32,
+    ) -> Option<Self> {
+        let joint = JointId::new(CLOCK_FOUNDRY_CANOPY, JointRole::PRIMARY);
+        let _ = world.remove_connection(joint);
+        world.remove_entity(CLOCK_FOUNDRY_CANOPY);
+
+        let body = body_of(CLOCK_FOUNDRY_CANOPY);
+        let collider_id = ColliderId::new(CLOCK_FOUNDRY_CANOPY, ColliderRole::PRIMARY, 0);
+        let mut collider = ColliderSpec::cuboid(collider_id, CANOPY_HALF.x, CANOPY_HALF.y);
+        let hx = CANOPY_HALF.x;
+        let hy = CANOPY_HALF.y;
+        collider.mass_properties = Some(ColliderMassProperties {
+            center: Vec2::ZERO,
+            mass: CANOPY_MASS,
+            inertia: CANOPY_MASS * (hx * hx + hy * hy) / 3.0,
+        });
+        collider.friction = 0.65;
+        collider.restitution = 0.0;
+        let spec = BodySpec {
+            position,
+            angle,
+            linear_damping: DRAG,
+            angular_damping: DRAG,
+            ccd_enabled: true,
+            additional_solver_iterations: 12,
+            ..Default::default()
+        };
+        if !world.insert_body(body, spec, &[collider]) {
+            return None;
+        }
+        let hearth_pose = world.motion(hearth_body)?;
+        if world
+            .insert_connection(
+                joint,
+                ConnectionSpec {
+                    root_body: hearth_body,
+                    body,
+                    root: hearth_pose.position + Vec2::Y * CLOCK_FOUNDRY_HALF.y,
+                    axis: Vec2::Y,
+                    connection: Connection::new(HULL, Beam::new(1.20, 1.20, 0.45))
+                        .expect("valid Clock foundry canopy stanchion beam"),
+                    bends: false,
+                },
+            )
+            .is_err()
+        {
+            world.remove_entity(CLOCK_FOUNDRY_CANOPY);
+            return None;
+        }
+        Some(Self {
+            body: LooseWood {
+                body,
+                half: CANOPY_HALF,
+                rounded: false,
+            },
+            joint,
+        })
+    }
+
+    pub(crate) fn anchored(&self, world: &PhysicsWorld, foundry_anchored: bool) -> bool {
+        foundry_anchored
+            && world.contains_body(self.body.body)
+            && world
+                .connection(self.joint)
+                .is_some_and(|c| c.failure.is_none() && c.body == self.body.body)
+            && world
+                .motion(self.body.body)
+                .is_some_and(|m| m.angle.abs() < 0.20)
+    }
+
+    /// True while `feet` stand safely inside this anchored blast canopy's eaves.
+    pub(crate) fn covers(&self, world: &PhysicsWorld, foundry_anchored: bool, feet: Vec2) -> bool {
+        if !self.anchored(world, foundry_anchored) {
+            return false;
+        }
+        let Some(pose) = world.motion(self.body.body) else {
+            return false;
+        };
+        let roof_bottom = pose.position.y - CANOPY_HALF.y;
+        (feet.x - pose.position.x).abs() <= CANOPY_HALF.x - 0.18
+            && feet.y < roof_bottom - 0.50
+            && feet.y >= pose.position.y - CANOPY_ELEVATION - 1.20
     }
 }
 
@@ -196,6 +307,11 @@ impl ClockFoundry {
     ) -> (Vec2, f32, Vec2) {
         let hearth_top = deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y;
         match recipe {
+            ClockFoundryRecipe::Canopy => (
+                Vec2::new(pad_x + CLOCK_FOUNDRY_X, hearth_top + CANOPY_ELEVATION),
+                0.0,
+                CANOPY_HALF,
+            ),
             ClockFoundryRecipe::HeavyTank => (
                 Vec2::new(
                     pad_x + CLOCK_FOUNDRY_X,
@@ -467,6 +583,8 @@ fn solid(wood: LooseWood) -> ColliderId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FoundryPhase {
     AnchorFoundry,
+    FetchOreCanopy,
+    SmeltCanopy,
     FetchOreTank,
     SmeltTank,
     AirliftTank,
@@ -538,6 +656,49 @@ impl ClockFoundryDriver {
         out
     }
 
+    /// Walk leftward off the cantilevered gantry deck down to the foundry
+    /// apron, hopping cleanly over any live `0.50 m` timber fuel blocks still
+    /// resting on `gantry_deck`.
+    fn step_left_off_gantry(
+        &mut self,
+        world: &PhysicsWorld,
+        origin: Vec2,
+        feedstock: &[LooseWood],
+        here: Vec2,
+        vy: f32,
+        half_h: f32,
+        gantry_top: f32,
+        grounded: bool,
+    ) -> FoundryStep {
+        let block_ahead = feedstock.iter().any(|piece| {
+            world.motion(piece.body).is_some_and(|m| {
+                let loc = m.position - origin;
+                loc.y >= gantry_top - 0.10
+                    && here.x > loc.x - 0.35
+                    && here.x < loc.x + 0.72
+                    && here.y < loc.y + 0.45 + half_h
+            })
+        });
+        let brake = !grounded && here.x < -4.35 && vy < -2.2;
+        FoundryStep {
+            control: SpacelingControl {
+                walk: -0.58,
+                jump_held: self.jump_if(block_ahead || brake, grounded),
+            },
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn needs_canopy(
+        canopy_intact: bool,
+        tank: Option<&PropellantTank>,
+        starship_core: Option<LooseWood>,
+        ore_ingots: &[LooseWood],
+    ) -> bool {
+        let flight_ingots = usize::from(tank.is_none()) + usize::from(starship_core.is_none());
+        !canopy_intact && ore_ingots.len() > flight_ingots
+    }
+
     /// Inspect live pad/foundry state and resume cleanly after any Clock event
     /// interruption without losing cast hardware, mounted tank, or fuel.
     #[allow(clippy::too_many_arguments)]
@@ -549,6 +710,7 @@ impl ClockFoundryDriver {
         left_trestle: BodyId,
         pad: HeavyLaunchPad,
         foundry: &ClockFoundry,
+        canopy_intact: bool,
         booster: &Thruster,
         tank: Option<&PropellantTank>,
         starship_core: Option<LooseWood>,
@@ -563,6 +725,17 @@ impl ClockFoundryDriver {
         }
         if !foundry.anchored(world, left_trestle) {
             self.enter(FoundryPhase::AnchorFoundry);
+            return;
+        }
+        if Self::needs_canopy(canopy_intact, tank, starship_core, ore_ingots) {
+            if foundry
+                .hopper_ingot(world, ore_ingots, ClockFoundryRecipe::Canopy.output_mass())
+                .is_some()
+            {
+                self.enter(FoundryPhase::SmeltCanopy);
+            } else {
+                self.enter(FoundryPhase::FetchOreCanopy);
+            }
             return;
         }
         let Some(tank) = tank else {
@@ -640,9 +813,11 @@ impl ClockFoundryDriver {
         left_trestle: BodyId,
         pad: HeavyLaunchPad,
         foundry: &ClockFoundry,
+        canopy_intact: bool,
         tank: Option<&PropellantTank>,
         starship_core: Option<LooseWood>,
         ore_ingots: &[LooseWood],
+        feedstock: &[LooseWood],
     ) -> FoundryStep {
         let origin = Vec2::new(pad_x, deck_y);
         let here = suit.motion.position - origin;
@@ -684,11 +859,29 @@ impl ClockFoundryDriver {
         match self.phase {
             FoundryPhase::AnchorFoundry => {
                 if foundry.anchored(world, left_trestle) {
-                    self.enter(FoundryPhase::FetchOreTank);
+                    let next = if Self::needs_canopy(canopy_intact, tank, starship_core, ore_ingots)
+                    {
+                        FoundryPhase::FetchOreCanopy
+                    } else {
+                        FoundryPhase::FetchOreTank
+                    };
+                    self.enter(next);
                     return FoundryStep::default();
                 }
                 if holding.is_some() {
                     return self.release_grip();
+                }
+                if on_deck || (here.x > -4.45 && here.y > 0.55) {
+                    return self.step_left_off_gantry(
+                        world,
+                        origin,
+                        feedstock,
+                        here,
+                        vy,
+                        half_h,
+                        gantry_top,
+                        suit.grounded(),
+                    );
                 }
                 let err = CLOCK_FOUNDRY_X - here.x;
                 if !on_foundry || err.abs() > 0.50 {
@@ -714,12 +907,18 @@ impl ClockFoundryDriver {
                 }
             }
 
-            FoundryPhase::FetchOreTank | FoundryPhase::FetchOreCore => {
-                let recipe = if self.phase == FoundryPhase::FetchOreTank {
-                    ClockFoundryRecipe::HeavyTank
-                } else {
-                    ClockFoundryRecipe::StarshipCore
+            FoundryPhase::FetchOreCanopy
+            | FoundryPhase::FetchOreTank
+            | FoundryPhase::FetchOreCore => {
+                let recipe = match self.phase {
+                    FoundryPhase::FetchOreCanopy => ClockFoundryRecipe::Canopy,
+                    FoundryPhase::FetchOreTank => ClockFoundryRecipe::HeavyTank,
+                    _ => ClockFoundryRecipe::StarshipCore,
                 };
+                if recipe == ClockFoundryRecipe::Canopy && canopy_intact {
+                    self.enter(FoundryPhase::FetchOreTank);
+                    return FoundryStep::default();
+                }
                 if recipe == ClockFoundryRecipe::HeavyTank && tank.is_some() {
                     self.enter(FoundryPhase::AirliftTank);
                     return FoundryStep::default();
@@ -734,6 +933,7 @@ impl ClockFoundryDriver {
                     && holding.is_none()
                 {
                     self.enter(match recipe {
+                        ClockFoundryRecipe::Canopy => FoundryPhase::SmeltCanopy,
                         ClockFoundryRecipe::HeavyTank => FoundryPhase::SmeltTank,
                         ClockFoundryRecipe::StarshipCore => FoundryPhase::SmeltCore,
                     });
@@ -741,16 +941,18 @@ impl ClockFoundryDriver {
                 }
 
                 // Step down from the cantilevered gantry deck onto the foundry
-                // apron when returning for the 2nd ingot (`FetchOreCore`).
+                // apron (hopping over any staged timber fuel blocks if needed).
                 if holding.is_none() && (on_deck || (here.x > -4.45 && here.y > 0.55)) {
-                    let brake = !suit.grounded() && here.x < -4.35 && vy < -2.2;
-                    return FoundryStep {
-                        control: SpacelingControl {
-                            walk: -0.58,
-                            jump_held: self.jump_if(brake, suit.grounded()),
-                        },
-                        ..Default::default()
-                    };
+                    return self.step_left_off_gantry(
+                        world,
+                        origin,
+                        feedstock,
+                        here,
+                        vy,
+                        half_h,
+                        gantry_top,
+                        suit.grounded(),
+                    );
                 }
 
                 if let Some(g) = holding {
@@ -773,6 +975,7 @@ impl ClockFoundryDriver {
                         && self.grip_cooldown == 0
                     {
                         self.enter(match recipe {
+                            ClockFoundryRecipe::Canopy => FoundryPhase::SmeltCanopy,
                             ClockFoundryRecipe::HeavyTank => FoundryPhase::SmeltTank,
                             ClockFoundryRecipe::StarshipCore => FoundryPhase::SmeltCore,
                         });
@@ -838,10 +1041,13 @@ impl ClockFoundryDriver {
                 let err = approach_x - here.x;
                 if err.abs() > 0.14 {
                     let step_up = !on_foundry
-                        && err > 0.0
-                        && here.x > CLOCK_FOUNDRY_X - 1.20
-                        && here.x < CLOCK_FOUNDRY_X - 0.50
-                        && here.y < hearth_top + half_h + 0.12;
+                        && here.y < hearth_top + half_h + 0.12
+                        && ((err > 0.0
+                            && here.x > CLOCK_FOUNDRY_X - 1.25
+                            && here.x < CLOCK_FOUNDRY_X - 0.50)
+                            || (err < 0.0
+                                && here.x > CLOCK_FOUNDRY_X + 0.50
+                                && here.x < CLOCK_FOUNDRY_X + 1.25));
                     let brake = !suit.grounded() && vy < -2.2;
                     return FoundryStep {
                         control: SpacelingControl {
@@ -881,12 +1087,16 @@ impl ClockFoundryDriver {
                 }
             }
 
-            FoundryPhase::SmeltTank | FoundryPhase::SmeltCore => {
-                let recipe = if self.phase == FoundryPhase::SmeltTank {
-                    ClockFoundryRecipe::HeavyTank
-                } else {
-                    ClockFoundryRecipe::StarshipCore
+            FoundryPhase::SmeltCanopy | FoundryPhase::SmeltTank | FoundryPhase::SmeltCore => {
+                let recipe = match self.phase {
+                    FoundryPhase::SmeltCanopy => ClockFoundryRecipe::Canopy,
+                    FoundryPhase::SmeltTank => ClockFoundryRecipe::HeavyTank,
+                    _ => ClockFoundryRecipe::StarshipCore,
                 };
+                if recipe == ClockFoundryRecipe::Canopy && canopy_intact {
+                    self.enter(FoundryPhase::FetchOreTank);
+                    return FoundryStep::default();
+                }
                 if recipe == ClockFoundryRecipe::HeavyTank && tank.is_some() {
                     self.enter(FoundryPhase::AirliftTank);
                     return FoundryStep::default();
@@ -903,10 +1113,23 @@ impl ClockFoundryDriver {
                     .is_none()
                 {
                     self.enter(match recipe {
+                        ClockFoundryRecipe::Canopy => FoundryPhase::FetchOreCanopy,
                         ClockFoundryRecipe::HeavyTank => FoundryPhase::FetchOreTank,
                         ClockFoundryRecipe::StarshipCore => FoundryPhase::FetchOreCore,
                     });
                     return FoundryStep::default();
+                }
+                if on_deck || (here.x > -4.45 && here.y > 0.55) {
+                    return self.step_left_off_gantry(
+                        world,
+                        origin,
+                        feedstock,
+                        here,
+                        vy,
+                        half_h,
+                        gantry_top,
+                        suit.grounded(),
+                    );
                 }
                 // Stand in the open 0.86 m bay between CLOCK_FOUNDRY (`-5.20`)
                 // and HEAVY_GANTRY_DECK (`-4.34`) facing left toward the hearth.
@@ -1392,8 +1615,11 @@ impl ClockFoundryDriver {
                     };
                 }
 
-                // 2. Fell back down to foundry apron -> return to AirliftCore.
-                if holding.is_none() && core_loc.x < -4.25 && core_loc.y < gantry_top - 0.15 {
+                // 2. Fell back down to foundry apron -> release & return to AirliftCore.
+                if core_loc.x < -4.25 && core_loc.y < gantry_top - 0.15 {
+                    if holding.is_some() {
+                        return self.release_grip();
+                    }
                     self.enter(FoundryPhase::AirliftCore);
                     return FoundryStep::default();
                 }
@@ -1425,6 +1651,9 @@ impl ClockFoundryDriver {
                     // If holding StarshipCore on HEAVY_RIGHT_TRESTLE (`here.x > tank_x + 0.35`),
                     // Carry it leftward up onto HeavyTank's flat top flange.
                     if here.x > tank_x + 0.35 {
+                        if core_loc.x > here.x + 0.05 {
+                            return self.release_grip();
+                        }
                         let load_offset = (here.x - core_loc.x).clamp(0.22, 0.56);
                         let hop = self.carry.get_or_insert_with(|| {
                             let tx = (tank_x + load_offset).clamp(0.30, 0.92);
@@ -1476,6 +1705,25 @@ impl ClockFoundryDriver {
                         }
                         return FoundryStep {
                             control: ctrl,
+                            ..Default::default()
+                        };
+                    }
+                    // If somehow holding StarshipCore behind our back on the left
+                    // side while grounded (on gantry_deck or atop HeavyTank),
+                    // release it (dragging it away from the `-3.98` left lip
+                    // first if needed) so we can hop around to its left face
+                    // and lift cleanly forward.
+                    if suit.grounded() && core_loc.x < here.x - 0.20 {
+                        if core_loc.x > -3.40 && self.grip_cooldown == 0 {
+                            self.carry = None;
+                            return self.release_grip();
+                        }
+                        self.carry = None;
+                        return FoundryStep {
+                            control: SpacelingControl {
+                                walk: 0.42,
+                                jump_held: false,
+                            },
                             ..Default::default()
                         };
                     }
@@ -1568,15 +1816,34 @@ impl ClockFoundryDriver {
                 let approach_x = (core_loc.x + approach_side * 0.52).clamp(-3.55, 2.55);
                 let want_facing = -approach_side;
                 let err = approach_x - here.x;
-                if pilot
-                    .grip_target(world, facing, |id| id == core_collider)
-                    .is_some()
+                let wrong_side_right = core_loc.x > tank_x + 0.25 && here.x < core_loc.x;
+                let wrong_side_left =
+                    core_loc.x <= tank_x + 0.25 && core_loc.x > -3.45 && here.x > core_loc.x;
+                if !wrong_side_right
+                    && !wrong_side_left
+                    && pilot
+                        .grip_target(world, facing, |id| id == core_collider)
+                        .is_some()
                     && self.grip_cooldown == 0
                 {
                     self.grip_cooldown = 14;
                     self.carry = None;
                     return FoundryStep {
                         toggle_grip: true,
+                        ..Default::default()
+                    };
+                }
+                if wrong_side_left {
+                    if suit.grounded() && energy < 0.45 {
+                        return FoundryStep::default();
+                    }
+                    let clear_y = core_loc.y + STARSHIP_CORE_HALF.y + 0.45 + half_h;
+                    let hop_over = here.x > core_loc.x - 0.30 && here.y < clear_y;
+                    return FoundryStep {
+                        control: SpacelingControl {
+                            walk: -0.52,
+                            jump_held: self.jump_if(hop_over, suit.grounded()),
+                        },
                         ..Default::default()
                     };
                 }
@@ -1592,13 +1859,13 @@ impl ClockFoundryDriver {
                     };
                 }
                 // If StarshipCore bounced over onto HEAVY_RIGHT_TRESTLE while
-                // the pilot is still on the gantry deck, hop cleanly over
-                // HeavyTank down to the right trestle to recover it.
-                if core_loc.x > tank_x + 0.30 && here.x < tank_x + 0.45 {
+                // the pilot is still on the gantry deck or left of it, hop
+                // cleanly over HeavyTank and StarshipCore to its outer right face.
+                if core_loc.x > tank_x + 0.30 && here.x < core_loc.x + 0.20 {
                     if suit.grounded() && on_deck && energy < 0.70 {
                         return FoundryStep::default();
                     }
-                    let clear_y = tank_top_y + 0.45 + half_h;
+                    let clear_y = tank_top_y.max(core_loc.y + STARSHIP_CORE_HALF.y) + 0.45 + half_h;
                     let climbing = here.x > tank_x - 0.65 && here.y < clear_y - 0.15;
                     let need_lift = here.y < clear_y;
                     return FoundryStep {

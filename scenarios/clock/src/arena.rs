@@ -2187,8 +2187,9 @@ pub(crate) mod ids {
         /// Elevated timber launch trestle, guides, propellant tank, and boards.
         pub(crate) const STRANDED_LAUNCH: Range<u64> = 8720..8732;
         /// Elevated Tier-2 heavy launch trestle, gantry, crawler sled, heavy
-        /// booster, heavy tank, feedstock blocks, and orbital recovery capsule.
-        pub(crate) const STRANDED_HEAVY_LAUNCH: Range<u64> = 8740..8756;
+        /// booster, heavy tank, foundry, blast canopy, alloy ingots, feedstock
+        /// blocks, and orbital recovery capsule.
+        pub(crate) const STRANDED_HEAVY_LAUNCH: Range<u64> = 8740..8760;
         /// The chess board, packed or set up.
         pub(crate) const CHESS_BOARD: Range<u64> = 8801..8802;
         /// The duck that carries the chess board in and out, and plays at it.

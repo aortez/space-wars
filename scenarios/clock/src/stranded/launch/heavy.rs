@@ -56,9 +56,10 @@ use std::f32::consts::FRAC_PI_2;
 
 pub(crate) mod foundry;
 pub(crate) use foundry::{
-    CLOCK_FOUNDRY, CLOCK_FOUNDRY_HALF, CLOCK_FOUNDRY_X, CLOCK_ORE_HALF, CLOCK_ORE_INGOTS,
-    CLOCK_ORE_XS, CLOCK_STARSHIP_CORE, ClockFoundry, ClockFoundryDriver, ClockFoundryRecipe,
-    FoundryPhase, STARSHIP_CORE_HALF, STARSHIP_CORE_MASS, insert_starship_core,
+    CANOPY_ELEVATION, CANOPY_HALF, CLOCK_FOUNDRY, CLOCK_FOUNDRY_HALF, CLOCK_FOUNDRY_X,
+    CLOCK_ORE_HALF, CLOCK_ORE_INGOTS, CLOCK_ORE_XS, CLOCK_STARSHIP_CORE, ClockCanopy, ClockFoundry,
+    ClockFoundryDriver, ClockFoundryRecipe, FoundryPhase, STARSHIP_CORE_HALF, STARSHIP_CORE_MASS,
+    insert_starship_core,
 };
 
 pub(crate) const HEAVY_LEFT_TRESTLE: PhysicsId =
@@ -86,8 +87,8 @@ pub(crate) const HEAVY_DECK_TOP: f32 = 2.20;
 pub(crate) const HEAVY_SILL_HALF_Y: f32 = 0.10;
 const HEAVY_VENT_HALF: f32 = 0.21;
 /// Left span covers the cantilevered gantry, open smelt bay, Field Foundry
-/// hearth (`-6.05 m`), and two staged `75 kg` alloy ingots (`-7.30`, `-7.95`).
-const HEAVY_LEFT_OUTER: f32 = 8.45;
+/// hearth (`-6.05 m`), and three staged `75 kg` alloy ingots (`-7.30`, `-7.95`, `-8.60`).
+const HEAVY_LEFT_OUTER: f32 = 9.10;
 const HEAVY_RIGHT_OUTER: f32 = 2.81;
 const HEAVY_LEFT_HALF_X: f32 = (HEAVY_LEFT_OUTER - HEAVY_VENT_HALF) * 0.5;
 const HEAVY_RIGHT_HALF_X: f32 = (HEAVY_RIGHT_OUTER - HEAVY_VENT_HALF) * 0.5;
@@ -97,7 +98,7 @@ const HEAVY_PIER_HALF: Vec2 = Vec2::new(0.25, (HEAVY_DECK_TOP - 2.0 * HEAVY_SILL
 const HEAVY_LEFT_INNER_LEG_X: f32 = -0.75;
 const HEAVY_LEFT_MID_LEG_X: f32 = -3.45;
 const HEAVY_LEFT_FOUNDRY_LEG_X: f32 = -6.05;
-const HEAVY_LEFT_OUTER_LEG_X: f32 = -7.95;
+const HEAVY_LEFT_OUTER_LEG_X: f32 = -8.55;
 const HEAVY_RIGHT_INNER_LEG_X: f32 = 0.75;
 const HEAVY_RIGHT_OUTER_LEG_X: f32 = 2.30;
 const GANTRY_PIER_HEIGHT: f32 = 0.56;
@@ -262,6 +263,8 @@ pub(crate) struct HeavyPadLaunch {
     pub(crate) trestles: [BodyId; 2],
     pub(crate) trestle_pins: [JointId; 2],
     pub(crate) foundry: ClockFoundry,
+    /// Overhead `72 kg` alloy blast roof bolted `3.90 m` above `ClockFoundry` (`None` until cast).
+    pub(crate) canopy: Option<ClockCanopy>,
     pub(crate) ore_ingots: Vec<LooseWood>,
     pub(crate) pier: LooseWood,
     pub(crate) pier_joint: JointId,
@@ -281,6 +284,7 @@ pub(crate) struct HeavyPadLaunch {
     pub(crate) paused: bool,
     pub(crate) firing: bool,
     pub(crate) foundry_anchored: bool,
+    pub(crate) canopy_mounted: bool,
     pub(crate) core_mounted: bool,
     pub(crate) harnessed: bool,
     pub(crate) fired: u64,
@@ -305,6 +309,7 @@ pub(crate) struct HeavyMonument {
     pub(crate) trestle_pins: [JointId; 2],
     pub(crate) foundry: LooseWood,
     pub(crate) foundry_pin: JointId,
+    pub(crate) canopy: Option<ClockCanopy>,
     pub(crate) ore_ingots: Vec<LooseWood>,
     pub(crate) pier: LooseWood,
     pub(crate) pier_joint: JointId,
@@ -369,6 +374,12 @@ impl HeavyMonument {
             })
     }
 
+    pub(crate) fn canopy_intact(&self, world: &PhysicsWorld) -> bool {
+        let foundry_ok = self.foundry_anchored(world);
+        self.canopy
+            .is_some_and(|canopy| canopy.anchored(world, foundry_ok))
+    }
+
     pub(crate) fn sled_locked(&self, world: &PhysicsWorld) -> bool {
         world
             .connection(self.sled_lock)
@@ -384,6 +395,7 @@ impl HeavyMonument {
             launches_completed: self.launches_completed,
             intact: self.intact(world),
             foundry_anchored: self.foundry_anchored(world),
+            canopy_intact: self.canopy_intact(world),
             sled_locked: self.sled_locked(world),
         }
     }
@@ -627,8 +639,9 @@ impl HeavyPadLaunch {
 
         let foundry = ClockFoundry::insert(world, pad_x, deck_y)?;
 
-        // Two 75.0 kg golden alloy/ore ingots staged on the left foundry apron.
-        let mut ore_ingots = Vec::with_capacity(2);
+        // Three 75.0 kg golden alloy/ore ingots staged on the left foundry apron
+        // (forging the overhead FoundryCanopy, HeavyTank, and StarshipCore).
+        let mut ore_ingots = Vec::with_capacity(CLOCK_ORE_INGOTS.len());
         for (id, offset_x) in CLOCK_ORE_INGOTS.into_iter().zip(CLOCK_ORE_XS) {
             let ingot = insert_timber(
                 world,
@@ -764,6 +777,7 @@ impl HeavyPadLaunch {
             trestles: [left_trestle, right_trestle],
             trestle_pins: [left_pin, right_pin],
             foundry,
+            canopy: None,
             ore_ingots,
             pier,
             pier_joint,
@@ -781,6 +795,7 @@ impl HeavyPadLaunch {
             paused: false,
             firing: false,
             foundry_anchored: false,
+            canopy_mounted: false,
             core_mounted: false,
             harnessed: false,
             fired: 0,
@@ -809,6 +824,15 @@ impl HeavyPadLaunch {
             return None;
         }
         let was_anchored = monument.foundry_anchored(world);
+        let canopy = if monument.canopy_intact(world) {
+            monument.canopy
+        } else {
+            if let Some(broken) = monument.canopy {
+                let _ = world.remove_connection(broken.joint);
+                world.remove_entity(broken.body.body.entity);
+            }
+            None
+        };
         let sled_pose = world.motion(monument.sled.body())?;
         let pad_x = monument.pad_x;
         let deck_y = monument.deck_y;
@@ -844,8 +868,16 @@ impl HeavyPadLaunch {
             0.0,
         )?;
 
-        let mut ore_ingots = Vec::with_capacity(2);
-        for (id, offset_x) in CLOCK_ORE_INGOTS.into_iter().zip(CLOCK_ORE_XS) {
+        // Two alloy ingots when the standing blast canopy survived intact;
+        // three ingots when the canopy was sheared off so the next engineer
+        // can honestly re-forge it before smelting the flight stack.
+        let ingot_count = if canopy.is_some() { 2 } else { 3 };
+        let mut ore_ingots = Vec::with_capacity(ingot_count);
+        for (&id, &offset_x) in CLOCK_ORE_INGOTS
+            .iter()
+            .zip(CLOCK_ORE_XS.iter())
+            .take(ingot_count)
+        {
             let ingot = insert_timber(
                 world,
                 id,
@@ -890,6 +922,7 @@ impl HeavyPadLaunch {
             trestles: monument.trestles,
             trestle_pins: monument.trestle_pins,
             foundry,
+            canopy,
             ore_ingots,
             pier: monument.pier,
             pier_joint: monument.pier_joint,
@@ -907,6 +940,7 @@ impl HeavyPadLaunch {
             paused: true,
             firing: false,
             foundry_anchored: was_anchored,
+            canopy_mounted: canopy.is_some(),
             core_mounted: false,
             harnessed: false,
             fired: 0,
@@ -916,6 +950,18 @@ impl HeavyPadLaunch {
             departed_stage: false,
             launches_completed: monument.launches_completed,
         })
+    }
+
+    pub(crate) fn canopy_intact(&self, world: &PhysicsWorld) -> bool {
+        let foundry_ok = self.foundry.anchored(world, self.trestles[0]);
+        self.canopy
+            .is_some_and(|canopy| canopy.anchored(world, foundry_ok))
+    }
+
+    pub(crate) fn canopy_covers(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
+        let foundry_ok = self.foundry.anchored(world, self.trestles[0]);
+        self.canopy
+            .is_some_and(|canopy| canopy.covers(world, foundry_ok, feet))
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
@@ -942,6 +988,8 @@ impl HeavyPadLaunch {
         let stage = match self.ascent {
             HeavyAscent::OnPad => match self.foundry_driver.phase {
                 FoundryPhase::AnchorFoundry => ClockCrewLaunchStage::AnchorFoundry,
+                FoundryPhase::FetchOreCanopy => ClockCrewLaunchStage::FetchOreCanopy,
+                FoundryPhase::SmeltCanopy => ClockCrewLaunchStage::SmeltCanopy,
                 FoundryPhase::FetchOreTank => ClockCrewLaunchStage::FetchOreTank,
                 FoundryPhase::SmeltTank => ClockCrewLaunchStage::SmeltTank,
                 FoundryPhase::AirliftTank => ClockCrewLaunchStage::AirliftTank,
@@ -965,6 +1013,7 @@ impl HeavyPadLaunch {
         ClockCrewLaunch {
             stage,
             foundry_anchored: self.foundry_anchored,
+            canopy_mounted: self.canopy_mounted,
             casts_completed: self.foundry.casts_completed,
             core_mounted: self.core_mounted,
             fuel_grams,
@@ -1007,7 +1056,7 @@ impl HeavyPadLaunch {
                 .any(|piece| piece.body.entity == collider.entity)
     }
 
-    fn on_complex(&self, suit: SpacelingSnapshot) -> bool {
+    pub(in crate::stranded) fn on_complex(&self, suit: SpacelingSnapshot) -> bool {
         let Some(support) = suit.support else {
             return false;
         };
@@ -1025,11 +1074,26 @@ impl HeavyPadLaunch {
             || self.feedstock.iter().any(|p| p.body.entity == entity)
     }
 
+    pub(in crate::stranded) fn near_complex(&self, feet: Vec2) -> bool {
+        feet.x >= self.pad_x - HEAVY_LEFT_OUTER - 0.50
+            && feet.x <= self.pad_x + HEAVY_RIGHT_OUTER + 0.50
+            && feet.y >= self.deck_y - 0.35
+            && feet.y <= self.deck_y + CANOPY_ELEVATION + 1.0
+    }
+
     fn revisit_spot(&self, world: &PhysicsWorld) -> Vec2 {
         let gantry_top = self.deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x;
         let foundry_top = self.deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y;
+        let canopy_up = self.canopy_intact(world);
+        // Never target directly beneath a mounted overhead blast canopy; land
+        // on the open gantry deck instead and step down smoothly onto the hearth.
+        let foundry_entry = if canopy_up {
+            Vec2::new(self.pad_x - 1.55, gantry_top)
+        } else {
+            Vec2::new(self.pad_x + CLOCK_FOUNDRY_X, foundry_top)
+        };
         if !self.foundry.anchored(world, self.trestles[0]) || self.tank.is_none() {
-            return Vec2::new(self.pad_x + CLOCK_FOUNDRY_X, foundry_top);
+            return foundry_entry;
         }
         let tank = self.tank.as_ref().expect("checked tank");
         let tank_mounted = self.pad.mounted(world, &self.booster, tank);
@@ -1037,7 +1101,7 @@ impl HeavyPadLaunch {
             m.position.y >= gantry_top - 0.20 && m.position.x >= self.pad_x - 4.25
         });
         if !tank_mounted && !tank_on_gantry {
-            return Vec2::new(self.pad_x + CLOCK_FOUNDRY_X, foundry_top);
+            return foundry_entry;
         }
         if !self.pad.sled_locked(world) {
             return Vec2::new(self.pad_x + 1.88, self.deck_y);
@@ -1045,7 +1109,7 @@ impl HeavyPadLaunch {
         let needs_core_smelt =
             tank_mounted && tank.remaining_capacity() <= 1e-4 && self.starship_core.is_none();
         if needs_core_smelt {
-            return Vec2::new(self.pad_x + CLOCK_FOUNDRY_X, foundry_top);
+            return foundry_entry;
         }
         Vec2::new(self.pad_x - 1.55, gantry_top)
     }
@@ -1204,6 +1268,7 @@ impl HeavyPadLaunch {
             world.clear_body_forces(pilot.body());
         }
         self.foundry_anchored = self.foundry.anchored(world, self.trestles[0]);
+        self.canopy_mounted = self.canopy_intact(world);
         self.core_mounted = self.starship_core.is_some()
             && self
                 .tank
@@ -1276,6 +1341,7 @@ impl HeavyPadLaunch {
             trestle_pins: self.trestle_pins,
             foundry: self.foundry.hearth,
             foundry_pin: self.foundry.pin,
+            canopy: self.canopy,
             ore_ingots: self.ore_ingots,
             pier: self.pier,
             pier_joint: self.pier_joint,
@@ -1452,6 +1518,56 @@ impl Stranded {
 
         if !around.quiet_floor() {
             heavy.pause(world, &mut self.spaceling);
+            if (around.raining() || around.bars_falling())
+                && heavy.canopy_intact(world)
+                && (heavy.on_complex(suit) || heavy.near_complex(self.feet))
+                && !suit.needs_get_up()
+            {
+                let target_x = heavy.pad_x + CLOCK_FOUNDRY_X;
+                let err = target_x - self.feet.x;
+                let on_deck = suit
+                    .support
+                    .is_some_and(|s| s.collider.entity == HEAVY_GANTRY_DECK);
+                let sheltered = heavy.canopy_covers(world, self.feet) && err.abs() <= 0.45;
+                if sheltered {
+                    self.control = SpacelingControl::default();
+                    let next_phase = if around.raining() {
+                        Phase::Sheltering
+                    } else {
+                        Phase::Standing
+                    };
+                    if self.phase != next_phase {
+                        self.enter(next_phase);
+                    }
+                } else {
+                    let walk = if on_deck {
+                        -0.58
+                    } else {
+                        (err * 2.0).clamp(-0.55, 0.55)
+                    };
+                    let brake = !suit.grounded() && suit.motion.linear_velocity.y < -2.2;
+                    let on_foundry = suit
+                        .support
+                        .is_some_and(|s| s.collider.entity == CLOCK_FOUNDRY);
+                    let step_up = !on_foundry
+                        && !on_deck
+                        && (self.feet.x - target_x).abs() < 1.25
+                        && self.feet.y < heavy.deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y - 0.02;
+                    self.control = SpacelingControl {
+                        walk,
+                        jump_held: brake || step_up,
+                    };
+                    if walk != 0.0 {
+                        self.facing = walk.signum();
+                    }
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                }
+                self.place = Place::Floor(self.feet);
+                self.heavy_launch = Some(heavy);
+                return true;
+            }
             self.heavy_launch = Some(heavy);
             return false;
         }
@@ -1460,6 +1576,7 @@ impl Stranded {
             if heavy.on_complex(suit) && suit.grounded() && !suit.needs_get_up() {
                 heavy.ore_ingots.retain(|p| world.contains_body(p.body));
                 heavy.feedstock.retain(|p| world.contains_body(p.body));
+                let canopy_intact = heavy.canopy_intact(world);
                 heavy.foundry_driver.resume(
                     world,
                     heavy.pad_x,
@@ -1467,6 +1584,7 @@ impl Stranded {
                     heavy.trestles[0],
                     heavy.pad,
                     &heavy.foundry,
+                    canopy_intact,
                     &heavy.booster,
                     heavy.tank.as_ref(),
                     heavy.starship_core,
@@ -1553,6 +1671,7 @@ impl Stranded {
             heavy.foundry_driver.phase,
             FoundryPhase::HandedOffToCrew | FoundryPhase::ReadyForBoard
         ) {
+            let canopy_intact = heavy.canopy_intact(world);
             let step = heavy.foundry_driver.step(
                 world,
                 &self.spaceling,
@@ -1563,9 +1682,11 @@ impl Stranded {
                 heavy.trestles[0],
                 heavy.pad,
                 &heavy.foundry,
+                canopy_intact,
                 heavy.tank.as_ref(),
                 heavy.starship_core,
                 &heavy.ore_ingots,
+                &heavy.feedstock,
             );
             if heavy.foundry_driver.phase == FoundryPhase::Stopped {
                 self.spaceling.release_grip(world);
@@ -1626,7 +1747,17 @@ impl Stranded {
                     DT,
                 );
                 if anchored {
-                    heavy.foundry_driver.enter(FoundryPhase::FetchOreTank);
+                    let next = if ClockFoundryDriver::needs_canopy(
+                        heavy.canopy_intact(world),
+                        heavy.tank.as_ref(),
+                        heavy.starship_core,
+                        &heavy.ore_ingots,
+                    ) {
+                        FoundryPhase::FetchOreCanopy
+                    } else {
+                        FoundryPhase::FetchOreTank
+                    };
+                    heavy.foundry_driver.enter(next);
                 }
             } else if let Some(recipe) = step.smelt_recipe {
                 if let Some((idx, ingot_id, pos, angle)) = heavy.foundry.step_smelt(
@@ -1645,6 +1776,17 @@ impl Stranded {
                         heavy.ore_ingots.remove(idx);
                     }
                     match recipe {
+                        ClockFoundryRecipe::Canopy => {
+                            if let Some(canopy) =
+                                ClockCanopy::insert(world, heavy.foundry.hearth.body, pos, angle)
+                            {
+                                heavy.canopy = Some(canopy);
+                                heavy.canopy_mounted = true;
+                                heavy.foundry_driver.enter(FoundryPhase::FetchOreTank);
+                            } else {
+                                heavy.foundry_driver.enter(FoundryPhase::Stopped);
+                            }
+                        }
                         ClockFoundryRecipe::HeavyTank => {
                             heavy.tank = PropellantTank::insert_with_spec(
                                 world,
@@ -1704,6 +1846,7 @@ impl Stranded {
             }
 
             heavy.foundry_anchored = heavy.foundry.anchored(world, heavy.trestles[0]);
+            heavy.canopy_mounted = heavy.canopy_intact(world);
             heavy.core_mounted = heavy.starship_core.is_some()
                 && heavy
                     .tank

@@ -2548,6 +2548,8 @@ pub struct ClockLaunch {
 #[serde(rename_all = "kebab-case")]
 pub enum ClockCrewLaunchStage {
     AnchorFoundry,
+    FetchOreCanopy,
+    SmeltCanopy,
     FetchOreTank,
     SmeltTank,
     AirliftTank,
@@ -2582,7 +2584,10 @@ pub struct ClockCrewLaunch {
     pub stage: ClockCrewLaunchStage,
     /// The Field Foundry hearth is structurally bolted to the heavy trestle / floor.
     pub foundry_anchored: bool,
-    /// Number of alloy hardware casts completed on the Field Foundry (`0..=2`).
+    /// Overhead 72 kg alloy blast canopy is forged and structurally bolted above the hearth.
+    #[serde(default)]
+    pub canopy_mounted: bool,
+    /// Number of alloy hardware casts completed on the Field Foundry (`0..=3`).
     pub casts_completed: u8,
     /// The forged 45 kg StarshipCore is structurally clamped atop the HeavyTank.
     pub core_mounted: bool,
@@ -2713,6 +2718,9 @@ pub struct ClockSpaceportMonument {
     pub intact: bool,
     /// True while the Field Foundry hearth remains bolted to the left trestle.
     pub foundry_anchored: bool,
+    /// True while the overhead Field Foundry alloy blast canopy remains bolted above the hearth.
+    #[serde(default)]
+    pub canopy_intact: bool,
     /// True while the CrawlerSled remains locked over the exhaust blast shaft.
     pub sled_locked: bool,
 }
