@@ -3,7 +3,7 @@ use navigation::{Navigation, Obstacle};
 
 pub(crate) const MAX_FISH: usize = 12;
 pub(crate) use engine_core::fish::Species;
-use engine_core::fish::SwimPose;
+use engine_core::fish::{Behavior, Instinct, Neighbors, SwimPose, Visitors, watch_school};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Journey {
@@ -21,7 +21,7 @@ pub(crate) struct Fish {
     pub velocity: Vec2,
     pub pose: SwimPose,
     pub(super) journey: Journey,
-    frightened: u32,
+    pub instinct: Instinct,
     feeding: u32,
 }
 
@@ -48,6 +48,8 @@ pub(super) struct School {
     pub corrections: u64,
     pub revisions: u64,
     last_admission: u64,
+    pub swimmer: Option<(Vec2, f32)>,
+    previous: [Option<Vec2>; 2],
 }
 
 impl School {
@@ -65,7 +67,7 @@ impl School {
                 velocity: Vec2::ZERO,
                 pose: SwimPose::new(i as f32 * 1.7),
                 journey: Journey::Waiting,
-                frightened: 0,
+                instinct: Instinct::default(),
                 feeding: 0,
             }),
             nav: Navigation::new(layout, radius),
@@ -80,6 +82,8 @@ impl School {
             corrections: 0,
             revisions: 0,
             last_admission: 0,
+            swimmer: None,
+            previous: [None; 2],
         }
     }
 
@@ -115,6 +119,19 @@ impl School {
         }
     }
 
+    pub fn watch(&self, center: Vec2, angle: f32, layout: Layout) -> Option<Vec2> {
+        let range = Visitors::RANGE * fish_radius(layout) * 2.8;
+        watch_school(
+            self.fish.iter().filter_map(|f| {
+                (f.journey == Journey::Swimming
+                    && (f.position - center).length() <= range
+                    && self.nav.unobstructed(center, f.position, 0.))
+                .then_some(f.position - center)
+            }),
+            angle,
+        )
+    }
+
     pub fn step(
         &mut self,
         water: &WaterWorld,
@@ -129,7 +146,27 @@ impl School {
         let radius = fish_radius(layout);
         let gathering = tick >= FILL_TICKS + SWIM_TICKS - 8 * 60;
         let departing = tick >= FILL_TICKS + SWIM_TICKS;
-        let positions = self.fish.each_ref().map(|f| f.position);
+        let spacing = radius * 2.8;
+        let positions = self
+            .fish
+            .each_ref()
+            .map(|f| (f.position, f.velocity, f.journey));
+        // One sample per tick, whether the aquarium owns the water alone
+        // or shares the arena with the duck and a stranded pilot.
+        let mut visitors = [None; 2];
+        for (index, visitor) in [hull.map(|(p, r)| (p, r as f32)), self.swimmer]
+            .into_iter()
+            .enumerate()
+        {
+            let wet = visitor.filter(|(p, r)| {
+                water.sample(*p).is_some() || water.sample(*p - Vec2::Y * *r).is_some()
+            });
+            if let Some((p, r)) = wet {
+                let speed = self.previous[index].map_or(0., |last| (p - last).length() / DT);
+                visitors[index] = Some((p, r, speed, self.previous[index].is_none()));
+            }
+            self.previous[index] = wet.map(|(p, _)| p);
+        }
         for i in 0..MAX_FISH {
             let group = if i < 6 { 0 } else { i - 5 };
             let fish = &mut self.fish[i];
@@ -200,7 +237,6 @@ impl School {
                 } else {
                     self.nav.waypoint(fish.position, field, water)
                 };
-                let mut steering = (target - fish.position).normalized();
                 let mut speed = layout.pitch
                     * match fish.species {
                         Species::Tetra => 2.5,
@@ -218,45 +254,49 @@ impl School {
                 } else if fish.species == Species::Danio && (tick + i as u64 * 37) % 180 < 40 {
                     speed *= 1.6;
                 }
+                // The port and staging lane take priority during departure.
+                let mut wanted = (target - fish.position).normalized() * speed;
                 if !gathering {
-                    // Separation is local and bounded; only the six tetras
-                    // share a destination, retaining a loose school.
-                    for (j, other) in positions.iter().enumerate() {
-                        let delta = fish.position - *other;
-                        let distance = delta.length();
-                        if i != j && distance > 0.01 && distance < radius * 2.8 {
-                            steering += delta / distance * (1.0 - distance / (radius * 2.8)) * 0.8;
+                    let mut group = Neighbors::default();
+                    for (j, &(other, velocity, journey)) in positions.iter().enumerate() {
+                        let offset = (other - fish.position) / spacing;
+                        if i == j || journey != Journey::Swimming || offset.length_squared() > 36. {
+                            continue;
+                        }
+                        let mate = i < 6 && j < 6;
+                        if (mate || offset.length_squared() < 1.)
+                            && self.nav.unobstructed(fish.position, other, 0.)
+                        {
+                            group.see(offset, velocity, mate);
                         }
                     }
-                }
-                let threatened = hull.is_some_and(|(p, r)| {
-                    (fish.position - p).length() < r as f32 + layout.pitch * 2.0
-                });
-                if threatened {
-                    if fish.frightened == 0 {
+                    let mut seen = Visitors::default();
+                    for &(center, r, velocity, entry) in visitors.iter().flatten() {
+                        let to = center - fish.position;
+                        if to.length() > r + Visitors::RANGE * spacing
+                            || !self.nav.unobstructed(fish.position, center, 0.)
+                        {
+                            continue;
+                        }
+                        if entry {
+                            seen.splash(to, r, spacing);
+                        }
+                        seen.swimmer(to, r, velocity, spacing);
+                    }
+                    let before = fish.instinct.behavior();
+                    wanted = fish.instinct.steer(wanted, group, seen);
+                    let after = fish.instinct.behavior();
+                    if before != Behavior::Fleeing && after == Behavior::Fleeing {
                         self.scatters += 1;
                     }
-                    fish.frightened = 75;
-                    let (center, hull_radius) = hull.unwrap();
-                    let delta = fish.position - center;
-                    // Fade the response at the sensor boundary. A constant
-                    // full-strength shove there pins fish below a floating
-                    // duck, even when the route around it has ample clearance.
-                    let alert = hull_radius as f32 + layout.pitch * 2.0;
-                    let threat = ((alert - delta.length()) / (layout.pitch * 2.0)).clamp(0.0, 1.0);
-                    steering += delta.normalized() * (threat * 1.8);
-                    speed *= 1.0 + threat * 0.25;
-                } else if fish.frightened > 0 {
-                    fish.frightened -= 1;
-                    if fish.frightened == 0 {
+                    if before == Behavior::Regrouping && after == Behavior::Cruising {
                         self.regroups += 1;
                     }
                 }
                 let current = water
                     .sample(fish.position)
                     .map_or(Vec2::ZERO, |s| s.velocity);
-                let wanted = steering.normalized() * speed
-                    + current.normalized() * current.length().min(layout.pitch) * 0.25;
+                wanted += current.normalized() * current.length().min(layout.pitch) * 0.25;
                 fish.velocity += (wanted - fish.velocity) * if gathering { 0.28 } else { 0.12 };
                 // Bounded swept movement prevents fast danios from tunnelling
                 // through a digit. Sliding along a face preserves momentum.

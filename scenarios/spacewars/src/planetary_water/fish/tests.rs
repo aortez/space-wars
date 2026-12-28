@@ -220,3 +220,121 @@ fn falling_water_drives_the_school_back_to_the_deep_end_of_a_connected_pool() {
     assert!(farthest > 6., "only swam {farthest} m from center");
     assert!(school.fish.iter().flatten().all(|f| arc(f.angle) < 2.5));
 }
+
+/// Put the suit on a free fall over the school. Everything after release
+/// runs through the usual planet, buoyancy and swimming steps.
+fn splashdown() -> SurfaceSortieState {
+    let mut game = start();
+    game.enable_lake_wildlife();
+    assert!(game.enable_planetary_start());
+    // Planetary Start may widen the orbits. Read the lake after its first sync.
+    step(&mut game);
+    let lake = &game.world.planetary_water().unwrap().planets()[0];
+    let mean = game.lake_fish().fold(Vec2::ZERO, |sum, f| sum + f.position) / COUNT as f32;
+    let pose = lake.pose();
+    let angle = pose.world_to_local_polar(mean).1;
+    let radius = lake.surface_radius_at(lake.angle_to_column(angle)) + 2.;
+    let up = pose.radial_dir(angle);
+    let position = pose.world_point(radius, angle);
+    let velocity = pose.surface_velocity(radius, angle) - up * 4.;
+    let body = game.pilots[0].body().unwrap().body();
+    let physics = &mut game.world.physics.world;
+    assert!(physics.set_pose(body, position, libm::atan2f(-up.x, up.y), true));
+    assert!(physics.set_velocity(body, velocity, pose.omega as f32, true));
+    game
+}
+
+#[test]
+fn a_real_splash_frightens_the_school_then_they_explore_a_quiet_suit() {
+    let mut game = splashdown();
+    let mut alone = game.clone();
+    alone.world.planetary_water.as_mut().unwrap().schools = None;
+    let spread = |s: &SurfaceSortieState| {
+        let school = residents(s);
+        let mut width = 0_f32;
+        for a in &school {
+            for b in &school {
+                width = width.max(a.position.distance_to(b.position));
+            }
+        }
+        width
+    };
+    let before = spread(&game);
+    let mut widest = before;
+    let mut reactions = [0; 3];
+    let mut watched = 0;
+    for _ in 0..720 {
+        step(&mut game);
+        step(&mut alone);
+        widest = widest.max(spread(&game));
+        let swimmer = game.spaceling_snapshot(0).unwrap();
+        assert_eq!(Some(swimmer), alone.spaceling_snapshot(0));
+        if swimmer.swimming
+            && game
+                .watch_lake_fish(swimmer.motion.position, swimmer.motion.angle)
+                .is_some()
+        {
+            watched += 1;
+        }
+        for f in game.lake_fish() {
+            match f.behavior {
+                Behavior::Fleeing => reactions[0] += 1,
+                Behavior::Regrouping => reactions[1] += 1,
+                Behavior::Curious => reactions[2] += 1,
+                _ => {}
+            }
+            assert!(f.depth >= 0.43 && f.clearance >= 0.43);
+        }
+    }
+    assert!(game.planetary_water_diagnostics().unwrap().entry_splashes > 0);
+    assert_eq!(game.lake_fish().count(), COUNT);
+    assert!(reactions.iter().all(|&r| r > 0), "{reactions:?}");
+    assert!(watched > 60);
+    assert!(widest > before + 2., "school stayed together during entry");
+    assert!(spread(&game) < widest - 2., "school did not regroup");
+}
+
+#[test]
+fn a_splash_across_the_seam_reaches_only_the_connected_pool() {
+    let spec = PlanetWaterSpec::uniform_circle(
+        PlanetPose::default(),
+        40.,
+        256,
+        engine_rapier::SURFACE_GRAVITY as f64,
+    );
+    let mut world = PlanetaryWaterWorld::new(PlanetaryWaterConfig::default(), vec![spec]).unwrap();
+    world.fill_to_surface_radius(0, 45.).unwrap();
+    let mut school = School::new(&world.planets()[0], 0, 0).unwrap();
+    let mut bed = vec![40.; 256];
+    bed[2] = 0.;
+    world.update_bed_radii(0, &bed).unwrap();
+    let lake = &world.planets()[0];
+    let splash = lake.column_angle(255);
+    let near = lake.column_angle(0);
+    let separated = lake.column_angle(4);
+    assert!(connected(lake, near, splash));
+    assert!(!connected(lake, separated, splash));
+    let mut fish = school.fish[0].unwrap();
+    fish.angle = near;
+    school.fish = [None; COUNT];
+    school.fish[0] = Some(fish);
+    fish.angle = separated;
+    school.fish[1] = Some(fish);
+    school.splash(lake, splash, 0.06);
+    school.advance(lake, None, 1. / 60.);
+    assert_eq!(
+        school.fish[0].unwrap().instinct.behavior(),
+        Behavior::Fleeing
+    );
+    assert_eq!(
+        school.fish[1].unwrap().instinct.behavior(),
+        Behavior::Cruising
+    );
+    for _ in 0..75 {
+        school.advance(lake, None, 1. / 60.);
+    }
+    assert_eq!(
+        school.fish[0].unwrap().instinct.behavior(),
+        Behavior::Cruising
+    );
+}

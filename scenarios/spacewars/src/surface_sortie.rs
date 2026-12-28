@@ -498,6 +498,7 @@ impl SurfacePilot {
                 self.gait_phase,
                 RenderColor::rgb(0.25, 0.93, 0.8),
                 None,
+                None,
             );
         }
     }

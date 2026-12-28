@@ -168,6 +168,12 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
         narrow_beam(frame, feet, descent, beam, scale, bounds);
     }
     let pose = Pose {
+        look: match (&state.active_event, spaceling.swimmer_hull()) {
+            (Some(crate::events::ActiveEvent::Aquarium(aquarium)), Some((center, _))) => {
+                aquarium.watch_school(center, spaceling.angle)
+            }
+            _ => None,
+        },
         hand: spaceling.hand_pose(world),
         stride: spaceling.stride(),
         swim: (spaceling.phase == Phase::Swimming)

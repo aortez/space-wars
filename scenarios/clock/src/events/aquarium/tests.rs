@@ -470,3 +470,25 @@ fn crow_reacts_to_actual_rising_water_and_keeps_its_bounded_lifetime() {
     );
     assert_eq!(state.event_kind(), Some(ClockEventKind::Aquarium));
 }
+
+#[test]
+fn digit_blocks_hide_the_school_from_a_swimmer_until_the_view_opens() {
+    let mut state = ready(5. / 3., 18, ClockFont::Classic);
+    let Some(ActiveEvent::Aquarium(e)) = &mut state.active_event else {
+        unreachable!()
+    };
+    let center = Vec2::ZERO;
+    let spacing = e.layout.pitch;
+    let fish = &mut e.school.fish[0];
+    fish.journey = fish::Journey::Swimming;
+    fish.position = center + Vec2::X * (2. * spacing);
+    e.school.nav.obstacles = vec![navigation::Obstacle {
+        min: center + Vec2::new(0.5, -0.5) * spacing,
+        max: center + Vec2::new(1.5, 0.5) * spacing,
+    }];
+    assert_eq!(e.watch_school(center, 0.), None);
+    e.school.nav.obstacles.clear();
+    assert_eq!(e.watch_school(center, 0.), Some(Vec2::X));
+    let turned = e.watch_school(center, std::f32::consts::FRAC_PI_2).unwrap();
+    assert!((turned + Vec2::Y).length() < 1e-5);
+}

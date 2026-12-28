@@ -4,12 +4,15 @@ use crate::{PLANET_LAYER, atmosphere::Storm, surface_sortie::SurfaceSortieState}
 use engine_common::{RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive, RenderRect};
 use engine_core::{
     Vec2,
-    fish::{Species, SwimPose, native_polygons},
+    fish::{
+        Behavior, Instinct, Neighbors, Species, SwimPose, Visitors, native_polygons, watch_school,
+    },
 };
 use engine_water::planetary::PolarPlanet;
 use std::f64::consts::{PI, TAU};
 
 const COUNT: usize = 6;
+const SPACING: f32 = 1.2;
 // Model length 9.7 units. The longest fish is 80 cm from nose to tail.
 // Allow for the swept tail and up to 25 degrees of pitch on a curved bed.
 const SCALE: f32 = 0.082;
@@ -23,6 +26,8 @@ struct Fish {
     // Positive x goes counterclockwise, positive y goes away from the bed.
     velocity: Vec2,
     pose: SwimPose,
+    instinct: Instinct,
+    visitors: Visitors,
     phase: f32,
 }
 
@@ -44,6 +49,7 @@ pub struct LakeFish {
     pub position: Vec2,
     pub depth: f32,
     pub clearance: f32,
+    pub behavior: Behavior,
 }
 
 impl SurfaceSortieState {
@@ -74,6 +80,20 @@ impl SurfaceSortieState {
             .is_some_and(|w| w.schools.is_some())
     }
 
+    pub(crate) fn watch_lake_fish(&self, center: Vec2, angle: f32) -> Option<Vec2> {
+        let water = self.world.planetary_water.as_ref()?;
+        let offsets = water.schools.as_ref()?.iter().flat_map(|school| {
+            let lake = &water.world.planets()[school.water_index];
+            let (_, swimmer) = lake.pose().world_to_local_polar(center);
+            school.fish.iter().flatten().filter_map(move |f| {
+                let offset = lake.pose().world_point(f.radius, f.angle) - center;
+                (offset.length() <= Visitors::RANGE * SPACING && connected(lake, swimmer, f.angle))
+                    .then_some(offset)
+            })
+        });
+        watch_school(offsets, angle)
+    }
+
     pub fn lake_fish(&self) -> impl Iterator<Item = LakeFish> + '_ {
         self.world.planetary_water.iter().flat_map(|water| {
             water.schools.iter().flatten().flat_map(|school| {
@@ -82,6 +102,7 @@ impl SurfaceSortieState {
                     let col = lake.angle_to_column(f.angle);
                     LakeFish {
                         planet: school.planet,
+                        behavior: f.instinct.behavior(),
                         position: lake.pose().world_point(f.radius, f.angle),
                         depth: (lake.surface_radius_at(col) - f.radius) as f32,
                         clearance: (f.radius - lake.bed_radii()[col]) as f32,
@@ -131,7 +152,61 @@ fn lane(lake: &PolarPlanet, angle: f64) -> Option<Lane> {
     (lane.room() > 0.).then_some(lane)
 }
 
+// Walk the shorter arc, including the seam at angle zero. Nearby fish in
+// a different pool cannot attract the school or hear a splash over land.
+fn connected(lake: &PolarPlanet, a: f64, b: f64) -> bool {
+    let mut col = lake.angle_to_column(a);
+    let end = lake.angle_to_column(b);
+    let stride = if (b - a).rem_euclid(TAU) < PI {
+        1
+    } else {
+        lake.columns() - 1
+    };
+    loop {
+        if lake.volumes()[col] <= 0. {
+            return false;
+        }
+        if col == end {
+            return true;
+        }
+        col = (col + stride) % lake.columns();
+    }
+}
+
+impl Fish {
+    fn offset(&self, angle: f64, radius: f64) -> Vec2 {
+        let arc = ((angle - self.angle + PI).rem_euclid(TAU) - PI) * self.radius;
+        Vec2::new(arc as f32, (radius - self.radius) as f32)
+    }
+}
+
 impl School {
+    /// Queue only local stimuli, before water and all bodies advance together.
+    pub(super) fn swimmer(&mut self, lake: &PolarPlanet, center: Vec2, radius: f32, speed: f32) {
+        let (r, angle) = lake.pose().world_to_local_polar(center);
+        for fish in self.fish.iter_mut().flatten() {
+            let to = fish.offset(angle, r);
+            if to.length() <= radius + Visitors::RANGE * SPACING
+                && connected(lake, fish.angle, angle)
+            {
+                fish.visitors.swimmer(to, radius, speed, SPACING);
+            }
+        }
+    }
+
+    pub(super) fn splash(&mut self, lake: &PolarPlanet, angle: f64, half_arc: f64) {
+        let surface = lake.surface_radius_at(lake.angle_to_column(angle));
+        let radius = (half_arc * surface) as f32;
+        for fish in self.fish.iter_mut().flatten() {
+            let to = fish.offset(angle, surface);
+            if to.length() <= radius + Visitors::RANGE * SPACING
+                && connected(lake, fish.angle, angle)
+            {
+                fish.visitors.splash(to, radius, SPACING);
+            }
+        }
+    }
+
     fn new(lake: &PolarPlanet, planet: usize, water_index: usize) -> Option<Self> {
         // Prefer a broad stretch of deep water to an isolated deep column.
         let r = lake.reference_radius();
@@ -160,6 +235,8 @@ impl School {
                 radius: habitat.top - habitat.room() * (0.29 + 0.06 * f64::from(libm::sinf(phase))),
                 velocity: Vec2::new(-1., 0.),
                 pose: SwimPose::new(phase),
+                instinct: Instinct::default(),
+                visitors: Visitors::default(),
                 phase,
             })
         });
@@ -209,24 +286,24 @@ impl School {
             let phase = self.elapsed * (1.25 + 0.35 * delay) + fish.phase;
             let depth = 0.29 + 0.52 * dive + 0.06 * libm::sinf(phase);
             let target = here.top - here.room() * f64::from(depth);
-            let mut wanted = Vec2::new(
+            let cruise = Vec2::new(
                 heading * (1.15 + 0.22 * libm::sinf(phase * 0.61)),
                 ((target - fish.radius) as f32 * 1.9).clamp(-1.8, 1.8),
             );
+            let mut group = Neighbors::default();
             for (j, other) in old.iter().enumerate() {
                 let Some(other) = other else { continue };
-                if i == j {
-                    continue;
-                }
-                let arc = ((other.angle - fish.angle + PI).rem_euclid(TAU) - PI) * fish.radius;
-                let offset = Vec2::new(arc as f32, (other.radius - fish.radius) as f32);
-                let distance = offset.length();
-                if distance < 1.2 {
-                    wanted -= offset.normalized() * (1.2 - distance) * 3.5;
-                } else if distance < 7. {
-                    wanted.x += offset.x * 0.045;
+                let offset = fish.offset(other.angle, other.radius) / SPACING;
+                if i != j
+                    && offset.length_squared() <= 36.
+                    && connected(lake, fish.angle, other.angle)
+                {
+                    group.see(offset, other.velocity, true);
                 }
             }
+            let mut wanted = fish
+                .instinct
+                .steer(cruise, group, std::mem::take(&mut fish.visitors));
             // Shallow water overrides the group direction. Prefer the deeper
             // side of the local pool before a falling surface cuts off escape.
             let look =

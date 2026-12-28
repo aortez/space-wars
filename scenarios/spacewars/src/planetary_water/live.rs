@@ -673,6 +673,30 @@ fn carved_arc_splashes(old_bed: &[f64], new_bed: &[f64], dtheta: f64) -> Vec<Spl
         .collect()
 }
 
+/// Craters and fast entries use the same one-shot alarm. A refused or dry
+/// splash cannot disturb the school.
+fn kick_splash(
+    world: &mut PlanetaryWaterWorld,
+    schools: Option<&mut [super::fish::School]>,
+    index: usize,
+    impulse: SplashImpulse,
+) -> bool {
+    if !world
+        .kick_splash(index, impulse)
+        .is_ok_and(|volume| volume > 0.)
+    {
+        return false;
+    }
+    if let Some(school) = schools.and_then(|all| all.iter_mut().find(|s| s.water_index == index)) {
+        school.splash(
+            &world.planets()[index],
+            impulse.local_angle,
+            impulse.half_arc,
+        );
+    }
+    true
+}
+
 /// Phase 1a (before gravity & on-foot spaceling controls): aligns each ocean to
 /// its planet's completed pre-step pose `t` (with exact kinematic velocity
 /// toward `t + dt`), syncs newly committed terrain craters, and updates each
@@ -721,7 +745,12 @@ pub(crate) fn sync_pre_step_water(
                 let splashes = carved_arc_splashes(&old_bed, &new_bed, dtheta);
                 if !splashes.is_empty() {
                     for impulse in splashes {
-                        let _ = water.world.kick_splash(slot.water_index, impulse);
+                        kick_splash(
+                            &mut water.world,
+                            water.schools.as_deref_mut(),
+                            slot.water_index,
+                            impulse,
+                        );
                     }
                     water.crater_syncs += 1;
                 }
@@ -758,7 +787,22 @@ pub(crate) fn sync_pre_step_water(
         // even when the disk has zero overlap).
         let visor = spaceling_swim::visor_position(spec, motion);
         let visor_info = water.world.submerged_point_info(visor);
-        if imm.planet.is_some() && imm.submerged_area > 1e-9 {
+        if let Some(index) = imm.planet
+            && imm.submerged_area > 1e-9
+        {
+            for school in water
+                .schools
+                .iter_mut()
+                .flatten()
+                .filter(|s| s.water_index == index)
+            {
+                school.swimmer(
+                    &water.world.planets()[index],
+                    center,
+                    radius,
+                    (motion.linear_velocity - imm.water_velocity).length(),
+                );
+            }
             body.update_water_immersion(
                 Some(spaceling_swim::SwimSample {
                     up: imm.radial_up,
@@ -982,9 +1026,12 @@ pub(crate) fn apply_forces_before_physics(
     }
 
     for (water_planet_idx, impulse) in queued_splashes {
-        if let Ok(ejected) = water.world.kick_splash(water_planet_idx, impulse)
-            && ejected > 0.0
-        {
+        if kick_splash(
+            &mut water.world,
+            water.schools.as_deref_mut(),
+            water_planet_idx,
+            impulse,
+        ) {
             water.entry_splashes += 1;
         }
     }

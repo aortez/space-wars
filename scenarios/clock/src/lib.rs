@@ -4569,6 +4569,14 @@ impl ClockState {
         if course_blocked && let ActiveEvent::CountingSheep(visit) = event {
             visit.blocked();
         }
+        if let ActiveEvent::Aquarium(aquarium) = event {
+            aquarium.set_swimmer(
+                self.stranded
+                    .spaceling
+                    .as_ref()
+                    .and_then(|s| s.swimmer_hull()),
+            );
+        }
         let shared = event.shares_visit_arena();
         let context = EventContext {
             segments: &mut self.segments,

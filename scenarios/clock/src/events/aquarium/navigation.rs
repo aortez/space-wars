@@ -269,10 +269,8 @@ impl Navigation {
         self.position(immediate)
     }
 
-    fn clear_segment(&self, start: Vec2, end: Vec2, water: &WaterWorld) -> bool {
-        if !self.fits(start, water) || !self.fits(end, water) {
-            return false;
-        }
+    /// Fish can see another swimmer through an opening narrower than their fins.
+    pub(super) fn unobstructed(&self, start: Vec2, end: Vec2, margin: f32) -> bool {
         let delta = end - start;
         for obstacle in &self.obstacles {
             let mut enter: f32 = 0.0;
@@ -281,14 +279,14 @@ impl Navigation {
                 (
                     start.x,
                     delta.x,
-                    obstacle.min.x - self.radius,
-                    obstacle.max.x + self.radius,
+                    obstacle.min.x - margin,
+                    obstacle.max.x + margin,
                 ),
                 (
                     start.y,
                     delta.y,
-                    obstacle.min.y - self.radius,
-                    obstacle.max.y + self.radius,
+                    obstacle.min.y - margin,
+                    obstacle.max.y + margin,
                 ),
             ] {
                 if d.abs() < 1e-6 {
@@ -307,6 +305,17 @@ impl Navigation {
                 return false;
             }
         }
+        true
+    }
+
+    fn clear_segment(&self, start: Vec2, end: Vec2, water: &WaterWorld) -> bool {
+        if !self.fits(start, water)
+            || !self.fits(end, water)
+            || !self.unobstructed(start, end, self.radius)
+        {
+            return false;
+        }
+        let delta = end - start;
         // At most twelve diagonal grid steps; sample at half-cell spacing.
         let steps = ((delta.x.abs() / self.step.x).max(delta.y.abs() / self.step.y) * 2.0)
             .ceil()
