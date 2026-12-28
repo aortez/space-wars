@@ -27,9 +27,8 @@ pub(crate) enum TimeSource {
     Device(Arc<DeviceTime>),
     /// Never trusted: the development preview of `--:--`.
     Unknown,
-    /// A test's own time, which it sets as it likes: None while nobody
-    /// vouches for it.
-    #[cfg(test)]
+    /// A deterministic caller-controlled time (tests and offline stage filming):
+    /// `None` while nobody vouches for it.
     Scripted(Arc<Mutex<Option<scenario_clock::ClockReading>>>),
 }
 
@@ -53,7 +52,6 @@ impl TimeSource {
             Self::Host => true,
             Self::Device(device) => device.usable(),
             Self::Unknown => false,
-            #[cfg(test)]
             Self::Scripted(reading) => reading.lock().unwrap().is_some(),
         }
     }

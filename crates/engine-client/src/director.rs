@@ -6,7 +6,7 @@
 //! executive directives into ordinary game controls for both 60 Hz C3 neural
 //! brains and scripted testbed controllers without changing game rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use engine_common::{
     RenderColor, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive, RenderText, TextAnchor,
@@ -18,7 +18,8 @@ use scenario_spacewars::surface_sortie::{
     LandingPhase, free_flight::FreeFlightObservation, ship_episode::ShipOrders,
 };
 use spacewars_control::{
-    DirectorDirective, DirectorEmote, DirectorGoal, SceneLeaseStatus, SceneState, SpeechBubbleStyle,
+    DirectorDirective, DirectorEmote, DirectorGoal, SceneCompletedLease, SceneLeaseStatus,
+    SceneState, SpeechBubbleStyle,
 };
 
 use crate::render::Viewport;
@@ -190,11 +191,14 @@ impl ActiveLease {
     }
 }
 
+const MAX_COMPLETED_LEASES: usize = 32;
+
 /// Per-scenario registry of active TTL leases keyed by canonical actor ID.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct LeaseTable {
     next_lease_id: u64,
     leases: BTreeMap<String, ActiveLease>,
+    completed: VecDeque<SceneCompletedLease>,
 }
 
 impl LeaseTable {
@@ -210,6 +214,47 @@ impl LeaseTable {
         let status = lease.to_status();
         self.leases.insert(actor, lease);
         status
+    }
+
+    /// Snapshots any newly completed terminal leases (`exit`, `exit_ship`,
+    /// `board_ship` reaching `arrived` or `blocked` after observing the actor)
+    /// into a bounded FIFO so `scene wait --lease-id` still observes completion
+    /// after a departing or transferring actor leaves `SceneState::actors`.
+    pub(crate) fn sync_completed_leases(&mut self, current_tick: u64) {
+        for (actor, lease) in &self.leases {
+            let is_terminal = matches!(
+                lease.goal.directive,
+                DirectorDirective::Exit
+                    | DirectorDirective::ExitShip
+                    | DirectorDirective::BoardShip
+            ) && (lease.status == LeaseEvalStatus::Arrived
+                || (lease.status == LeaseEvalStatus::Blocked && lease.saw_actor_active));
+            if !is_terminal {
+                continue;
+            }
+            if self
+                .completed
+                .iter()
+                .any(|entry| entry.lease_id == lease.lease_id)
+            {
+                continue;
+            }
+            self.completed.push_back(SceneCompletedLease {
+                lease_id: lease.lease_id,
+                actor: actor.clone(),
+                directive: lease.goal.directive.as_str().into(),
+                target: lease.goal.target.format_compact(),
+                status: lease.status.as_str().into(),
+                completed_tick: current_tick,
+            });
+            while self.completed.len() > MAX_COMPLETED_LEASES {
+                self.completed.pop_front();
+            }
+        }
+    }
+
+    pub(crate) fn completed_leases(&self) -> Vec<SceneCompletedLease> {
+        self.completed.iter().cloned().collect()
     }
 
     pub(crate) fn clear(&mut self, actor: Option<&str>) -> Vec<ExpiredLease> {
@@ -608,7 +653,9 @@ fn circle_points(cx: f32, cy: f32, r: f32) -> Vec<RenderPoint> {
 }
 
 /// Draws active comic speech/thought/shout bubbles above speaking actors in
-/// world space so both software and GPU + Slint text overlays present them cleanly.
+/// upright pane-pixel space (mapped back into world coordinates through
+/// `Camera2::viewport_to_world`) so bubbles stay horizontal and legible even
+/// when a Spacewars or Spaceling Lab camera rotates.
 ///
 /// Uses each player pane's actual viewport from [`crate::render::frame_viewports`],
 /// skips minimaps and full-window HUD overlay frames, and scales/clamps bubble
@@ -644,59 +691,71 @@ pub(crate) fn overlay_speech_bubbles(
             continue;
         }
         let aspect = (pane.width / pane.height).max(0.1);
-        let bounds = frame.camera.world_bounds(aspect);
-        let world_w = bounds.max.x - bounds.min.x;
-        let world_h = bounds.max.y - bounds.min.y;
-        if !world_w.is_finite() || !world_h.is_finite() || world_w <= 1e-3 || world_h <= 1e-3 {
+        let camera = frame.camera;
+        if !camera.height.is_finite() || camera.height <= 1e-3 {
             continue;
         }
-        let world_per_px = world_h / pane.height;
+        let world_per_px = camera.height / pane.height;
         let base_font_px = SPEECH_FONT_PX
             .min((pane.height * 0.16).max(SPEECH_MIN_FONT_PX))
             .min((pane.width * 0.08).max(SPEECH_MIN_FONT_PX));
-        let margin_x = (base_font_px * 0.75 * world_per_px).min(world_w * 0.06);
-        let margin_y = (base_font_px * 0.75 * world_per_px).min(world_h * 0.06);
-        let max_hw = (world_w * 0.5 - margin_x).max(0.0);
-        let max_hh = (world_h * 0.5 - margin_y).max(0.0);
-        if max_hw <= 1e-3 || max_hh <= 1e-3 {
+        let margin_x = (base_font_px * 0.75).min(pane.width * 0.06);
+        let margin_y = (base_font_px * 0.75).min(pane.height * 0.06);
+        let max_hw = (pane.width * 0.5 - margin_x).max(0.0);
+        let max_hh = (pane.height * 0.5 - margin_y).max(0.0);
+        if max_hw <= 1.0 || max_hh <= 1.0 {
             continue;
         }
-        let head_lift = world_h * 0.11;
+        let head_lift = pane.height * 0.11;
+        let to_world = |x_px: f32, y_px: f32| {
+            camera.viewport_to_world(
+                RenderPoint::new(x_px / pane.width, y_px / pane.height),
+                aspect,
+            )
+        };
 
         for actor in &state.actors {
             let Some(bubble) = bubbles.bubbles.get(&actor.id) else {
                 continue;
             };
-            let anchor_x = actor.pos[0];
-            let anchor_y = actor.pos[1];
-            if !anchor_x.is_finite()
-                || !anchor_y.is_finite()
-                || anchor_x < bounds.min.x - 10.0
-                || anchor_x > bounds.max.x + 10.0
-                || anchor_y < bounds.min.y - 10.0
-                || anchor_y > bounds.max.y + 10.0
+            let anchor_world_x = actor.pos[0];
+            let anchor_world_y = actor.pos[1];
+            if !anchor_world_x.is_finite() || !anchor_world_y.is_finite() {
+                continue;
+            }
+            let norm =
+                camera.world_to_viewport(RenderPoint::new(anchor_world_x, anchor_world_y), aspect);
+            if !norm.x.is_finite()
+                || !norm.y.is_finite()
+                || norm.x < -0.12
+                || norm.x > 1.12
+                || norm.y < -0.12
+                || norm.y > 1.12
             {
                 continue;
             }
+            // Pane pixels: x right [0..width], y down [0..height].
+            let anchor_x = norm.x * pane.width;
+            let anchor_y = norm.y * pane.height;
+
             let wrap_cols = ((pane.width * 0.72) / (base_font_px * 0.56).max(1.0))
                 .floor()
                 .clamp(6.0, SPEECH_WRAP_COLS as f32) as usize;
             let mut lines = wrap_speech_lines(&bubble.text, wrap_cols);
 
             let mut font_px = base_font_px;
-            let mut line_h = font_px * 1.28 * world_per_px;
-            let mut pad_y = font_px * 0.55 * world_per_px;
+            let mut line_h = font_px * 1.28;
+            let mut pad_y = font_px * 0.55;
             let max_fit_lines = (((2.0 * max_hh - 2.0 * pad_y) / line_h.max(1e-4)).floor() as isize)
                 .clamp(0, 4) as usize;
             if max_fit_lines == 0 {
-                // Shrink font proportionally for very short panes; skip if unreadable.
-                let needed_px = (2.0 * max_hh) / (2.38 * world_per_px).max(1e-4);
+                let needed_px = (2.0 * max_hh) / 2.38;
                 if needed_px < SPEECH_MIN_FONT_PX {
                     continue;
                 }
                 font_px = needed_px.min(base_font_px);
-                line_h = font_px * 1.28 * world_per_px;
-                pad_y = font_px * 0.55 * world_per_px;
+                line_h = font_px * 1.28;
+                pad_y = font_px * 0.55;
                 lines.truncate(1);
             } else if lines.len() > max_fit_lines {
                 lines.truncate(max_fit_lines);
@@ -706,8 +765,8 @@ pub(crate) fn overlay_speech_bubbles(
                     last.push('…');
                 }
             }
-            let char_w = font_px * 0.56 * world_per_px;
-            let pad_x = font_px * 0.7 * world_per_px;
+            let char_w = font_px * 0.56;
+            let pad_x = font_px * 0.7;
             let max_chars = lines
                 .iter()
                 .map(|l| l.chars().count())
@@ -715,27 +774,28 @@ pub(crate) fn overlay_speech_bubbles(
                 .unwrap_or(1)
                 .max(3) as f32;
             let hw = (max_chars * char_w * 0.5 + pad_x)
-                .min(world_w * 0.44)
+                .min(pane.width * 0.44)
                 .min(max_hw);
             let hh = (lines.len() as f32 * line_h * 0.5 + pad_y)
                 .max(line_h * 0.65)
                 .min(max_hh);
 
+            // Above the actor in screen pixels means smaller y.
             let desired_cx = anchor_x;
-            let desired_cy = anchor_y + head_lift + hh;
-            let min_cx = bounds.min.x + margin_x + hw;
-            let max_cx = bounds.max.x - margin_x - hw;
+            let desired_cy = anchor_y - head_lift - hh;
+            let min_cx = margin_x + hw;
+            let max_cx = pane.width - margin_x - hw;
             let cx = if min_cx <= max_cx {
                 desired_cx.clamp(min_cx, max_cx)
             } else {
-                0.5 * (bounds.min.x + bounds.max.x)
+                pane.width * 0.5
             };
-            let min_cy = bounds.min.y + margin_y + hh;
-            let max_cy = bounds.max.y - margin_y - hh;
+            let min_cy = margin_y + hh;
+            let max_cy = pane.height - margin_y - hh;
             let cy = if min_cy <= max_cy {
                 desired_cy.clamp(min_cy, max_cy)
             } else {
-                0.5 * (bounds.min.y + bounds.max.y)
+                pane.height * 0.5
             };
 
             let (fill, border, text_color) = match bubble.style {
@@ -761,23 +821,28 @@ pub(crate) fn overlay_speech_bubbles(
                 SpeechBubbleStyle::Thought => 0.7 * line_h,
                 SpeechBubbleStyle::Speech => 0.45 * line_h,
             };
-            let stroke_w = (match bubble.style {
+            let stroke_px = match bubble.style {
                 SpeechBubbleStyle::Shout => 2.5,
                 _ => 1.6,
-            }) * world_per_px;
+            };
+            let stroke_w = stroke_px * world_per_px;
 
-            // Pointer tail (triangle for speech/shout, stepping dots for thought).
+            // Pointer tail pointing downward from the bubble bottom (`cy + hh`) toward `anchor_y`.
             let tip_x = anchor_x.clamp(cx - hw * 0.85, cx + hw * 0.85);
-            let tip_y = (anchor_y + head_lift * 0.35).min(cy - hh - 0.1 * line_h);
+            let tip_y = (anchor_y - head_lift * 0.35).max(cy + hh + 0.1 * line_h);
             match bubble.style {
                 SpeechBubbleStyle::Thought => {
                     let mid_x = (cx + tip_x) * 0.5;
-                    let mid_y = (cy - hh + tip_y) * 0.5;
+                    let mid_y = (cy + hh + tip_y) * 0.5;
                     for (px, py, r) in [
-                        (mid_x, mid_y + 0.18 * line_h, 0.24 * line_h),
-                        (tip_x, tip_y + 0.12 * line_h, 0.15 * line_h),
+                        (mid_x, mid_y - 0.18 * line_h, 0.24 * line_h),
+                        (tip_x, tip_y - 0.12 * line_h, 0.15 * line_h),
                     ] {
-                        let mut dot = RenderPolygon::filled(circle_points(px, py, r), fill);
+                        let pts = circle_points(px, py, r)
+                            .into_iter()
+                            .map(|p| to_world(p.x, p.y))
+                            .collect();
+                        let mut dot = RenderPolygon::filled(pts, fill);
                         dot.stroke = Some(engine_common::Stroke::new(border, stroke_w));
                         frame.push_primitive(SPEECH_BUBBLE_LAYER, RenderPrimitive::Polygon(dot));
                     }
@@ -787,9 +852,9 @@ pub(crate) fn overlay_speech_bubbles(
                     let tail_hw = (0.35 * line_h).min(hw * 0.3);
                     let mut tail = RenderPolygon::filled(
                         vec![
-                            RenderPoint::new(base_x - tail_hw, cy - hh + stroke_w),
-                            RenderPoint::new(base_x + tail_hw, cy - hh + stroke_w),
-                            RenderPoint::new(tip_x, tip_y),
+                            to_world(base_x - tail_hw, cy + hh - stroke_px),
+                            to_world(base_x + tail_hw, cy + hh - stroke_px),
+                            to_world(tip_x, tip_y),
                         ],
                         fill,
                     );
@@ -798,21 +863,24 @@ pub(crate) fn overlay_speech_bubbles(
                 }
             }
 
-            // Main comic bubble body.
-            let mut body =
-                RenderPolygon::filled(rounded_rect_points(cx, cy, hw, hh, corner_r), fill);
+            // Main comic bubble body (laid out upright in pane pixels, projected to world).
+            let body_pts = rounded_rect_points(cx, cy, hw, hh, corner_r)
+                .into_iter()
+                .map(|p| to_world(p.x, p.y))
+                .collect();
+            let mut body = RenderPolygon::filled(body_pts, fill);
             body.stroke = Some(engine_common::Stroke::new(border, stroke_w));
             frame.push_primitive(SPEECH_BUBBLE_LAYER, RenderPrimitive::Polygon(body));
 
-            // Centered lines of text inside the bubble.
+            // Centered lines of text stacked top-to-bottom in upright pane pixels.
             let total_text_h = lines.len() as f32 * line_h;
-            let top_y = cy + total_text_h * 0.5 - line_h * 0.5;
+            let top_y = cy - total_text_h * 0.5 + line_h * 0.5;
             for (idx, line) in lines.iter().enumerate() {
-                let ly = top_y - idx as f32 * line_h;
+                let ly = top_y + idx as f32 * line_h;
                 frame.push_primitive(
                     SPEECH_BUBBLE_LAYER + 1,
                     RenderPrimitive::Text(RenderText {
-                        position: RenderPoint::new(cx, ly),
+                        position: to_world(cx, ly),
                         text: line.clone(),
                         color: text_color,
                         size: font_px,
@@ -1442,6 +1510,7 @@ mod tests {
                     lease: None,
                 },
             ],
+            completed_leases: Vec::new(),
         };
         bubbles.annotate_scene(&mut state);
         assert_eq!(
@@ -1536,6 +1605,7 @@ mod tests {
                 current_goal: None,
                 lease: None,
             }],
+            completed_leases: Vec::new(),
         };
 
         // B2: Small landscape (800x120), small portrait (120x300), and degenerate (40x40)
@@ -1622,6 +1692,38 @@ mod tests {
         assert!(
             overlay.iter().all(|p| p.text.as_str() != "world-label"),
             "Classic Spacewars must keep non-speech world text suppressed"
+        );
+
+        // N2: 90-degree rotated camera keeps speech lines stacked vertically upright
+        // in screen space rather than colliding onto a single screen y coordinate.
+        let mut rot_frame = RenderFrame::default();
+        rot_frame.camera = engine_common::Camera2::new(RenderPoint::ZERO, 120.0);
+        rot_frame.camera.rotation = std::f32::consts::FRAC_PI_2;
+        let mut rot_frames = vec![rot_frame];
+        let rot_vp = Viewport::new(800.0, 480.0);
+        overlay_speech_bubbles(
+            &mut rot_frames,
+            rot_vp,
+            crate::render::FrameLayout::EqualHorizontal,
+            &state,
+            &bubbles,
+        );
+        let rot_overlay = crate::render::raster_text_overlay(
+            &rot_frames,
+            rot_vp,
+            crate::render::FrameLayout::EqualHorizontal,
+        );
+        assert!(
+            rot_overlay.len() >= 2,
+            "expected multi-line bubble on rotated camera"
+        );
+        assert!(
+            (rot_overlay[1].text_y - rot_overlay[0].text_y) > 8.0,
+            "rotated-camera speech lines must stack downward in screen Y ({:?})",
+            rot_overlay
+                .iter()
+                .map(|p| (p.text.as_str(), p.text_x, p.text_y))
+                .collect::<Vec<_>>()
         );
     }
 }

@@ -26,6 +26,7 @@ mod crow_visual_tests;
 mod device_info;
 mod director;
 mod duck_training;
+mod film;
 mod frame_trace;
 mod gamepad;
 mod gpu_scene;
@@ -127,6 +128,8 @@ struct Args {
     pizza_lab: pizza_lab::Options,
     #[command(flatten)]
     presentation: presentation_probe::Options,
+    #[command(flatten)]
+    film: film::Options,
 
     /// Ignore physical controllers for isolated automation; public API input stays active.
     #[arg(long)]
@@ -401,6 +404,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.uses_benchmark(),
         args.config_dir.is_some(),
     )?;
+
+    // Offline stage-play filming runs entirely headlessly without touching user
+    // settings, sockets, audio devices, or desktop/KMS displays.
+    if args.film.is_active() {
+        return film::run(&args.film);
+    }
 
     // This experiment must not load/write settings, open a control socket,
     // initialize audio/input, or create a desktop/KMS display connection. The
@@ -3664,6 +3673,7 @@ mod tests {
             pizza_lab: pizza_lab::Options::default(),
             ignore_physical_controllers: false,
             presentation: presentation_probe::Options::default(),
+            film: film::Options::default(),
             scenario: None,
             rom: None,
             seed: None,

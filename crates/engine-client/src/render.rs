@@ -471,7 +471,7 @@ fn text_primitive(text: &RenderText, camera: Camera2, viewport: Viewport) -> Sce
     let (x, y) = match text.anchor {
         TextAnchor::TopLeft => (projected.x, projected.y),
         TextAnchor::Center => (
-            projected.x - text.text.len() as f32 * text.size * 0.25,
+            projected.x - text.text.chars().count() as f32 * text.size * 0.25,
             projected.y - text.size * 0.5,
         ),
     };

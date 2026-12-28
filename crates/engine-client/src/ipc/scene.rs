@@ -265,6 +265,7 @@ mod tests {
                 current_goal: None,
                 lease: None,
             }],
+            completed_leases: Vec::new(),
         }
     }
 

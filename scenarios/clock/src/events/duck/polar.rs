@@ -229,6 +229,11 @@ impl crate::ClockState {
         self.duck_visit.as_ref().map(|duck| duck.exit_side_right())
     }
 
+    /// Physical body radius of the active duck visit in canonical meters.
+    pub fn duck_body_radius(&self) -> Option<f32> {
+        self.duck_visit.as_ref().map(|duck| duck.radius)
+    }
+
     /// Current world-space facing direction of the active duck visit
     /// (`Some(true)` = facing right in world coordinates).
     pub fn duck_facing_right(&self) -> Option<bool> {

@@ -2,14 +2,20 @@
 //! executive goal leases (`scene direct`, `scene clear`), and predicate
 //! synchronization (`scene wait`) CLI subcommands.
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::{ArgGroup, Subcommand, ValueEnum};
+use serde::Serialize;
 use spacewars_control::{
-    ControlClient, DirectorDirective, DirectorEmote, DirectorGoal, DirectorTarget,
-    SceneActorController, SceneBrainRequest, SceneBrainResult, SceneClearRequest, SceneClearResult,
-    SceneDirectRequest, SceneDirectResult, SceneSayRequest, SceneSayResult, SceneState,
-    SceneStatePredicate, SpeechBubbleStyle,
+    ClockTriggerRequest, ControlClient, ControlFailure, ControlFailureCode, DirectorDirective,
+    DirectorEmote, DirectorGoal, DirectorTarget, SceneActorController, SceneBrainRequest,
+    SceneBrainResult, SceneClearRequest, SceneClearResult, SceneDirectRequest, SceneDirectResult,
+    SceneSayRequest, SceneSayResult, SceneState, SceneStatePredicate, SpeechBubbleStyle, StageBeat,
+    StageLeaseBinding, StagePlayScript, StageWaitCondition,
 };
 
 use super::{CliError, control_error, human_error, parse_timeout};
@@ -69,7 +75,7 @@ pub enum SceneCommand {
         /// Executive directive (go_to, follow, hold, engage, land_on, escort,
         /// perch, peck, exit, dwell, grip, board_ship, exit_ship, emote).
         directive: String,
-        /// Optional semantic or coordinate target: point(x,y), actor(id),
+        /// Optional semantic or coordinate target: point(x,y), floor(x), actor(id),
         /// planet(id), nearest_unowned, digit(slot), exit(left|right|auto), self.
         target: Option<String>,
         /// Lease time-to-live (bounded between 100ms and 300s).
@@ -218,6 +224,19 @@ pub enum SceneCommand {
         #[arg(long, default_value = "10s", value_parser = parse_timeout)]
         timeout: Duration,
         /// Emit the matched scene state or structured timeout failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Rehearse a stage-play JSON cue sheet live over IPC against the active scenario.
+    ///
+    /// Runs best-effort against the live running scenario (pinning its scenario
+    /// revision). Offline-only setup fields (Clock start time/date, seed, title
+    /// card, and spoken narration audio) require `engine-client --film`.
+    Play {
+        /// Path to the stage-play JSON cue sheet.
+        script: PathBuf,
+        /// Emit a structured rehearsal summary as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -412,7 +431,353 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 .map_err(|e| control_error(e, json))?;
             print_state(&state, json)
         }
+        SceneCommand::Play { script, json } => run_live_play(client, &script, json),
     }
+}
+
+#[derive(Debug, Serialize)]
+struct LivePlaySummary {
+    ok: bool,
+    title: String,
+    scenario: String,
+    scenario_revision: u64,
+    beats_completed: usize,
+    total_beats: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    offline_only_notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn readable_caption_hold(text: &str) -> Duration {
+    let words = text.split_whitespace().count().max(1) as f32;
+    Duration::from_secs_f32((words / 3.0).max(1.5))
+}
+
+fn run_live_play(client: &ControlClient, path: &PathBuf, json: bool) -> Result<(), CliError> {
+    let raw = fs::read_to_string(path)
+        .map_err(|error| human_error(format!("failed to read {}: {error}", path.display())))?;
+    let script = StagePlayScript::from_json(&raw)
+        .map_err(|error| human_error(format!("invalid stage play {}: {error}", path.display())))?;
+
+    let initial_state = client
+        .scene_state_before(deadline(Duration::from_secs(3))?)
+        .map_err(|e| control_error(e, json))?;
+    if initial_state.scenario != script.scenario {
+        return Err(human_error(format!(
+            "live host is running {:?}, but play {:?} targets {:?}; launch {:?} first or render offline with `engine-client --film`",
+            initial_state.scenario, script.title, script.scenario, script.scenario
+        )));
+    }
+    let revision = initial_state.scenario_revision;
+    let offline_notes: Vec<String> = script
+        .offline_only_features()
+        .into_iter()
+        .map(|feat| format!("ignored in live rehearsal (offline-only): {feat}"))
+        .collect();
+    if !json && !offline_notes.is_empty() {
+        eprintln!(
+            "Note: live IPC rehearsal skips offline-only features ({}); use `engine-client --film` for full narrated MP4 rendering.",
+            script.offline_only_features().join(", ")
+        );
+    }
+
+    for binding in &script.initial_brains {
+        let mut req = SceneBrainRequest::new(binding.actor.clone(), binding.brain.clone());
+        req.expected_scenario_revision = Some(revision);
+        client
+            .scene_brain_before(&req, deadline(Duration::from_secs(3))?)
+            .map_err(|e| control_error(e, json))?;
+    }
+
+    let mut leases: BTreeMap<String, StageLeaseBinding> = BTreeMap::new();
+    let mut beats_completed = 0usize;
+
+    for (beat_index, beat) in script.beats.iter().enumerate() {
+        let outcome = execute_live_beat(client, revision, beat, &mut leases, json);
+        if let Err(err) = outcome {
+            if json {
+                let detail = match &err {
+                    CliError::Human(msg) => msg.clone(),
+                    CliError::Json(failure) => failure.message.clone(),
+                };
+                let summary = LivePlaySummary {
+                    ok: false,
+                    title: script.title,
+                    scenario: script.scenario,
+                    scenario_revision: revision,
+                    beats_completed,
+                    total_beats: script.beats.len(),
+                    offline_only_notes: offline_notes,
+                    error: Some(format!(
+                        "beat {beat_index} ({}): {detail}",
+                        beat.kind_name()
+                    )),
+                };
+                if let Ok(encoded) = serde_json::to_string_pretty(&summary) {
+                    println!("{encoded}");
+                }
+            }
+            return Err(err);
+        }
+        beats_completed += 1;
+    }
+
+    if json {
+        let summary = LivePlaySummary {
+            ok: true,
+            title: script.title,
+            scenario: script.scenario,
+            scenario_revision: revision,
+            beats_completed,
+            total_beats: script.beats.len(),
+            offline_only_notes: offline_notes,
+            error: None,
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).map_err(human_error)?
+        );
+    } else {
+        println!(
+            "Rehearsed {:?} on {} (rev {}, {}/{} beats)",
+            script.title,
+            script.scenario,
+            revision,
+            beats_completed,
+            script.beats.len()
+        );
+    }
+    Ok(())
+}
+
+fn execute_live_beat(
+    client: &ControlClient,
+    revision: u64,
+    beat: &StageBeat,
+    leases: &mut BTreeMap<String, StageLeaseBinding>,
+    json: bool,
+) -> Result<(), CliError> {
+    match beat {
+        StageBeat::Parallel { beats } => {
+            for sub in beats {
+                execute_live_beat(client, revision, sub, leases, json)?;
+            }
+            Ok(())
+        }
+        StageBeat::Trigger {
+            event,
+            crow_count,
+            flat_stage,
+            entry_side,
+        } => {
+            let clock = client
+                .clock_state_before(deadline(Duration::from_secs(3))?)
+                .map_err(|e| control_error(e, json))?;
+            if clock.scenario_revision != revision {
+                return Err(stale_revision_error(
+                    revision,
+                    clock.scenario_revision,
+                    json,
+                ));
+            }
+            let mut req = ClockTriggerRequest::new(&clock, *event);
+            req.crow_count = *crow_count;
+            req.flat_stage = *flat_stage;
+            req.entry_side = *entry_side;
+            client
+                .clock_trigger_before(&req, deadline(Duration::from_secs(3))?)
+                .map_err(|e| control_error(e, json))?;
+            Ok(())
+        }
+        StageBeat::Direct {
+            actor,
+            goal,
+            save_lease_as,
+        } => {
+            let mut req = SceneDirectRequest::new(actor.clone(), goal.clone());
+            req.expected_scenario_revision = Some(revision);
+            let result = client
+                .scene_direct_before(&req, deadline(Duration::from_secs(3))?)
+                .map_err(|e| control_error(e, json))?;
+            if let Some(alias) = save_lease_as {
+                leases.insert(
+                    alias.clone(),
+                    StageLeaseBinding {
+                        actor: result.actor,
+                        lease_id: result.lease.lease_id,
+                    },
+                );
+            }
+            Ok(())
+        }
+        StageBeat::Say {
+            actor,
+            text,
+            ttl_ms,
+            style,
+        } => {
+            let mut req = SceneSayRequest::new(actor.clone(), text.clone(), *ttl_ms);
+            req.style = *style;
+            req.expected_scenario_revision = Some(revision);
+            client
+                .scene_say_before(&req, deadline(Duration::from_secs(3))?)
+                .map_err(|e| control_error(e, json))?;
+            Ok(())
+        }
+        StageBeat::Clear { actor } => {
+            let mut req = SceneClearRequest::new(actor.clone());
+            req.expected_scenario_revision = Some(revision);
+            client
+                .scene_clear_before(&req, deadline(Duration::from_secs(3))?)
+                .map_err(|e| control_error(e, json))?;
+            Ok(())
+        }
+        StageBeat::Brain { actor, brain } => {
+            let mut req = SceneBrainRequest::new(actor.clone(), brain.clone());
+            req.expected_scenario_revision = Some(revision);
+            client
+                .scene_brain_before(&req, deadline(Duration::from_secs(3))?)
+                .map_err(|e| control_error(e, json))?;
+            Ok(())
+        }
+        StageBeat::Caption {
+            text,
+            wait,
+            hold_seconds,
+            ..
+        } => {
+            if !json {
+                eprintln!("[narrator] {}", text.trim());
+            }
+            if *wait {
+                let dur = hold_seconds
+                    .map(Duration::from_secs_f32)
+                    .unwrap_or_else(|| readable_caption_hold(text));
+                sleep_checking_revision(client, revision, dur, json)?;
+            }
+            Ok(())
+        }
+        StageBeat::Hold { seconds } => {
+            sleep_checking_revision(client, revision, Duration::from_secs_f32(*seconds), json)
+        }
+        StageBeat::Wait {
+            condition,
+            timeout_seconds,
+            label,
+        } => wait_live_condition(
+            client,
+            revision,
+            condition,
+            leases,
+            Duration::from_secs_f32(*timeout_seconds),
+            label.as_deref(),
+            json,
+        ),
+    }
+}
+
+fn sleep_checking_revision(
+    client: &ControlClient,
+    revision: u64,
+    duration: Duration,
+    json: bool,
+) -> Result<(), CliError> {
+    let deadline_at = deadline(duration)?;
+    loop {
+        let state = client
+            .scene_state_before(deadline(Duration::from_secs(3))?)
+            .map_err(|e| control_error(e, json))?;
+        if state.scenario_revision != revision {
+            return Err(stale_revision_error(
+                revision,
+                state.scenario_revision,
+                json,
+            ));
+        }
+        let remaining = deadline_at.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50).min(remaining));
+    }
+}
+
+fn wait_live_condition(
+    client: &ControlClient,
+    revision: u64,
+    condition: &StageWaitCondition,
+    leases: &BTreeMap<String, StageLeaseBinding>,
+    timeout: Duration,
+    label: Option<&str>,
+    json: bool,
+) -> Result<(), CliError> {
+    let deadline_at = deadline(timeout)?;
+    let mut last: Option<SceneState> = None;
+    loop {
+        let state = match client.scene_state_before(deadline_at) {
+            Ok(state) => state,
+            Err(spacewars_control::ControlClientError::DeadlineElapsed) => break,
+            Err(spacewars_control::ControlClientError::Io(ref err))
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                break;
+            }
+            Err(error) => return Err(control_error(error, json)),
+        };
+        if state.scenario_revision != revision {
+            return Err(stale_revision_error(
+                revision,
+                state.scenario_revision,
+                json,
+            ));
+        }
+        if condition.matches(&state, leases) {
+            return Ok(());
+        }
+        last = Some(state);
+        let remaining = deadline_at.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25).min(remaining));
+    }
+    let prefix = label.map_or_else(String::new, |l| format!("{l}: "));
+    let detail = match last {
+        Some(state) => format!(
+            "{prefix}timed out waiting for ({}); last rev={} tick={} actors={}",
+            condition.description(),
+            state.scenario_revision,
+            state.tick,
+            state.actors.len()
+        ),
+        None => format!(
+            "{prefix}timed out waiting for ({})",
+            condition.description()
+        ),
+    };
+    Err(control_error(
+        spacewars_control::ControlClientError::Failure(Box::new(ControlFailure::new(
+            ControlFailureCode::Timeout,
+            detail,
+            None,
+        ))),
+        json,
+    ))
+}
+
+fn stale_revision_error(expected: u64, found: u64, json: bool) -> CliError {
+    control_error(
+        spacewars_control::ControlClientError::Failure(Box::new(ControlFailure::new(
+            ControlFailureCode::StaleRevision,
+            format!("Scenario instance changed from {expected} to {found} during live play"),
+            None,
+        ))),
+        json,
+    )
 }
 
 fn print_state(state: &SceneState, json: bool) -> Result<(), CliError> {
@@ -830,6 +1195,21 @@ mod tests {
                 && face.as_deref() == Some("actor(clock.crow:0)")
                 && emote.as_deref() == Some("hop")
         ));
+
+        let args = Args::try_parse_from([
+            "spacewars-cli",
+            "scene",
+            "play",
+            "/tmp/midnight.json",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.command,
+            Command::Scene {
+                command: SceneCommand::Play { ref script, json: true }
+            } if script == std::path::Path::new("/tmp/midnight.json")
+        ));
     }
 
     #[test]
@@ -876,6 +1256,7 @@ mod tests {
                 current_goal: None,
                 lease: None,
             }],
+            completed_leases: Vec::new(),
         };
         let rendered = format_state_human(&state);
         assert!(rendered.contains("Scenario: clock (rev 3, tick 240"));
