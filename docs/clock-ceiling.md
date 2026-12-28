@@ -135,47 +135,37 @@ The deterministic reference uses seed 4242, ordinary room intensity 50, resource
 availability [1000,1000], reference playback, and 60 fixed simulation steps/second.
 It leaves out the corner lamps' light, which by day keeps the patch after the
 ceiling closes ([the lamps' light on the plants](clock.md#the-lamps-light-on-the-plants-634)).
-Its simulation-time checkpoints are:
+The counts below separate the grass patch from moss that occupies the
+same floor after closing. [Flowering](plants.md#grass-seeds-218) lets a
+single shoot die and make room for new growth even while the room is sunny.
 
-Grass columns count the lit patch only. A retained moss mat shares the same
-runtime from the closing boundary onward and is counted on its own, so the grass
-figures below are the same ones the patch recorded before succession existed.
-
-| Seconds since request | Phase | Living tissues | Shoots | Mature blades | Stressed tissues | Total health | Mat cells |
+| Seconds since request | Phase | Living grass tissues | Shoots | Mature blades | Stressed grass tissues | Grass health | Mat cells |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 5 | Open, material committed | 3 | 0 | 0 | 0 | 300 | 0 |
 | 10 | Open | 13 | 5 | 0 | 0 | 1300 | 0 |
-| 60 | Open | 64 | 18 | 0 | 0 | 6400 | 0 |
-| 180 | Open | 64 | 18 | 18 | 0 | 6400 | 0 |
-| 300 | Open | 64 | 18 | 18 | 0 | 6400 | 0 |
-| 305 | Closing | 64 | 18 | 18 | 0 | 6400 | 0 |
-| 335 | Closing | 64 | 18 | 18 | 4 | 6400 | 0 |
-| 365 | Closed | 64 | 18 | 18 | 26 | 6400 | 2 |
-| 425 | Closed, one minute aftermath | 64 | 18 | 18 | 61 | 5986 | 6 |
-| 485 | Closed, two minutes aftermath | 63 | 17 | 17 | 60 | 2540 | 6 |
-| 545 | Closed, three minutes aftermath | 3 | 0 | 0 | 3 | 300 | 18 |
-| 605 | Closed, four minutes aftermath | 3 | 0 | 0 | 3 | 201 | 18 |
-| 665 | Closed, five minutes aftermath | 2 | 0 | 0 | 2 | 28 | 18 |
+| 60 | Open | 64 | 17 | 0 | 0 | 6400 | 0 |
+| 180 | Open | 64 | 16 | 16 | 0 | 6400 | 0 |
+| 300 | Open | 64 | 16 | 16 | 0 | 6400 | 0 |
+| 305 | Closing | 64 | 16 | 16 | 0 | 6400 | 0 |
+| 335 | Closing | 64 | 16 | 16 | 6 | 6400 | 0 |
+| 365 | Closed | 64 | 16 | 16 | 24 | 6400 | 2 |
+| 425 | Closed, one minute later | 64 | 16 | 16 | 59 | 5816 | 3 |
+| 485 | Closed, two minutes later | 61 | 13 | 13 | 57 | 2477 | 3 |
+| 545 | Closed, three minutes later | 5 | 0 | 0 | 5 | 497 | 14 |
+| 605 | Closed, four minutes later | 5 | 0 | 0 | 5 | 300 | 18 |
+| 665 | Closed, five minutes later | 3 | 0 | 0 | 3 | 28 | 18 |
 
-First shoot: 6 seconds. First stress: 324. First health damage: 384. First
-tissue loss: 483. Stress and damage both fall inside the closing phase and its
-grace period, and loss follows two minutes of decline; shared physiology rates
-and the full 300-second hold remain unchanged. Seed 4242 plans two openings
-here, and the batch of three seeds is split between them. Blades mature during
-the hold rather than after it: none is mature at 60 seconds and all 18 are by
-180. Maturity during sunlight is not a requirement of this increment, only a
-measured outcome of the current seeding. At 300 seconds each biology tick has
-nonzero ordinary intake [336,336,432] and paid upkeep [121,175,175]; stores are
-[2049,1995,1995]. After closing, energy intake drops to 18 per tick against 141
-upkeep. From that boundary the ledger is shared with the mat, which is why
-intake rises to [348,348,30] by 425 seconds while the grass is dying: the extra
-is the mat's own surface supply and the energy the dim room still pays it, and
-the 138 units left in the energy store are the mat's, not the patch's. Shade and
-shortage accumulate while the grass remains alive; tissue loss then develops
-over minutes. Remaining stressed roots are not a promise of an exact whole-population
-death time. `ceiling-reference.json` emitted by the 12:34, 800×480 fixture
-records checkpoints, reserves and per-tick ledgers, and assertions preserve this
-intermediate stress/damage/loss progression.
+For this seed the first shoot appears at second 6. The ceiling starts closing
+at second 305, stress starts at 313 and the first health damage occurs at
+373. The first tissue loss during this decline occurs at 472. The reference
+test measures that loss after damage begins, excluding normal turnover of
+flowering shoots during the sunny hold.
+
+At 300 seconds, intake per plant tick is [336, 336, 384] and upkeep is
+[117, 165, 165]. Closing the ceiling drops energy intake to 16. From that point
+the ledger includes the mat's surface supply and the energy it can collect
+in dim light. The local `ceiling-reference.json` records the checkpoints,
+reserves and shared ledger for the 12:34, 800×480 fixture.
 
 Clock and Garden tests retain separate resource shortages, recovery before death,
 local shade beside connected healthy tissue, paid development and equal biological

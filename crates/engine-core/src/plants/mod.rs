@@ -308,8 +308,9 @@ pub struct Observation {
     pub config: Config,
     pub tissues: Vec<Tissue>,
     pub connections: Vec<(TissueId, TissueId)>,
-    /// The organism whose cone released each living organism's seed.
+    /// Parent of each seed-grown organism, while the offspring has tissue.
     pub parents: BTreeMap<OrganismId, OrganismId>,
+    pub grass_seeds: grass::Seeds,
     pub ledger: Ledger,
 }
 pub trait PlantBrain {
@@ -402,6 +403,7 @@ pub struct Plants {
     edges: BTreeSet<(TissueId, TissueId)>,
     /// Each released organism's parent, kept while it has tissue.
     parents: BTreeMap<OrganismId, OrganismId>,
+    grass_seeds: grass::Seeds,
     ledger: Ledger,
 }
 fn add(a: &mut Resources, b: Resources) {
@@ -469,6 +471,7 @@ impl Plants {
             tissues: BTreeMap::new(),
             edges: BTreeSet::new(),
             parents: BTreeMap::new(),
+            grass_seeds: grass::Seeds::default(),
             ledger: Ledger::default(),
         })
     }
@@ -480,6 +483,7 @@ impl Plants {
             tissues: self.tissues.values().cloned().collect(),
             connections: self.edges.iter().copied().collect(),
             parents: self.parents.clone(),
+            grass_seeds: self.grass_seeds.clone(),
             ledger: self.ledger.clone(),
         }
     }
@@ -590,6 +594,48 @@ impl Plants {
         stores: Resources,
         env: &impl Environment,
     ) -> Result<TissueId, Rejection> {
+        let seed = self.seedling(policy, role, size, cell, support, stores);
+        self.place_seed(seed, env)
+    }
+    /// A prospective root can be sampled at its actual site before it owns an ID.
+    fn seedling(
+        &self,
+        policy: u64,
+        role: Role,
+        size: u16,
+        cell: [i32; 2],
+        support: Option<Support>,
+        stores: Resources,
+    ) -> Tissue {
+        Tissue {
+            id: self.next_tissue,
+            organism: self.next_organism,
+            policy,
+            role,
+            cell,
+            size,
+            development: [0; 3],
+            invested: [0; 3],
+            support,
+            health: 100,
+            shortage_ticks: 0,
+            shade_ticks: 0,
+            bare_ticks: 0,
+            stores,
+            allocation: 0,
+        }
+    }
+    fn place_seed(&mut self, seed: Tissue, env: &impl Environment) -> Result<TissueId, Rejection> {
+        let Tissue {
+            role,
+            size,
+            cell,
+            support,
+            stores,
+            id,
+            organism,
+            ..
+        } = seed;
         self.validate_site(role, size, cell, support, env)?;
         if self.organism_count() >= self.config.max_organisms {
             return Err(Rejection::OrganismLimit);
@@ -601,33 +647,10 @@ impl Plants {
         if (0..3).any(|i| stores[i] > cap[i]) {
             return Err(Rejection::Invalid);
         }
-        let id = self.next_tissue;
-        let organism = self.next_organism;
-        self.next_tissue = self.next_tissue.checked_add(1).ok_or(Rejection::Invalid)?;
-        self.next_organism = self
-            .next_organism
-            .checked_add(1)
-            .ok_or(Rejection::Invalid)?;
-        self.tissues.insert(
-            id,
-            Tissue {
-                id,
-                organism,
-                policy,
-                role,
-                cell,
-                size,
-                development: [0; 3],
-                invested: [0; 3],
-                support,
-                health: 100,
-                shortage_ticks: 0,
-                shade_ticks: 0,
-                bare_ticks: 0,
-                stores,
-                allocation: 0,
-            },
-        );
+        let next = id.checked_add(1).ok_or(Rejection::Invalid)?;
+        self.next_organism = organism.checked_add(1).ok_or(Rejection::Invalid)?;
+        self.next_tissue = next;
+        self.tissues.insert(id, seed);
         Ok(id)
     }
     fn validate_site(
@@ -1157,6 +1180,14 @@ impl Plants {
     fn prune(&mut self) {
         let present: BTreeSet<OrganismId> = self.tissues.values().map(|t| t.organism).collect();
         self.parents.retain(|child, _| present.contains(child));
+        if self
+            .grass_seeds
+            .head
+            .as_ref()
+            .is_some_and(|h| !self.tissues.contains_key(&h.shoot))
+        {
+            self.grass_seeds.head = None;
+        }
     }
     pub fn resize_storage(&mut self, id: u64, size: u16) -> Result<(), Rejection> {
         if size == 0 || size > self.config.max_size {

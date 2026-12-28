@@ -599,21 +599,25 @@ By day, with a clear path, the resting lamp and room light together give the
 grass along its corridor at least the 500 a full patch needs on the cabinet,
 HyperPixel and portrait displays. A very tall room can put the floor beyond
 that threshold. On a 1:4 display the light travels over 540 m to the floor.
-The original lighting measurements below use the reference pace of one plant
-step per second. The shelf now takes [six seconds per step](#an-evergreen-on-the-left-bank).
-In the 12:34 reference at 800×480 every one of its 18 shoots keeps
-full health for four minutes after the ceiling closes, where without the lamps
-they are all gone within three ([sunlight opportunity](clock-ceiling.md)). In
-a one-off run on for two hours at 12:34, the patch stayed as it was when the
-ceiling closed: 18 shoots at full health and 64 grass tissues, none dead. At
-night both lamps together give a shoot less than 175 however they look, so with
-the room's 50 no shoot gets the 250 it needs. From 22:30 the reference patch's
-shoots are gone in 160 seconds and the whole patch is retired at 320, which
-leaves the floor to the moss, kept at full health by the room's light, and to
-the next day's Grass event. In the same run the moss spread within half an
-hour from 6 columns to 18, into part of the floor the grass left. A patch
-keeps the grass's room until it is retired, so a Grass event later on the same
-day opens its ceiling but plants nothing.
+The [lamp test](../scenarios/clock/src/lamp_light_tests.rs) uses the reference
+pace of one plant step per second. The shelf now takes
+[six seconds per step](#an-evergreen-on-the-left-bank).
+
+At 12:34 on the 800×480 display, seed 4242 has 16 grass shoots when the ceiling
+closes. Four minutes later the same plants have 15 shoots, all at full health.
+Only shoots that have finished flowering fall away in that time, and new ones
+grow. Without the lamps the shoots are gone within three minutes
+([sunlight opportunity](clock-ceiling.md)).
+
+At night both lamps together give a shoot less than 175 however they look, so
+with the room's 50 no shoot gets the 250 it needs. From 22:30 the reference
+patch loses its last shoot after 160 seconds and retires after 320. The room
+light keeps the moss at full health. While a grass patch still occupies the
+floor, a second Grass event opens the ceiling but plants nothing.
+
+In an earlier run before grass could flower, 18 shoots and 64 grass tissues
+survived two hours at 12:34. After nightfall the moss spread from 6 columns
+to 18 within half an hour as grass died.
 
 The face shades the floor. From a corner, the light to the middle of the floor
 has to cross the face, and the digits' bars stop it, so at 800×480, 4:3 and 4.0

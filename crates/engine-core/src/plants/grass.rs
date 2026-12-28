@@ -1,5 +1,9 @@
 //! Versioned, deterministic grass policy. Physiology remains owned by `Plants`.
 use super::*;
+mod flower;
+pub use flower::Flower;
+mod seeds;
+pub use seeds::{MAX_OFFSPRING, Seed, SeedHead, Seeds};
 pub mod transfer;
 
 pub const POLICY: u64 = 0x6772_6173_7300_0002;
@@ -91,9 +95,33 @@ impl Grass {
             env,
         )
     }
+    /// Plan for the deliberately planted batch. Seed-grown patches plan
+    /// separately with plan_for, even where their radii overlap.
     /// At most four candidate sites per tissue, and one growth intent per tick.
     /// Availability is advisory; runtime admission and post-upkeep costs are final.
     pub fn plan(&self, o: &Observation, env: &impl Environment) -> Plan {
+        self.plan_patch(None, o, env)
+    }
+    /// Several patches may share a support. Keep the shared ceiling and
+    /// occupancy, but only spend the named organism's stores inside its radius.
+    pub fn plan_for(&self, organism: OrganismId, o: &Observation, env: &impl Environment) -> Plan {
+        self.plan_patch(Some(organism), o, env)
+    }
+    fn plan_patch(
+        &self,
+        organism: Option<OrganismId>,
+        o: &Observation,
+        env: &impl Environment,
+    ) -> Plan {
+        let ours = |t: &Tissue| {
+            t.health > 0
+                && t.policy == POLICY
+                && t.support == Some(self.support)
+                && organism.map_or_else(
+                    || !o.parents.contains_key(&t.organism),
+                    |id| t.organism == id,
+                )
+        };
         let mut plan = Plan::default();
         if o.tick % u64::from(self.traits.growth_interval_ticks.max(1)) != 0 {
             plan.waiting = Some(Limit::Cadence);
@@ -110,11 +138,7 @@ impl Grass {
             .count();
 
         for preferred in [Role::Root, Role::Shoot, Role::Runner] {
-            for t in o
-                .tissues
-                .iter()
-                .filter(|t| t.health > 0 && t.policy == POLICY && t.support == Some(self.support))
-            {
+            for t in o.tissues.iter().filter(|t| ours(t)) {
                 let candidates = match t.role {
                     Role::Root => vec![
                         (self.up, Role::Shoot, self.traits.shoot_size),
@@ -200,11 +224,10 @@ impl Grass {
             .tissues
             .iter()
             .filter(|t| {
-                t.health > 0
-                    && t.policy == POLICY
+                ours(t)
                     && t.role == Role::Shoot
                     && t.size < 3
-                    && t.support == Some(self.support)
+                    && o.grass_seeds.head.as_ref().is_none_or(|h| h.shoot != t.id)
             })
             .collect();
         shoots.sort_by_key(|t| (t.invested.iter().sum::<u64>(), t.id));

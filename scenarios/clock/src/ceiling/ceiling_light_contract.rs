@@ -148,7 +148,9 @@ fn ceiling_light_contract_reference_paid_growth_and_minutes_of_decline() {
         if grass().any(|t| t.health < 100) {
             first_damage.get_or_insert(second);
         }
-        if g.living_tissues < prior_living {
+        // Flowering now retires healthy shoots during the sunny hold.
+        // Measure dieback after the first damage from closing the ceiling.
+        if first_damage.is_some() && g.living_tissues < prior_living {
             first_loss.get_or_insert(second);
         }
         prior_living = g.living_tissues;

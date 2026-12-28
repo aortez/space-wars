@@ -542,6 +542,7 @@ fn wind_flexes_shoot_tips_but_keeps_their_feet_and_plant_state() {
         game.grass.as_ref().unwrap().draw(
             &mut frame,
             false,
+            &game.world,
             &game.atmosphere_field().unwrap(),
             tick,
         );
@@ -591,4 +592,108 @@ fn wind_flexes_shoot_tips_but_keeps_their_feet_and_plant_state() {
     }));
     assert_ne!(windy, draw(&game, 0));
     assert_eq!(before.tissues, game.grass_observation().unwrap().tissues);
+}
+
+#[test]
+fn grass_seed_soaks_and_roots_on_the_rotating_planet() {
+    let mut game = ordinary(6);
+    game.enable_match_plants_with_climate(MatchClimate::Mild);
+    advance(&mut game, 6 * 60);
+    let launch = game
+        .grass
+        .as_ref()
+        .unwrap()
+        .plants
+        .observe()
+        .grass_seeds
+        .pending
+        .unwrap();
+    let mut frame = RenderFrame::new(SurfaceSortieScenario::player_frame(&game, 0).camera);
+    let bed = game.grass.as_ref().unwrap();
+    bed.draw(
+        &mut frame,
+        false,
+        &game.world,
+        &game.atmosphere_field().unwrap(),
+        game.world.tick,
+    );
+    let gold = RenderColor::rgb(1., 0.78, 0.15);
+    let mut head = false;
+    let mut loose = false;
+    for primitive in frame.layers.iter().flat_map(|l| &l.primitives) {
+        match primitive {
+            RenderPrimitive::Polygon(p) if p.fill.is_some_and(|f| f.color == gold) => head = true,
+            RenderPrimitive::Circle(c) if c.fill.is_some_and(|f| f.color == gold) => loose = true,
+            _ => (),
+        }
+    }
+    assert!(head && loose);
+    let mut replay = game.clone();
+    for second in 7..=15 {
+        let before = game.grass_observation().unwrap();
+        advance(&mut game, 60);
+        advance(&mut replay, 60);
+        let after = game.grass_observation().unwrap();
+        assert_eq!(after, replay.grass_observation().unwrap());
+        assert!(after.tissues.len() <= before.tissues.len() + 1 && after.tissues.len() <= 42);
+        if second == 10 {
+            let t = after
+                .tissues
+                .iter()
+                .find(|t| t.parent == Some(launch.parent))
+                .unwrap();
+            assert_eq!(t.role, Role::Root);
+            assert_ne!(t.organism, launch.parent);
+            assert_eq!(t.cell, launch.grass.origin);
+            assert_eq!(t.support, Some(launch.grass.support.body));
+            assert_eq!(t.stores, [18; 3]);
+            assert_eq!(after.seed_reserves, [0; 3]);
+            assert_eq!(after.seeds_sprouted, 1);
+        }
+    }
+    let o = game.grass_observation().unwrap();
+    assert!(
+        o.tissues
+            .iter()
+            .any(|t| t.parent.is_some() && t.role == Role::Shoot)
+    );
+}
+
+#[test]
+fn grass_seed_drift_follows_the_same_wind_as_the_blades() {
+    let mut calm = ordinary(6);
+    calm.enable_match_plants_with_climate(MatchClimate::Mild);
+    advance(&mut calm, 5 * 60);
+    let mut windy = calm.clone();
+    windy.enable_seeded_wind(6);
+    advance(&mut calm, 60);
+    advance(&mut windy, 60);
+    let launch = |game: &SurfaceSortieState| {
+        let bed = game.grass.as_ref().unwrap();
+        let o = bed.plants.observe();
+        let head = o.grass_seeds.head.unwrap();
+        let seed = o.grass_seeds.pending.unwrap();
+        let flow = crosswind(
+            &game.atmosphere_field().unwrap(),
+            Some(seed.grass.support),
+            bed.poses[&head.shoot],
+        );
+        (seed, flow)
+    };
+    let (base, still) = launch(&calm);
+    let (blown, flow) = launch(&windy);
+    assert_eq!(still, 0.);
+    assert_ne!(flow, 0.);
+    assert_eq!(base.from, blown.from);
+    assert_eq!(base.parent, blown.parent);
+    let [x, y] = base.grass.up;
+    let drift = (flow * 3.).round() as i32;
+    assert_ne!(drift, 0);
+    assert_eq!(
+        blown.grass.origin,
+        [
+            base.grass.origin[0] + y * drift,
+            base.grass.origin[1] - x * drift
+        ]
+    );
 }

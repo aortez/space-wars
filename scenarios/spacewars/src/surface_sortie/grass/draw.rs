@@ -82,6 +82,7 @@ impl Bed {
         &self,
         frame: &mut RenderFrame,
         cross_section: bool,
+        world: &SpacewarsState,
         air: &atmosphere::AtmosphereField,
         tick: u64,
     ) {
@@ -89,6 +90,34 @@ impl Bed {
         let _draw = qualification::DRAW.start();
         let o = self.plants.observe();
         let layer = PLANET_LAYER + 1;
+        if let Some(seed) = &o.grass_seeds.pending
+            && let Some(r) = field(world, seed.grass.support.body, self.availability)
+            && r.assembly.plant_support() == seed.grass.support
+            && let Some(motion) = r.world.motion(r.assembly.body())
+        {
+            let up = vector(seed.grass.up).rotate_radians(motion.angle);
+            let foot = |cell: [i32; 2]| {
+                let local = r.terrain.cell_center(CellCoord::new(cell[0], cell[1]));
+                let center = projected_local(&r, cell, seed.grass.up, local);
+                motion.position + center.rotate_radians(motion.angle) - up * 0.5
+            };
+            let landing = std::array::from_fn(|i| seed.grass.origin[i] + seed.grass.up[i]);
+            let p = seed.position(
+                o.tick,
+                (tick % TICKS_PER_SECOND) as f32 / TICKS_PER_SECOND as f32,
+                foot(seed.from) + up * (0.34 + 0.18 * f32::from(seed.shoot_size)),
+                foot(landing) + up * 0.1,
+                up,
+            );
+            frame.push_primitive(
+                layer,
+                RenderPrimitive::Circle(RenderCircle::filled(
+                    render_point(p),
+                    0.12,
+                    RenderColor::rgb(1., 0.78, 0.15),
+                )),
+            );
+        }
         let fiber = RenderColor::rgb(0.94, 0.73, 0.39);
         let mut strand = |a, b, width| {
             frame.push_primitive(
@@ -163,19 +192,21 @@ impl Bed {
             let lean = (t.id % 7) as f32 * 0.025 - 0.075;
             // Rooted blades flex only above the foot. Detached clippings
             // retain their own motion, and sway never shifts damage geometry.
-            let mut sway = 0.;
-            if t.health > 0
-                && let Some(support) = t.support
-                && let Some(planet) = physics::planet_index(PhysicsId::new(support.body))
-                && let Some(layer) = air.layers().iter().find(|l| l.planet.index() == planet)
-                && layer.wind_m_s != 0.
-            {
-                // Light blades reveal the prevailing direction even where
-                // the surface slows the air. Project it onto the local slope.
-                let radial = (p - layer.center).normalized();
-                let flow = -radial.dot(up) * layer.flow_at(radial) / atmosphere::MAX_WIND_M_S;
-                let phase = tick as f32 * 0.057 + t.id as f32 * 0.17;
-                sway = flow * (0.24 + 0.10 * libm::sinf(phase) + 0.045 * libm::sinf(phase * 2.3));
+            let flow = if t.health > 0 {
+                crosswind(air, t.support, self.poses[&t.id])
+            } else {
+                0.
+            };
+            let phase = tick as f32 * 0.057 + t.id as f32 * 0.17;
+            let sway = flow * (0.24 + 0.10 * libm::sinf(phase) + 0.045 * libm::sinf(phase * 2.3));
+            let flower = o.grass_seeds.flower(
+                t,
+                o.tick,
+                (tick % TICKS_PER_SECOND) as f32 / TICKS_PER_SECOND as f32,
+            );
+            if let Some(head) = flower {
+                let tip = p + up * h + right * (lean + sway - 0.13);
+                head.draw(frame, layer, tip, up, sway);
             }
             for (offset, length, color) in [
                 (-0.38, 0.61, RenderColor::rgb(0.15, 0.59, 0.30)),
@@ -208,7 +239,7 @@ impl Bed {
                             point(x * 0.32 + 0.05, y * 0.57),
                             point(0.07, 0.),
                         ],
-                        fill,
+                        flower.map_or(fill, |head| head.blade(fill)),
                     )),
                 );
             }

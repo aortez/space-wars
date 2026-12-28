@@ -252,9 +252,10 @@ impl SurfaceSortieState {
         if self.planting.is_some() {
             return;
         }
-        // Each established pair needs an organism ID. All five organisms
-        // share the same 42 slots, one growth intent and one light batch.
-        let organisms = PATCH_LIMIT + if mixed { moss::PATCHES } else { 0 };
+        // Offspring need identities, but share the existing 42 tissue
+        // slots, one growth opportunity and one sunlight batch.
+        let organisms =
+            PATCH_LIMIT + plants::grass::MAX_OFFSPRING + if mixed { moss::PATCHES } else { 0 };
         let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT, organisms);
         bed.support_limit = MAX_TISSUES;
         let mut planting = MatchPlanting {

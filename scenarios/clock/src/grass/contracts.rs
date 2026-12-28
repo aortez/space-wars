@@ -639,7 +639,7 @@ fn clock_grass_contract_actor_crushing_retires_only_overlapping_shoots() {
 }
 
 #[test]
-fn clock_grass_contract_connected_shade_dies_while_sunlit_shoot_survives() {
+fn clock_grass_contract_connected_shade_dies_while_sunlit_growth_survives() {
     let mut s = fixture();
     let soil = s.soil.as_ref().unwrap();
     for _ in 0..320 {
@@ -647,10 +647,14 @@ fn clock_grass_contract_connected_shade_dies_while_sunlit_shoot_survives() {
             .advance(Duration::from_secs(1), soil, None, &[], vec![]);
     }
     let before = s.plants.plants.observe();
+    // A seedling beyond an edge is independent. Shade the founder's
+    // outermost shoots to keep testing a single connected resource pool.
     let mut shoots: Vec<_> = before
         .tissues
         .iter()
-        .filter(|t| t.role == Role::Shoot && t.health > 0)
+        .filter(|t| {
+            t.role == Role::Shoot && t.health > 0 && t.organism == before.tissues[0].organism
+        })
         .collect();
     shoots.sort_by_key(|t| t.cell[0]);
     let shaded = shoots[0];
@@ -662,7 +666,19 @@ fn clock_grass_contract_connected_shade_dies_while_sunlit_shoot_survives() {
         center: soil.world_point(shaded.cell).unwrap() + engine_core::Vec2::Y * 8.0,
         radius: 0.9,
     };
+    // A sunlit shoot can now finish flowering during this long exposure.
+    // Follow that exact shoot until it does, then its replacement on the same root.
+    let mut flowered = false;
     for _ in 0..180 {
+        let o = s.plants.plants.observe();
+        flowered |= o
+            .grass_seeds
+            .head
+            .as_ref()
+            .is_some_and(|h| h.shoot == sunlit.id);
+        if !flowered {
+            assert!(o.tissues.iter().any(|t| t.id == sunlit.id && t.health > 0));
+        }
         s.plants
             .advance(Duration::from_secs(1), soil, None, &[], vec![shade]);
     }
@@ -673,12 +689,11 @@ fn clock_grass_contract_connected_shade_dies_while_sunlit_shoot_survives() {
             .iter()
             .any(|t| t.id == shaded.id && t.health > 0)
     );
-    assert!(
-        after
-            .tissues
-            .iter()
-            .any(|t| t.id == sunlit.id && t.health > 0)
-    );
+    assert!(after.tissues.iter().any(|t| t.role == Role::Shoot
+        && t.cell == sunlit.cell
+        && t.organism == sunlit.organism
+        && (flowered || t.id == sunlit.id)
+        && t.health > 0));
 }
 
 #[test]
@@ -1008,4 +1023,45 @@ fn ceiling_light_contract_independent_shortages_recover_before_death() {
         assert_eq!(recovered.shade_ticks, 0);
         assert_eq!(recovered.shortage_ticks, 0);
     }
+}
+
+#[test]
+fn clock_grass_contract_seed_grows_as_a_new_resident_and_retires_its_policy() {
+    let mut s = fixture_in(800. / 480., 140);
+    let soil = s.soil.as_ref().unwrap();
+    let gold = engine_common::RenderColor::rgb(1., 0.78, 0.15);
+    let mut saw_head = false;
+    // On this crowded bed two seeds land inside the patch. The third
+    // clears its edge at 420 and takes root four ticks later.
+    for _ in 0..424 {
+        s.plants
+            .advance(Duration::from_secs(1), soil, None, &[], vec![]);
+        let o = s.plants.plants.observe();
+        if !saw_head && o.grass_seeds.pending.is_some() {
+            let frame = ClockScenario::render_frame(&s);
+            saw_head = frame.layers.iter().flat_map(|l| &l.primitives).any(|p| {
+                matches!(p, engine_common::RenderPrimitive::Polygon(p) if p.fill.is_some_and(|f| f.color == gold))
+            });
+            assert!(saw_head);
+            assert_eq!(o, s.plants.plants.observe());
+        }
+        if let Some((&child, &parent)) = o.parents.first_key_value() {
+            assert!(saw_head);
+            assert_eq!(parent, o.tissues[0].organism);
+            assert_eq!(s.plants.admitted_at[&child], o.tick);
+            assert!(s.plants.policies.contains_key(&child));
+            let root = o.tissues.iter().find(|t| t.organism == child).unwrap();
+            assert_eq!(root.role, Role::Root);
+            assert_eq!(root.support, Some(soil.material_support()));
+            s.plants.plants.remove(root.id).unwrap();
+            s.plants.revalidate(soil);
+            assert!(!s.plants.policies.contains_key(&child));
+            assert!(s.plants.policies.contains_key(&parent));
+            return;
+        }
+    }
+    panic!(
+        "No seedling in the lit bed: {:?}",
+        s.plants.plants.observe().grass_seeds
+    );
 }

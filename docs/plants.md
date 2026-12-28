@@ -95,7 +95,8 @@ These host topology operations occur between ticks, and their losses appear
 immediately in the current ledger; consume that observation before the next
 ledger reset. Dead tissue retains its cell until explicitly removed.
 
-For a tick without external topology operations:
+On a tick without external topology operations, count the reserves of a
+pending grass seed in stores on both sides of the balance.
 
 `stores_before + intake = stores_after + paid_maintenance + growth + loss`.
 
@@ -324,8 +325,8 @@ planting endowment. Retain the full `Grass` value, including trait identity,
 origin, support and local up, with host replay inputs. Traits select geometry
 and initial planting reserves; they never replace `Config` costs or survival.
 `plant()` is an explicit host planting action, not part of policy updates. It
-creates one root representing the planted germinating seed. Reproduction and
-seed dispersal are absent. Dead patches never call planting automatically.
+creates one root with a finite host endowment. Grass can also pay to start a
+new patch through [seed dispersal](#grass-seeds-218).
 
 The policy consumes the shared owned `Observation` and a borrowed environment,
 returning a `Plan` of shared `Intent`s. It prioritizes establishing blades, then
@@ -400,6 +401,60 @@ restoration before death, underground shade exemption, paid cutting/regrowth,
 query ceilings and support-loss accounting. These are deterministic headless
 claims. Garden Lab visuals, device captures, reproduction and evolution remain
 outside #211; no visible presentation or device performance is established here.
+
+## Grass seeds (#218)
+
+Clock, Spacewars matches with plants, and the [Garden Lab seed trial](garden-lab.md#grass-seed-trial)
+use the [same seed rules](../crates/engine-core/src/plants/grass/seeds.rs).
+A runner extends a connected patch. A seed can cross a gap and start an
+independent patch with its own growth origin. Both use the same fixed grass
+policy, `0x6772617373000002`. The parent and offspring never share stores.
+
+### One flowering shoot
+
+Once every six plant ticks, a bed without a loose seed or head can choose
+a healthy, lit shoot of size two or larger. It must have finished its current
+size increase and still have a connection to a root in dirt. A separate
+random stream keyed by the bed seed and tick picks the shoot and which side
+sheds first. Weather, actors and the camera keep their own random streams.
+
+The shoot stops growing taller. Its head rises, turns gold and can release
+one seed at age five and another on the opposite side at age eleven. Each
+release needs a healthy shoot, a connected root, room and sufficient stores.
+Cutting the head stops further releases. After the second opportunity the
+stem browns and bends. At age 21 the shoot retires and its stores count as
+a loss. Surviving roots and runners can pay for a fresh shoot in its place.
+After a shoot retires, the next cycle can start no sooner than 60 plant
+ticks after the previous one began.
+
+### Dispersal and survival
+
+A seed falls for two ticks, travelling three or four cells along its original
+support according to the shoot's size. In Spacewars the same wind that bends
+the blades can shift that landing by up to three cells either way. The host
+keeps both ends of the flight in the rotating surface's coordinates.
+
+With the shared grass profile each release costs the parent 24 units each
+of nutrients, water and energy. Six pay for the size-two root up front and
+appear in `growth`. The seed holds the other 18 of each in
+`Observation::grass_seeds`. Only its own bed can transfer those reserves into
+a root. Losing the parent after release leaves the seed intact. A bed holds
+at most one loose seed and two seed-grown organisms at once. Existing tissue
+limits still apply.
+
+A seed needs three consecutive ticks of moist dirt, space for the root and
+future blade, and a valid support. A dry spell resets that count. Clock
+checks its floor windows. Spacewars also checks local up, actor clearance,
+submersion and the same climate and soil moisture limits as runners.
+Only germination takes the match's shared growth opportunity. While a seed
+waits, rooted plants can continue to grow.
+
+Stored reserves let the seed germinate in shade or nutrient-poor dirt.
+The new organism gets a fresh ID and starts normal upkeep and intake on the
+next tick. A shoot that never finds enough light declines and dies under
+the ordinary shade rules. A seed that never germinates expires at age 96.
+Its remaining reserves go to `loss` once. These rules cover grass alone.
+There is no animal transport, mutation or transfer between bodies.
 
 ## Grass on a Spacewars planet (#299)
 
@@ -1167,7 +1222,7 @@ pay them. A refused release changes nothing. The runtime does not trace the
 seed's fall; the policy that releases it chooses the cell.
 
 `Observation::parents` maps each organism grown from a released seed to the
-organism whose cone dropped it. An entry lasts while its organism has tissue,
+tree or grass plant that produced it. An entry lasts while its organism has tissue,
 living or dead, and goes with the last of it. Planted organisms have no entry.
 `Plants::seed` is a host's trusted endowment from outside the plants; a release
 creates nothing, since the seed's reserves leave its parent's pool, and a tick

@@ -44,6 +44,20 @@ const HALF_WIDTH: i32 = 3;
 const MAX_TISSUES: usize = 3 * (2 * HALF_WIDTH as usize + 1);
 const TICKS_PER_SECOND: u64 = 60;
 
+// Both blade flex and seed drift follow the same signed flow along the slope.
+fn crosswind(air: &atmosphere::AtmosphereField, support: Option<Support>, pose: Pose) -> f32 {
+    if let Some(support) = support
+        && let Some(planet) = physics::planet_index(PhysicsId::new(support.body))
+        && let Some(layer) = air.layers().iter().find(|l| l.planet.index() == planet)
+        && layer.wind_m_s != 0.
+    {
+        let foot = pose.position - pose.up * 0.5;
+        let radial = (foot - layer.center).normalized();
+        return -radial.dot(pose.up) * layer.flow_at(radial) / atmosphere::MAX_WIND_M_S;
+    }
+    0.
+}
+
 // Local +X is the ship's landing site and contains the three service footings.
 // The other three faces of this 60 m fixture have a flat strip at the rim.
 const FACES: [[i32; 2]; 3] = [[-1, 0], [0, 1], [0, -1]];
@@ -388,6 +402,9 @@ pub struct GrassObservation {
     pub position: Vec2,
     pub up: Vec2,
     pub tissues: Vec<GrassTissue>,
+    pub seed_reserves: plants::Resources,
+    pub seeds_sprouted: u64,
+    pub seeds_expired: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moss: Option<MossObservation>,
     pub sunlight: Option<Sunlight>,
@@ -417,6 +434,8 @@ pub struct GrassObservation {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GrassTissue {
     pub id: u64,
+    pub organism: plants::OrganismId,
+    pub parent: Option<plants::OrganismId>,
     pub cell: [i32; 2],
     pub role: Role,
     pub size: u16,
@@ -446,6 +465,13 @@ impl SurfaceSortieState {
         };
         Some(GrassObservation {
             tick: o.tick,
+            seed_reserves: o
+                .grass_seeds
+                .pending
+                .as_ref()
+                .map_or([0; 3], |seed| seed.grass.traits.starting_reserves),
+            seeds_sprouted: o.grass_seeds.sprouted,
+            seeds_expired: o.grass_seeds.expired,
             origin: bed.primary().origin,
             position: position(&roots, bed.primary().origin),
             up: vector(bed.primary().up).rotate_radians(motion.angle),
@@ -454,6 +480,8 @@ impl SurfaceSortieState {
                 .iter()
                 .map(|t| GrassTissue {
                     id: t.id,
+                    organism: t.organism,
+                    parent: o.parents.get(&t.organism).copied(),
                     cell: t.cell,
                     role: t.role,
                     size: t.size,
