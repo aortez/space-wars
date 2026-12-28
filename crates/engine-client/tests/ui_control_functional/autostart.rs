@@ -202,8 +202,12 @@ fn autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_huma
         h.pause_guarded(&first);
         wait_screen(h, UiScreen::PauseMain);
         let paused = status(h);
+        assert!(paused.contains("match_seats=4"), "{paused}");
+        assert!(paused.contains("match_visible_views=1"), "{paused}");
         assert!(paused.contains("match_player_1=material_mission_v9"));
         assert!(paused.contains("match_player_2=material_mission_v9"));
+        assert!(paused.contains("match_player_3=material_mission_v13"));
+        assert!(paused.contains("match_player_4=material_mission_v13"));
         let remaining = paused
             .lines()
             .find(|line| line.starts_with("match_remaining_seconds="))
@@ -219,10 +223,15 @@ fn autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_huma
         let mut plantings = BTreeSet::new();
         for round in 0..3 {
             let result = wait_screen(h, UiScreen::GameOver);
-            spacewars_match::assert_scoreboard(
+            spacewars_match::assert_multi_seat_scoreboard(
                 &result,
                 round + 1,
-                ["Legacy bot v9", "Legacy bot v9"],
+                &[
+                    "Legacy bot v9",
+                    "Legacy bot v9",
+                    "Value bot v13",
+                    "Value bot v13",
+                ],
             );
             assert!(instances.insert(result.scenario_revision.unwrap()));
             let diagnostics = status(h);

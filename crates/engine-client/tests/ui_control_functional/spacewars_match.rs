@@ -345,6 +345,39 @@ pub(super) fn assert_scoreboard(state: &UiState, rounds: u64, controllers: [&str
     assert_eq!(counts[0][2], counts[1][2]);
 }
 
+pub(super) fn assert_multi_seat_scoreboard(state: &UiState, rounds: u64, controllers: &[&str]) {
+    assert!(
+        control_value(state, "game-over.scoreboard.round")
+            .unwrap()
+            .starts_with(&format!("Round {rounds} · "))
+    );
+    let mut total_wins = 0u64;
+    let mut draws = None;
+    for (seat, expected) in controllers.iter().enumerate() {
+        assert_eq!(
+            control_value(
+                state,
+                &format!("game-over.scoreboard.p{}.controller", seat + 1)
+            ),
+            Some(*expected)
+        );
+        let counts: [u64; 3] = ["wins", "losses", "draws"].map(|field| {
+            let id = format!("game-over.scoreboard.p{}.{field}", seat + 1);
+            let control = state.controls.iter().find(|c| c.id == id).unwrap();
+            assert!(!control.enabled);
+            control.value.as_ref().unwrap().parse().unwrap()
+        });
+        assert_eq!(counts.iter().sum::<u64>(), rounds);
+        total_wins += counts[0];
+        if let Some(expected_draws) = draws {
+            assert_eq!(counts[2], expected_draws);
+        } else {
+            draws = Some(counts[2]);
+        }
+    }
+    assert_eq!(total_wins + draws.unwrap_or(0), rounds);
+}
+
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn scoreboard_keeps_rematches_and_new_worlds_and_resets_at_launcher() {

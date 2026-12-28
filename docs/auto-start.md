@@ -14,13 +14,15 @@ controls prevent expiry. Settings, Info, Controls, paused sessions, and manual
 games suspend it. Returning to the root launcher starts the full delay again.
 
 Clock uses the saved Clock configuration. Spacewars bots starts the ordinary
-destructible match with a fresh world. Each player uses its saved Legacy or
-Planner bot selection; a Human selection becomes a Legacy bot for automatic
-play. Choose the two brains in **Spacewars → Scenario Settings** and launch a
-world to save them. Each result remains
-visible for eight seconds before another fresh world starts. The match's own
-time-limit rule applies; automatic play adds no separate deadline. Unlimited
-matches can therefore continue indefinitely until a pilot dies.
+destructible match with a fresh world, four bots (4P FFA unless already set to a
+four-seat mode such as 2v2 Teams), and a single full-screen view following one
+bot instead of split screen (switching automatically to another living bot if
+the watched bot is eliminated). Each seat uses its saved bot selection; a Human
+selection becomes a Legacy bot for automatic play. Choose seat brains in
+**Spacewars → Scenario Settings** and launch a world to save them. Each result
+remains visible for eight seconds before another fresh world starts. The match's
+own time-limit rule applies; automatic play adds no separate deadline. Unlimited
+matches can therefore continue indefinitely until one side remains.
 
 Clock training opens the Training view and resumes the saved Clock duck
 training, or starts a new run when none is saved. [Training on a machine with

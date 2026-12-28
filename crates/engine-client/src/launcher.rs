@@ -318,22 +318,7 @@ impl Launcher {
         window.set_launcher_error_text("".into());
         let mut effective = self.settings.read().unwrap().clone();
         let mut launch = crate::launch_from_settings(&effective);
-        launch.scenario = scenario.into();
-        if scenario == "chess" {
-            launch.seed = crate::match_world::fresh_seed(launch.seed);
-            effective.chess.autostart_watch = true;
-        }
-        if activity.repeat_matches {
-            launch.seed = crate::match_world::fresh_seed(launch.seed);
-            effective.spacewars.player_1_controller =
-                effective.spacewars.player_1_controller.automatic_bot();
-            effective.spacewars.player_2_controller =
-                effective.spacewars.player_2_controller.automatic_bot();
-            effective.spacewars.player_3_controller =
-                effective.spacewars.player_3_controller.automatic_bot();
-            effective.spacewars.player_4_controller =
-                effective.spacewars.player_4_controller.automatic_bot();
-        }
+        apply_automatic_overrides(activity, scenario, &mut launch, &mut effective);
         window.set_lobby_return_active(false);
         self.begin(
             launch,
@@ -594,6 +579,36 @@ fn prepare(
         config_directory.as_deref(),
     );
     let _ = sender.send(PreparationMessage::Ready(result, started.elapsed()));
+}
+
+fn apply_automatic_overrides(
+    activity: &crate::autostart::Activity,
+    scenario: &str,
+    launch: &mut EffectiveLaunch,
+    effective: &mut Settings,
+) {
+    launch.scenario = scenario.into();
+    if scenario == "chess" {
+        launch.seed = crate::match_world::fresh_seed(launch.seed);
+        effective.chess.autostart_watch = true;
+    }
+    if activity.repeat_matches {
+        launch.seed = crate::match_world::fresh_seed(launch.seed);
+        if effective.spacewars.seat_count != 4 {
+            effective
+                .spacewars
+                .apply_match_mode(engine_common::SpacewarsMatchMode::FourPlayerFfa);
+        }
+        effective.spacewars.player_1_controller =
+            effective.spacewars.player_1_controller.automatic_bot();
+        effective.spacewars.player_2_controller =
+            effective.spacewars.player_2_controller.automatic_bot();
+        effective.spacewars.player_3_controller =
+            effective.spacewars.player_3_controller.automatic_bot();
+        effective.spacewars.player_4_controller =
+            effective.spacewars.player_4_controller.automatic_bot();
+        effective.spacewars.autostart_single_view = true;
+    }
 }
 
 #[cfg(test)]
@@ -1066,5 +1081,95 @@ mod tests {
                 .contains("launch_state=failed")
         );
         assert!(harness.launcher.render_timer.borrow().is_none());
+    }
+
+    #[test]
+    fn automatic_spacewars_uses_four_bots_and_single_view_without_mutating_saved_settings() {
+        use engine_common::{SpacewarsController, SpacewarsMatchMode};
+
+        let activity = crate::autostart::activity("spacewars-bots").unwrap();
+
+        // Default 1v1 human settings upgrade to 4P FFA with 4 bots and single view.
+        let mut default_effective = Settings::default();
+        let mut launch = crate::launch_from_settings(&default_effective);
+        let original_seed = launch.seed;
+        apply_automatic_overrides(activity, "spacewars", &mut launch, &mut default_effective);
+        assert_eq!(launch.scenario, "spacewars");
+        assert_ne!(launch.seed, original_seed);
+        assert_eq!(default_effective.spacewars.seat_count, 4);
+        assert_eq!(default_effective.spacewars.seat_sides, [1, 2, 3, 4]);
+        assert_eq!(
+            default_effective.spacewars.player_1_controller,
+            SpacewarsController::RuleBot
+        );
+        assert_eq!(
+            default_effective.spacewars.player_2_controller,
+            SpacewarsController::RuleBot
+        );
+        assert_eq!(
+            default_effective.spacewars.player_3_controller,
+            SpacewarsController::ValueBot
+        );
+        assert_eq!(
+            default_effective.spacewars.player_4_controller,
+            SpacewarsController::ValueBot
+        );
+        assert!(default_effective.spacewars.autostart_single_view);
+
+        // Saved 3P FFA also expands to 4 bots in 4P FFA.
+        let mut three_player = Settings::default();
+        three_player
+            .spacewars
+            .apply_match_mode(SpacewarsMatchMode::ThreePlayerFfa);
+        let mut launch = crate::launch_from_settings(&three_player);
+        apply_automatic_overrides(activity, "spacewars", &mut launch, &mut three_player);
+        assert_eq!(three_player.spacewars.seat_count, 4);
+        assert_eq!(three_player.spacewars.seat_sides, [1, 2, 3, 4]);
+        assert!(three_player.spacewars.autostart_single_view);
+
+        // Saved 2v2 Teams keeps its team sides while filling human seats with bots.
+        let mut two_v_two = Settings::default();
+        two_v_two
+            .spacewars
+            .apply_match_mode(SpacewarsMatchMode::TwoVsTwo);
+        two_v_two.spacewars.player_1_controller = SpacewarsController::Human;
+        two_v_two.spacewars.player_2_controller = SpacewarsController::PlannerBot;
+        two_v_two.spacewars.player_3_controller = SpacewarsController::RecoveryBot;
+        two_v_two.spacewars.player_4_controller = SpacewarsController::Human;
+        let mut launch = crate::launch_from_settings(&two_v_two);
+        apply_automatic_overrides(activity, "spacewars", &mut launch, &mut two_v_two);
+        assert_eq!(two_v_two.spacewars.seat_count, 4);
+        assert_eq!(two_v_two.spacewars.seat_sides, [1, 1, 2, 2]);
+        assert_eq!(
+            two_v_two.spacewars.player_1_controller,
+            SpacewarsController::RuleBot
+        );
+        assert_eq!(
+            two_v_two.spacewars.player_2_controller,
+            SpacewarsController::PlannerBot
+        );
+        assert_eq!(
+            two_v_two.spacewars.player_3_controller,
+            SpacewarsController::RecoveryBot
+        );
+        assert_eq!(
+            two_v_two.spacewars.player_4_controller,
+            SpacewarsController::RuleBot
+        );
+        assert!(two_v_two.spacewars.autostart_single_view);
+
+        // Launching via Launcher::start_automatic must neither save nor mutate canonical settings.
+        let harness = Harness::new(Arc::new(|_| {
+            panic!("automatic launch must not save settings")
+        }));
+        let before = harness.launcher.settings.read().unwrap().spacewars.clone();
+        harness.launcher.start_automatic(activity);
+        harness.wait_for(|| !harness.window.get_launcher_busy());
+        assert!(harness.window.get_launcher_error_text().is_empty());
+        assert!(!harness.window.get_launcher_visible());
+        assert_eq!(harness.launcher.settings.read().unwrap().spacewars, before);
+        if let Some(timer) = harness.launcher.render_timer.borrow_mut().take() {
+            timer.stop();
+        }
     }
 }

@@ -52,7 +52,7 @@ const ACTIVITIES: [Activity; 4] = [
 ];
 const RESULT_DELAY: Duration = Duration::from_secs(8);
 
-fn activity(id: &str) -> Option<&'static Activity> {
+pub(crate) fn activity(id: &str) -> Option<&'static Activity> {
     ACTIVITIES.iter().find(|activity| activity.id == id)
 }
 
