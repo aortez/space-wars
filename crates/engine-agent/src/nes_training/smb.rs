@@ -790,6 +790,26 @@ impl SmbAdapter {
         }
     }
 
+    /// For SMB1 areas containing an irreversible Warp Zone beyond the normal
+    /// exit (`1-2` underground `0x40`, `4-2` underground `0x41`, and the `4-2`
+    /// cloud Warp Zone `0x2F`), returns `(max_valid_x, warp_dead_end_x)` in
+    /// world pixels. Progress is clamped at `max_valid_x` so ceiling bypasses
+    /// earn zero extra distance, and crossing `warp_dead_end_x` fails the
+    /// episode immediately as `warped_out`.
+    const fn warp_zone_area_bounds(area_pointer: u8) -> Option<(i32, i32)> {
+        match area_pointer & 0x7f {
+            // World 1-2 underground: L-shaped exit pipe at page 10 col 6 (x=2656),
+            // floor-to-ceiling brick wall at col 9 (x=2704..2720), Warp Zone beyond.
+            0x40 => Some((2_688, 2_720)),
+            // World 4-2 underground: L-shaped exit pipe at page 11 col 11 (x=2992),
+            // floor-to-ceiling brick wall at col 14 (x=3040..3056), Warp Zone beyond.
+            0x41 => Some((3_024, 3_056)),
+            // World 4-2 cloud Warp Zone: solid warp-pipe platform starts at page 3 (x=768).
+            0x2f => Some((752, 768)),
+            _ => None,
+        }
+    }
+
     pub fn controls_to_nes_buttons(controls: CreatureControls) -> ControllerButtons {
         let mut buttons = ControllerButtons::NONE;
         if controls.move_milli < -250 {
@@ -1384,6 +1404,19 @@ impl SmbAdapter {
             }
         }
 
+        let warp_bounds = Self::warp_zone_area_bounds(area_pointer);
+        if gameplay_active
+            && !self.warped_out
+            && !self.pending_new_level_start
+            && let Some((_, dead_end_x)) = warp_bounds
+            && self.unwrapped_x >= dead_end_x
+        {
+            // Running over the ceiling past the exit-pipe wall into the Warp
+            // Zone corridor (1-2 / 4-2) or onto the 4-2 cloud Warp Zone
+            // platform is irreversible and cannot reach the normal flagpole.
+            self.warped_out = true;
+        }
+
         if gameplay_active && !self.warped_out {
             if self.pending_new_level_start {
                 self.unwrapped_x = i32::from(raw_x);
@@ -1405,7 +1438,11 @@ impl SmbAdapter {
                 self.area_stall_anchor_x = self.unwrapped_x;
                 self.active_stall_ticks = 0;
             }
-            let stage_delta = self.unwrapped_x.saturating_sub(self.start_x).max(0) as u32;
+            let effective_x = match warp_bounds {
+                Some((max_valid_x, _)) => self.unwrapped_x.min(max_valid_x),
+                None => self.unwrapped_x,
+            };
+            let stage_delta = effective_x.saturating_sub(self.start_x).max(0) as u32;
             let total_progress = self.stage_offset_px.saturating_add(stage_delta);
             if total_progress > self.max_progress_px {
                 self.max_progress_px = total_progress;
