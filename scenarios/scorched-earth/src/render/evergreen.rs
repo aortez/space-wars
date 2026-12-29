@@ -154,7 +154,22 @@ pub(super) fn draw(
         21.,
         INK,
     );
-    let sites = if grove.cuts > 0 {
+    let sites = if trial.armed() {
+        let tank = state.tanks[state.selected];
+        let status = if !state.fighting() {
+            "Cease fire"
+        } else if tank.next_shot > state.tick {
+            "Reloading"
+        } else {
+            "Ready"
+        };
+        format!(
+            "Tank {}   ·   {:.0}°   {:.1} m/s   ·   {status}",
+            state.selected + 1,
+            tank.elevation.to_degrees(),
+            tank.speed
+        )
+    } else if grove.cuts > 0 {
         let side = if grove.trees[0].origin.x < 0. {
             "Left"
         } else {
@@ -193,7 +208,18 @@ pub(super) fn draw(
         Vec2::new(45.5, -18.),
         RenderColor::rgb(0.16, 0.14, 0.12),
     );
-    let readings = if grove.cuts > 0 {
+    let readings = if trial.armed() {
+        let hit = grove
+            .last_hit
+            .map_or_else(|| "Live fire".into(), |(kind, _)| format!("Hit {kind}"));
+        let breaks = grove.trees.iter().map(Pine::breaks).sum::<u64>();
+        [
+            (-33., hit, AMBER),
+            (-11., format!("Wood breaks {breaks}"), INK),
+            (11., format!("Foliage lost {}", grove.foliage_lost()), MINT),
+            (33., format!("{grips} root grips"), INK),
+        ]
+    } else if grove.cuts > 0 {
         let p = &grove.trees[0];
         let [hill, pieces, loose] = p.support_counts();
         [

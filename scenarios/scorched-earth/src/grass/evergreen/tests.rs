@@ -2,6 +2,7 @@ use super::*;
 use crate::grass::tests::{steps, total};
 
 mod cuts;
+mod fire;
 
 fn fixture() -> ScorchedState {
     ScorchedState::evergreen_trial(GrainShape::Hexagon, 320)
@@ -183,6 +184,8 @@ fn replay_pause_restart_and_leaving_the_hills() {
         assert_eq!(s.observation_hash(), initial);
         assert_eq!(counts(&s), populated);
     }
+    s.command(Command::Barrage);
+    assert!(s.grass().unwrap().armed());
     s.command(Command::Barrage);
     assert!(s.grass().is_none());
     let plain = ScorchedState::new(

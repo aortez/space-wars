@@ -548,7 +548,7 @@ mod tests {
     fn evergreen_trial_shows_roots_both_tanks_and_failed_sites() {
         use crate::raster::{RasterOptions, RasterRenderer};
         for (seed, grips, label) in [(320, 56, "2 trees"), (640, 28, "Skipped 1")] {
-            let scene = ScorchedClient {
+            let mut scene = ScorchedClient {
                 profile: None,
                 state: ScorchedState::evergreen_trial(
                     engine_rapier::terrain::GrainShape::Hexagon,
@@ -573,7 +573,7 @@ mod tests {
                         "{caption}"
                     );
                 }
-                assert!(!overlay.iter().any(|t| t.text == "Live fire"));
+                assert!(overlay.iter().any(|t| t.text == "Live fire"));
                 let image = RasterRenderer::new().image_from_frames_with_layout(
                     &frames,
                     viewport,
@@ -589,6 +589,26 @@ mod tests {
                     })
                     .count();
                 assert!(count > 40, "evergreen sprays at {viewport:?}");
+            }
+            scene
+                .state
+                .command(scenario_scorched_earth::Command::Barrage);
+            let viewport = Viewport::new(800., 480.);
+            let frames = scene.render_frames(viewport);
+            let overlay =
+                crate::render::raster_text_overlay(&frames, viewport, scene.frame_layout());
+            for caption in [
+                "26°",
+                "Ready",
+                "Wood breaks 0",
+                "Foliage lost 0",
+                "Aim +",
+                "Fire",
+            ] {
+                assert!(
+                    overlay.iter().any(|t| t.text.contains(caption)),
+                    "{caption}"
+                );
             }
         }
     }

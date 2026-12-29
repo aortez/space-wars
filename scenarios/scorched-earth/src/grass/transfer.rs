@@ -422,5 +422,11 @@ impl Duel {
             );
         }
         g.prepare_damage(land);
+        if !self.shells.is_empty()
+            && g.armed()
+            && let Some(grove) = &mut g.grove
+        {
+            grove.prepare_shot(world);
+        }
     }
 }

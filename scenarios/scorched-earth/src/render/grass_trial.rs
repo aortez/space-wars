@@ -11,11 +11,12 @@ const BUTTONS: [(Command, &str); 7] = [
     (Command::Reset, "Reset"),
 ];
 
-const GROVE: [(Command, &str); 6] = [
+const GROVE: [(Command, &str); 7] = [
     (Command::DriveLeft, "Drive left"),
     (Command::DriveRight, "Drive right"),
     (Command::Select, "Switch tank"),
     (Command::Collapse, "Cut bank"),
+    (Command::Barrage, "Live fire"),
     (Command::Shape, "Dirt shape"),
     (Command::Reset, "Reset"),
 ];
@@ -33,10 +34,10 @@ const RANGE: [(Command, &str); 9] = [
 ];
 
 fn buttons(trial: &grass::Trial) -> impl Iterator<Item = (Command, &'static str, Vec2, Vec2)> {
-    let buttons: &[_] = if trial.grove.is_some() {
-        &GROVE
-    } else if trial.armed() {
+    let buttons: &[_] = if trial.armed() {
         &RANGE
+    } else if trial.grove.is_some() {
+        &GROVE
     } else {
         &BUTTONS
     };

@@ -209,7 +209,7 @@ impl Plot {
             let end = if let Some(hit) = hit {
                 Some((
                     state.placement.point_from_world(hit.point),
-                    struck(entities, player, hit.collider),
+                    struck(state, player, hit.collider),
                     trace.age + 1,
                 ))
             } else {

@@ -53,7 +53,7 @@ impl HostKeys {
         internal
     }
 
-    fn decode(&self, internal_key: u64) -> Option<u64> {
+    pub(super) fn decode(&self, internal_key: u64) -> Option<u64> {
         let index = usize::try_from(internal_key.checked_sub(2)?).ok()?;
         self.to_host.get(index).copied()
     }

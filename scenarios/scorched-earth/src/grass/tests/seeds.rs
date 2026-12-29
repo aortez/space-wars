@@ -102,7 +102,7 @@ fn cutting_the_head_stops_release_but_cannot_recall_a_paid_seed() {
     for t in o.tissues.iter().filter(|t| t.organism == seed.parent) {
         assert!(damage.absorb(engine_rapier::grass::damage::TISSUE | t.id, 1.));
     }
-    s.duel.finish_grass_damage(&s.physics, &[]);
+    s.duel.finish_grass_damage(&mut s.physics, &[]);
     assert!(
         observed(&s)
             .tissues

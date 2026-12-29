@@ -133,25 +133,37 @@ impl Duel {
             tank.next_shot = self.tick;
             // Fixed range sights. The actual shot still depends on the hill,
             // the moving muzzle, and any subsequent change of aim or power.
-            tank.elevation = 22_f32.to_radians();
+            tank.elevation = if g.grove.is_some() { 26_f32 } else { 22_f32 }.to_radians();
             tank.speed = 36.;
         }
     }
 
-    pub(crate) fn finish_grass_damage(&mut self, world: &PhysicsWorld, events: &[WeaponEvent]) {
+    pub(crate) fn finish_grass_damage(&mut self, world: &mut PhysicsWorld, events: &[WeaponEvent]) {
         let Some(g) = self.grass.as_mut() else { return };
+        if let Some(grove) = &mut g.grove {
+            grove.settle(world, events);
+        }
         let Some(damage) = &mut g.damage else { return };
         let _span = engine_rapier::profile::span("grass_damage");
         for event in events {
-            damage.record(event);
-            if let WeaponEvent::Delivered {
-                recipient: engine_rapier::world::weapon::Recipient::Tissue(_),
+            let WeaponEvent::Delivered {
+                recipient: engine_rapier::world::weapon::Recipient::Tissue(key),
                 part,
                 outcome,
                 ..
             } = event
-                && outcome.failed[0]
+            else {
+                continue;
+            };
+            if !self
+                .host_keys
+                .decode(*key)
+                .is_some_and(|k| k >= engine_rapier::grass::damage::TISSUE)
             {
+                continue;
+            }
+            damage.record(event);
+            if outcome.failed[0] {
                 match part {
                     engine_material::Part::Kinetic => g.hits.projectile += 1,
                     engine_material::Part::Payload => g.hits.blast += 1,
