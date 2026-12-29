@@ -171,8 +171,8 @@ grass and moss receivers that lost some sunlight at the last reading.
 Drive either tank with the guns parked. **Reset** restores the original
 trees and hill. **Dirt shape** switches between Angular and Round.
 Use `SPACEWARS_SCORCHED_TRIAL=evergreen-round` to start on Round dirt.
-**J** leaves the experiment for the barrage scene. Ordinary duels still
-grow grass and moss alone. Live fire around trees belongs to #322.
+**J** arms the tanks. Press it again to leave for the barrage scene.
+Ordinary duels still grow grass and moss alone.
 
 ### Cut the ground away (#321)
 
@@ -203,6 +203,86 @@ by the packing offset. A refused cut moves nothing. A severed grip stays
 gone even if the dirt returns. Only new growth paid for by living tissue
 in eligible soil makes a new grip. Dead wood can hold a load but cannot
 take up water or pass reserves between living sections.
+
+### Live fire in the pines (#322)
+
+Start the evergreen trial on seed 320. Let the tanks settle for three
+seconds, then choose **Live fire**, press **J** or use the left shoulder
+button. Keep the first tank at **26° and 36 m/s**. Choose **Fire**, press
+**Space** or use the bottom face button. Watch the lower left branch,
+then the trunk as the weight above the break comes down. Try **Reset**
+and six taps of **Aim +** after arming to hit the upper trunk at 44°.
+You can also cut the bank before arming, or use **K** while armed.
+
+The strip shows the last hard hit, broken wood joints, pieces of foliage
+lost to weapons and remaining grips across both trees. In
+`scorched_grass.evergreen`, `last_hit` pairs the target kind with the
+shot ID. `weapon_work` and `contact_work` count irreversible work in wood,
+`crown_work` counts work in sprays and cones, and `push_energy` counts
+the burst energy spent moving wood. These totals reset with the scene.
+
+The tank, trunk and branches stop a round on their colliders. A round
+can tear through sprays and cones on the way. The [same cannon](#armor-and-shells)
+divides a single payload by the directions the recipients fill at the
+burst. Each wood segment keeps its own body and material through a break.
+The duel settles contact work first, then shell work and pushes, then
+releases spent joints before changing the ground. The next bending load
+sees only the capacity left in that section. A later collision can spend
+energy from the actual motion of a falling piece.
+
+With either dirt shape the first shot hit a limb at (−9.49, 1.54) m.
+It broke 24 joints and stripped six pieces of foliage. The wood took
+3,758 kJ of irreversible work and the crown took 0.54 kJ. The burst spent
+52.39 kJ pushing 37 distinct wood bodies. The 44° shot hit the trunk at
+(−7.74, 9.68) m and broke 16 joints. At 20° the crater transferred one
+grip to a loose grain. With capacity for only one grain, the hill kept
+all 28 grips and the same shot still did the same damage.
+
+**A low branch can bring the burst closer.** The comparison placed a
+tank under the crown near x = −13 m. At 26° the round passed above it,
+struck wood and left it at 95.35% health. The armor absorbed 1,587 kJ
+and the tank's push cost 18.73 kJ. On the same hill with grass and moss
+alone, the round hit the far slope at (35, −7.25) m. The target kept all its health.
+
+#### What a falling pine does to a tank
+
+The seed-320 tests release the whole 37.82 t uprooted pine sideways
+from rest, with its base 12.5 m above and 6 m to the right of the tank.
+In five seconds the sprung tank moved 0.93 m down the slope. The pine
+broke 11 joints. The fastest wood contact closed at 11.56 m/s. The old
+rigid hull barely moved, six joints broke and the fastest contact closed
+at 9.53 m/s. Both tanks retained **100% health**. The rigid hull is a
+contact fixture using the geometry from before #766. Play uses sprung
+wheels throughout.
+
+For a repeatable comparison, release one 2 × 1 m trunk section 12.5 m
+above the chassis center. Its mass is 2.40 t, inertia 1.00 t·m² and
+fracture capacity 440 kJ. Mass and inertia in those units are 27.29 and
+24.74 for the chassis, 2.87 and 0.606 for each wheel and 38.80 and 45.23
+for the old hull. All the patches below span 2 m into the screen. The
+plate is 0.20 m deep and the wood deforms over the patch width. The
+[reference materials](design/material-damage.md) yield at 5,500 kPa for
+wood and 20,000 kPa for armor.
+
+| Contact | Closing m/s | Patch m | Effective t | Available kJ | Peak kPa | Wood loss kJ | Armor loss kJ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gentle first touch | 1.54 | 0.250 | 1.016 | 1.21 | 2,498 | 0 | 0 |
+| Gravity drop, chassis | 11.98 | 0.250 | 1.029 | 73.84 | 5,854 | 72.99 | 0 |
+| Gravity drop, rigid hull | 11.41 | 0.250 | 1.156 | 75.20 | 5,861 | 74.34 | 0 |
+| Return onto rigid hull | 12.62 | 0.250 | 0.770 | 61.34 | 5,790 | 60.50 | 0 |
+| Severe blow, chassis | 68.21 | 0.612 | 2.077 | 4,833 | 8,812 | 440 | 0 |
+| Same blow, wheel | 136.65 | 0.325 | 1.327 | 12,390 | 21,378 | 0 | 183.44 |
+
+Both stock and reference wheel settings gave the same results. The
+gravity drop depressed the chassis 7.6 cm and left 83.41% of the wood
+capacity. Resting weight caused no continuing loss. In the severe test
+the section started corner first at 155 m/s. The wheel patch exceeded
+the armor limit by 6.9% and left the tank at **99.46%**. For comparison,
+a cannon round fired straight down at 25 m/s from 6 m above that tank
+cost it 12,858 kJ of armor and left **62.30%**.
+
+Run the range and drop checks with
+`cargo test --locked -p scenario-scorched-earth --lib evergreen::tests::fire -- --nocapture`.
 
 ### Where the trees fit
 
