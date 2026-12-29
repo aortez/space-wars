@@ -18,14 +18,14 @@ use spacewars_control::{
     StageClockDate, StageClockTime, StageLeaseBinding, StagePlayScript,
 };
 
-use super::audio::{CaptionTimeline, Narrator, SIM_HZ, seconds_to_sim_ticks};
-use super::encode::VideoEncoder;
 use crate::MainWindow;
 use crate::client_scenarios::{ClockTimeSource, ScenarioStartMode};
 use crate::host::{self, HostedScenario};
 use crate::input::ClientInput;
 use crate::raster::{RasterOptions, RasterRenderer};
 use crate::render::{self, Viewport};
+use engine_client::film_media::audio::{CaptionTimeline, Narrator, SIM_HZ, seconds_to_sim_ticks};
+use engine_client::film_media::encode::VideoEncoder;
 
 const DEFAULT_CLOCK_START_TIME: StageClockTime = StageClockTime {
     hour: 20,
@@ -573,21 +573,10 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                     Ok(())
                 } else {
                     let snapshot = scenario.scene_state_snapshot(1, false);
-                    let actors: Vec<String> = snapshot
-                        .actors
-                        .iter()
-                        .map(|actor| match &actor.lease {
-                            Some(lease) => format!(
-                                "{}({}:{}#{})",
-                                actor.id, actor.posture, lease.status, lease.lease_id
-                            ),
-                            None => format!("{}({})", actor.id, actor.posture),
-                        })
-                        .collect();
                     Err(format!(
-                        "wait timed out after {timeout_seconds:.2}s for ({}); actors=[{}]",
+                        "wait timed out after {timeout_seconds:.2}s for ({}); {}",
                         condition.description(),
-                        actors.join(", ")
+                        condition.timeout_diagnostics(&snapshot, &leases)
                     ))
                 }
             }
@@ -972,10 +961,10 @@ mod tests {
             },
             beats: vec![
                 StageBeat::Wait {
-                    condition: StageWaitCondition {
+                    condition: Box::new(StageWaitCondition {
                         actor_present: Some("spacewars.ship:0".into()),
                         ..Default::default()
-                    },
+                    }),
                     timeout_seconds: 2.0,
                     label: Some("ship 0 ready".into()),
                 },
@@ -1023,10 +1012,10 @@ mod tests {
         timeout_script.title_card_seconds = 0.0;
         timeout_script.narration.enabled = false;
         timeout_script.beats = vec![StageBeat::Wait {
-            condition: StageWaitCondition {
+            condition: Box::new(StageWaitCondition {
                 actor_present: Some("clock.duck".into()),
                 ..Default::default()
-            },
+            }),
             timeout_seconds: 0.5,
             label: Some("impossible duck".into()),
         }];
@@ -1126,11 +1115,11 @@ mod tests {
                 save_lease_as: Some("leave".into()),
             },
             StageBeat::Wait {
-                condition: StageWaitCondition {
+                condition: Box::new(StageWaitCondition {
                     lease_ref: Some("leave".into()),
                     lease_status: Some("arrived".into()),
                     ..Default::default()
-                },
+                }),
                 timeout_seconds: 12.0,
                 label: Some("early exit arrives".into()),
             },
@@ -1218,12 +1207,194 @@ mod tests {
             };
             let out = run_stage_script(&narrated, &mut s, &mut n).unwrap();
             assert!(out.result.ok);
-            let audio_capacity =
-                super::super::audio::samples_for_video_frames(out.result.total_frames, fps);
+            let audio_capacity = engine_client::film_media::audio::samples_for_video_frames(
+                out.result.total_frames,
+                fps,
+            );
             assert!(
                 audio_capacity >= 25_350,
                 "fps={fps}: video audio capacity {audio_capacity} truncated 25,350-sample clip"
             );
         }
+    }
+
+    #[test]
+    fn rendered_speech_bubbles_and_caption_bar_containment_and_sizing() {
+        use crate::director::{SpeechBubbleTable, overlay_speech_bubbles};
+        use engine_common::{Camera2, RenderFrame, RenderPoint};
+        use spacewars_control::{
+            SceneActor, SceneActorController, SceneActorKind, SceneState, SpeechBubbleStyle,
+        };
+
+        ensure_software_platform().expect("install Slint software platform");
+        let ui = MainWindow::new().expect("create MainWindow");
+        ui.show().expect("show MainWindow");
+        let window = FILM_WINDOWS
+            .with(|windows| windows.borrow().last().cloned())
+            .expect("film software window");
+        let (width, height) = (640u32, 360u32);
+        window.set_size(PhysicalSize::new(width, height));
+        reset_film_window(&ui);
+
+        let viewport = Viewport::new(width as f32, height as f32);
+        let mut raster = RasterRenderer::new();
+        let mut bg_buf = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        let mut fg_buf = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+
+        let state = SceneState {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            scenario: "clock".into(),
+            scenario_revision: 1,
+            tick: 1,
+            paused: false,
+            game_over: false,
+            clock: None,
+            spacewars: None,
+            actors: vec![SceneActor {
+                id: "clock.duck".into(),
+                kind: SceneActorKind::Duck,
+                seat: None,
+                pos: [0.0, -4.0],
+                vel: [0.0, 0.0],
+                posture: "grounded".into(),
+                health: None,
+                energy: None,
+                controller: SceneActorController::Scripted,
+                brain: Some("scripted".into()),
+                facing: Some("right".into()),
+                saying: None,
+                current_goal: None,
+                lease: None,
+            }],
+            completed_leases: Vec::new(),
+        };
+
+        for sample in [
+            "11111111111111111111",
+            "11:11:11 11/11/1111",
+            "WWWWWWWWWWWWWWWWWWWW",
+        ] {
+            let mut bubbles = SpeechBubbleTable::default();
+            bubbles
+                .set("clock.duck", sample, SpeechBubbleStyle::Speech, 4000)
+                .unwrap();
+            let mut frames = vec![RenderFrame::new(Camera2::new(RenderPoint::ZERO, 60.0))];
+            overlay_speech_bubbles(
+                &mut frames,
+                viewport,
+                render::FrameLayout::EqualHorizontal,
+                &state,
+                &bubbles,
+            );
+            let image = raster.image_from_frames_with_layout(
+                &frames,
+                viewport,
+                render::FrameLayout::EqualHorizontal,
+                RasterOptions::default(),
+            );
+            ui.set_raster_frame(image);
+            ui.set_raster_visible(true);
+
+            // Pass 1: bubble polygon background without text overlay.
+            host::update_scene_primitives(&ui, Vec::new());
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(bg_buf.make_mut_slice(), width as usize);
+            });
+
+            // Pass 2: same bubble with Slint text overlay enabled.
+            let overlay = render::raster_text_overlay(
+                &frames,
+                viewport,
+                render::FrameLayout::EqualHorizontal,
+            );
+            assert!(
+                !overlay.is_empty(),
+                "sample {sample:?} produced no text primitives"
+            );
+            host::update_scene_primitives(&ui, overlay);
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(fg_buf.make_mut_slice(), width as usize);
+            });
+
+            let mut changed_inside = 0usize;
+            let mut changed_outside = 0usize;
+            for (bg, fg) in bg_buf.as_slice().iter().zip(fg_buf.as_slice().iter()) {
+                if bg == fg {
+                    continue;
+                }
+                // Cream speech bubble fill pixels are bright (> 200 across RGB);
+                // outside scene pixels are near black (< 40).
+                if bg.r > 200 && bg.g > 200 && bg.b > 190 {
+                    changed_inside += 1;
+                } else {
+                    changed_outside += 1;
+                }
+            }
+            assert!(
+                changed_inside > 40,
+                "sample {sample:?} rendered too few text pixels inside bubble ({changed_inside})"
+            );
+            assert_eq!(
+                changed_outside, 0,
+                "sample {sample:?} leaked {changed_outside} text pixels outside the speech bubble background"
+            );
+        }
+
+        // Part 2: narrator caption bar shrink-wrap + 640x240 boundary two-line fit.
+        let (width, height) = (640u32, 240u32);
+        window.set_size(PhysicalSize::new(width, height));
+        reset_film_window(&ui);
+        ui.set_raster_visible(false);
+        host::update_scene_primitives(&ui, Vec::new());
+
+        let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        let render_bounds = |caption: &str, buf: &mut SharedPixelBuffer<Rgb8Pixel>| -> (u32, u32) {
+            ui.set_film_caption_text(SharedString::from(caption));
+            ui.set_film_caption_visible(true);
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(buf.make_mut_slice(), width as usize);
+            });
+            let slice = buf.as_slice();
+            let (mut min_x, mut max_x) = (width, 0u32);
+            let (mut min_y, mut max_y) = (height, 0u32);
+            for y in 0..height {
+                for x in 0..width {
+                    let px = slice[(y * width + x) as usize];
+                    // Caption pill border/text stands out clearly above the dark window background.
+                    if px.r > 40 || px.g > 40 || px.b > 50 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            assert!(
+                max_x > min_x && max_y > min_y,
+                "caption {caption:?} rendered empty"
+            );
+            (max_x - min_x + 1, max_y - min_y + 1)
+        };
+
+        // 1. Short caption shrink-wraps well below the 86% max width (550px).
+        let (short_w, short_h) = render_bounds("Hi.", &mut buf);
+        assert!(
+            short_w < 240,
+            "expected short caption pill to shrink-wrap (<240px), got {short_w}px"
+        );
+
+        // 2. Boundary two-line caption at 640x240 fits in two lines without
+        //    hitting the 0.24 * 240 = 57.6px three-line truncation cap.
+        let boundary_two_line =
+            "Act One\nThe clock duck and two crows debate who owns the midnight stage now";
+        let (two_w, two_h) = render_bounds(boundary_two_line, &mut buf);
+        assert!(two_w > short_w, "expected two-line pill wider than short");
+        assert!(
+            two_h > short_h && two_h <= 54,
+            "expected 640x240 two-line boundary caption to stay within 2-line height (got {two_h}px, short={short_h}px)"
+        );
     }
 }

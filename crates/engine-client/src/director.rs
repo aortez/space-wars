@@ -630,33 +630,68 @@ const SPEECH_FONT_PX: f32 = 16.0;
 const SPEECH_MIN_FONT_PX: f32 = 7.0;
 const SPEECH_WRAP_COLS: usize = 26;
 
-fn wrap_speech_lines(text: &str, max_cols: usize) -> Vec<String> {
+fn split_overlong_word(
+    word: &str,
+    max_width_px: f32,
+    font_px: f32,
+    max_cols: usize,
+    lines: &mut Vec<String>,
+) -> String {
+    let mut chunk = String::new();
+    for ch in word.chars() {
+        let mut candidate = chunk.clone();
+        candidate.push(ch);
+        let exceeds = !chunk.is_empty()
+            && (candidate.chars().count() > max_cols
+                || estimate_speech_line_width(&candidate, font_px) > max_width_px);
+        if exceeds {
+            lines.push(std::mem::take(&mut chunk));
+            if lines.len() >= 4 {
+                return String::new();
+            }
+        }
+        chunk.push(ch);
+    }
+    chunk
+}
+
+fn wrap_speech_lines(text: &str, max_width_px: f32, font_px: f32, max_cols: usize) -> Vec<String> {
+    let max_cols = max_cols.max(1);
+    let max_width_px = max_width_px.max(font_px);
     let mut lines = Vec::new();
     let mut current = String::new();
     for word in text.split_whitespace() {
-        let word_len = word.chars().count();
-        if current.is_empty() {
-            if word_len <= max_cols {
-                current.push_str(word);
-            } else {
-                let mut chunk = String::new();
-                for ch in word.chars() {
-                    if chunk.chars().count() >= max_cols {
-                        lines.push(std::mem::take(&mut chunk));
-                    }
-                    chunk.push(ch);
-                }
-                current = chunk;
-            }
-        } else if current.chars().count() + 1 + word_len <= max_cols {
-            current.push(' ');
-            current.push_str(word);
-        } else {
-            lines.push(std::mem::take(&mut current));
-            current.push_str(word);
-        }
         if lines.len() >= 4 {
             break;
+        }
+        let word_fits = word.chars().count() <= max_cols
+            && estimate_speech_line_width(word, font_px) <= max_width_px;
+        if current.is_empty() {
+            if word_fits {
+                current.push_str(word);
+            } else {
+                current = split_overlong_word(word, max_width_px, font_px, max_cols, &mut lines);
+            }
+        } else {
+            let mut candidate = current.clone();
+            candidate.push(' ');
+            candidate.push_str(word);
+            if candidate.chars().count() <= max_cols
+                && estimate_speech_line_width(&candidate, font_px) <= max_width_px
+            {
+                current = candidate;
+            } else {
+                lines.push(std::mem::take(&mut current));
+                if lines.len() >= 4 {
+                    break;
+                }
+                if word_fits {
+                    current.push_str(word);
+                } else {
+                    current =
+                        split_overlong_word(word, max_width_px, font_px, max_cols, &mut lines);
+                }
+            }
         }
     }
     if !current.is_empty() && lines.len() < 4 {
@@ -785,11 +820,6 @@ pub(crate) fn overlay_speech_bubbles(
             let anchor_x = norm.x * pane.width;
             let anchor_y = norm.y * pane.height;
 
-            let wrap_cols = ((pane.width * 0.72) / (base_font_px * 0.56).max(1.0))
-                .floor()
-                .clamp(6.0, SPEECH_WRAP_COLS as f32) as usize;
-            let mut lines = wrap_speech_lines(&bubble.text, wrap_cols);
-
             let mut font_px = base_font_px;
             let mut line_h = font_px * 1.28;
             let mut pad_y = font_px * 0.55;
@@ -803,26 +833,36 @@ pub(crate) fn overlay_speech_bubbles(
                 font_px = needed_px.min(base_font_px);
                 line_h = font_px * 1.28;
                 pad_y = font_px * 0.55;
-                lines.truncate(1);
-            } else if lines.len() > max_fit_lines {
-                lines.truncate(max_fit_lines);
+            }
+            let pad_x = font_px * 0.72;
+            let max_bubble_hw = (pane.width * 0.44).min(max_hw);
+            let max_text_w_px = (2.0 * max_bubble_hw - 2.0 * pad_x).max(font_px * 2.0);
+            let wrap_cols = ((pane.width * 0.72) / (font_px * 0.56).max(1.0))
+                .floor()
+                .clamp(6.0, SPEECH_WRAP_COLS as f32) as usize;
+            let mut lines = wrap_speech_lines(&bubble.text, max_text_w_px, font_px, wrap_cols);
+            let limit_lines = max_fit_lines.max(1);
+            if lines.len() > limit_lines {
+                lines.truncate(limit_lines);
                 if let Some(last) = lines.last_mut()
                     && !last.ends_with('…')
                 {
+                    while !last.is_empty() {
+                        let mut with_ellipsis = last.clone();
+                        with_ellipsis.push('…');
+                        if estimate_speech_line_width(&with_ellipsis, font_px) <= max_text_w_px {
+                            break;
+                        }
+                        last.pop();
+                    }
                     last.push('…');
                 }
             }
-            let char_w = font_px * 0.56;
-            let pad_x = font_px * 0.7;
-            let max_chars = lines
+            let max_line_w = lines
                 .iter()
-                .map(|l| l.chars().count())
-                .max()
-                .unwrap_or(1)
-                .max(3) as f32;
-            let hw = (max_chars * char_w * 0.5 + pad_x)
-                .min(pane.width * 0.44)
-                .min(max_hw);
+                .map(|l| estimate_speech_line_width(l, font_px))
+                .fold(font_px * 1.8, f32::max);
+            let hw = (max_line_w * 0.5 + pad_x).min(max_bubble_hw);
             let hh = (lines.len() as f32 * line_h * 0.5 + pad_y)
                 .max(line_h * 0.65)
                 .min(max_hh);
@@ -937,6 +977,24 @@ pub(crate) fn overlay_speech_bubbles(
             }
         }
     }
+}
+
+/// Conservative glyph-width approximation in logical pixels so comic speech
+/// bubbles contain tabular digits and proportional glyphs safely around
+/// Slint-centered lines.
+fn estimate_speech_line_width(line: &str, font_px: f32) -> f32 {
+    let units: f32 = line
+        .chars()
+        .map(|ch| match ch {
+            '0'..='9' => 0.60,
+            ' ' | '\'' | '`' | '.' | ',' | ':' | ';' | '!' | '|' | 'i' | 'l' | 'I' | 'j' => 0.34,
+            'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' | '/' => 0.44,
+            'W' | 'M' | 'm' | 'w' | '@' | '%' | 'Q' | 'O' | 'G' | 'D' | 'H' | 'N' | 'U' => 0.80,
+            c if c.is_ascii_uppercase() => 0.68,
+            _ => 0.58,
+        })
+        .sum();
+    units * font_px * 1.10
 }
 
 /// Scripted testbed Clock Tank controller translating a world-space move goal
@@ -1765,12 +1823,21 @@ mod tests {
             "expected multi-line bubble on rotated camera"
         );
         assert!(
+            rot_overlay.iter().all(|p| p.text_centered),
+            "speech bubble lines must use exact Slint centering"
+        );
+        assert!(
             (rot_overlay[1].text_y - rot_overlay[0].text_y) > 8.0,
             "rotated-camera speech lines must stack downward in screen Y ({:?})",
             rot_overlay
                 .iter()
                 .map(|p| (p.text.as_str(), p.text_x, p.text_y))
                 .collect::<Vec<_>>()
+        );
+        assert!(
+            estimate_speech_line_width("iiiiiiiiii", 16.0)
+                < estimate_speech_line_width("WWWWWWWWWW", 16.0) * 0.5,
+            "narrow glyphs should size bubbles noticeably tighter than wide glyphs"
         );
     }
 }

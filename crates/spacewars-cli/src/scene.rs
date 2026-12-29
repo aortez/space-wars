@@ -708,14 +708,16 @@ fn execute_live_beat(
             timeout_seconds,
             label,
         } => wait_live_condition(
-            client,
-            revision,
+            LivePlayContext {
+                client,
+                revision,
+                overall_deadline,
+                json,
+            },
             condition,
             leases,
             Duration::from_secs_f32(*timeout_seconds),
-            overall_deadline,
             label.as_deref(),
-            json,
         ),
     }
 }
@@ -756,20 +758,25 @@ fn sleep_checking_revision(
     }
 }
 
-fn wait_live_condition(
-    client: &ControlClient,
+#[derive(Clone, Copy)]
+struct LivePlayContext<'a> {
+    client: &'a ControlClient,
     revision: u64,
+    overall_deadline: Instant,
+    json: bool,
+}
+
+fn wait_live_condition(
+    ctx: LivePlayContext<'_>,
     condition: &StageWaitCondition,
     leases: &BTreeMap<String, StageLeaseBinding>,
     timeout: Duration,
-    overall_deadline: Instant,
     label: Option<&str>,
-    json: bool,
 ) -> Result<(), CliError> {
-    let deadline_at = capped_deadline(timeout, overall_deadline)?;
+    let deadline_at = capped_deadline(timeout, ctx.overall_deadline)?;
     let mut last: Option<SceneState> = None;
     loop {
-        let state = match client.scene_state_before(deadline_at) {
+        let state = match ctx.client.scene_state_before(deadline_at) {
             Ok(state) => state,
             Err(spacewars_control::ControlClientError::DeadlineElapsed) => break,
             Err(spacewars_control::ControlClientError::Io(ref err))
@@ -780,13 +787,13 @@ fn wait_live_condition(
             {
                 break;
             }
-            Err(error) => return Err(control_error(error, json)),
+            Err(error) => return Err(control_error(error, ctx.json)),
         };
-        if state.scenario_revision != revision {
+        if state.scenario_revision != ctx.revision {
             return Err(stale_revision_error(
-                revision,
+                ctx.revision,
                 state.scenario_revision,
-                json,
+                ctx.json,
             ));
         }
         if condition.matches(&state, leases) {
@@ -799,17 +806,17 @@ fn wait_live_condition(
         }
         thread::sleep(Duration::from_millis(25).min(remaining));
     }
-    if Instant::now() >= overall_deadline {
-        return Err(max_duration_error(json));
+    if Instant::now() >= ctx.overall_deadline {
+        return Err(max_duration_error(ctx.json));
     }
     let prefix = label.map_or_else(String::new, |l| format!("{l}: "));
     let detail = match last {
         Some(state) => format!(
-            "{prefix}timed out waiting for ({}); last rev={} tick={} actors={}",
+            "{prefix}timed out waiting for ({}); last rev={} tick={}; {}",
             condition.description(),
             state.scenario_revision,
             state.tick,
-            state.actors.len()
+            condition.timeout_diagnostics(&state, leases)
         ),
         None => format!(
             "{prefix}timed out waiting for ({})",
@@ -822,7 +829,7 @@ fn wait_live_condition(
             detail,
             None,
         ))),
-        json,
+        ctx.json,
     ))
 }
 

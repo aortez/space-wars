@@ -466,7 +466,7 @@ fn parse_two_digit(raw: &str, label: &str, full: &str) -> Result<u8, ProtocolErr
 }
 
 const fn is_leap_year(year: u16) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
 const fn days_in_month(year: u16, month: u8) -> u8 {
@@ -661,7 +661,7 @@ pub struct StageWaitCondition {
     pub brain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_kind: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub event_idle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock_lifecycle: Option<String>,
@@ -1062,6 +1062,86 @@ impl StageWaitCondition {
             parts.join(", ")
         }
     }
+
+    fn collect_lease_refs(&self, out: &mut Vec<String>) {
+        if let Some(lease_ref) = &self.lease_ref
+            && !out.contains(lease_ref)
+        {
+            out.push(lease_ref.clone());
+        }
+        if let Some(all) = &self.all {
+            for child in all {
+                child.collect_lease_refs(out);
+            }
+        }
+        if let Some(any) = &self.any {
+            for child in any {
+                child.collect_lease_refs(out);
+            }
+        }
+    }
+
+    /// Formats compact timeout diagnostics summarizing awaited `lease_ref`
+    /// statuses (active, completed, expired, or unbound) alongside each live
+    /// actor's posture, canonical-meter position, and active lease.
+    pub fn timeout_diagnostics(
+        &self,
+        state: &SceneState,
+        leases: &BTreeMap<String, StageLeaseBinding>,
+    ) -> String {
+        let mut lease_refs = Vec::new();
+        self.collect_lease_refs(&mut lease_refs);
+        let mut sections = Vec::new();
+        if !lease_refs.is_empty() {
+            let lease_parts: Vec<String> = lease_refs
+                .iter()
+                .map(|alias| match leases.get(alias) {
+                    Some(binding) => {
+                        let status = if let Some(active) = state
+                            .actors
+                            .iter()
+                            .filter(|actor| actor_id_matches(&actor.id, &binding.actor))
+                            .find_map(|actor| {
+                                actor
+                                    .lease
+                                    .as_ref()
+                                    .filter(|lease| lease.lease_id == binding.lease_id)
+                            }) {
+                            active.status.clone()
+                        } else if let Some(completed) =
+                            state.completed_leases.iter().find(|entry| {
+                                actor_id_matches(&entry.actor, &binding.actor)
+                                    && entry.lease_id == binding.lease_id
+                            })
+                        {
+                            format!("completed:{}", completed.status)
+                        } else {
+                            "not_in_snapshot".to_owned()
+                        };
+                        format!("{alias}({}#{}:{status})", binding.actor, binding.lease_id)
+                    }
+                    None => format!("{alias}(unbound)"),
+                })
+                .collect();
+            sections.push(format!("leases=[{}]", lease_parts.join(", ")));
+        }
+        let actors: Vec<String> = state
+            .actors
+            .iter()
+            .map(|actor| {
+                let pos = format!("@{:.0},{:.0}", actor.pos[0], actor.pos[1]);
+                match &actor.lease {
+                    Some(lease) => format!(
+                        "{}({}{pos};{}#{})",
+                        actor.id, actor.posture, lease.status, lease.lease_id
+                    ),
+                    None => format!("{}({}{pos})", actor.id, actor.posture),
+                }
+            })
+            .collect();
+        sections.push(format!("actors=[{}]", actors.join(", ")));
+        sections.join("; ")
+    }
 }
 
 /// One dramatic or tactical beat in a [`StagePlayScript`].
@@ -1119,7 +1199,7 @@ pub enum StageBeat {
     Brain { actor: String, brain: String },
     /// Step the simulation until `condition` matches or `timeout_seconds` elapses.
     Wait {
-        condition: StageWaitCondition,
+        condition: Box<StageWaitCondition>,
         #[serde(default = "default_stage_wait_timeout_seconds")]
         timeout_seconds: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1243,13 +1323,17 @@ impl StagePlayScript {
             )));
         };
 
-        if !(STAGE_MIN_WIDTH..=STAGE_MAX_WIDTH).contains(&self.width) || self.width % 2 != 0 {
+        if !(STAGE_MIN_WIDTH..=STAGE_MAX_WIDTH).contains(&self.width)
+            || !self.width.is_multiple_of(2)
+        {
             return Err(ProtocolError::InvalidInput(format!(
                 "width {} must be an even integer in {STAGE_MIN_WIDTH}..={STAGE_MAX_WIDTH}",
                 self.width
             )));
         }
-        if !(STAGE_MIN_HEIGHT..=STAGE_MAX_HEIGHT).contains(&self.height) || self.height % 2 != 0 {
+        if !(STAGE_MIN_HEIGHT..=STAGE_MAX_HEIGHT).contains(&self.height)
+            || !self.height.is_multiple_of(2)
+        {
             return Err(ProtocolError::InvalidInput(format!(
                 "height {} must be an even integer in {STAGE_MIN_HEIGHT}..={STAGE_MAX_HEIGHT}",
                 self.height
@@ -1696,7 +1780,7 @@ impl StagePlayScript {
         let mut duck_center = DirectorGoal::new(
             DirectorDirective::GoTo,
             DirectorTarget::Floor { x: -12.0 },
-            10_000,
+            14_000,
         );
         duck_center.arrival_radius = Some(2.5);
 
@@ -1817,7 +1901,7 @@ impl StagePlayScript {
                     ],
                 },
                 StageBeat::Wait {
-                    condition: StageWaitCondition {
+                    condition: Box::new(StageWaitCondition {
                         all: Some(vec![
                             StageWaitCondition {
                                 actor_present: Some("clock.duck".into()),
@@ -1829,7 +1913,7 @@ impl StagePlayScript {
                             },
                         ]),
                         ..Default::default()
-                    },
+                    }),
                     timeout_seconds: 12.0,
                     label: Some("both visitors enter".into()),
                 },
@@ -1858,11 +1942,11 @@ impl StagePlayScript {
                     ],
                 },
                 StageBeat::Wait {
-                    condition: StageWaitCondition {
+                    condition: Box::new(StageWaitCondition {
                         lease_ref: Some("duck_mark".into()),
                         lease_status: Some("arrived".into()),
                         ..Default::default()
-                    },
+                    }),
                     timeout_seconds: 12.0,
                     label: Some("duck reaches stage mark".into()),
                 },
@@ -1927,7 +2011,7 @@ impl StagePlayScript {
                     ],
                 },
                 StageBeat::Wait {
-                    condition: StageWaitCondition {
+                    condition: Box::new(StageWaitCondition {
                         all: Some(vec![
                             StageWaitCondition {
                                 lease_ref: Some("duck_exit".into()),
@@ -1941,7 +2025,7 @@ impl StagePlayScript {
                             },
                         ]),
                         ..Default::default()
-                    },
+                    }),
                     timeout_seconds: 15.0,
                     label: Some("both visitors exit".into()),
                 },
@@ -1990,6 +2074,34 @@ impl StagePlayScript {
             ],
             "clock_time_formats": ["12-hour", "24-hour"],
             "valid_lease_statuses": VALID_LEASE_STATUSES,
+            "scenario_guides": {
+                "clock": {
+                    "actors": ["clock.duck", "clock.crow:0..3", "clock.tank:0..1", "clock.lamp:left", "clock.lamp:right"],
+                    "scale": "Aspect-dependent arena (roughly x in -68..68 m at 16:9; digits span roughly y in -18..18 m). Inspect arena_bounds, floor_y, and digits in live scene state for exact bounds.",
+                    "tips": [
+                        "Co-stage duck + crow with parallel trigger beats (flat_stage: true on duck) and wait on actor_present.",
+                        "Use floor(x) for grounded duck marks, digit(0..3) for crow perches, exit(left|right|auto) for departures, and clock.lamp:left|right with follow/narrow/brightness for spotlights.",
+                        "Keep goal.ttl_ms >= wait.timeout_seconds * 1000 (with margin) whenever waiting on lease_status='arrived'."
+                    ]
+                },
+                "spacewars": {
+                    "actors": ["spacewars.ship:0", "spacewars.ship:1", "spacewars.pilot:0", "spacewars.pilot:1"],
+                    "scale": "Orbital star system spanning hundreds of meters centered at (universe_radius, universe_radius), NOT (0, 0). Ships spawn slightly above unowned home planets and settle into posture='landed' after ~15-20 ticks.",
+                    "tips": [
+                        "Prefer semantic targets (actor('spacewars.ship:1') with follow or escort and optional goal.stand_off, planet(id), or nearest_unowned_planet) over guessing raw point([x, y]) coordinates.",
+                        "Wait for posture='landed' if an opening beat depends on starting landed. Because home planets start unowned until a pilot claims them, land_on nearest_unowned_planet keeps a ship on its starting planet; target the other ship or another planet(id) to launch into space.",
+                        "Supported ship/pilot directives include land_on, follow, escort, engage, hold, exit_ship, board_ship, and go_to (stand_off is an optional numeric field on goal, not a directive).",
+                        "Give orbital moves generous ttl_ms (15000..=30000) and arrival_radius (15..=40 m), or pace flyby dialogue with hold beats; always keep goal.ttl_ms >= wait.timeout_seconds * 1000 (with margin) when waiting on arrival."
+                    ]
+                },
+                "spaceling-lab": {
+                    "actors": ["spaceling_lab.spaceling"],
+                    "scale": "Single-actor canonical-meter physics lab.",
+                    "tips": [
+                        "Supports go_to, follow, hold, say, and brain swaps."
+                    ]
+                }
+            },
             "example": Self::example_clock_play(),
         })
     }
@@ -2164,6 +2276,220 @@ mod tests {
         let guide = StagePlayScript::schema_guide();
         assert_eq!(guide["schema_version"], STAGE_PLAY_SCHEMA_VERSION);
         assert!(guide["example"]["beats"].as_array().unwrap().len() >= 5);
+        assert!(guide["scenario_guides"]["clock"]["actors"].is_array());
+        assert!(guide["scenario_guides"]["spacewars"]["tips"].is_array());
+        assert!(guide["scenario_guides"]["spaceling-lab"]["actors"].is_array());
+        let example_json = serde_json::to_string(&guide["example"]).unwrap();
+        assert!(
+            !example_json.contains("\"event_idle\":false"),
+            "default false event_idle should not clutter schema example: {example_json}"
+        );
+    }
+
+    #[test]
+    fn wait_timeout_diagnostics_reports_positions_and_lease_states() {
+        let state = SceneState {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            scenario: "spacewars".into(),
+            scenario_revision: 1,
+            tick: 600,
+            paused: false,
+            game_over: false,
+            clock: None,
+            spacewars: None,
+            actors: vec![
+                SceneActor {
+                    id: "spacewars.ship:0".into(),
+                    kind: SceneActorKind::Ship,
+                    seat: Some(0),
+                    pos: [620.4, 409.6],
+                    vel: [0.0, 0.0],
+                    posture: "flying".into(),
+                    health: Some(1.0),
+                    energy: Some(1.0),
+                    controller: SceneActorController::Human,
+                    brain: None,
+                    facing: None,
+                    saying: None,
+                    current_goal: None,
+                    lease: None,
+                },
+                SceneActor {
+                    id: "spacewars.ship:1".into(),
+                    kind: SceneActorKind::Ship,
+                    seat: Some(1),
+                    pos: [1240.0, 810.0],
+                    vel: [0.0, 0.0],
+                    posture: "flying".into(),
+                    health: Some(1.0),
+                    energy: Some(1.0),
+                    controller: SceneActorController::Human,
+                    brain: None,
+                    facing: None,
+                    saying: None,
+                    current_goal: None,
+                    lease: Some(SceneLeaseStatus {
+                        lease_id: 2,
+                        directive: "follow".into(),
+                        target: "actor(spacewars.ship:0)".into(),
+                        status: "active".into(),
+                        remaining_ms: 4000,
+                    }),
+                },
+                SceneActor {
+                    id: "clock.crow:0".into(),
+                    kind: SceneActorKind::Crow,
+                    seat: None,
+                    pos: [-10.0, 14.0],
+                    vel: [0.0, 0.0],
+                    posture: "perched".into(),
+                    health: None,
+                    energy: None,
+                    controller: SceneActorController::Scripted,
+                    brain: Some("scripted".into()),
+                    facing: Some("right".into()),
+                    saying: None,
+                    current_goal: None,
+                    lease: Some(SceneLeaseStatus {
+                        lease_id: 9,
+                        directive: "hold".into(),
+                        target: "self".into(),
+                        status: "arrived".into(),
+                        remaining_ms: 3000,
+                    }),
+                },
+                SceneActor {
+                    id: "clock.crow:1".into(),
+                    kind: SceneActorKind::Crow,
+                    seat: None,
+                    pos: [18.0, 16.0],
+                    vel: [0.0, 0.0],
+                    posture: "flying".into(),
+                    health: None,
+                    energy: None,
+                    controller: SceneActorController::Scripted,
+                    brain: Some("scripted".into()),
+                    facing: Some("left".into()),
+                    saying: None,
+                    current_goal: None,
+                    lease: Some(SceneLeaseStatus {
+                        lease_id: 4,
+                        directive: "perch".into(),
+                        target: "digit(2)".into(),
+                        status: "active".into(),
+                        remaining_ms: 5000,
+                    }),
+                },
+            ],
+            completed_leases: vec![
+                SceneCompletedLease {
+                    lease_id: 3,
+                    actor: "clock.duck".into(),
+                    directive: "exit".into(),
+                    target: "exit(right)".into(),
+                    status: "arrived".into(),
+                    completed_tick: 500,
+                },
+                SceneCompletedLease {
+                    lease_id: 5,
+                    actor: "clock.crow:1".into(),
+                    directive: "exit".into(),
+                    target: "exit(left)".into(),
+                    status: "arrived".into(),
+                    completed_tick: 520,
+                },
+            ],
+        };
+        let mut leases = BTreeMap::new();
+        leases.insert(
+            "ship0_move".into(),
+            StageLeaseBinding {
+                actor: "spacewars.ship:0".into(),
+                lease_id: 1,
+            },
+        );
+        leases.insert(
+            "ship1_follow".into(),
+            StageLeaseBinding {
+                actor: "spacewars.ship:1".into(),
+                lease_id: 2,
+            },
+        );
+        leases.insert(
+            "duck_exit".into(),
+            StageLeaseBinding {
+                actor: "clock.duck".into(),
+                lease_id: 3,
+            },
+        );
+        leases.insert(
+            "flock_perch".into(),
+            StageLeaseBinding {
+                actor: "clock.crow".into(),
+                lease_id: 4,
+            },
+        );
+        leases.insert(
+            "flock_exit".into(),
+            StageLeaseBinding {
+                actor: "clock.crow".into(),
+                lease_id: 5,
+            },
+        );
+
+        let condition = StageWaitCondition {
+            all: Some(vec![
+                StageWaitCondition {
+                    lease_ref: Some("ship0_move".into()),
+                    lease_status: Some("arrived".into()),
+                    ..Default::default()
+                },
+                StageWaitCondition {
+                    lease_ref: Some("ship1_follow".into()),
+                    lease_status: Some("arrived".into()),
+                    ..Default::default()
+                },
+                StageWaitCondition {
+                    lease_ref: Some("duck_exit".into()),
+                    lease_status: Some("arrived".into()),
+                    ..Default::default()
+                },
+                StageWaitCondition {
+                    lease_ref: Some("flock_perch".into()),
+                    lease_status: Some("arrived".into()),
+                    ..Default::default()
+                },
+                StageWaitCondition {
+                    lease_ref: Some("flock_exit".into()),
+                    lease_status: Some("arrived".into()),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        };
+        let diag = condition.timeout_diagnostics(&state, &leases);
+        assert!(
+            diag.contains("ship0_move(spacewars.ship:0#1:not_in_snapshot)"),
+            "{diag}"
+        );
+        assert!(
+            diag.contains("ship1_follow(spacewars.ship:1#2:active)"),
+            "{diag}"
+        );
+        assert!(
+            diag.contains("duck_exit(clock.duck#3:completed:arrived)"),
+            "{diag}"
+        );
+        assert!(diag.contains("flock_perch(clock.crow#4:active)"), "{diag}");
+        assert!(
+            diag.contains("flock_exit(clock.crow#5:completed:arrived)"),
+            "{diag}"
+        );
+        assert!(diag.contains("spacewars.ship:0(flying@620,410)"), "{diag}");
+        assert!(
+            diag.contains("spacewars.ship:1(flying@1240,810;active#2)"),
+            "{diag}"
+        );
     }
 
     #[test]
@@ -2273,11 +2599,11 @@ mod tests {
                     style: SpeechBubbleStyle::Shout,
                 },
                 StageBeat::Wait {
-                    condition: StageWaitCondition {
+                    condition: Box::new(StageWaitCondition {
                         planet_id: Some(0),
                         planet_owner: Some(StagePlanetOwnerFilter::Unowned),
                         ..Default::default()
-                    },
+                    }),
                     timeout_seconds: 5.0,
                     label: None,
                 },
@@ -2337,11 +2663,11 @@ mod tests {
     fn rejects_undefined_and_duplicate_lease_aliases() {
         let mut play = StagePlayScript::example_clock_play();
         play.beats = vec![StageBeat::Wait {
-            condition: StageWaitCondition {
+            condition: Box::new(StageWaitCondition {
                 lease_ref: Some("never_declared".into()),
                 lease_status: Some("arrived".into()),
                 ..Default::default()
-            },
+            }),
             timeout_seconds: 5.0,
             label: None,
         }];
@@ -2523,8 +2849,10 @@ mod tests {
 
     #[test]
     fn narration_voice_rejects_flag_injection() {
-        let mut cfg = StageNarrationConfig::default();
-        cfg.voice = "-w".into();
+        let mut cfg = StageNarrationConfig {
+            voice: "-w".into(),
+            ..Default::default()
+        };
         assert!(cfg.validate().is_err());
         cfg.voice = "en-gb+f3".into();
         assert!(cfg.validate().is_ok());

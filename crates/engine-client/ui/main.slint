@@ -105,6 +105,7 @@ export struct ScenePrimitive {
     font-size: length,
     text-x: length,
     text-y: length,
+    text-centered: bool,
 }
 
 component ScenePrimitiveItem inherits Rectangle {
@@ -118,8 +119,8 @@ component ScenePrimitiveItem inherits Rectangle {
     background: #00000000;
 
     Text {
-        x: primitive.text-x;
-        y: primitive.text-y;
+        x: primitive.text-centered ? primitive.text-x - self.preferred-width / 2 : primitive.text-x;
+        y: primitive.text-centered ? primitive.text-y - self.preferred-height / 2 : primitive.text-y;
         text: primitive.text;
         color: primitive.color;
         font-size: primitive.font-size;
@@ -5578,13 +5579,17 @@ export component MainWindow inherits Window {
     }
 
     // Full-window narrator subtitle bar for offline stage filming (--film).
+    // Shrink-wraps horizontally to the unwrapped caption width (capped to
+    // 86% of the window); longer captions wrap within the height cap.
     if root.film-caption-visible && root.film-caption-text != "" && !root.film-title-card-visible: Rectangle {
         property <length> pad-x: parent.width >= 640px ? 20px : 12px;
         property <length> pad-y: parent.height >= 480px ? 8px : 6px;
         property <length> margin-x: Math.max(20px, parent.width * 0.07);
         property <length> margin-bottom: Math.max(6px, parent.height * 0.012);
-        x: self.margin-x;
-        width: parent.width - 2 * self.margin-x;
+        property <length> max-bar-w: Math.max(120px, parent.width - 2 * self.margin-x);
+        property <length> caption-font: root.height >= 640px ? 20px : (root.height >= 420px ? 16px : 13px);
+        width: Math.min(self.max-bar-w, film-caption-measure.preferred-width + 2 * self.pad-x + 4px);
+        x: (parent.width - self.width) / 2;
         height: Math.min(parent.height * 0.24, film-caption-label.preferred-height + 2 * self.pad-y);
         y: parent.height - self.height - self.margin-bottom;
         background: #070b14e0;
@@ -5593,6 +5598,13 @@ export component MainWindow inherits Window {
         border-radius: 8px;
         clip: true;
 
+        film-caption-measure := Text {
+            visible: false;
+            text: root.film-caption-text;
+            font-size: parent.caption-font;
+            font-weight: 600;
+        }
+
         film-caption-label := Text {
             x: parent.pad-x;
             y: parent.pad-y;
@@ -5600,7 +5612,7 @@ export component MainWindow inherits Window {
             height: parent.height - 2 * parent.pad-y;
             text: root.film-caption-text;
             color: #f4f7ff;
-            font-size: root.height >= 640px ? 20px : (root.height >= 420px ? 16px : 13px);
+            font-size: parent.caption-font;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;

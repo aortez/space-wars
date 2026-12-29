@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub(crate) const SAMPLE_RATE: u32 = 22_050;
-pub(crate) const SIM_HZ: u64 = 60;
+pub const SAMPLE_RATE: u32 = 22_050;
+pub const SIM_HZ: u64 = 60;
 const CHANNELS: u16 = 1;
 const BITS_PER_SAMPLE: u16 = 16;
 const BLOCK_ALIGN: u16 = CHANNELS * (BITS_PER_SAMPLE / 8);
@@ -29,7 +29,7 @@ pub(crate) const fn samples_to_sim_ticks_ceil(sample_count: usize) -> u64 {
 }
 
 /// Rounded exact 22,050 Hz PCM sample count matching `total_frames` at `fps`.
-pub(crate) const fn samples_for_video_frames(total_frames: u64, fps: u32) -> usize {
+pub const fn samples_for_video_frames(total_frames: u64, fps: u32) -> usize {
     if fps == 0 {
         return 0;
     }
@@ -37,7 +37,7 @@ pub(crate) const fn samples_for_video_frames(total_frames: u64, fps: u32) -> usi
 }
 
 /// Converts a positive duration in seconds to whole 60 Hz simulation ticks.
-pub(crate) fn seconds_to_sim_ticks(seconds: f32) -> u64 {
+pub fn seconds_to_sim_ticks(seconds: f32) -> u64 {
     if !seconds.is_finite() || seconds <= 0.0 {
         return 0;
     }
@@ -52,7 +52,7 @@ pub(crate) fn readable_caption_hold_seconds(text: &str) -> f32 {
 
 /// Pluggable speech synthesizer so tests can exercise the full caption/audio
 /// timeline deterministically without invoking external subprocesses.
-pub(crate) trait Narrator {
+pub trait Narrator {
     fn synthesize(
         &mut self,
         text: &str,
@@ -63,12 +63,12 @@ pub(crate) trait Narrator {
 }
 
 /// Production narrator invoking `espeak-ng` into a scoped temporary directory.
-pub(crate) struct EspeakNarrator<'a> {
+pub struct EspeakNarrator<'a> {
     temp_dir: &'a Path,
 }
 
 impl<'a> EspeakNarrator<'a> {
-    pub(crate) fn new(temp_dir: &'a Path) -> Self {
+    pub fn new(temp_dir: &'a Path) -> Self {
         Self { temp_dir }
     }
 }
@@ -88,7 +88,7 @@ impl Narrator for EspeakNarrator<'_> {
 /// Synthesizes one caption line through `espeak-ng` into a temporary WAV file,
 /// enforces a bounded wall-time timeout, validates the WAV payload strictly,
 /// and removes the temporary WAV file before returning.
-pub(crate) fn synthesize_espeak_pcm16(
+fn synthesize_espeak_pcm16(
     text: &str,
     voice: &str,
     rate_wpm: u16,
@@ -186,7 +186,7 @@ pub(crate) fn synthesize_espeak_pcm16(
 
 /// Strictly parses a RIFF/WAVE PCM16 mono 22,050 Hz file, verifying RIFF
 /// framing, `fmt ` parameters, chunk bounds, and `data` sample alignment.
-pub(crate) fn parse_pcm16_mono_22050_wav(bytes: &[u8]) -> Result<Vec<i16>, String> {
+fn parse_pcm16_mono_22050_wav(bytes: &[u8]) -> Result<Vec<i16>, String> {
     if bytes.len() < 12 {
         return Err("WAV payload too short for RIFF header".into());
     }
@@ -304,7 +304,7 @@ pub(crate) fn parse_pcm16_mono_22050_wav(bytes: &[u8]) -> Result<Vec<i16>, Strin
 }
 
 /// Writes a valid 22,050 Hz mono PCM16 RIFF/WAVE file.
-pub(crate) fn write_pcm16_mono_22050_wav(path: &Path, samples: &[i16]) -> Result<(), String> {
+fn write_pcm16_mono_22050_wav(path: &Path, samples: &[i16]) -> Result<(), String> {
     let data_bytes = samples
         .len()
         .checked_mul(2)
@@ -346,30 +346,30 @@ struct CaptionEvent {
 /// Unified subtitle + narration audio scheduler operating in 60 Hz video
 /// timeline ticks (`video_tick = title_card_ticks + sim_tick`).
 #[derive(Debug, Default)]
-pub(crate) struct CaptionTimeline {
+pub struct CaptionTimeline {
     events: Vec<CaptionEvent>,
     next_free_tick: u64,
 }
 
 impl CaptionTimeline {
-    pub(crate) fn clip_count(&self) -> usize {
+    pub fn clip_count(&self) -> usize {
         self.events.len()
     }
 
-    pub(crate) fn has_audio(&self) -> bool {
+    pub fn has_audio(&self) -> bool {
         self.events.iter().any(|event| event.pcm.is_some())
     }
 
     /// Monotonic 60 Hz video tick by which all scheduled captions and narration
     /// clips have finished playing (including trailing pad).
-    pub(crate) fn drain_until_tick(&self) -> u64 {
+    pub fn drain_until_tick(&self) -> u64 {
         self.next_free_tick
     }
 
     /// Schedules a narrated or silent caption starting at `now_video_tick` (or
     /// immediately after any still-playing prior caption so lines never collide),
     /// returning the 60 Hz video tick when this caption's wait window ends.
-    pub(crate) fn schedule(
+    pub fn schedule(
         &mut self,
         now_video_tick: u64,
         text: String,
@@ -413,7 +413,7 @@ impl CaptionTimeline {
     }
 
     /// Returns the caption text active on the bottom subtitle bar at `video_tick`.
-    pub(crate) fn active_subtitle(&self, video_tick: u64) -> Option<&str> {
+    pub fn active_subtitle(&self, video_tick: u64) -> Option<&str> {
         self.events
             .iter()
             .rev()
@@ -426,7 +426,7 @@ impl CaptionTimeline {
     /// Mixes all scheduled PCM clips onto an exact-length 22,050 Hz mono PCM16
     /// buffer matching `total_frames` at `fps` (padding with silence or trimming
     /// cleanly to the exact rounded video duration) and writes the WAV file.
-    pub(crate) fn write_mixed_wav(
+    pub fn write_mixed_wav(
         &self,
         path: &Path,
         total_frames: u64,

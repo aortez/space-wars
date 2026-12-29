@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 
 use chrono::Local;
 
-pub(crate) const FILM_DIR_ENV: &str = "SPACEWARS_FILM_DIR";
+pub const FILM_DIR_ENV: &str = "SPACEWARS_FILM_DIR";
 const MAX_STDERR_BYTES: usize = 32 * 1024;
 const MAX_SLUG_LEN: usize = 48;
 
@@ -19,12 +19,12 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Resolved MP4 output path alongside a RAII-guarded temporary working directory
 /// created on the same filesystem so final renames are atomic.
-pub(crate) struct ResolvedOutput {
-    pub(crate) final_path: PathBuf,
-    pub(crate) temp_dir: TempFilmDir,
+pub struct ResolvedOutput {
+    pub final_path: PathBuf,
+    pub temp_dir: TempFilmDir,
 }
 
-pub(crate) struct TempFilmDir {
+pub struct TempFilmDir {
     path: PathBuf,
 }
 
@@ -51,7 +51,7 @@ impl TempFilmDir {
         ))
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -67,7 +67,7 @@ impl Drop for TempFilmDir {
 /// (following symlinks, without creating directories inside rejected repos)
 /// and refusing to clobber existing files or dangling symlinks unless
 /// `overwrite` is set.
-pub(crate) fn resolve_output_path(
+pub fn resolve_output_path(
     explicit_output: Option<&Path>,
     explicit_dir: Option<&Path>,
     env_dir: Option<&OsStr>,
@@ -146,7 +146,7 @@ pub(crate) fn resolve_output_path(
 /// Allocates a non-colliding sibling `.partial.mp4` path alongside `final_path`
 /// when `--film-keep-partial` is requested, never reusing an existing file or
 /// dangling symlink.
-pub(crate) fn allocate_partial_output_path(final_path: &Path) -> Result<PathBuf, String> {
+pub fn allocate_partial_output_path(final_path: &Path) -> Result<PathBuf, String> {
     let stem = final_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -340,7 +340,7 @@ fn ensure_canonical_outside_git_repo(canonical_dir: &Path) -> Result<(), String>
 /// on the same filesystem, falling back to `create_new` on filesystems without
 /// hard-link support) so concurrent writers or dangling symlinks are never
 /// silently replaced.
-pub(crate) fn publish_mp4(src: &Path, final_path: &Path, overwrite: bool) -> Result<(), String> {
+fn publish_mp4(src: &Path, final_path: &Path, overwrite: bool) -> Result<(), String> {
     if overwrite {
         fs::rename(src, final_path).map_err(|error| {
             format!(
@@ -437,7 +437,7 @@ fn unique_mp4_in_dir(dir: &Path, title: &str) -> Result<PathBuf, String> {
 
 /// Streaming Stage 1 raw RGB24 -> H.264 encoder with Stage 2 stream-copy AAC
 /// audio muxing and atomic rename.
-pub(crate) struct VideoEncoder {
+pub struct VideoEncoder {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     stderr_thread: Option<JoinHandle<String>>,
@@ -448,12 +448,7 @@ pub(crate) struct VideoEncoder {
 }
 
 impl VideoEncoder {
-    pub(crate) fn spawn(
-        width: u32,
-        height: u32,
-        fps: u32,
-        temp_dir: &Path,
-    ) -> Result<Self, String> {
+    pub fn spawn(width: u32, height: u32, fps: u32, temp_dir: &Path) -> Result<Self, String> {
         let expected_frame_bytes = (width as usize)
             .checked_mul(height as usize)
             .and_then(|pixels| pixels.checked_mul(3))
@@ -525,11 +520,11 @@ impl VideoEncoder {
         })
     }
 
-    pub(crate) fn frames_written(&self) -> u64 {
+    pub fn frames_written(&self) -> u64 {
         self.frames_written
     }
 
-    pub(crate) fn write_frame(&mut self, rgb: &[u8]) -> Result<(), String> {
+    pub fn write_frame(&mut self, rgb: &[u8]) -> Result<(), String> {
         if rgb.len() != self.expected_frame_bytes {
             return Err(format!(
                 "RGB frame buffer size mismatch: got {} bytes, expected {} bytes",
@@ -551,7 +546,7 @@ impl VideoEncoder {
     /// Gracefully closes ffmpeg stdin so the `moov` atom finalizes cleanly,
     /// optionally stream-copy muxes `audio_wav` into AAC, and atomically
     /// renames the finished MP4 to `final_path`.
-    pub(crate) fn finish(
+    pub fn finish(
         mut self,
         audio_wav: Option<&Path>,
         final_path: &Path,
@@ -596,7 +591,7 @@ impl VideoEncoder {
     }
 
     /// Terminates Stage 1 ffmpeg without publishing any output file.
-    pub(crate) fn abort(mut self) {
+    pub fn abort(mut self) {
         self.abort_in_place();
     }
 

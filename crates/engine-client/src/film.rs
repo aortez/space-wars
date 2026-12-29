@@ -15,8 +15,8 @@ use spacewars_control::{
     FilmBeatFailure, FilmResult, STAGE_PLAY_SCHEMA_VERSION, STAGE_SUPPORTED_FPS, StagePlayScript,
 };
 
-mod audio;
-mod encode;
+use engine_client::film_media::{audio, encode};
+
 mod runner;
 
 #[derive(Args, Debug, Clone, Default)]
