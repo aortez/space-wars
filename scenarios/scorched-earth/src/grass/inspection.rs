@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 pub(super) struct Sample {
     tick: u64,
     rays: u64,
-    shoots: BTreeMap<u64, lighting::Exposure>,
+    receivers: BTreeMap<u64, lighting::Exposure>,
     plans: BTreeMap<plants::OrganismId, plants::Plan>,
 }
 
@@ -19,10 +19,10 @@ impl Sample {
         plans: BTreeMap<plants::OrganismId, plants::Plan>,
     ) -> Self {
         let tick = light.tick();
-        let shoots = before
+        let receivers = before
             .tissues
             .iter()
-            .filter(|t| t.health > 0 && t.role == Role::Shoot)
+            .filter(|t| t.health > 0 && matches!(t.role, Role::Shoot | Role::Moss))
             .map(|t| {
                 (
                     t.id,
@@ -33,7 +33,7 @@ impl Sample {
         Self {
             tick,
             rays: light.work.rays,
-            shoots,
+            receivers,
             plans,
         }
     }
@@ -45,7 +45,7 @@ impl Trial {
     }
 
     pub(crate) fn sunlight(&self, id: u64) -> Option<&lighting::Exposure> {
-        self.last.as_ref()?.shoots.get(&id)
+        self.last.as_ref()?.receivers.get(&id)
     }
 
     /// Compact machine-readable report for scenario observations and CLI status.
@@ -70,6 +70,20 @@ impl Trial {
                     "contact": root.eligible, "offered": root.offered, "accepted": root.accepted,
                 });
             }
+            if t.role == Role::Moss {
+                if let Some(a) = self.carriers.attached.get(&t.id) {
+                    cell["source"] = json!([t.cell[0]-a.offset[0],t.cell[1]-a.offset[1]]);
+                    cell["material"] = json!(self.carriers.moves.0.iter().find(|s| s.tissue==t.id).map(|s|s.material.0));
+                }
+                if let Some(surface) = o.ledger.surfaces.get(&t.id) {
+                    cell["surface"] = json!({
+                        "eligible": surface.eligible, "offered": surface.offered,
+                        "accepted": surface.accepted, "overflow": surface.overflow,
+                        "zero": surface.zero.map(|z| z.map(|why| format!("{why:?}"))),
+                    });
+                }
+                cell["waiting"] = json!(o.ledger.waiting.get(&t.id).map(|why| format!("{why:?}")));
+            }
             cell
         }).collect();
         let patches: Vec<_> = self.origins().map(|(id, origin)| {
@@ -93,6 +107,28 @@ impl Trial {
             "intake": o.ledger.intake, "maintenance": o.ledger.maintenance, "growth": o.ledger.growth,
             "results": o.ledger.results.iter().map(|r|format!("{r:?}")).collect::<Vec<_>>(),
         });
+        if let Some(bed) = &self.moss {
+            let c = &o.config;
+            let i = Role::Moss.index();
+            let decisions = &bed.last.decisions;
+            report["moss"] = json!({
+                "placement":bed.placement, "patches":bed.patches, "simultaneous":bed.simultaneous,
+                "interval":bed.policy.as_ref().map(|p|p.traits.growth_interval_ticks),
+                "limit":bed.policy.as_ref().map(|p|p.traits.max_tissues),
+                "capacity": c.capacity_per_size[i], "growth":c.growth_per_size[i],
+                "maintenance":c.maintenance_per_size[i], "intake":c.moss_intake_per_size,
+                "energy":c.moss_energy_per_size, "saturation":c.moss_light_saturation,
+                "threshold":c.moss_light_threshold, "grace":c.grace_ticks,
+                "damage":c.damage_per_tick, "recovery":c.recovery_per_tick,
+                "waiting":bed.last.waiting.as_ref().map(|why| format!("{why:?}")),
+                "checks":decisions.len(),
+                "occupied":decisions.iter().filter(|d|d.limit == plants::Limit::Occupied).count(),
+                "decision":decisions.last().map(|d|json!({
+                    "parent":d.parent,"cell":d.cell,"reason":format!("{:?}",d.limit),
+                    "available":d.available, "cost":d.cost
+                })),
+            });
+        }
         if let Some(roots) = &self.recovery {
             report["recovery"] = roots.inspect();
         }

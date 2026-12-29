@@ -411,8 +411,8 @@ impl ScorchedState {
     pub fn command(&mut self, command: Command) {
         if let Some(trial) = self.grass_experiment() {
             match command {
-                Command::Barrage => return self.duel.arm_grass(),
-                Command::Collapse if !trial.armed() => {
+                Command::Barrage if !trial.mixed() => return self.duel.arm_grass(),
+                Command::Collapse if !trial.armed() && !trial.mixed() => {
                     return self.duel.cut_hills(&mut self.physics);
                 }
                 Command::Fire
@@ -688,7 +688,7 @@ impl Scenario for ScorchedScenario {
             if let Action::Pointer(p) = action {
                 let at = Vec2::new(p.position.x, p.position.y);
                 let command = if let Some(trial) = state.grass_experiment() {
-                    render::grass_button(at, trial.armed())
+                    render::grass_button(at, trial)
                 } else if let Some(trial) = &state.response {
                     render::response_button(at, trial.scene)
                 } else {

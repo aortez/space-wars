@@ -169,15 +169,27 @@ impl Trial {
         }
         for t in &o.tissues {
             let Some(s) = t.support else { continue };
-            let axis = old.get(&t.id).map_or_else(|| offset(t, &o), |a| a.offset);
-            let base = CellCoord::new(t.cell[0] - axis[0], t.cell[1] - axis[1]);
             let field = land.field(s.body);
+            let contact = self
+                .moss
+                .as_ref()
+                .filter(|_| t.role == Role::Moss)
+                .and_then(|bed| bed.hill.contact(field.as_ref()?, t.cell));
+            let axis = old.get(&t.id).map_or_else(
+                || contact.map_or_else(|| offset(t, &o), |c| c.offset),
+                |a| a.offset,
+            );
+            let base = CellCoord::new(t.cell[0] - axis[0], t.cell[1] - axis[1]);
             let origin = field
                 .as_ref()
                 .map_or(Vec2::ZERO, |r| r.terrain.cell_center(base));
-            let up = vector(axis);
+            let mut up = vector(axis);
             let mut local = origin + up * CELL_SIZE;
-            if t.role == Role::Shoot
+            if t.role == Role::Moss
+                && let Some(r) = &field
+            {
+                (local, up) = moss::pose(r, t.cell, axis);
+            } else if t.role == Role::Shoot
                 && let Some(r) = &field
             {
                 let top = origin + up * (CELL_SIZE * 0.5);
@@ -208,7 +220,7 @@ impl Trial {
                 tissue: t.id,
                 tip: false,
                 body: PhysicsId::new(s.body),
-                material: DIRT,
+                material: contact.map_or(DIRT, |c| c.material),
                 local: origin,
                 loose: field.is_none(),
             });

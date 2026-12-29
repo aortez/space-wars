@@ -65,6 +65,8 @@ fn create(
                 config.grass = Preset::Sparse;
                 None
             }
+            "moss-round" => Some(ScorchedState::moss_trial(GrainShape::Round, seed)),
+            "moss" | "moss-angular" => Some(ScorchedState::moss_trial(GrainShape::Hexagon, seed)),
             "grass-round" => Some(ScorchedState::grass_trial(GrainShape::Round, seed)),
             "grass" | "grass-angular" => {
                 Some(ScorchedState::grass_trial(GrainShape::Hexagon, seed))

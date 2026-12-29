@@ -139,6 +139,29 @@ The walkthrough uses `SPACEWARS_SCORCHED_TRIAL=rooting` to isolate
 clipping recovery from seed dispersal. To disable both, set
 `SPACEWARS_SCORCHED_TRIAL=established` before launching the duel.
 
+## Grass and moss trial (#316)
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=moss cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 21 --config-dir "$(mktemp -d)"
+```
+
+Watch the low green tufts in the three soil views. The top strip enlarges
+the moss patch nearest the selected tank. Each gold bar marks a sunlit
+cushion and each blue bar a shaded one. New growth gets its first reading
+a second later. A mint line marks the corresponding soil view.
+
+On Angular hills, wait eight seconds, then hold **Drive right** for about
+two seconds. Watch the first patch turn teal under the tank. The cushions
+still draw water and nutrients from their contact with the ground. Back
+away to see the light return. **Switch** selects the other tank, **Reset**
+repeats the seed and **Dirt shape** switches between Angular and Round.
+Use `SPACEWARS_SCORCHED_TRIAL=moss-round` to start on Round hills.
+
+This quiet trial keeps the guns parked. The [growth and shade checks](plants.md#moss-on-scorched-hills-316)
+use the same hills and tanks as the grass trial. Ordinary duels keep their
+grass, clippings and seeds.
+
 ## Living hills trial (#309)
 
 Start a quiet hill field with working tanks and three small patches of grass.

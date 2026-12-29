@@ -436,6 +436,7 @@ fn hill_light_refuses_an_extra_batch_and_a_repeated_step() {
 
 mod combat;
 mod duel;
+mod moss;
 mod qualification;
 mod recovery;
 mod seeds;

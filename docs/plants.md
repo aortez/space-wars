@@ -1037,6 +1037,50 @@ cleared cell. `moss_policy_contract` covers the headless policy and runtime
 accounting. Clock moss on digits (#223), succession on the retained Clock floor
 (#518), spores, seeds and fragment dispersal remain separate work.
 
+## Moss on Scorched hills (#316)
+
+In the [mixed trial](scorched-earth.md#grass-and-moss-trial-316), grass
+gets exactly its usual starting sites. A separate seeded stream picks which
+side of each patch to try first. The search checks at most 50 shelves per
+patch, two to six cells to either side and up to two rows above or below.
+Each pair needs two exposed faces clear of actors and plant tissue. The
+search also leaves 2.5 m around each tank center and 1.5 m around each
+muzzle. A failed search leaves that patch without moss.
+
+On each dirt shape, seeds 0–63 gave 192 pairs from 518 candidates. The
+tanks, grass, bodies and colliders matched the same seeds without moss.
+Each pair uses the [Spacewars starter](#moss-on-a-spacewars-planet-334)
+at eight ticks old, with 12 units each of nutrients, water and energy per
+cushion. Only the current natural hill can supply new sites. An exposed
+rock layer needs explicit identification by the host. A sandstone fixture
+checks that a registered material alone grants no uptake and that the
+designated rock feeds moss even where a grass root cannot feed.
+
+Every second one light publication covers the whole field. Each living
+cushion can take two nutrients and two water from one surface, even at a
+corner. It makes up to two energy at light 50 out of 1,000 and spends one
+of each resource on upkeep. Light below 25 counts as shade. After 60 s
+of continuous shade or shortage, health falls one point per second.
+Restoring light and food before death heals up to ten points per second.
+A shaded cushion died at 160 s alongside a healthy, connected neighbor.
+An entirely dead patch stayed dead after the cover moved away.
+
+The three grass patches can each propose one action per second. The
+shared moss policy can propose one adjacent cushion every four seconds
+across the hill, checking up to four neighbors per cushion. Each purchase
+costs 20 of each resource. The first turn alternates between species at
+each opportunity. The field checks occupancy again before payment, so
+a root can share soil with moss above it but a shoot and a cushion cannot
+both buy the same opening. The limits are 24 moss tissues and 64 total,
+including dead tissue until cleanup. On seed 309 six cushions became nine
+by 9 s and the whole field reached its limit at 11 s.
+
+Inspect `scorched_grass` in `spacewars-cli status`. The `moss` entry gives
+placement counts, patch origins, rates, candidate checks and competing
+claims. Each moss tissue records its source cell, material, light blocker,
+surface supply, stores and local shortage or shade. Inspection only reads
+the latest sampling interval.
+
 ## Moss on a Spacewars planet (#334)
 
 `SurfaceSortieScenario::init_moss_fixture(7, None)` puts three pairs of moss
