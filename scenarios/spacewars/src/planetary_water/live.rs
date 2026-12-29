@@ -916,6 +916,9 @@ pub(crate) fn apply_forces_before_physics(
     for (&entity, wood) in &state.terrain.wood {
         actors.push((entity.value(), wood.body, WOOD_WATER_RADIUS, false));
     }
+    for body in state.terrain.evergreens.branch_bodies(&state.physics.world) {
+        actors.push((body.entity.value(), body, WOOD_WATER_RADIUS, false));
+    }
 
     let mut seen_disarmed: BTreeSet<u64> = BTreeSet::new();
     let mut queued_splashes: Vec<(usize, SplashImpulse)> = Vec::new();

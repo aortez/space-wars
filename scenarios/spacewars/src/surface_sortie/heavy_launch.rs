@@ -3286,16 +3286,16 @@ impl SurfaceSortieState {
         (clear, depth)
     }
 
-    fn crew_launch_view_for(&self, player: usize) -> Option<CrewLaunchView<'_>> {
-        let heavy = self.world.terrain.heavy_launch(player)?;
-        let tank = heavy.tank.as_ref()?;
-        Some(CrewLaunchView {
-            pad: heavy.pad,
-            booster: &heavy.booster,
-            tank,
-            feedstock: &heavy.feedstock,
-            airborne: heavy.flight.is_some(),
-        })
+    fn combined_fuel_feedstock(&self, player: usize) -> Vec<LooseWood> {
+        let Some(heavy) = self.world.terrain.heavy_launch(player) else {
+            return Vec::new();
+        };
+        let mut combined = heavy.feedstock.clone();
+        combined.extend(self.world.terrain.evergreens.fuel_offcuts(
+            &self.world.physics.world,
+            super::evergreen::EVERGREEN_FUEL_MIN_MASS,
+        ));
+        combined
     }
 
     /// Hand off the crewed heavy launch complex to the canonical autonomous
@@ -3305,7 +3305,16 @@ impl SurfaceSortieState {
     }
 
     pub fn crew_launch_controller_for(&self, player: usize) -> Option<CrewLauncher> {
-        let view = self.crew_launch_view_for(player)?;
+        let heavy = self.world.terrain.heavy_launch(player)?;
+        let tank = heavy.tank.as_ref()?;
+        let feedstock = self.combined_fuel_feedstock(player);
+        let view = CrewLaunchView {
+            pad: heavy.pad,
+            booster: &heavy.booster,
+            tank,
+            feedstock: &feedstock,
+            airborne: heavy.flight.is_some(),
+        };
         Some(CrewLauncher::resume(
             view,
             self.pilots.get(player)?.body()?,
@@ -3324,7 +3333,16 @@ impl SurfaceSortieState {
         player: usize,
         launcher: &mut CrewLauncher,
     ) -> Option<[Action; 3]> {
-        let view = self.crew_launch_view_for(player)?;
+        let heavy = self.world.terrain.heavy_launch(player)?;
+        let tank = heavy.tank.as_ref()?;
+        let feedstock = self.combined_fuel_feedstock(player);
+        let view = CrewLaunchView {
+            pad: heavy.pad,
+            booster: &heavy.booster,
+            tank,
+            feedstock: &feedstock,
+            airborne: heavy.flight.is_some(),
+        };
         let pilot = self.pilots.get(player)?;
         let mut input = launcher.decide(
             view,
@@ -3563,11 +3581,17 @@ impl SurfaceSortieState {
                     })
                 }));
         let scratch_deploy_ready = self.scratch_deploy_ready(player);
+        let timber_fuel = self
+            .world
+            .terrain
+            .evergreens
+            .fuel_offcuts(world, super::evergreen::EVERGREEN_FUEL_MIN_MASS);
         let ore_on_gantry = if deck_bolted {
             pad_pose.map_or(0, |(origin, up, right)| {
                 heavy
                     .feedstock
                     .iter()
+                    .chain(timber_fuel.iter())
                     .filter(|piece| {
                         if held_collider == Some(solid(**piece)) {
                             return false;
@@ -3895,7 +3919,7 @@ impl SurfaceSortieState {
             locking_sled: !anchoring_sill && !bolting_gantry && heavy.tool.locking_sled(),
             pressing_fuel: !anchoring_sill && !bolting_gantry && heavy.tool.pressing_fuel(),
             harnessing: !anchoring_sill && !bolting_gantry && heavy.tool.harnessing(),
-            feedstock_count: heavy.feedstock.len(),
+            feedstock_count: heavy.feedstock.len() + timber_fuel.len(),
             height: heavy.height(world, planet_center),
             apogee: heavy.apogee,
             speed: heavy.speed,
@@ -3940,6 +3964,7 @@ impl SurfaceSortieState {
         let physics = &mut self.world.physics;
         let terrain_wood = &mut self.world.terrain.wood;
         let salvage = &mut self.world.terrain.salvage;
+        let evergreens = &mut self.world.terrain.evergreens;
         let Some(heavy) = self
             .world
             .terrain
@@ -4728,7 +4753,8 @@ impl SurfaceSortieState {
         {
             let _ = world.remove_connection(stage.clamp);
         }
-        let consumed = if salvage.ingots.is_empty() {
+        let timber_fuel = evergreens.fuel_offcuts(world, super::evergreen::EVERGREEN_FUEL_MIN_MASS);
+        let consumed = if salvage.ingots.is_empty() && timber_fuel.is_empty() {
             heavy.tool.work_heavy_launch(
                 heavy.pad,
                 &heavy.booster,
@@ -4747,6 +4773,7 @@ impl SurfaceSortieState {
                     combined.push(ingot.piece);
                 }
             }
+            combined.extend(timber_fuel);
             heavy.tool.work_heavy_launch(
                 heavy.pad,
                 &heavy.booster,
@@ -4764,6 +4791,7 @@ impl SurfaceSortieState {
             heavy.ore_boulders.remove(&consumed);
             terrain_wood.remove(&consumed);
             salvage.remove_entity(consumed);
+            evergreens.remove_offcut(consumed);
         }
     }
 

@@ -24,6 +24,12 @@ pub mod combat;
 pub mod comparison;
 pub mod compatibility;
 pub mod destination_cover;
+pub mod evergreen;
+pub use evergreen::{
+    EVERGREEN_CROSSCUT_SECONDS, EVERGREEN_FUEL_BLOCK_MASS, EVERGREEN_FUEL_MIN_MASS,
+    EVERGREEN_PRUNE_SECONDS, EVERGREEN_SAW_REACH, EvergreenCutKind, EvergreenCutObservation,
+    EvergreenOffcutObservation, EvergreenTreeObservation, MAX_PLANETARY_TREES,
+};
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
 pub(crate) mod foundry;
@@ -361,6 +367,7 @@ pub(super) struct SurfacePilot {
     pub(super) outpost_deploy_elapsed: f32,
     pub(super) field_repair: Option<heavy_launch::outpost::FieldRepairObservation>,
     pub(super) salvage_cut: Option<salvage::ActiveTorchCut>,
+    pub(super) evergreen_cut: Option<evergreen::ActiveEvergreenCut>,
 }
 
 impl SurfacePilot {
@@ -384,6 +391,7 @@ impl SurfacePilot {
             outpost_deploy_elapsed: 0.0,
             field_repair: None,
             salvage_cut: None,
+            evergreen_cut: None,
             motion_metrics: SurfaceMotionMetrics::default(),
             idle_anchor: None,
             input: SurfaceSortieAction::default(),
@@ -1423,6 +1431,7 @@ impl Scenario for SurfaceSortieScenario {
                 state.control_salvage(player, dt.as_secs_f32());
                 state.station_keep_orbital_ship(player);
             }
+            state.control_evergreens(player, dt.as_secs_f32());
         }
         state.update_base_doors();
         // Schedule terrain, solve gravity, and step Rapier exactly once for all seats.
@@ -1488,6 +1497,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_mining();
         state.update_construction(match_dt);
         state.step_foundry_field_service(match_dt);
+        state.step_evergreens();
         if let Some(bed) = &mut state.grass {
             #[cfg(feature = "plant-qualification")]
             let start = std::time::Instant::now();

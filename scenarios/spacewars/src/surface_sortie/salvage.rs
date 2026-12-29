@@ -828,7 +828,7 @@ impl SurfaceSortieState {
         }
     }
 
-    fn pilot_has_active_construction_work(&self, player: usize) -> bool {
+    pub(super) fn pilot_has_active_construction_work(&self, player: usize) -> bool {
         if self
             .pilots
             .get(player)

@@ -977,9 +977,13 @@ fn create_match_for(
             state.enable_grass_control(climate);
         } else {
             state.enable_match_plants_with_climate(climate);
+            state.enable_planetary_evergreens(seed);
         }
         #[cfg(not(feature = "plant-qualification"))]
-        state.enable_match_plants_with_climate(climate);
+        {
+            state.enable_match_plants_with_climate(climate);
+            state.enable_planetary_evergreens(seed);
+        }
     }
     if mode == ScenarioStartMode::Live && worker::requested() {
         let worker =

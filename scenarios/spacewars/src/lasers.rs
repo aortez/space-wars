@@ -155,6 +155,13 @@ pub(super) fn fire(
             point,
             beam.direction,
         );
+        let _ = surface_sortie::evergreen::record_evergreen_hit(
+            terrain,
+            entity,
+            pulse.energy * surface_sortie::evergreen::EVERGREEN_LASER_DAMAGE_SCALE,
+            point,
+            beam.direction,
+        );
         let trace = LaserTrace {
             target: physics::classify_entity(entity),
             point,
