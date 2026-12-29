@@ -70,7 +70,7 @@ impl Ground<'_> {
                 )
                 .expect("pre-admitted material transfer");
             if let Some(plants) = &mut self.grass {
-                plants.release(body.id, &commit, self.loose);
+                plants.release(physics, body.id, &commit, self.loose);
             }
             body.hash = body.terrain.hash();
             body.edited_chunks = commit.dirty_chunks;
@@ -96,7 +96,7 @@ impl Ground<'_> {
     ) {
         let commits = self
             .loose
-            .settle_with_gravity(
+            .settle_with_handoff(
                 physics,
                 self.terrain.iter_mut().map(|body| TerrainBodyMut {
                     terrain: &mut body.terrain,
@@ -105,6 +105,11 @@ impl Ground<'_> {
                 }),
                 gravity,
                 DT,
+                |world, commit, terrain| {
+                    if let Some(plants) = &mut self.grass {
+                        plants.deposit(world, commit, terrain);
+                    }
+                },
             )
             .expect("valid shared deposition");
         if commits.is_empty() {
@@ -116,17 +121,17 @@ impl Ground<'_> {
                 .iter_mut()
                 .find(|b| b.assembly.body() == commit.body)
                 .unwrap();
-            if let Some(plants) = &mut self.grass {
-                plants.deposit(&commit, &body.terrain);
-            }
             body.hash = body.terrain.hash();
             body.edited_chunks = commit.dirty_chunks;
         }
         self.reconcile_grass(physics);
     }
 
-    fn reconcile_grass(&mut self, physics: &PhysicsWorld) {
+    fn reconcile_grass(&mut self, physics: &mut PhysicsWorld) {
         if let Some(plants) = &mut self.grass {
+            if let Some(grove) = &mut plants.grove {
+                grove.check_support(physics, self.terrain, self.loose);
+            }
             plants.reconcile(grass::Land {
                 world: physics,
                 fields: self.terrain,
@@ -507,7 +512,7 @@ impl Duel {
             .find(|b| b.assembly.body() == commit.body)
             .unwrap();
         if let Some(plants) = &mut self.grass {
-            plants.release(body.id, &commit.release, &self.loose);
+            plants.release(physics, body.id, &commit.release, &self.loose);
         }
         body.hash = body.terrain.hash();
         body.edited_chunks = commit.release.dirty_chunks;

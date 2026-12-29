@@ -6,6 +6,7 @@ use engine_core::plants::{
     tree::{self, Conifer, Senses, Tree},
 };
 use engine_rapier::{
+    grass::transfer::{Sample, Transfers},
     plant_light::TerrainCanopy,
     tree as structure,
     world::{JointId, JointRole},
@@ -15,6 +16,7 @@ use transfer::vector as cell;
 
 mod biology;
 mod physics;
+mod support;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +51,7 @@ pub(crate) struct Pine {
     pub(crate) roots: Vec<Tissue>,
     pub(crate) root_links: Vec<(u64, u64)>,
     pub(crate) anchors: BTreeMap<u64, JointId>,
+    trace: Transfers,
     pulled: BTreeSet<u64>,
     pub(crate) balance: tree::Balance,
     pub(crate) shaded: usize,
@@ -143,7 +146,8 @@ impl Grove {
                         soil.terrain.cell_center(CellCoord::new(x, y - depth)),
                     );
                     let env = biology::Habitat::new(
-                        &soil,
+                        Land::new(duel, world),
+                        Pine::plate_id(slot),
                         Frame {
                             at: origin,
                             angle: 0.,
@@ -212,7 +216,9 @@ impl Pine {
         {
             return None;
         }
-        let support = env.soil.assembly.plant_support();
+        // All tissue cells share the plate's lifetime and meter lattice.
+        // Only the individually traced grips refer to external bodies.
+        let support = env.support;
         let tree = Tree::new(Default::default(), [0, 0], [0, 1], support).ok()?;
         let config = plants::Config {
             max_tissues: MAX_ROOTS + MAX_WOOD + MAX_FOLIAGE,
@@ -222,7 +228,7 @@ impl Pine {
         };
         let mut plants = Plants::new(config, tree::GROWN_SEED).ok()?;
         let imported = plants.admit(stock, [0, 0], Some(support), env).ok()?;
-        Some(Self {
+        let mut pine = Self {
             origin: env.frame.at,
             plate: Self::plate_id(slot),
             plants,
@@ -233,6 +239,7 @@ impl Pine {
             root_links: Vec::new(),
             roots: Vec::new(),
             anchors: BTreeMap::new(),
+            trace: Transfers::default(),
             pulled: BTreeSet::new(),
             balance: Default::default(),
             shaded: 0,
@@ -240,7 +247,9 @@ impl Pine {
             deferred: 0,
             breaks: 0,
             spent: [0; 3],
-        })
+        };
+        pine.trace_growth(env, &pine.plants.observe());
+        Some(pine)
     }
 
     fn foliage_count(&self) -> usize {

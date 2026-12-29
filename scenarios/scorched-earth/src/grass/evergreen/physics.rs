@@ -59,7 +59,7 @@ impl Grove {
         }
     }
 
-    pub(in crate::grass) fn after_step(&mut self, world: &mut PhysicsWorld) {
+    pub(crate) fn after_step(&mut self, world: &mut PhysicsWorld) {
         for joint in world.severed_connections().to_vec() {
             for tree in &mut self.trees {
                 tree.separate(world, joint);
@@ -157,7 +157,9 @@ impl Pine {
             world.join_piece(entity, self.plate.entity.value());
             if holder == self.plate {
                 // The foot starts within the top layer of the dirt.
-                world.pass_through(entity, GROUND);
+                if let Some(s) = self.trace.0.iter().find(|s| s.tissue == parent.id) {
+                    world.pass_through(entity, s.body);
+                }
             }
             let root = frame.point(cell(parent.cell));
             world
@@ -210,6 +212,9 @@ impl Pine {
             .collect();
         self.pulled
             .retain(|id| self.roots.iter().any(|t| t.id == *id));
+        self.trace
+            .0
+            .retain(|s| self.roots.iter().any(|t| t.id == s.tissue));
         self.anchors.retain(|id, j| {
             let keep = self.roots.iter().any(|t| t.id == *id);
             if !keep {
@@ -223,6 +228,12 @@ impl Pine {
                 continue;
             }
             // Only new, dirt-checked growth gets a fresh grip.
+            let s = self
+                .trace
+                .0
+                .iter()
+                .find(|s| s.tissue == t.id)
+                .expect("new grip");
             let joint = (1..=MAX_ROOTS as u32)
                 .map(|i| JointId::new(self.plate.entity, JointRole::new(i)))
                 .find(|j| !world.contains_joint(*j))
@@ -231,7 +242,7 @@ impl Pine {
                 .insert_anchor(
                     joint,
                     AnchorSpec {
-                        support: transfer::body(self.tree.support),
+                        support: BodyId::new(s.body, BodyRole::PRIMARY),
                         body: self.plate,
                         at: pose.point(cell(t.cell)),
                         axis: parent
@@ -249,6 +260,8 @@ impl Pine {
         if let Some((&id, _)) = self.anchors.iter().find(|(_, j)| **j == joint) {
             world.remove_connection(joint);
             self.anchors.remove(&id);
+            self.trace.0.retain(|s| s.tissue != id);
+            self.foot_contact(world, id, None);
             self.pulled.insert(id);
             if self.anchors.is_empty() {
                 // An uprooted foot must collide with the hill like any

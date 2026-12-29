@@ -5,10 +5,11 @@ use engine_core::lighting::{LightId, Receiver};
 use engine_rapier::world::TranslucentFootprint;
 
 pub(super) struct Habitat<'a, 'w> {
-    pub(super) soil: &'a RootUptake<'w>,
+    land: Land<'w>,
+    pub(super) support: Support,
     pub(super) frame: Frame,
     bed: &'a Carriers,
-    grips: BTreeSet<u64>,
+    grips: BTreeMap<u64, [u16; 2]>,
     own: Vec<PhysicsId>,
     mechanics: tree::Mechanics,
     light: BTreeMap<u64, u16>,
@@ -16,26 +17,38 @@ pub(super) struct Habitat<'a, 'w> {
 }
 
 impl<'a, 'w> Habitat<'a, 'w> {
-    pub(super) fn new(soil: &'a RootUptake<'w>, frame: Frame, bed: &'a Carriers) -> Self {
+    pub(super) fn new(land: Land<'w>, plate: BodyId, frame: Frame, bed: &'a Carriers) -> Self {
         Self {
-            soil,
+            land,
+            support: Support {
+                body: plate.entity.value(),
+                generation: 0,
+            },
             frame,
             bed,
-            grips: BTreeSet::new(),
+            grips: BTreeMap::new(),
             own: Vec::new(),
             mechanics: Default::default(),
             light: BTreeMap::new(),
             probes: BTreeMap::new(),
         }
     }
+    // A proposed root must land inside an eligible solid cell. A rolling
+    // grain can carry an existing grip, but cannot found a new one.
+    fn source(&self, c: [i32; 2]) -> Option<(PhysicsId, Vec2, [u16; 2])> {
+        let at = self.frame.point(cell(c));
+        self.land.fields.iter().find_map(|f| {
+            let p = Frame::of(self.land.world, f.assembly.body()).local(at);
+            let source = f.geometry.source_cell(&f.terrain, p)?;
+            let rates = self.land.field(f.id.value())?.soil([source.x, source.y])?;
+            Some((f.id, f.terrain.cell_center(source), rates))
+        })
+    }
 }
 
 impl Senses for Habitat<'_, '_> {
     fn soil(&self, c: [i32; 2]) -> Option<[u16; 2]> {
-        let r = self.soil;
-        let p = Frame::of(r.world, r.assembly.body()).local(self.frame.point(cell(c)));
-        let source = r.geometry.source_cell(r.terrain, p)?;
-        r.soil([source.x, source.y])
+        self.source(c).map(|(_, _, rates)| rates)
     }
 
     fn light(&self, c: [i32; 2]) -> Option<u16> {
@@ -52,8 +65,8 @@ impl Senses for Habitat<'_, '_> {
 impl Environment for Habitat<'_, '_> {
     fn exposure(&self, t: &Tissue) -> Exposure {
         if t.role == Role::Root
-            && self.grips.contains(&t.id)
-            && let Some([nutrients, water]) = self.soil(t.cell)
+            && t.health > 0
+            && let Some(&[nutrients, water]) = self.grips.get(&t.id)
         {
             return Exposure {
                 dirt_contact: true,
@@ -69,7 +82,7 @@ impl Environment for Habitat<'_, '_> {
     }
 
     fn support_valid(&self, support: Option<Support>, _: [i32; 2]) -> bool {
-        support == Some(self.soil.assembly.plant_support())
+        support == Some(self.support)
     }
 
     fn space_available(&self, c: [i32; 2], role: Role, size: u16) -> bool {
@@ -107,9 +120,11 @@ impl Environment for Habitat<'_, '_> {
         // trunk foot can overlap the hill.
         let mut excluded = self.own.clone();
         if c == [0, 1] && role == Role::Wood {
-            excluded.push(GROUND);
+            if let Some((id, _, _)) = self.source([0, 0]) {
+                excluded.push(id);
+            }
         }
-        self.soil.world.current_cuboid_is_clear(
+        self.land.world.current_cuboid_is_clear(
             at,
             self.frame.angle,
             half,
@@ -142,18 +157,18 @@ impl Grove {
 
     pub(in crate::grass) fn canopy(
         &self,
-        soil: &RootUptake<'_>,
+        land: Land<'_>,
         bed: &Carriers,
     ) -> (TerrainCanopy, Vec<Vec<Address>>) {
         let mut canopy = TerrainCanopy::default();
         let mut requests = Vec::new();
         for (i, p) in self.trees.iter().enumerate() {
             let o = p.plants.observe();
-            let env = p.habitat(soil, bed, &o);
+            let env = p.habitat(land, bed, &o);
             let mut entries = Vec::new();
             for b in p.wood.values() {
                 for t in b.foliage.iter().filter(|t| t.role == Role::Shoot) {
-                    let center = b.tip(soil.world, t);
+                    let center = b.tip(land.world, t);
                     let radius = needle_radius(t);
                     let id = LightId(OPTICAL_NAMESPACE - i as u64 - 1, t.id);
                     canopy.disks.push(TranslucentFootprint {
@@ -189,7 +204,7 @@ impl Grove {
 
     pub(in crate::grass) fn tick(
         &mut self,
-        soil: &RootUptake<'_>,
+        land: Land<'_>,
         bed: &Carriers,
         requests: Vec<Vec<Address>>,
         light: &PlantLight<'_, '_>,
@@ -197,7 +212,7 @@ impl Grove {
         let mut samples = light.canopy.iter();
         for (p, entries) in self.trees.iter_mut().zip(requests) {
             let o = p.plants.observe();
-            let mut env = p.habitat(soil, bed, &o);
+            let mut env = p.habitat(land, bed, &o);
             let queries = entries.len();
             for address in entries {
                 let intensity = samples
@@ -234,6 +249,7 @@ impl Grove {
             p.shaded = shaded;
             p.deferred += deferred;
             let after = p.plants.observe();
+            p.trace_growth(&env, &after);
             for (total, cost) in p.spent.iter_mut().zip(after.ledger.growth) {
                 *total = total.saturating_add(cost);
             }
@@ -256,19 +272,41 @@ impl Grove {
 impl Pine {
     fn habitat<'a, 'w>(
         &self,
-        soil: &'a RootUptake<'w>,
+        land: Land<'w>,
         bed: &'a Carriers,
         o: &plants::Observation,
     ) -> Habitat<'a, 'w> {
-        let mut env = Habitat::new(soil, Frame::of(soil.world, self.plate), bed);
-        env.grips = self.anchors.keys().copied().collect();
-        env.mechanics = self.mechanics(soil.world, o);
+        let mut env = Habitat::new(land, self.plate, Frame::of(land.world, self.plate), bed);
+        for sample in &self.trace.0 {
+            if let Some(rates) = super::support::uptake(land, sample) {
+                env.grips.insert(sample.tissue, rates);
+            }
+        }
+        env.mechanics = self.mechanics(land.world, o);
         env.own = self
             .tree
             .own(o)
             .filter_map(|t| self.wood.get(&t.id).map(|b| b.body.entity))
             .collect();
         env
+    }
+
+    // Capture the cell verified at admission or during a paid growth
+    // tick. An old root, even one lying back in dirt, never tries again.
+    pub(super) fn trace_growth(&mut self, env: &Habitat<'_, '_>, o: &plants::Observation) {
+        for t in o.tissues.iter().filter(|t| t.role == Role::Root) {
+            if !self.roots.iter().any(|r| r.id == t.id) {
+                let (body, local, _) = env.source(t.cell).expect("admitted root in soil");
+                self.trace.0.push(Sample {
+                    tissue: t.id,
+                    tip: false,
+                    body,
+                    local,
+                    material: DIRT,
+                    loose: false,
+                });
+            }
+        }
     }
 
     // Retained wood, including branches dropped by the brain, still costs

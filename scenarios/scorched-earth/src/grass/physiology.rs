@@ -228,7 +228,7 @@ impl Trial {
         let (canopy, requests) = self
             .grove
             .as_ref()
-            .map(|g| g.canopy(soil, &self.carriers))
+            .map(|g| g.canopy(land, &self.carriers))
             .unwrap_or_default();
         let Ok(light) = PlantLight::publish_terrain_with_canopy(
             &mut self.light,
@@ -393,7 +393,7 @@ impl Trial {
         if let Some(grove) = &mut self.grove {
             // The bed has first claim on new space. Both layers paid using
             // the same light from before either one grew.
-            grove.tick(soil, &self.carriers, requests, &light);
+            grove.tick(land, &self.carriers, requests, &light);
         }
     }
 }
@@ -402,9 +402,6 @@ impl Duel {
     pub(crate) fn advance_grass(&mut self, world: &mut PhysicsWorld) {
         self.chip_slice(world);
         let Some(g) = &mut self.grass else { return };
-        if let Some(grove) = &mut g.grove {
-            grove.after_step(world);
-        }
         if self.config.grass == Preset::Moss
             && let Some(bed) = &mut g.moss
         {

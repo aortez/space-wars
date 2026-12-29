@@ -157,8 +157,23 @@ impl LooseTerrain {
         &mut self,
         world: &mut PhysicsWorld,
         destinations: impl IntoIterator<Item = TerrainBodyMut<'a>>,
+        gravity: impl FnMut(BodyId, Vec2) -> Vec2,
+        dt: f32,
+    ) -> Result<Vec<DepositCommit>, TerrainError> {
+        self.settle_with_handoff(world, destinations, gravity, dt, |_, _, _| {})
+    }
+
+    /// As [`Self::settle_with_gravity`], with a chance to transfer live
+    /// joints after each accepted group lands, before retiring its bodies.
+    /// The callback may rebind attachments but must leave the bodies and
+    /// the remaining packing candidates in place.
+    pub fn settle_with_handoff<'a>(
+        &mut self,
+        world: &mut PhysicsWorld,
+        destinations: impl IntoIterator<Item = TerrainBodyMut<'a>>,
         mut gravity: impl FnMut(BodyId, Vec2) -> Vec2,
         dt: f32,
+        mut handoff: impl FnMut(&mut PhysicsWorld, &DepositCommit, &Terrain),
     ) -> Result<Vec<DepositCommit>, TerrainError> {
         if !dt.is_finite() || dt <= 0.0 || dt > 0.25 {
             return Err(TerrainError("invalid settling timestep"));
@@ -358,21 +373,22 @@ impl LooseTerrain {
                 .synchronize(world, field.terrain, field.geometry)
                 .expect("validated deposit geometry");
             momentum.restore(world, body);
-            let retired_grains: Vec<_> = grains.iter().map(|g| g.id()).collect();
-            for id in &retired_grains {
-                world.remove_entity(*id);
-                self.settling.remove(id);
-            }
-            self.deposited_cells += retired_grains.len() as u64;
-            self.disturb(body, field.terrain, plan.changed.iter().copied());
-            retired.extend(accepted);
-            commits.push(DepositCommit {
+            let commit = DepositCommit {
                 body,
-                retired_grains,
+                retired_grains: grains.iter().map(|g| g.id()).collect(),
                 cells: plan.changed,
                 dirty_chunks,
                 rebuilt_chunks,
-            });
+            };
+            handoff(world, &commit, field.terrain);
+            for id in &commit.retired_grains {
+                world.remove_entity(*id);
+                self.settling.remove(id);
+            }
+            self.deposited_cells += commit.retired_grains.len() as u64;
+            self.disturb(body, field.terrain, commit.cells.iter().copied());
+            retired.extend(accepted);
+            commits.push(commit);
         }
         if budget == 0 {
             for i in ready.difference(&attempted) {
