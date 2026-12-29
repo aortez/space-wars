@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Summarize Angular Scorched captures from match-live-capture.sh.
 
-Seed 19 compares bare and planted hills. Seed 455 compares the same plants
+Seed 19 compares bare and planted hills, or flowering grass with and without
+moss. Seed 455 compares the same plants
 with and without re-rooting. Give a directory per run. Use a separate folder
 outside the repository for status logs and reports. All spans are inclusive.
 """
@@ -68,6 +69,8 @@ def summarize_window(rows, phase, planted, seed=19):
             19: (("55", "0", 9), (28, 213, 0, 0), (7, 12), "crush_work"),
             455: (("0", "0", 17), (20, 446, 0, 0), (26, 27), "projectile_work"),
         }[seed]
+        if "moss" in fields[0]:
+            damage = (9, 17)
         for p, g, s in samples:
             if (s["scorched_t1_hp"], s["scorched_t2_hp"], p["impacts"]) != result:
                 raise ValueError("wrong seed, shape, controls or outcome")
@@ -122,6 +125,32 @@ def check_runner(rows, recovering):
         raise ValueError("missed the landing of runner 35")
 
 
+def check_flowering(rows, mixed):
+    """Seed 19. Verify the seedling and the surviving mat on both sides of its purchase."""
+    stages = set()
+    for p, g, _ in rows:
+        second = p["tick"] // HZ
+        if second >= 10 and not g["seeds"]["sprouted"]:
+            raise ValueError("missing grass seedling")
+        mats = [t for t in g["tissues"] if t["role"] == "Moss" and t["health"]]
+        if not mixed:
+            if mats:
+                raise ValueError("unexpected moss in grass-only control")
+            continue
+        if g["moss"]["target"] != 3 or g["moss"]["skipped"]:
+            raise ValueError("missing starter mat")
+        if second < 23:
+            continue
+        grown = second >= 25
+        expected = [[x, 46] for x in range(185, 188 + int(grown))]
+        if (sorted(t["cell"] for t in mats) != expected
+                or any(t["organism"] != 6 or t["support"] != [1, 0] for t in mats)):
+            raise ValueError("wrong surviving moss patch")
+        stages.add(grown)
+    if mixed and len(stages) != 2:
+        raise ValueError("missed the moss purchase")
+
+
 def check_capture(mode, rows, seed=19):
     """The Pi preset is independent of the scenario's actual diagnostics."""
     if not rows or len({bool(g) for _, g, _ in rows}) != 1:
@@ -129,14 +158,20 @@ def check_capture(mode, rows, seed=19):
     if (len({s["scenario_revision"] for _, _, s in rows}) != 1
             or any(a[0]["tick"] > b[0]["tick"] for a, b in zip(rows, rows[1:]))):
         raise ValueError("round restarted inside the capture")
-    recovering = "recovery" in rows[0][1]
-    if any(("recovery" in g) != recovering for _, g, _ in rows):
-        raise ValueError("recovery mode changed during capture")
-    if seed == 455:
+    modes = {("recovery" in g, "seeds" in g, "moss" in g) for _, g, _ in rows}
+    if len(modes) != 1:
+        raise ValueError("plant modes changed during capture")
+    recovering, flowering, mixed = modes.pop()
+    if flowering or mixed:
+        if seed != 19 or not (recovering and flowering):
+            raise ValueError("expected full grass lifecycle on seed 19")
+        check_flowering(rows, mixed)
+        expected = "scorched-mixed" if mixed else "scorched-grass-only"
+    elif seed == 455:
         check_runner(rows, recovering)
         expected = "scorched-recover" if recovering else "scorched-established"
     elif recovering:
-        raise ValueError("seed 19 qualification uses established plants only")
+        raise ValueError("missing grass seed reports for seed 19")
     else:
         expected = "scorched-grass" if rows[-1][1] else "scorched-bare"
     if mode is None:
@@ -175,6 +210,8 @@ def summarize(path, seed=19):
         "backend": status.get("kms_renderer"), "end_tick": rows[-1][0]["tick"],
         **{name: summarize_window(rows, name, bool(field), seed) for name in WINDOWS[seed]},
     }
+    if "seeds" in field:
+        result["moss"] = "moss" in field
     if seed == 455:
         result["recovery"] = "recovery" in field
     if (path / "cpu.txt").exists():
