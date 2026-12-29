@@ -62,6 +62,25 @@ impl SurfaceSortieState {
         self.grass.as_ref().map(|bed| &bed.profile)
     }
 
+    /// Cut the center cell of the second outer world's planted strip.
+    /// Both controls get the same initial edit, with no launch, teleport,
+    /// plant lookup or additional soil.
+    pub fn queue_recovery_cut(&mut self) -> Result<(), TerrainError> {
+        if self.world.seed != 42 || self.tick() != 0 || self.player_count() != 2 {
+            return Err(TerrainError("expected the fresh seed 42 two-seat match"));
+        }
+        self.world.queue_planet_edit(
+            2,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: CellCoord::new(92, 2),
+                    radius: 0,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+    }
+
     /// At the end of second 30, split three columns off planet 0. Coordinates
     /// are frozen so the Off control needs no planting or site search.
     pub fn queue_qualification_cut(&mut self) -> Result<(), TerrainError> {

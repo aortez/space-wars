@@ -1285,3 +1285,77 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn garden_lab_clippings_show_contact_and_paid_growth() {
+    for backend in ["winit-software", "winit-femtovg"] {
+        run_functional_test_with_seed("garden-clippings", backend, 42, |h| {
+            let ready = h.wait_until_ready();
+            let selected = h.activate_until_scenario("garden-lab", ready);
+            h.activate_guarded("launcher.start", &selected);
+            let mut s = h.wait_for(
+                UiStatePredicate {
+                    screen: Some(UiScreen::Gameplay),
+                    scenario: Some("garden-lab".into()),
+                    ..Default::default()
+                },
+                TRANSITION_TIMEOUT,
+            );
+            for _ in 0..3 {
+                press(h, &mut s, InputButton::Up);
+            }
+            press(h, &mut s, InputButton::South);
+            let start = snapshot(h, |v| v["view"] == "clippings" && v["paused"] == true);
+            assert_eq!(tick(&start), 0);
+            capture(h, backend, "cut", &start);
+            for _ in 0..2 {
+                press(h, &mut s, InputButton::Down);
+            }
+            for (target, name, count) in [
+                (800, "settling", 4),
+                (1600, "growing", 4),
+                (2000, "rooted", 2),
+            ] {
+                for _ in 0..count {
+                    press(h, &mut s, InputButton::South);
+                }
+                let v = snapshot(h, |v| v["clippings"]["physical_ms"] == target);
+                assert_eq!(v["inspect"], true);
+                assert_eq!(v["clippings"]["columns"][2], "No root");
+                assert_eq!(v["clippings"]["columns"][4], "Still rooted");
+                if target == 2000 {
+                    assert_eq!(v["clippings"]["established"], json!([1, 1, 0, 0, 0]));
+                } else {
+                    assert_eq!(
+                        v["clippings"]["columns"][1],
+                        if target == 800 {
+                            "Settling"
+                        } else {
+                            "Root forming"
+                        }
+                    );
+                }
+                let image = capture(h, backend, name, &v);
+                assert!(green(&image) > 20);
+            }
+            press(h, &mut s, InputButton::Up);
+            for _ in 0..4 {
+                press(h, &mut s, InputButton::South);
+            }
+            let grown = snapshot(h, |v| tick(v) == 6);
+            assert_eq!(grown["clippings"]["established"], json!([1, 1, 0, 0, 0]));
+            let visible = capture(h, backend, "regrowth", &grown);
+            let roots = |path: &Path| color_pixels(path, |p| near(p, [255, 240, 199]));
+            assert!(roots(&visible) > 100);
+            for _ in 0..5 {
+                press(h, &mut s, InputButton::Down);
+            }
+            press(h, &mut s, InputButton::South);
+            let hidden = snapshot(h, |v| v["inspect"] == false);
+            assert_eq!(hidden["clippings"], grown["clippings"]);
+            let covered = capture(h, backend, "hidden", &hidden);
+            assert!(roots(&covered) < roots(&visible) / 10);
+        });
+    }
+}

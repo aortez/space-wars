@@ -32,7 +32,8 @@
 # In both sets the middle word "storm" means heavy asteroid arrivals.
 # match-on/grass/off/missing and cut-on/grass/off use the plant qualification build.
 # The grass control uses the same Plants On settings with moss admission suppressed.
-# The cut controller requires seed 42 and queues its edit after 30 seconds.
+# The cut controller edits seed 42 after 30 seconds. recovery-on/off
+# excavates one cell on the first step of the same seed.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -57,7 +58,7 @@ if [[ -n "$preset" ]]; then
       [[ "$seed" == 7 ]]
       setting=match_plants
       if [[ "$expected" == missing ]]; then expected=off; fi ;;
-    cut-on|cut-grass|cut-off)
+    cut-on|cut-grass|cut-off|recovery-on|recovery-off)
       [[ "$seed" == 42 ]]
       setting=match_plants ;;
     weather-*)
@@ -147,6 +148,7 @@ install -d -m 0755 "$dropin_dir"
     echo "Environment=SPACEWARS_AIR_PROFILE=1"
     if [[ "$preset" == *-grass ]]; then echo "Environment=SPACEWARS_PLANT_GRASS_ONLY=1"; fi
     if [[ "$preset" == cut-* ]]; then echo "Environment=SPACEWARS_PLANT_CUT=1"; fi
+    if [[ "$preset" == recovery-* ]]; then echo "Environment=SPACEWARS_PLANT_CUT=recovery"; fi
     echo "SLINT_BACKEND=$backend" > "$renderer_env"
     echo "EnvironmentFile=$renderer_env"
   fi
@@ -270,7 +272,12 @@ if [[ "$untraced" == 0 && "$backend" != linuxkms-software ]]; then
 fi
 "${cli[@]}" --socket "$socket" screenshot "$out/final.png" > "$out/screenshot.txt" || true
 echo "game_over=$over" > "$out/end.txt"
-if [[ "$preset" == cut-* ]]; then
+if [[ "$preset" == recovery-* ]]; then
+  grep -Eq '^air_removed_cells=[1-9]' "$out"/status-*.txt
+  if [[ "$expected" == on ]]; then
+    grep -Eq '^plant_recovered=[1-9]' "$out"/status-*.txt
+  fi
+elif [[ "$preset" == cut-* ]]; then
   # A normal client ignores the test switch. Reject it instead of reporting
   # an untouched control or a growing bed as a damaged run.
   grep -Eq '^air_(removed_cells|fragments|loose_cells)=[1-9]' "$out"/status-*.txt

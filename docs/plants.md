@@ -402,6 +402,106 @@ query ceilings and support-loss accounting. These are deterministic headless
 claims. Garden Lab visuals, device captures, reproduction and evolution remain
 outside #211; no visible presentation or device performance is established here.
 
+## Recovery of uprooted grass (#349)
+
+The [clipping trial](garden-lab.md#clipping-trial) and
+[planted Spacewars matches](#recovering-clippings-in-spacewars-352) use
+[grass recovery](../crates/engine-core/src/plants/grass/rooting.rs).
+Clock, the Orbit fixture and Scorched retain their earlier behavior. A clipping
+keeps its living connections, tissue and organism IDs, grass policy
+`0x6772617373000002`, finite stores, health and deficit counters. A patch
+that keeps a living root in its soil continues on its support. A severed
+shoot has no tissue that can start a root.
+
+### Contact and time
+
+The [terrain adapter](../crates/engine-rapier/src/grass/rooting.rs) resolves
+a loose point in the chosen assembly's current body frame. The solid
+surface must own that cell and the host must identify its material as
+dirt. A body alone supplies nothing. The adapter subtracts the surface
+velocity at the point, including rotation, and transforms gravity into
+local up. The cell one step down is the candidate for a new root.
+
+A living root or runner must spend **0.5 physical seconds** on the same
+dirt. The initial limits are 0.20 cell widths per second of relative speed
+and 0.10 cell widths of drift from the first local sample. Each point
+must stay in its cell. These are engineering tolerances for the comparison.
+One cell is a metre in the lab. A moving clod can qualify. During a sliding
+pass a surviving root can draw its share of soil supply, even though the
+clipping cannot attach.
+
+Split intervals at contact changes, edits and biological tick boundaries.
+Pass the current loose points to `Recovery::advance` once per interval.
+Call `interrupt` on loss, including mining and refilling the same cell
+between samples. Use `remap` only for the same physical material tracked by
+an authoritative transfer. Loss, a new site, sliding or a blocked root
+cell discards uncommitted progress. A pause advances neither clock.
+
+The runtime integrates soil availability over each biological second
+before rounding and applying the ordinary root allowance and storage
+limits. Time already in contact belongs to that root across a transfer.
+A runner receives no soil intake. Light still reaches detached blades at
+their current positions. Inspecting a sample or rendering it changes no
+balance.
+
+### Payment and handoff
+
+After settling, one growth interval comes due at a time. At default traits
+this takes **one biological second**. The dots in the lab show the proposed
+tip. `Recovery::tick` applies ordinary intake, upkeep, deaths and the host's
+attached intents. It then considers one ready parent per surviving loose
+component in stable ID order. All members must fit on one current support.
+An ordinary `Grow` buys one size-two root for six units each of nutrients,
+water and chemical energy. The connected component pays, including when a
+neighbor has a richer store. Failure leaves its reserves after upkeep
+intact. A new root first draws soil supply in the following interval.
+
+On success, the host retires the returned members' loose motion once and
+keeps their current placement on the support. No new organism or physics
+joint is created. Later loss goes through the ordinary grass transfer path.
+A paid root can survive a second cut and grow another root below itself.
+In Garden Lab the bed limit counts every loose piece. Established turf
+grows first, then each new root needs a free slot. In Spacewars loose
+pieces count toward the world limit. Only the landing group and its new
+root need room alongside the plants already on that surface.
+
+Each living root has at most one supply accumulator and each eligible
+tissue at most one current attempt. Removed IDs leave the tracker on the
+next sample. There is no contact history to replay or search.
+
+### Recovering clippings in Spacewars (#352)
+
+The [match adapter](../scenarios/spacewars/src/surface_sortie/grass/recovery.rs)
+runs automatically with **Plants**. A clipping sweeps against its departing
+surface in that body's moving frame. A glancing impact can leave enough
+speed for another pass. Only complete intervals of sustained contact
+count toward settling. The 60 fixed steps divide exactly one biological
+second. A pause or another view adds no time.
+
+The material tracker follows the contact and proposed tip separately.
+Cutting a bank loose can preserve both points in its new local coordinates.
+A lost cell, a loose grain or a tip on a different body breaks the attempt.
+A deposited cell can qualify again. An already rooted plant that leaves
+with its soil still uses [ordinary transfers](../crates/engine-rapier/src/grass/transfer.rs).
+Roots can draw the ambient nutrient and water allowance during real
+contact. Only attached roots can claim additional water from the finite
+soil reservoir. Blades keep using the same physical sunlight samples.
+Exposed roots and runners remain vulnerable to weapons and to pressure
+from a vehicle on the same support.
+
+The host keeps at most one point per admitted tissue and two material
+samples per candidate. The 42 slots include clippings and dead tissue.
+A support can hold 21 tissues across species. A ready clipping shares
+the single growth turn per second with rooted grass, moss and germinating
+seeds. Successful recovery keeps the original pose relative to the moving
+surface. The new root starts drawing its own allowance next second.
+
+Inspect `grass_observation().rooting` for the tissue, support, cell, phase,
+settled milliseconds and growth milliseconds. `recovered` counts successful
+handoffs. A clone preserves the attempt, the partial offer and the
+attachment. A rebuilt match starts fresh. See the [seed 42 trial and
+measurements](design/spacewars-plant-qualification.md#clipping-recovery-352).
+
 ## Grass seeds (#218)
 
 Clock, Spacewars matches with plants, and the [Garden Lab seed trial](garden-lab.md#grass-seed-trial)
@@ -629,8 +729,8 @@ clippings. Severing a link needs no new organism slot.
 Each uprooted piece inherits the release point's velocity and spin. One
 point per connected piece follows the same gravity field and sweeps for
 solid terrain. After landing it rides the surface until that surface goes
-away. It can still receive sunlight. It cannot take up water or nutrients,
-grow or establish new roots. After 60 seconds of unmet upkeep, health
+away. In the Orbit fixture it can still receive sunlight but cannot
+take up water or nutrients, grow or establish new roots. After 60 seconds of unmet upkeep, health
 falls by one per second. The blades shrink and turn brown. Dead tissue
 remains visible for five seconds, then only the plant records are removed.
 
@@ -707,7 +807,7 @@ older configurations default to Off. Only the normal material match and its
 Planetary Start variant read it, once at world creation. Automatic rounds,
 restarts and rematches use the same constructor. A clone keeps its clock,
 stores, damage, clippings and effective choice. The Orbit fixture continues
-to show a cross-section. Player views show shoots and moss above ground.
+to show a cross-section. Player views show shoots, moss and exposed clippings.
 
 The [sparse preset](../scenarios/spacewars/src/surface_sortie/grass/planting.rs)
 visits planets in a seed-dependent order after lakes, ships and structures

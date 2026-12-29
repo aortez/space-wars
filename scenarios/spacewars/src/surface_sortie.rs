@@ -1275,7 +1275,7 @@ impl Scenario for SurfaceSortieScenario {
         if let (Some(bed), Some(attached)) = (&mut state.grass, attached) {
             #[cfg(feature = "plant-qualification")]
             let start = std::time::Instant::now();
-            bed.reconcile(&mut state.world, attached);
+            bed.reconcile(&mut state.world, attached, state.planting.as_deref());
             bed.prepare_damage(&mut state.world);
             #[cfg(feature = "plant-qualification")]
             {

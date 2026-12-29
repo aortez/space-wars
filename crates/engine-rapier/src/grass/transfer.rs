@@ -14,6 +14,8 @@ use engine_terrain::{MaterialId, Terrain};
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
     pub tissue: TissueId,
+    /// Trace a proposed root separately from its parent contact.
+    pub tip: bool,
     pub body: PhysicsId,
     pub local: Vec2,
     pub material: MaterialId,

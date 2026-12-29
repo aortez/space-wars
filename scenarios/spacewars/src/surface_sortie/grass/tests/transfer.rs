@@ -349,7 +349,7 @@ fn release_preserves_the_spinning_surface_pose_and_point_velocity_before_the_sol
     let original_center = state.world.physics.world.center_of_mass(planet).unwrap();
     let tracked = bed.track(&mut state.world);
     terrain::commit(&mut state.world);
-    bed.reconcile(&mut state.world, tracked);
+    bed.reconcile(&mut state.world, tracked, None);
     bed.refresh_poses(&state.world);
     let shift = state.world.physics.world.center_of_mass(planet).unwrap() - original_center;
     assert!(shift.length() > 0.01);

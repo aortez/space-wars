@@ -309,6 +309,7 @@ impl SurfaceSortieState {
             PATCH_LIMIT + plants::grass::MAX_OFFSPRING + if mixed { moss::PATCHES } else { 0 };
         let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT, organisms);
         bed.support_limit = MAX_TISSUES;
+        bed.recovery = Some(Default::default());
         let mut planting = MatchPlanting {
             climate,
             planet_climates: crate::climate::assignments(

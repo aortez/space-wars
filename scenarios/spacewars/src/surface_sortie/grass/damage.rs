@@ -1,4 +1,4 @@
-//! One material record per tissue. Only live, exposed shoots and cushions
+//! One material record per tissue. Live blades, exposed clippings and cushions
 //! enter weapon queries. A cover can transmit a real compressive load.
 use super::*;
 use engine_material::{
@@ -86,11 +86,24 @@ impl Bed {
         damage.footprints.clear();
         let physics = &world.physics.world;
         for t in observation.tissues {
-            if t.health == 0 || !matches!(t.role, Role::Shoot | Role::Moss) {
+            let loose = self.recovery.is_some() && t.support.is_none();
+            if t.health == 0
+                || !(matches!(t.role, Role::Shoot | Role::Moss)
+                    || loose && matches!(t.role, Role::Root | Role::Runner))
+            {
                 continue;
             }
+            let contact = loose
+                .then(|| {
+                    self.clips
+                        .iter()
+                        .find(|c| c.members.contains(&t.id))
+                        .and_then(|c| c.rest)
+                })
+                .flatten();
             let body = t
                 .support
+                .or(contact.map(|r| r.support))
                 .map(|s| physics::primary_body(PhysicsId::new(s.body)));
             let local = |point| {
                 body.and_then(|b| physics.world_point_to_body(b, point))
@@ -105,6 +118,8 @@ impl Bed {
                 // terrain. Only a solved press on its face can load the mat.
                 let reach = if covered { a.reach() } else { -a.reach() };
                 (pose.position + pose.up * reach, 0.17, !covered)
+            } else if matches!(t.role, Role::Root | Role::Runner) {
+                (pose.position, 0.10, true)
             } else {
                 (
                     pose.position - pose.up * 0.5,
@@ -137,6 +152,9 @@ impl Bed {
             self.plants
                 .damage(id, 100)
                 .expect("live tissue of this bed");
+            if let Some(ground) = &mut self.recovery {
+                ground.policy.interrupt(id);
+            }
             damage.stats.failures += 1;
         }
         let after = self.plants.observe().ledger.loss;
@@ -527,6 +545,33 @@ mod tests {
         assert_eq!(stats.failures, 1);
         assert_eq!(stats.loss, [12; 3]);
         assert!((stats.crush_work - 0.03).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_landed_clipping_takes_a_vehicle_press_before_its_root_is_paid() {
+        let mut game = super::super::tests::recovery::falling();
+        super::super::tests::advance(&mut game, 110);
+        assert!(game.grass_observation().unwrap().rooting[0].settled_ms > 0);
+        let bed = game.grass.as_mut().unwrap();
+        bed.prepare_damage(&mut game.world);
+        let damage = game.world.grass_damage.as_mut().unwrap();
+        let b = damage.footprints.iter().find(|b| b.id == 1).unwrap();
+        let patch = Patch {
+            actor: physics::ship_entity(0),
+            ground: b.body.unwrap(),
+            point: b.foot,
+            normal: (b.center - b.foot).normalized(),
+            force: 20.,
+            width: 0.2,
+        };
+        damage.press([patch], 1. / 60.);
+        assert!(damage.material.region(1).unwrap().failed());
+        bed.apply_failures(&mut game.world);
+        assert!(game.grass_observation().unwrap().rooting.is_empty());
+        super::super::tests::advance(&mut game, 90);
+        let o = game.grass_observation().unwrap();
+        assert!(o.damage.crush_work > 0.);
+        assert_eq!(o.recovered, 0);
     }
 
     #[test]
