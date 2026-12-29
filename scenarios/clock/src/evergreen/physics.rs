@@ -95,7 +95,7 @@ impl Evergreen {
         })
     }
 
-    fn rooted(&self, world: &PhysicsWorld) -> bool {
+    pub(super) fn rooted(&self, world: &PhysicsWorld) -> bool {
         self.anchors
             .values()
             .any(|&joint| world.contains_joint(joint))

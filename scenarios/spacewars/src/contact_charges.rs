@@ -379,7 +379,12 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
         .charge_contact_supports(&mut surfaces)
         .expect("loading capture enabled");
     if let Some(grass) = state.grass_damage.as_deref_mut() {
-        grass.crush(&physics.world, &loads, state.config.delta_time());
+        grass.crush(
+            &physics.world,
+            &loads,
+            state.config.delta_time(),
+            &surface_sortie::grass::Vehicles,
+        );
     }
     BaseCharge::from_loads(loads, &mut wear, &mut regions.diagnostics);
     wear
@@ -659,7 +664,12 @@ impl ContactSurfaces for Surfaces<'_> {
     }
 
     fn prices_support(&self, sources: [ContactSource; 2]) -> bool {
-        if self.grass && surface_sortie::grass::Damage::vehicle_support(sources) {
+        if self.grass
+            && engine_rapier::grass::damage::Traffic::vehicle_support(
+                &surface_sortie::grass::Vehicles,
+                sources,
+            )
+        {
             return true;
         }
         sources

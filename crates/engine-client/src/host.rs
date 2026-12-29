@@ -2232,17 +2232,21 @@ fn restart_scenario(
     settings: &Settings,
     viewport: Viewport,
 ) -> Result<(), HostError> {
-    let asset = scenario.asset.clone();
-    replace_scenario(scenario, || {
-        HostedScenario::new_with_asset(
-            scenario_name,
-            seed,
-            settings,
-            viewport,
-            ScenarioStartMode::Live,
-            &asset,
-        )
-    })?;
+    if !*benchmark_active && scenario.inner.reset_round() {
+        scenario.clear_speech(None);
+    } else {
+        let asset = scenario.asset.clone();
+        replace_scenario(scenario, || {
+            HostedScenario::new_with_asset(
+                scenario_name,
+                seed,
+                settings,
+                viewport,
+                ScenarioStartMode::Live,
+                &asset,
+            )
+        })?;
+    }
     *accumulator = Duration::ZERO;
     *paused = false;
     *benchmark_active = false;
@@ -5348,6 +5352,56 @@ mod tests {
 
         assert_eq!(panel.message_text, "Bench | P/Esc Pause | B Reset | R Game");
         assert_eq!(panel.performance_text, "Target 60 Hz | FPS 42 | UPS 60");
+    }
+
+    #[test]
+    fn scorched_restarts_keep_the_selected_hills_and_demo_with_fresh_grass() {
+        use scenario_scorched_earth::{Command, ScorchedAction};
+        let mut scene = hosted_scenario("scorched-earth", 19).unwrap();
+        let dt = Duration::from_secs_f64(1. / 60.);
+        let configure =
+            [Command::Shape, Command::Demo].map(|c| ScorchedAction::Command(c).encode());
+        scene.inner.step(&configure, dt);
+        let first = scene.inner.runtime_diagnostics();
+        let frame = scene.inner.render_frames(TEST_VIEWPORT);
+        assert!(first.contains("scorched_grass="));
+        for menu in [false, true] {
+            for _ in 0..120 {
+                scene.inner.step(&[], dt);
+            }
+            assert_ne!(first, scene.inner.runtime_diagnostics());
+            let mut input = ClientInput::default();
+            let mut controls = ScenarioControls::default();
+            if menu {
+                controls.request_restart();
+            } else {
+                input.press(input::GameKey::Reset);
+            }
+            let mut paused = menu;
+            let mut accumulator = dt;
+            let mut benchmark = false;
+            let result = step_scenario(
+                &mut scene,
+                "scorched-earth",
+                19,
+                TickModel::FixedTimestep { hz: 60 },
+                Some(dt),
+                Duration::ZERO,
+                &mut accumulator,
+                &mut input,
+                &mut controls,
+                &mut paused,
+                &mut benchmark,
+                false,
+                &Settings::default(),
+                TEST_VIEWPORT,
+                &[],
+            );
+            assert!(result.scenario_replaced && !paused && accumulator.is_zero());
+            scene.inner.step(&[], dt);
+            assert_eq!(scene.inner.runtime_diagnostics(), first);
+            assert_eq!(scene.inner.render_frames(TEST_VIEWPORT), frame);
+        }
     }
 
     #[test]

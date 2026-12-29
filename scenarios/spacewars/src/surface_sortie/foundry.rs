@@ -158,13 +158,32 @@ pub struct FoundryObservation {
     pub anchor_target: Option<Vec2>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HopperCharge {
+    pub(crate) primary: PhysicsId,
+    pub(crate) secondary: Option<PhysicsId>,
+}
+
+impl HopperCharge {
+    pub(crate) fn ids(self) -> [Option<PhysicsId>; 2] {
+        [Some(self.primary), self.secondary]
+    }
+
+    pub(crate) fn excluded_with(self, foundry_id: PhysicsId) -> ([PhysicsId; 3], usize) {
+        if let Some(sec) = self.secondary {
+            ([foundry_id, self.primary, sec], 3)
+        } else {
+            ([foundry_id, self.primary, foundry_id], 2)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CastRequest {
-    pub boulder_index: usize,
-    pub boulder_id: PhysicsId,
-    pub recipe: FoundryRecipe,
-    pub position: Vec2,
-    pub angle: f32,
+    pub(crate) consumed: HopperCharge,
+    pub(crate) recipe: FoundryRecipe,
+    pub(crate) position: Vec2,
+    pub(crate) angle: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -174,7 +193,7 @@ pub(crate) struct FieldFoundry {
     pub(crate) selected_recipe: Option<FoundryRecipe>,
     pub(crate) anchoring_elapsed: f32,
     pub(crate) smelt_elapsed: f32,
-    pub(crate) smelt_boulder: Option<PhysicsId>,
+    pub(crate) smelt_charge: Option<HopperCharge>,
     pub(crate) smelt_recipe: Option<FoundryRecipe>,
     pub(crate) hand: Option<Vec2>,
     pub(crate) casts_completed: u32,
@@ -190,7 +209,7 @@ impl FieldFoundry {
             selected_recipe: None,
             anchoring_elapsed: 0.0,
             smelt_elapsed: 0.0,
-            smelt_boulder: None,
+            smelt_charge: None,
             smelt_recipe: None,
             hand: None,
             casts_completed: 0,
@@ -206,7 +225,7 @@ impl FieldFoundry {
     pub(crate) fn reset_work(&mut self) {
         self.anchoring_elapsed = 0.0;
         self.smelt_elapsed = 0.0;
-        self.smelt_boulder = None;
+        self.smelt_charge = None;
         self.smelt_recipe = None;
         self.hand = None;
     }
@@ -223,7 +242,7 @@ impl FieldFoundry {
         let next = self.selected_recipe.unwrap_or(fallback).next_for(combat);
         self.selected_recipe = Some(next);
         self.smelt_elapsed = 0.0;
-        self.smelt_boulder = None;
+        self.smelt_charge = None;
         self.smelt_recipe = None;
         next
     }
@@ -237,7 +256,7 @@ impl FieldFoundry {
         };
         self.selected_recipe = Some(next);
         self.smelt_elapsed = 0.0;
-        self.smelt_boulder = None;
+        self.smelt_charge = None;
         self.smelt_recipe = None;
         next
     }
@@ -359,14 +378,14 @@ impl FieldFoundry {
     }
 
     /// Verify that the physical volume where the cast part will appear is free
-    /// of obstructions (excluding only the hearth itself and the consumed ore
-    /// boulder — never excluding the pilot or previously cast hardware).
+    /// of obstructions (excluding only the hearth itself and the consumed
+    /// feedstock pieces — never excluding the pilot or previously cast hardware).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn casting_bed_clear(
         world: &PhysicsWorld,
         foundry_id: PhysicsId,
         recipe: FoundryRecipe,
-        boulder: Option<PhysicsId>,
+        charge: Option<HopperCharge>,
         pad_origin: Vec2,
         pad_up: Vec2,
         pad_right: Vec2,
@@ -379,72 +398,121 @@ impl FieldFoundry {
         let (pos, angle, half) =
             Self::casting_geometry(recipe, pad_origin, shifted, pad_up, pad_right, deck_half);
         let shrink = Vec2::new((half.x - 0.012).max(0.05), (half.y - 0.012).max(0.05));
-        if let Some(id) = boulder {
-            world.current_cuboid_is_clear(
-                pos,
-                angle,
-                shrink,
-                CollisionGroups::ALL,
-                &[foundry_id, id],
-            )
+        if let Some(charge) = charge {
+            let (buf, len) = charge.excluded_with(foundry_id);
+            world.current_cuboid_is_clear(pos, angle, shrink, CollisionGroups::ALL, &buf[..len])
         } else {
             world.current_cuboid_is_clear(pos, angle, shrink, CollisionGroups::ALL, &[foundry_id])
         }
     }
 
-    /// Find the closest eligible dynamic unjointed `75 kg` mined ore boulder
-    /// staged steady on or right beside the foundry crucible hearth.
-    pub(crate) fn hopper_ore_boulder(
+    /// Find eligible dynamic unjointed feedstock (mined `75 kg` golden `ORE`
+    /// boulders and/or torch-cut salvaged alloy ingots/plates) staged steady
+    /// on or right beside the foundry crucible hearth with total mass at least
+    /// `min_mass`. Prefers a single piece meeting `min_mass`, or combines two
+    /// smaller salvaged plates (e.g. `2 × 45 kg = 90 kg >= 72 kg`) honestly.
+    pub(crate) fn hopper_feedstock(
         &self,
         world: &PhysicsWorld,
         feedstock: &[LooseWood],
         ore_boulders: &std::collections::BTreeSet<PhysicsId>,
+        salvage_ingots: &std::collections::BTreeMap<PhysicsId, super::salvage::SalvageIngot>,
         min_mass: f32,
         pad_up: Vec2,
-    ) -> Option<(usize, PhysicsId, Vec2)> {
+    ) -> Option<HopperCharge> {
         let hearth_pose = world.motion(self.hearth.timber.body)?;
         let crucible = hearth_pose.position + pad_up * (FOUNDRY_HALF.y + 0.22);
-        let mut best: Option<(usize, PhysicsId, f32, Vec2)> = None;
-        for (index, piece) in feedstock.iter().enumerate() {
-            let entity = piece.body.entity;
-            if !ore_boulders.contains(&entity)
-                || world.body_kind(piece.body) != Some(BodyKind::Dynamic)
-                || world.joints_on(piece.body).next().is_some()
+        let mut eligible: Vec<(PhysicsId, f32, f32)> = Vec::new();
+        let mut consider = |body: BodyId| {
+            let entity = body.entity;
+            if world.body_kind(body) != Some(BodyKind::Dynamic)
+                || world.joints_on(body).next().is_some()
             {
-                continue;
+                return;
             }
-            let Some(pose) = world.motion(piece.body) else {
-                continue;
+            let Some(pose) = world.motion(body) else {
+                return;
             };
-            let Some(mass) = world.body_mass(piece.body) else {
-                continue;
+            let Some(mass) = world.body_mass(body) else {
+                return;
             };
-            if !mass.is_finite() || mass + 1e-5 < min_mass {
-                continue;
+            if !mass.is_finite() || mass <= 0.0 {
+                return;
             }
-            let Some(b_vel) = world.velocity_at_point(piece.body, pose.position) else {
-                continue;
+            let Some(b_vel) = world.velocity_at_point(body, pose.position) else {
+                return;
             };
             let Some(h_vel) = world.velocity_at_point(self.hearth.timber.body, pose.position)
             else {
-                continue;
+                return;
             };
             if (b_vel - h_vel).length() > 0.22
                 || (pose.angular_velocity - hearth_pose.angular_velocity).abs() > 0.65
             {
-                continue;
+                return;
             }
             let dist = pose.position.distance_to(crucible);
             if dist > FOUNDRY_HOPPER_RANGE {
-                continue;
+                return;
             }
-            if best.is_none_or(|(_, best_id, best_dist, _)| {
-                dist < best_dist - 1e-5 || ((dist - best_dist).abs() <= 1e-5 && entity < best_id)
-            }) {
-                best = Some((index, entity, dist, pose.position));
+            eligible.push((entity, dist, mass));
+        };
+
+        for piece in feedstock {
+            if ore_boulders.contains(&piece.body.entity) {
+                consider(piece.body);
             }
         }
-        best.map(|(i, id, _, pos)| (i, id, pos))
+        for ingot in salvage_ingots.values() {
+            consider(ingot.piece.body);
+        }
+
+        // Priority 1: single piece meeting `min_mass` (closest, deterministic ID tie-break).
+        let mut best_single: Option<(PhysicsId, f32)> = None;
+        for &(entity, dist, mass) in &eligible {
+            if mass + 1e-5 < min_mass {
+                continue;
+            }
+            if best_single.is_none_or(|(best_id, best_dist)| {
+                dist < best_dist - 1e-5 || ((dist - best_dist).abs() <= 1e-5 && entity < best_id)
+            }) {
+                best_single = Some((entity, dist));
+            }
+        }
+        if let Some((primary, _)) = best_single {
+            return Some(HopperCharge {
+                primary,
+                secondary: None,
+            });
+        }
+
+        // Priority 2: pair of staged pieces whose combined mass >= `min_mass`
+        // (e.g. two 45 kg defense-wreck salvage plates smelting a 72 kg turret).
+        let mut best_pair: Option<(PhysicsId, PhysicsId, f32)> = None;
+        for i in 0..eligible.len() {
+            for j in (i + 1)..eligible.len() {
+                let (a_id, a_dist, a_mass) = eligible[i];
+                let (b_id, b_dist, b_mass) = eligible[j];
+                if a_id == b_id || a_mass + b_mass + 1e-5 < min_mass {
+                    continue;
+                }
+                let (p, s) = if a_id < b_id {
+                    (a_id, b_id)
+                } else {
+                    (b_id, a_id)
+                };
+                let sum_dist = a_dist + b_dist;
+                if best_pair.is_none_or(|(bp, bs, bd)| {
+                    sum_dist < bd - 1e-5 || ((sum_dist - bd).abs() <= 1e-5 && (p, s) < (bp, bs))
+                }) {
+                    best_pair = Some((p, s, sum_dist));
+                }
+            }
+        }
+        best_pair.map(|(primary, sec, _)| HopperCharge {
+            primary,
+            secondary: Some(sec),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -453,6 +521,7 @@ impl FieldFoundry {
         world: &PhysicsWorld,
         feedstock: &[LooseWood],
         ore_boulders: &std::collections::BTreeSet<PhysicsId>,
+        salvage_ingots: &std::collections::BTreeMap<PhysicsId, super::salvage::SalvageIngot>,
         active_recipe: Option<FoundryRecipe>,
         pad_pose: Option<(Vec2, Vec2, Vec2)>,
         deck_half: Vec2,
@@ -470,11 +539,12 @@ impl FieldFoundry {
         };
         let (ore_ready, bed_clear, anchor_target) =
             if let Some((pad_origin, pad_up, pad_right)) = pad_pose {
-                let boulder = active_recipe.and_then(|recipe| {
-                    self.hopper_ore_boulder(
+                let charge = active_recipe.and_then(|recipe| {
+                    self.hopper_feedstock(
                         world,
                         feedstock,
                         ore_boulders,
+                        salvage_ingots,
                         recipe.output_mass(),
                         pad_up,
                     )
@@ -482,18 +552,11 @@ impl FieldFoundry {
                 let foundry_id = self.hearth.timber.body.entity;
                 let clear = active_recipe.is_some_and(|recipe| {
                     Self::casting_bed_clear(
-                        world,
-                        foundry_id,
-                        recipe,
-                        boulder.map(|(_, id, _)| id),
-                        pad_origin,
-                        pad_up,
-                        pad_right,
-                        deck_half,
+                        world, foundry_id, recipe, charge, pad_origin, pad_up, pad_right, deck_half,
                     )
                 });
                 let target = (!anchored).then_some(pad_origin + pad_right * FOUNDRY_X);
-                (boulder.is_some(), clear, target)
+                (charge.is_some(), clear, target)
             } else {
                 (false, false, None)
             };
@@ -527,6 +590,7 @@ impl FieldFoundry {
         planet_body: BodyId,
         feedstock: &[LooseWood],
         ore_boulders: &std::collections::BTreeSet<PhysicsId>,
+        salvage_ingots: &std::collections::BTreeMap<PhysicsId, super::salvage::SalvageIngot>,
         active_recipe: Option<FoundryRecipe>,
         pad_origin: Vec2,
         pad_up: Vec2,
@@ -646,7 +710,7 @@ impl FieldFoundry {
                 return (false, None);
             };
             self.smelt_elapsed = 0.0;
-            self.smelt_boulder = None;
+            self.smelt_charge = None;
             self.smelt_recipe = None;
             self.anchoring_elapsed += dt;
             self.hand = Some(suit.motion.position - pad_up * 0.35);
@@ -701,10 +765,11 @@ impl FieldFoundry {
             self.reset_work();
             return (false, None);
         }
-        let Some((boulder_index, boulder_id, _boulder_pos)) = self.hopper_ore_boulder(
+        let Some(charge) = self.hopper_feedstock(
             &physics.world,
             feedstock,
             ore_boulders,
+            salvage_ingots,
             recipe.output_mass(),
             pad_up,
         ) else {
@@ -715,7 +780,7 @@ impl FieldFoundry {
             &physics.world,
             foundry_id,
             recipe,
-            Some(boulder_id),
+            Some(charge),
             pad_origin,
             pad_up,
             pad_right,
@@ -725,8 +790,8 @@ impl FieldFoundry {
             return (false, None);
         }
 
-        if self.smelt_boulder != Some(boulder_id) || self.smelt_recipe != Some(recipe) {
-            self.smelt_boulder = Some(boulder_id);
+        if self.smelt_charge != Some(charge) || self.smelt_recipe != Some(recipe) {
+            self.smelt_charge = Some(charge);
             self.smelt_recipe = Some(recipe);
             self.smelt_elapsed = 0.0;
         }
@@ -747,8 +812,7 @@ impl FieldFoundry {
             return (
                 true,
                 Some(CastRequest {
-                    boulder_index,
-                    boulder_id,
+                    consumed: charge,
                     recipe,
                     position,
                     angle,

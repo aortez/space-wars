@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod biology;
 mod crosscut;
-pub(crate) use crosscut::Cut;
+pub(crate) use crosscut::{Cut, PrunableBranch};
 mod physics;
 mod render;
 

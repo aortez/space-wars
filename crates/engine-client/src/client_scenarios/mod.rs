@@ -311,6 +311,12 @@ pub trait ClientScenario {
     }
     fn frame_layout(&self) -> FrameLayout;
 
+    /// Restart the current live round when the scenario owns options that
+    /// its factory cannot recover. Return false to use the normal factory.
+    fn reset_round(&mut self) -> bool {
+        false
+    }
+
     fn pizza_status(&self) -> Option<crate::host::PizzaStatus> {
         None
     }

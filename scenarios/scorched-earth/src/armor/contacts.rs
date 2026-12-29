@@ -49,6 +49,7 @@
 use super::*;
 use crate::host::{Contact, ContactDiagnostics, ContactTimes};
 use engine_material::ROCK;
+use engine_rapier::grass::damage::Traffic;
 use engine_rapier::tank::HULL_RADIUS;
 use engine_rapier::world::ContactPoint;
 use engine_rapier::world::loading::charges::{
@@ -434,6 +435,36 @@ impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
     }
 }
 
+/// Use the same contact widths and solver impulses as the armor path.
+/// A steady load can deform vegetation, but never spends tank armor.
+struct Press<'a, H>(Surfaces<'a, H>);
+
+impl<H> Traffic for Press<'_, H> {
+    fn vehicle_radius(&self, source: ContactSource) -> Option<f32> {
+        match self.0.parts.get(&source.region)? {
+            Part::Hull(_) => Some(HULL_RADIUS),
+            Part::Wheel(_) => Some(self.0.wheel_radius),
+            Part::Ground { .. } => None,
+        }
+    }
+    fn ground(&self, source: ContactSource) -> bool {
+        matches!(self.0.parts.get(&source.region), Some(Part::Ground { .. }))
+    }
+}
+
+impl<H: ContactSurfaces> ContactSurfaces for Press<'_, H> {
+    fn prices_support(&self, sources: [ContactSource; 2]) -> bool {
+        self.vehicle_support(sources)
+    }
+    fn surface(&self, source: ContactSource) -> Option<ContactSurface> {
+        self.0.surface(source)
+    }
+    fn protected(&self, _: ContactSource) -> bool {
+        true
+    }
+    fn absorb(&mut self, _: ContactSource, _: f32) {}
+}
+
 impl Duel {
     /// Binds each collider of a tank or of the terrain that has no region
     /// yet: a new body's, or a body's new colliders, as dug terrain's are.
@@ -519,6 +550,22 @@ impl Duel {
         } else {
             Vec::new()
         };
+        if let Some(grass) = self.grass.as_mut().and_then(|g| g.damage.as_mut())
+            && grass.active()
+        {
+            let _span = engine_rapier::profile::span("grass_loads");
+            let mut press = Press(Surfaces {
+                parts: &contacts.parts,
+                tanks,
+                wheel_radius: config.wheel_tuning.radius,
+                scale,
+                host,
+            });
+            let loads = world
+                .charge_contact_supports(&mut press)
+                .expect("contact capture enabled");
+            grass.crush(world, &loads, DT, &press);
+        }
         // Load can reach the wheels after the step that priced the hit.
         for (seat, (tank, gear)) in tanks.iter_mut().zip(&self.running_gear).enumerate() {
             if tank.health > 0.0 {

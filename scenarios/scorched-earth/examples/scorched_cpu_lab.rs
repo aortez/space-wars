@@ -33,6 +33,7 @@ struct Args {
 
 fn initial(args: &Args) -> ScorchedState {
     let config = ScorchedConfig {
+        grass: scenario_scorched_earth::grass::Preset::Bare,
         shape: if args.shape == "round" {
             GrainShape::Round
         } else {

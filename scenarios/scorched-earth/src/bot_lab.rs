@@ -31,6 +31,7 @@ pub fn stationary_case(shape: GrainShape, case: AimCase, policy: CpuPolicy) -> S
     };
     let mut state = ScorchedState::new(
         ScorchedConfig {
+            grass: grass::Preset::Bare,
             shape,
             demo: true,
             cpu_driving: false,

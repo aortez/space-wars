@@ -381,6 +381,27 @@ fn unequal_capacity_partition_removal_and_capacity_loss_are_conservative() {
 }
 
 #[test]
+fn simultaneous_damage_validates_before_charging_each_tissue_once() {
+    let mut p = pair();
+    step(&mut p, &Env::default(), &[grow(2, Role::Root, [2, 0])]);
+    let before = p.clone();
+    assert_eq!(p.damage_many(&[2, 1, 99], 100), Err(Rejection::Invalid));
+    assert_eq!(p, before);
+    p.damage_many(&[2, 1, 2], 10).unwrap();
+    assert_eq!(p.tissues[&2].health, before.tissues[&2].health - 10);
+    let loss = p.ledger.loss;
+    let survivor = p.tissues[&3].stores;
+    let mut reversed = p.clone();
+    p.damage_many(&[1, 2], 100).unwrap();
+    reversed.damage_many(&[2, 1], 100).unwrap();
+    assert_eq!(p, reversed);
+    assert_eq!(sum(&p), survivor);
+    for i in 0..3 {
+        assert_eq!(p.ledger.loss[i] - loss[i], sum(&before)[i] - survivor[i]);
+    }
+}
+
+#[test]
 fn death_of_bridge_loses_its_share_and_stops_resource_transfer() {
     let mut p = pair();
     step(&mut p, &Env::default(), &[grow(2, Role::Root, [2, 0])]);

@@ -1,6 +1,7 @@
 //! Terrain eligibility for the shared grass brain, plus the shared moss surface
 //! rule so mixed patches on one support validate together. No duplicate physiology.
 pub mod clipping;
+pub mod damage;
 pub mod rooting;
 pub mod transfer;
 use crate::root_uptake::RootUptake;

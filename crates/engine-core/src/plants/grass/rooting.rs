@@ -212,7 +212,7 @@ impl Recovery {
             if t.role == Role::Root
                 && let Some(rates) = p.soil
                 && env.support_valid(Some(p.site.support), p.site.cell)
-                && env.space_available(p.site.cell, t.role, t.size)
+                && env.space_available_on(Some(p.site.support), p.site.cell, t.role, t.size)
             {
                 self.earn(t.id, rates, biology);
             }
@@ -409,6 +409,15 @@ impl<E: Environment> Environment for Integrated<'_, E> {
     }
     fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
         self.1.space_available(cell, role, size)
+    }
+    fn space_available_on(
+        &self,
+        support: Option<Support>,
+        cell: [i32; 2],
+        role: Role,
+        size: u16,
+    ) -> bool {
+        self.1.space_available_on(support, cell, role, size)
     }
     fn support_valid(&self, support: Option<Support>, cell: [i32; 2]) -> bool {
         self.1.support_valid(support, cell)

@@ -404,7 +404,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
             continue;
         }
         let label = if (state.config.course.is_some() && i == 1)
-            || (state.grass().is_some() && i != state.selected)
+            || (state.grass_experiment().is_some() && i != state.selected)
         {
             "PARKED"
         } else if state.is_cpu_controlled(i) {
@@ -471,8 +471,12 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         );
     }
     if let Some(grass) = state.grass() {
-        grass_trial::draw(&mut frame, state, grass);
-        return frame;
+        let plants = grass.observe();
+        grass_trial::shoots(&mut frame, grass, &plants);
+        if state.grass_experiment().is_some() {
+            grass_trial::panels(&mut frame, state, grass, &plants);
+            return frame;
+        }
     }
     if let Some(trial) = &state.response {
         moon::project(&mut frame, state);

@@ -9,8 +9,10 @@ cargo run --locked --release -p engine-client -- --scenario scorched-earth --see
 This first playable slice of [#25](https://github.com/aortez/space-wars/issues/25)
 puts two physical tanks on seeded hills with downward gravity. Drive into position,
 aim and fire at the opponent, or undermine its footing. The CPU repositions and
-stops to shoot on a five-second cadence when it has stable footing. The first tank reduced to zero health loses; **Reset** starts again on
-the same hills. A simultaneous destruction is a draw.
+stops to shoot on a five-second cadence when it has stable footing. When a
+tank reaches zero health, the guns fall silent. A shell already in flight
+can still destroy the winner and turn the result into a draw. **Reset**
+starts again on the same hills.
 
 ![Angular dirt after repeated shell impacts on the Picade](screenshots/scorched-earth/picade-angular-impact.png)
 
@@ -44,10 +46,72 @@ a ravine and drive the other tank over it.
 In [Demolition](quarry-demolition.md), take out a post beneath six
 levels of stone. See whether the rubble leaves room for the other tank.
 
+## Living hills in ordinary duels (#312)
+
+Play either tank or turn on **Demo**. Three small patches start on the
+hills wherever the dirt can support them. Watch the wheels flatten grass
+or a shell tear it away. After a win or draw, loose dirt still falls,
+wrecks still press down on shoots and surviving roots keep feeding the
+plant. Each patch can spend nutrients, water and energy on one growth
+action per simulated second, at the same pace throughout the match.
+
+To see a damaged patch recover, start with Angular dirt and the default
+controls. Press **V** for **Demo**, then **R** to start both CPUs together.
+
+```sh
+cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 19 --config-dir "$(mktemp -d)"
+```
+
+On seed 19 the teal tank crushes five shoots on the left. Look just left
+of the orange tank. At 16 seconds the middle patch has six shoots. A blast
+leaves two. Tank 1 wins with 55 health, then the same patch grows two new
+shoots by second 27. The left patch is still bare at second 30. Switching
+dirt shapes can change the fight.
+
+Pause freezes the field. Selecting a tank or toggling **Demo** on the hills
+keeps the current plants. **Reset**, **R** and the pause menu restart
+restore the original dirt and starting stores for the current setup.
+The firing ranges, driving courses and other terrain experiments use
+their own layouts. Returning to the duel plants fresh hills.
+
+Both dirt shapes placed all three patches on seeds 0 through 63, 309
+and the largest 64-bit seed. In a controlled Round duel on seed 309,
+we isolated the middle patch's last root and shoot before firing. The
+shot killed both. The patch stayed empty through the rest of the duel
+and three more simulated minutes, while other grass survived. The field
+stayed within its 64-tissue limit. Only Reset brought that patch back.
+See the [combat, endurance and display checks](design/scorched-grass-qualification.md) for the fixtures, limits and Pi results.
+
+### When a clipping takes root (#353)
+
+Try **Angular** dirt on seed **455**. Switch on **Demo** with **V**, then
+press **R**. Watch the patch just to the left of the orange tank.
+
+```sh
+cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 455 --config-dir "$(mktemp -d)"
+```
+
+Around 18 seconds a shell cuts a crater through the patch. A tiny amber
+runner drops into it. At 21 seconds it turns green as it grows a root.
+It can draw water again, but has spent its last energy and has no leaf
+to replace it. Other clippings can land there too. Only one owns the site.
+The [replay and measurements](design/scorched-grass-rooting.md) follow the
+same runner on both dirt shapes.
+
+In manual play and Demo, a live runner or root needs half a second of
+steady contact, room in the dirt and enough reserves to grow a root.
+A shoot alone cannot take root. A patch that stays in its own soil can
+keep growing while the soil moves. Growth continues after the last shot.
+For the original comparison with rooting disabled, set
+`SPACEWARS_SCORCHED_TRIAL=established` before launching the duel.
+
 ## Living hills trial (#309)
 
 Start a quiet hill field with working tanks and three small patches of grass.
-Both tanks hold fire. Ordinary duels are unchanged.
+Both tanks hold fire until you choose **Live fire**. This view adds enlarged
+panels for inspecting the same grass that grows during an ordinary duel.
 
 ```sh
 SPACEWARS_SCORCHED_TRIAL=grass-angular cargo run --locked -p engine-client -- \
@@ -58,7 +122,7 @@ Watch the gold runners spread between pale roots in the three enlarged views.
 Drive the first tank left for about 1½ seconds with **A**, **Left**, the
 D-pad or **Drive left**. Park above the grass until a shoot turns amber,
 then back away. Each shoot tracks its own light deficit even when its
-neighbors feed it. **Switch tank** or a tap of **Tab** transfers control.
+neighbors feed it. **Switch** or a tap of **Tab** transfers control.
 **Reset** repeats the seed. **Dirt shape** switches between Angular and
 Round. To start on Round hills, set
 `SPACEWARS_SCORCHED_TRIAL=grass-round`.
@@ -133,8 +197,44 @@ returned to the hill with deposited dirt. The `transfer` section of
 `scorched_grass` reports these changes, including any tissue crushed by
 burial and resources lost.
 
-Weapon damage (#311), duel options (#312), qualification (#313) and rooting
-loose clippings (#353) are separate follow-ups.
+### Live fire (#311)
+
+Start the same trial on seed 309. Choose **Live fire** or press **J** or
+the left shoulder button. Both guns start at 22° and 36 m/s. You control
+one tank at a time and the other stays parked. **Tab** switches tanks.
+The arrow keys and D-pad adjust aim and power again. Drive with **A** and
+**D** or the left stick. **Reset** returns to the quiet trial so you can
+try **Cut hills** on the same ground.
+
+1. Leave the sights alone. When the clock reads 16 s, tap **Space** or
+   the bottom face button. Watch the middle panel. The shell cuts through
+   the grass and bursts on the hill. All six shoots die, but seven roots
+   survive underground.
+2. At 21 s hold **A** for about 1.7 seconds. The wheels crush the five
+   shoots on the left. At 25 s hold **D** for about 2.5 seconds to back
+   away. Watch for green shoots in both panels over the next ten seconds.
+   A shoot costs four units of water, four of nutrients and four of
+   energy. A patch that loses its last living root cannot replace its shoots.
+
+The gold totals count individual shoots, runners and roots lost to each
+cause. On both dirt shapes, the shell cut nine tissues and its blast killed
+three more. The wheels crushed five. Broken shoots leave brown stubble for
+five seconds. The `hits` and `damage` fields of `scorched_grass` report
+weapon losses, material work and the stores lost with the damaged tissue.
+
+Scorched and Spacewars share the [plant damage rules](plants.md#driving-and-shooting-through-grass-302).
+The shell can cut exposed tissue up to its first solid hit. Soil shields
+buried roots and runners. A crown at an open face presents a 0.1 m radius
+target. If there is no room for more loose dirt, the blast still does
+damage and the ground stays put. Tank impacts and steady wheel loads both
+act on the shoots. Enabling damage with the tank already parked over the
+left patch crushed two shoots in one step. Holding it there for another
+second cost the plant nothing more. Grass provides no support, armor or
+rolling resistance.
+
+The inspection and live fire trials keep the original clipping behavior.
+Return to the [ordinary duel](#when-a-clipping-takes-root-353) to see
+loose runners take root.
 
 ## Controls
 
@@ -159,7 +259,7 @@ or cancelling the pointer stops the command. **CPU drive ON / CPU stationary**
 switches between local repositioning and the retained stationary aiming policy.
 Every playable and scripted scene uses the shared sprung-wheel tank.
 The other on-screen controls adjust aim/power, fire, select a tank, toggle Demo,
-switch dirt, and reset. The on-screen **Reset** retains the current dirt shape
+switch dirt, and reset. **Reset** retains the current dirt shape
 and Demo, CPU driving, collapse, scene and strength choices. Camera framing fits the entire battlefield in landscape and
 narrow windows. The host provides the normal launcher, pause, and renderer controls.
 
