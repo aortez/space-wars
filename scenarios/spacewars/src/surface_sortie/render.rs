@@ -259,6 +259,11 @@ pub(super) fn frame_with_storage(
         {
             draw_field_repair_arc(&mut frame, repair, state.tick());
         }
+        if let Some(salvage) = state.salvage_observation(seat)
+            && (salvage.cutting || (seat == player && salvage.ready_to_cut))
+        {
+            draw_salvage_torch(&mut frame, salvage, state.tick());
+        }
     }
     for outpost in state.forward_outpost_observations() {
         let color =
@@ -1640,72 +1645,73 @@ fn draw_heavy_launch(
         layer.polygon(&sled_box(center, half), color);
     }
 
-    // Heavy Tier-2 booster exhaust plume (shows live ±5 deg gimbal deflection!).
+    // Heavy Tier-2 booster exhaust plume + casing + de Laval nozzle bell.
     let spec = ThrusterSpec::HEAVY;
-    let axis = Vec2::from_radians(pad.booster_angle);
-    let plume_axis = Vec2::from_radians(pad.booster_angle + pad.gimbal);
-    if pad.burning {
-        let bell = pad.booster - axis * spec.half.x;
-        let edge = Vec2::new(-plume_axis.y, plume_axis.x) * (spec.nozzle_radius * 1.15);
-        for (scale, color) in [(1.0, ORANGE), (0.62, LIGHT)] {
-            layer.polygon(
-                &[
-                    bell - edge * scale,
-                    bell + edge * scale,
-                    bell - plume_axis * (spec.exhaust_length * scale),
-                ],
-                color,
-            );
-        }
-    }
-
-    // Heavy Tier-2 booster casing and wide flared de Laval nozzle bell.
-    let at = |x: f32, y: f32| pad.booster + Vec2::new(x, y).rotate_radians(pad.booster_angle);
-    layer.polygon(
-        &[
-            at(-spec.half.x, -spec.nozzle_radius * 1.1),
-            at(-0.08, -spec.half.y * 0.65),
-            at(-0.08, spec.half.y * 0.65),
-            at(-spec.half.x, spec.nozzle_radius * 1.1),
-        ],
-        workshop::STEEL,
-    );
-    layer.polygon(
-        &[
-            at(-0.10, -spec.half.y),
-            at(spec.half.x, -spec.half.y),
-            at(spec.half.x, spec.half.y),
-            at(-0.10, spec.half.y),
-        ],
-        RenderColor::rgb(0.24, 0.30, 0.37),
-    );
-    layer.polygon(
-        &[
-            at(-0.05, -spec.half.y + 0.04),
-            at(spec.half.x - 0.03, -spec.half.y + 0.04),
-            at(spec.half.x - 0.03, spec.half.y - 0.04),
-            at(-0.05, spec.half.y - 0.04),
-        ],
-        RenderColor::rgb(0.84, 0.32, 0.11),
-    );
-    band(
-        &mut layer,
-        at(-spec.half.x + 0.02, -spec.nozzle_radius * 1.08),
-        at(-spec.half.x + 0.02, spec.nozzle_radius * 1.08),
-        0.045,
+    if pad.booster_present {
+        let axis = Vec2::from_radians(pad.booster_angle);
+        let plume_axis = Vec2::from_radians(pad.booster_angle + pad.gimbal);
         if pad.burning {
-            workshop::BRASS
-        } else {
-            workshop::EDGE
-        },
-    );
-    band(
-        &mut layer,
-        at(spec.half.x - 0.02, -spec.half.y),
-        at(spec.half.x - 0.02, spec.half.y),
-        0.04,
-        workshop::EDGE,
-    );
+            let bell = pad.booster - axis * spec.half.x;
+            let edge = Vec2::new(-plume_axis.y, plume_axis.x) * (spec.nozzle_radius * 1.15);
+            for (scale, color) in [(1.0, ORANGE), (0.62, LIGHT)] {
+                layer.polygon(
+                    &[
+                        bell - edge * scale,
+                        bell + edge * scale,
+                        bell - plume_axis * (spec.exhaust_length * scale),
+                    ],
+                    color,
+                );
+            }
+        }
+
+        let at = |x: f32, y: f32| pad.booster + Vec2::new(x, y).rotate_radians(pad.booster_angle);
+        layer.polygon(
+            &[
+                at(-spec.half.x, -spec.nozzle_radius * 1.1),
+                at(-0.08, -spec.half.y * 0.65),
+                at(-0.08, spec.half.y * 0.65),
+                at(-spec.half.x, spec.nozzle_radius * 1.1),
+            ],
+            workshop::STEEL,
+        );
+        layer.polygon(
+            &[
+                at(-0.10, -spec.half.y),
+                at(spec.half.x, -spec.half.y),
+                at(spec.half.x, spec.half.y),
+                at(-0.10, spec.half.y),
+            ],
+            RenderColor::rgb(0.24, 0.30, 0.37),
+        );
+        layer.polygon(
+            &[
+                at(-0.05, -spec.half.y + 0.04),
+                at(spec.half.x - 0.03, -spec.half.y + 0.04),
+                at(spec.half.x - 0.03, spec.half.y - 0.04),
+                at(-0.05, spec.half.y - 0.04),
+            ],
+            RenderColor::rgb(0.84, 0.32, 0.11),
+        );
+        band(
+            &mut layer,
+            at(-spec.half.x + 0.02, -spec.nozzle_radius * 1.08),
+            at(-spec.half.x + 0.02, spec.nozzle_radius * 1.08),
+            0.045,
+            if pad.burning {
+                workshop::BRASS
+            } else {
+                workshop::EDGE
+            },
+        );
+        band(
+            &mut layer,
+            at(spec.half.x - 0.02, -spec.half.y),
+            at(spec.half.x - 0.02, spec.half.y),
+            0.04,
+            workshop::EDGE,
+        );
+    }
 
     // Heavy propellant tank + crew saddle + live cyan propellant sight glass
     // (hidden until smelted & cast in `spacewars-foundry`).
@@ -2230,7 +2236,7 @@ fn draw_heavy_launch(
             );
         }
         // Upright HeavyTank nose-seat blueprint atop the locked HeavyBooster.
-        if pad.sled_locked && pad.tank_cast && !pad.mounted {
+        if pad.booster_present && pad.sled_locked && pad.tank_cast && !pad.mounted {
             let b_up = Vec2::from_radians(pad.booster_angle);
             let tank_center = pad.booster + b_up * (spec.half.x + TankSpec::HEAVY.half.x);
             draw_ghost_box(
@@ -2264,6 +2270,76 @@ fn draw_heavy_launch(
                 if pad.core_aligned { 2.2 } else { 1.4 },
             );
         }
+    }
+}
+
+/// Draw live plasma cutting-torch beam + molten sparks during battlefield
+/// salvage cutting, or a subtle amber cut-seam marker when standing ready
+/// beside a salvageable wreck / spent booster.
+fn draw_salvage_torch(
+    frame: &mut RenderFrame,
+    salvage: super::salvage::SalvageObservation,
+    tick: u64,
+) {
+    if salvage.cutting
+        && let (Some(hand), Some(seam)) = (salvage.hand, salvage.seam)
+    {
+        let molten_outer = RenderColor::rgba(1.0, 0.56, 0.14, 0.88);
+        let molten_core = RenderColor::rgba(1.0, 0.96, 0.80, 0.96);
+        line(frame, 8, hand, seam, molten_outer, 3.2);
+        line(frame, 8, hand, seam, molten_core, 1.4);
+        {
+            let mut layer = engine_core::canvas::Layer(frame, 8);
+            use engine_core::canvas::Canvas;
+            layer.disc(seam, 0.14 + 0.06 * salvage.progress, molten_outer);
+            layer.disc(seam, 0.07, molten_core);
+        }
+        let phase = (tick as f32) * 0.55;
+        for i in 0..4 {
+            let theta = phase + (i as f32) * 1.57;
+            let dir = Vec2::from_radians(theta);
+            let len = 0.22 + 0.12 * libm::sinf(phase * 1.3 + i as f32).abs();
+            line(frame, 8, seam, seam + dir * len, molten_outer, 1.4);
+        }
+        return;
+    }
+    if salvage.ready_to_cut {
+        let p = salvage.target_position;
+        let pulse = 0.55 + 0.30 * libm::sinf((tick as f32) * 0.12).abs();
+        let col = RenderColor::rgba(1.0, 0.72, 0.24, pulse);
+        let r = 0.42;
+        line(
+            frame,
+            8,
+            p + Vec2::new(-r, -r),
+            p + Vec2::new(-r * 0.45, -r),
+            col,
+            1.5,
+        );
+        line(
+            frame,
+            8,
+            p + Vec2::new(-r, -r),
+            p + Vec2::new(-r, -r * 0.45),
+            col,
+            1.5,
+        );
+        line(
+            frame,
+            8,
+            p + Vec2::new(r, r),
+            p + Vec2::new(r * 0.45, r),
+            col,
+            1.5,
+        );
+        line(
+            frame,
+            8,
+            p + Vec2::new(r, r),
+            p + Vec2::new(r, r * 0.45),
+            col,
+            1.5,
+        );
     }
 }
 

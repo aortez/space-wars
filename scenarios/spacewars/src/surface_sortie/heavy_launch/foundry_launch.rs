@@ -44,6 +44,7 @@ enum ErectGoal {
 pub enum FoundryStage {
     AnchorFoundry,
     AnchorLeftSill,
+    SalvageWreck(FoundryRecipe),
     MineOreFor(FoundryRecipe),
     FeedFoundryFor(FoundryRecipe),
     Smelt(FoundryRecipe),
@@ -296,10 +297,12 @@ impl FoundryLauncher {
         foundry: FoundryObservation,
         recipe: FoundryRecipe,
     ) -> FoundryStage {
-        if foundry.ore_ready || ore_on_foundry_hearth(state, player) {
+        if foundry.ore_ready || ore_on_foundry_hearth(state, player, recipe) {
             FoundryStage::Smelt(recipe)
-        } else if quarry_ore_boulder(state, player).is_some() {
+        } else if quarry_ore_boulder(state, player, recipe).is_some() {
             FoundryStage::FeedFoundryFor(recipe)
+        } else if homeworld_salvage_target(state, player, recipe).is_some() {
+            FoundryStage::SalvageWreck(recipe)
         } else {
             FoundryStage::MineOreFor(recipe)
         }
@@ -514,7 +517,8 @@ impl FoundryLauncher {
                         || obs.sills[0].is_none()
                         || (goal != ScratchPadStage::AnchorRightSill && obs.sills[1].is_none())
                 }
-                FoundryStage::MineOreFor(_)
+                FoundryStage::SalvageWreck(_)
+                | FoundryStage::MineOreFor(_)
                 | FoundryStage::FeedFoundryFor(_)
                 | FoundryStage::Smelt(_)
                 | FoundryStage::PlaceTurret => {
@@ -776,6 +780,88 @@ impl FoundryLauncher {
                 ))
             }
 
+            FoundryStage::SalvageWreck(recipe) => {
+                if heavy.recipe_part_exists(
+                    &state.world.physics.world,
+                    Some(pad_origin),
+                    recipe,
+                    state.combat_enabled(),
+                ) {
+                    self.after_cast(state, recipe);
+                    return Some(neutral());
+                }
+                if holding.is_some() {
+                    return Some(release_grip(self));
+                }
+                if foundry.ore_ready || ore_on_foundry_hearth(state, player, recipe) {
+                    self.enter(FoundryStage::Smelt(recipe));
+                    return Some(neutral());
+                }
+                if quarry_ore_boulder(state, player, recipe).is_some() {
+                    self.enter(FoundryStage::FeedFoundryFor(recipe));
+                    return Some(neutral());
+                }
+                if self.stage_ticks > MINING_TICKS_LIMIT {
+                    self.enter(FoundryStage::MineOreFor(recipe));
+                    return Some(neutral());
+                }
+                let Some((_, wreck_pos, _)) = homeworld_salvage_target(state, player, recipe)
+                else {
+                    self.enter(FoundryStage::MineOreFor(recipe));
+                    return Some(neutral());
+                };
+                let wreck_loc = to_local(wreck_pos);
+                let dist = suit.motion.position.distance_to(wreck_pos);
+                let cutting = state.salvage_observation(player).is_some_and(|s| s.cutting);
+                if dist <= super::super::salvage::TORCH_REACH_RANGE - 0.30 || cutting {
+                    if suit.grounded()
+                        && suit.relative_speed.abs() <= 0.20
+                        && (cutting || energy >= 0.72)
+                    {
+                        return Some(pack_action(
+                            SurfaceSortieAction::default(),
+                            true,
+                            SurfaceMiningAction::default(),
+                        ));
+                    }
+                    return Some(neutral());
+                }
+                let dx = wreck_loc.x - here.x;
+                // Navigate cleanly leftward over the unliftable HeavyBooster on
+                // RIGHT_SILL (just like MineOreFor) when crossing to the left apron.
+                if here.x > 0.35 && wreck_loc.x < 0.0 {
+                    if suit.grounded() && here.x > 2.05 && energy < 0.85 {
+                        return Some(neutral());
+                    }
+                    let over_booster = here.x > 0.40 && here.x < 2.25;
+                    let climbing = over_booster && here.y < 1.75 + half_h && here.x > 1.85;
+                    let brake = !suit.grounded() && here.x <= 0.35 && vy < -2.2;
+                    let need_lift = (over_booster && here.y < 1.95 + half_h) || brake;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: if climbing { 0.0 } else { -0.56 },
+                            primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                let dir = if dx.abs() > 0.05 { dx.signum() } else { 1.0 };
+                let need_hop = suit.grounded()
+                    && suit.relative_speed.abs() < 0.06
+                    && (wreck_loc.y > here.y + 0.35 || self.stage_ticks.is_multiple_of(35));
+                Some(pack_action(
+                    SurfaceSortieAction {
+                        horizontal: dir * 0.75,
+                        primary_held: self.jump_if(need_hop && energy >= 0.45, suit.grounded()),
+                        ..Default::default()
+                    },
+                    false,
+                    SurfaceMiningAction::default(),
+                ))
+            }
+
             FoundryStage::MineOreFor(recipe) => {
                 if heavy.recipe_part_exists(
                     &state.world.physics.world,
@@ -789,12 +875,16 @@ impl FoundryLauncher {
                 if holding.is_some() {
                     return Some(release_grip(self));
                 }
-                if foundry.ore_ready || ore_on_foundry_hearth(state, player) {
+                if foundry.ore_ready || ore_on_foundry_hearth(state, player, recipe) {
                     self.enter(FoundryStage::Smelt(recipe));
                     return Some(neutral());
                 }
-                if quarry_ore_boulder(state, player).is_some() {
+                if quarry_ore_boulder(state, player, recipe).is_some() {
                     self.enter(FoundryStage::FeedFoundryFor(recipe));
+                    return Some(neutral());
+                }
+                if homeworld_salvage_target(state, player, recipe).is_some() {
+                    self.enter(FoundryStage::SalvageWreck(recipe));
                     return Some(neutral());
                 }
                 if self.stage_ticks > MINING_TICKS_LIMIT {
@@ -1031,7 +1121,12 @@ impl FoundryLauncher {
                 if let Some(g) = holding {
                     let is_ore = heavy.feedstock.iter().any(|p| {
                         solid(*p) == g.collider && heavy.ore_boulders.contains(&p.body.entity)
-                    });
+                    }) || state
+                        .world
+                        .terrain
+                        .salvage
+                        .ingots
+                        .contains_key(&g.collider.entity);
                     if !is_ore {
                         return Some(release_grip(self));
                     }
@@ -1055,8 +1150,12 @@ impl FoundryLauncher {
                 }
 
                 self.carry = None;
-                let Some((boulder, boulder_loc)) = quarry_ore_boulder(state, player) else {
-                    self.enter(FoundryStage::MineOreFor(recipe));
+                let Some((boulder, boulder_loc)) = quarry_ore_boulder(state, player, recipe) else {
+                    if homeworld_salvage_target(state, player, recipe).is_some() {
+                        self.enter(FoundryStage::SalvageWreck(recipe));
+                    } else {
+                        self.enter(FoundryStage::MineOreFor(recipe));
+                    }
                     return Some(neutral());
                 };
                 let boulder_collider = solid(boulder);
@@ -1282,7 +1381,7 @@ impl FoundryLauncher {
                 if holding.is_some() {
                     return Some(release_grip(self));
                 }
-                if !foundry.ore_ready && !ore_on_foundry_hearth(state, player) {
+                if !foundry.ore_ready && !ore_on_foundry_hearth(state, player, recipe) {
                     self.enter(Self::foundry_stage_for(state, player, foundry, recipe));
                     return Some(neutral());
                 }
@@ -2765,9 +2864,43 @@ fn foundry_hearth_pose(state: &SurfaceSortieState, player: usize) -> (f32, f32) 
         })
 }
 
-/// Return true if a mined golden ore boulder is already atop the foundry hearth
-/// (even while settling over the first few ticks after touchdown).
-fn ore_on_foundry_hearth(state: &SurfaceSortieState, player: usize) -> bool {
+/// Find a nearby cuttable battlefield wreck or spent booster on `player`'s
+/// homeworld pad in Planetary Start whose alloy yield can contribute to `recipe`.
+fn homeworld_salvage_target(
+    state: &SurfaceSortieState,
+    player: usize,
+    recipe: FoundryRecipe,
+) -> Option<(PhysicsId, Vec2, super::super::salvage::SalvageTargetKind)> {
+    if !state.combat_enabled() {
+        return None;
+    }
+    let heavy = state.world.terrain.heavy_launch(player)?;
+    let foundry = heavy.foundry.as_ref()?;
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player)?;
+    let hearth_pos = state
+        .world
+        .physics
+        .world
+        .motion(foundry.hearth.timber.body)?
+        .position;
+    let crucible = hearth_pos + pad_up * (FOUNDRY_HALF.y + 0.22);
+    let staged = state.staged_hopper_salvage_mass(crucible);
+    let min_yield =
+        if staged + super::super::salvage::SALVAGE_PLATE_MASS + 1e-5 >= recipe.output_mass() {
+            super::super::salvage::SALVAGE_PLATE_MASS
+        } else {
+            recipe.output_mass()
+        };
+    let (id, pos, kind) =
+        state.nearest_cuttable_salvage_on_planet(heavy.planet, hearth_pos, 14.0, min_yield)?;
+    let lx = (pos - pad_origin).dot(pad_right);
+    (-16.0..=3.0).contains(&lx).then_some((id, pos, kind))
+}
+
+/// Return true if enough mined golden ore or salvaged alloy ingot(s) are
+/// already atop the foundry hearth for `recipe` (even while settling over the
+/// first few ticks after touchdown).
+fn ore_on_foundry_hearth(state: &SurfaceSortieState, player: usize, recipe: FoundryRecipe) -> bool {
     let Some(heavy) = state.world.terrain.heavy_launch(player) else {
         return false;
     };
@@ -2781,19 +2914,41 @@ fn ore_on_foundry_hearth(state: &SurfaceSortieState, player: usize) -> bool {
         0.08
     };
     let world = &state.world.physics.world;
-    heavy.feedstock.iter().any(|&piece| {
+    let has_ore = heavy.feedstock.iter().any(|&piece| {
         heavy.ore_boulders.contains(&piece.body.entity)
             && world.motion(piece.body).is_some_and(|m| {
                 let d = m.position - pad_origin;
                 let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
                 (loc.x - fx).abs() <= 0.78 && loc.y >= foundry_top + y_off
             })
-    })
+    });
+    if has_ore {
+        return true;
+    }
+    let salvage_mass: f32 = state
+        .world
+        .terrain
+        .salvage
+        .ingots
+        .values()
+        .filter_map(|ingot| {
+            let m = world.motion(ingot.piece.body)?;
+            let d = m.position - pad_origin;
+            let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+            ((loc.x - fx).abs() <= 0.78 && loc.y >= foundry_top + y_off).then_some(ingot.mass)
+        })
+        .sum();
+    salvage_mass + 1e-5 >= recipe.output_mass()
 }
 
-/// Return the nearest live mined golden ore boulder resting off the foundry
-/// hearth (and off the gantry deck), ready to be fed into the crucible.
-fn quarry_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(LooseWood, Vec2)> {
+/// Return the nearest live mined golden ore boulder or qualifying salvaged
+/// alloy ingot resting off the foundry hearth (and off the gantry deck),
+/// ready to be fed into the crucible.
+fn quarry_ore_boulder(
+    state: &SurfaceSortieState,
+    player: usize,
+    recipe: FoundryRecipe,
+) -> Option<(LooseWood, Vec2)> {
     let heavy = state.world.terrain.heavy_launch(player)?;
     let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player)?;
     let (fx, foundry_top) = foundry_hearth_pose(state, player);
@@ -2808,6 +2963,47 @@ fn quarry_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(Loos
         f32::INFINITY
     };
     let world = &state.world.physics.world;
+    let min_x = if heavy.turret.is_some() { -17.0 } else { -13.5 };
+
+    // Prefer a loose qualifying salvaged alloy ingot on the homeworld pad in
+    // Planetary Start before walking farther into the ore quarry.
+    if state.combat_enabled()
+        && let Some(foundry) = heavy.foundry.as_ref()
+        && let Some(hearth_pose) = world.motion(foundry.hearth.timber.body)
+    {
+        let crucible = hearth_pose.position + pad_up * (FOUNDRY_HALF.y + 0.22);
+        let staged = state.staged_hopper_salvage_mass(crucible);
+        let min_mass = (recipe.output_mass() - staged).max(0.025);
+        let salvage_pick = state
+            .world
+            .terrain
+            .salvage
+            .ingots
+            .values()
+            .filter(|ingot| {
+                ingot.mass + 1e-5 >= min_mass && world.joints_on(ingot.piece.body).next().is_none()
+            })
+            .filter_map(|ingot| {
+                let pos = world.motion(ingot.piece.body)?.position;
+                if pos.distance_to(crucible) <= super::super::foundry::FOUNDRY_HOPPER_RANGE {
+                    return None;
+                }
+                let d = pos - pad_origin;
+                let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+                let on_foundry = (loc.x - fx).abs() <= 0.78 && loc.y >= foundry_top + y_off;
+                let on_deck = loc.x >= -3.45 && loc.y >= 0.85;
+                (!on_foundry && !on_deck && loc.x >= min_x && loc.x <= max_x)
+                    .then_some((ingot.piece, loc))
+            })
+            .max_by(|(a, la), (b, lb)| {
+                la.x.total_cmp(&lb.x)
+                    .then_with(|| b.body.entity.cmp(&a.body.entity))
+            });
+        if salvage_pick.is_some() {
+            return salvage_pick;
+        }
+    }
+
     heavy
         .feedstock
         .iter()
@@ -2818,7 +3014,6 @@ fn quarry_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(Loos
             let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
             let on_foundry = (loc.x - fx).abs() <= 0.78 && loc.y >= foundry_top + y_off;
             let on_deck = loc.x >= -3.45 && loc.y >= 0.85;
-            let min_x = if heavy.turret.is_some() { -17.0 } else { -13.5 };
             (!on_foundry && !on_deck && loc.x >= min_x && loc.x <= max_x).then_some((piece, loc))
         })
         .max_by(|(a, la), (b, lb)| {

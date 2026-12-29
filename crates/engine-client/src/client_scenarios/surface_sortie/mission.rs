@@ -110,6 +110,7 @@ fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
     match stage {
         FoundryStage::AnchorFoundry => "Anchor Foundry",
         FoundryStage::AnchorLeftSill => "Anchor Left Sill",
+        FoundryStage::SalvageWreck(_) => "Salvage Wreck",
         FoundryStage::MineOreFor(
             scenario_spacewars::surface_sortie::FoundryRecipe::FoundryCanopy
             | scenario_spacewars::surface_sortie::FoundryRecipe::DefenseTurret,
@@ -172,6 +173,7 @@ fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
 fn forward_outpost_stage_summary(stage: ForwardOutpostStage) -> &'static str {
     match stage {
         ForwardOutpostStage::DeployFoundry => "Deploy Foundry",
+        ForwardOutpostStage::SalvageWreck => "Salvage Wreck",
         ForwardOutpostStage::MineOre => "Mine Ore",
         ForwardOutpostStage::HaulOre => "Haul Ore",
         ForwardOutpostStage::SmeltTurret => "Smelt Turret",
