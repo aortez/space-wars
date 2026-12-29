@@ -2190,6 +2190,23 @@ impl Scene {
         }
     }
 
+    pub(crate) fn finish_monument_timber_cut(
+        &mut self,
+        world: &mut PhysicsWorld,
+        grove: &mut [crate::evergreen::Evergreen],
+    ) {
+        if let Some(monument) = &mut self.monument {
+            monument.finish_timber_cut(world, grove);
+        }
+    }
+
+    pub(crate) fn cutting(&self) -> Option<(BodyId, Vec2, f32, engine_rapier::tree::Crosscut)> {
+        self.spaceling
+            .as_ref()
+            .and_then(|s| s.cutting())
+            .or_else(|| self.monument.as_ref().and_then(|m| m.timber_cut()))
+    }
+
     /// The flag stands until its block goes: until its digit changes, or an
     /// event moves it or takes it apart.
     pub fn tend_flag(&mut self, layout: Layout, surfaces: &[DigitSurface]) {
@@ -2231,6 +2248,9 @@ impl Scene {
                     || monument
                         .salvaged_ingot
                         .is_some_and(|ingot| g.collider.entity == ingot.body.entity)
+                    || monument
+                        .is_harvest_timber_collider(world, around.grove, g.collider)
+                        .is_some()
             })
         });
         let monument_salvaging = self.monument.as_ref().is_some_and(|monument| {
@@ -2238,6 +2258,7 @@ impl Scene {
                 && (monument.stage_returning(world, spaceling.layout)
                     || monument.tank_salvageable(world)
                     || monument.booster_salvageable(world)
+                    || monument.timber_salvageable(world, around.grove)
                     || holding_monument_salvage)
         });
         let monument_waiting = spaceling.heavy_launch.is_none()
@@ -2323,6 +2344,7 @@ impl Scene {
                         && !monument.stage_returning(world, spaceling.layout)
                         && !monument.tank_salvageable(world)
                         && !monument.booster_salvageable(world)
+                        && !monument.timber_salvageable(world, around.grove)
                         && spaceling.spaceling.grip(world).is_none()
                     {
                         self.recovery_drop = launch::RecoveryDrop::insert_resupply(
@@ -2432,7 +2454,12 @@ impl Scene {
 
     /// The scene as Clock's state publishes it, at the run's `tick`: none
     /// until a fight has left a spaceling behind.
-    pub fn state(&self, tick: u64, world: Option<&PhysicsWorld>) -> Option<ClockStrandedState> {
+    pub fn state(
+        &self,
+        tick: u64,
+        world: Option<&PhysicsWorld>,
+        grove: &[crate::evergreen::Evergreen],
+    ) -> Option<ClockStrandedState> {
         (self.accounting.stranded > 0).then(|| ClockStrandedState {
             spaceling: self.spaceling.as_ref().map(Stranded::diagnostics),
             flag: self.flag.map(|flag| ClockStrandedFlag {
@@ -2444,7 +2471,7 @@ impl Scene {
                 .monument
                 .as_ref()
                 .zip(world)
-                .map(|(monument, world)| monument.diagnostics(world)),
+                .map(|(monument, world)| monument.diagnostics(world, grove)),
             accounting: self.accounting,
         })
     }

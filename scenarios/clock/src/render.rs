@@ -548,7 +548,7 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
         chess::render(frame, visit, &state.chess);
     }
     if let Some(world) = state.arena.world() {
-        let cut = state.stranded.spaceling.as_ref().and_then(|s| s.cutting());
+        let cut = state.stranded.cutting();
         for tree in &state.grove {
             tree.draw(
                 world,

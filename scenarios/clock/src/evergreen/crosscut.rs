@@ -26,6 +26,12 @@ impl Evergreen {
         &self.offcuts
     }
 
+    /// Drop any offcuts whose rigid bodies were consumed from `world` (for
+    /// example, pressed into live rocket propellant by `FuelPress`).
+    pub(crate) fn prune_missing_offcuts(&mut self, world: &PhysicsWorld) {
+        self.offcuts.retain(|piece| world.contains_body(piece.body));
+    }
+
     /// Update a tracked offcut's rendered half-extents after a real resaw pass
     /// trims a `PlankCut::Floor` board off an unclamped workshop stub block.
     pub(crate) fn shrink_offcut(&mut self, body: BodyId, new_half: Vec2) -> bool {

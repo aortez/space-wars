@@ -2795,7 +2795,8 @@ impl ClockState {
     /// The spaceling a Tanks fight's hills left behind, the flag one planted
     /// and what became of those the run has had, once it has had one.
     pub fn stranded_state(&self) -> Option<engine_common::ClockStrandedState> {
-        self.stranded.state(self.schedule.tick, self.arena.world())
+        self.stranded
+            .state(self.schedule.tick, self.arena.world(), &self.grove)
     }
 
     /// Linear velocity (m/s) of the live stranded spaceling, when present.
@@ -3192,9 +3193,14 @@ impl ClockState {
         if advance {
             let gone = self.stranded.step(world, around);
             self.stranded.step_monument(world, layout);
+            self.stranded
+                .finish_monument_timber_cut(world, &mut self.grove);
             if let Some(pilot) = &mut self.stranded.spaceling {
                 pilot.finish_cut(world, &mut self.grove);
                 pilot.finish_plank(world, &mut self.grove);
+            }
+            for tree in &mut self.grove {
+                tree.prune_missing_offcuts(world);
             }
             if let Some(x) = self.stranded.take_burial() {
                 self.bury_stranded(x);

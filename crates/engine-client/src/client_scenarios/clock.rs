@@ -3676,7 +3676,7 @@ impl ClientScenario for ClockClientScenario {
             }
             if let Some(monument) = state.monument {
                 diag.push_str(&format!(
-                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_repairable={}\nclock_monument_foundry_anchored={}\nclock_monument_canopy_intact={}\nclock_monument_sled_locked={}\nclock_monument_tank_salvageable={}\nclock_monument_tank_salvaged={}\nclock_monument_booster_salvageable={}\nclock_monument_ingot_salvaged={}",
+                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_repairable={}\nclock_monument_foundry_anchored={}\nclock_monument_canopy_intact={}\nclock_monument_sled_locked={}\nclock_monument_tank_salvageable={}\nclock_monument_tank_salvaged={}\nclock_monument_booster_salvageable={}\nclock_monument_ingot_salvaged={}\nclock_monument_timber_salvageable={}\nclock_monument_timber_salvaged={}",
                     monument.launches_completed,
                     monument.intact,
                     monument.repairable,
@@ -3687,6 +3687,8 @@ impl ClientScenario for ClockClientScenario {
                     monument.tank_salvaged,
                     monument.booster_salvageable,
                     monument.ingot_salvaged,
+                    monument.timber_salvageable,
+                    monument.timber_salvaged,
                 ));
             }
             if state.accounting.escaped_by_rocket > 0 {
