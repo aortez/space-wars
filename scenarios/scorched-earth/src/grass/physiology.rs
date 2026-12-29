@@ -6,6 +6,7 @@ use transfer::{body, vector};
 #[derive(Clone, Copy)]
 pub(super) struct Habitat<'a, 'b, 'w> {
     pub land: Land<'w>,
+    pub hill: Option<moss::Hill>,
     landing_up: Option<[i32; 2]>,
     light: Option<&'a PlantLight<'b, 'w>>,
     current: &'a [Tissue],
@@ -16,6 +17,7 @@ impl<'a, 'w> Habitat<'a, '_, 'w> {
     pub(super) fn new(land: Land<'w>, carriers: &'a Carriers) -> Self {
         Self {
             land,
+            hill: None,
             carriers,
             light: None,
             current: &[],
@@ -61,20 +63,33 @@ impl Environment for Habitat<'_, '_, '_> {
     }
 
     fn exposure(&self, t: &Tissue) -> Exposure {
-        if t.role == Role::Shoot
+        let mut exposure = Exposure::default();
+        if matches!(t.role, Role::Shoot | Role::Moss)
             && let Some(light) = self.light
         {
-            return Exposure {
-                light: light
-                    .diagnostic(t, light.tick())
-                    .expect("matching blade")
-                    .intensity
-                    .floor() as u16,
-                ..Default::default()
-            };
+            exposure.light = light
+                .diagnostic(t, light.tick())
+                .expect("matching receiver")
+                .intensity
+                .floor() as u16;
+            if t.role == Role::Shoot {
+                return exposure;
+            }
         }
         if let Some(s) = t.support {
             if let Some(r) = self.land.field(s.body) {
+                if t.role == Role::Moss {
+                    if !self
+                        .hill
+                        .is_some_and(|hill| hill.contact(&r, t.cell).is_some())
+                    {
+                        return exposure;
+                    }
+                    return Exposure {
+                        light: exposure.light,
+                        ..r.exposure(t)
+                    };
+                }
                 return r.exposure(t);
             }
             // A grain is a single real cell, even when it is rolling.
@@ -87,7 +102,7 @@ impl Environment for Habitat<'_, '_, '_> {
                 };
             }
         }
-        Exposure::default()
+        exposure
     }
 
     fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
@@ -106,6 +121,12 @@ impl Environment for Habitat<'_, '_, '_> {
     ) -> bool {
         let Some(s) = support else { return false };
         let field = self.land.field(s.body);
+        if role == Role::Moss {
+            return size == plants::moss::TISSUE_SIZE
+                && self.hill.is_some_and(|hill| {
+                    hill.support == s && field.is_some_and(|r| hill.fits(&r, cell))
+                });
+        }
         if role != Role::Shoot {
             return field.is_some_and(|r| {
                 GrassEnvironment {
@@ -190,6 +211,7 @@ impl Trial {
         drop(light_span);
         let env = Habitat {
             light: Some(&light),
+            hill: self.moss.as_ref().map(|m| m.hill),
             current: &before.tissues,
             ..Habitat::new(land, &self.carriers)
         };
@@ -274,6 +296,9 @@ impl Trial {
                 intents.rotate_left(start);
                 intents.truncate(slots);
             }
+        }
+        if let Some(bed) = &mut self.moss {
+            bed.plan(&before, &env, &light, &mut intents);
         }
         self.last = Some(inspection::Sample::new(&light, &before, plans));
         if let Some(r) = &mut self.recovery {

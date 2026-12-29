@@ -1,5 +1,5 @@
 use super::*;
-use engine_core::plants::{Observation as Plants, Role, Tissue};
+use engine_core::plants::{Observation as Plants, Role, Tissue, moss::cushion};
 
 const BUTTONS: [(Command, &str); 7] = [
     (Command::DriveLeft, "Drive left"),
@@ -23,8 +23,16 @@ const RANGE: [(Command, &str); 9] = [
     (Command::Reset, "Reset"),
 ];
 
-fn buttons(armed: bool) -> impl Iterator<Item = (Command, &'static str, Vec2, Vec2)> {
-    let buttons: &[_] = if armed { &RANGE } else { &BUTTONS };
+const MIXED: [(Command, &str); 5] = [BUTTONS[0], BUTTONS[1], BUTTONS[2], BUTTONS[5], BUTTONS[6]];
+
+fn buttons(trial: &grass::Trial) -> impl Iterator<Item = (Command, &'static str, Vec2, Vec2)> {
+    let buttons: &[_] = if trial.armed() {
+        &RANGE
+    } else if trial.mixed() {
+        &MIXED
+    } else {
+        &BUTTONS
+    };
     let span = 91. / buttons.len() as f32;
     buttons.iter().enumerate().map(move |(i, &(cmd, label))| {
         let at = Vec2::new((i as f32 + 0.5) * span - 45.5, -28.);
@@ -32,8 +40,8 @@ fn buttons(armed: bool) -> impl Iterator<Item = (Command, &'static str, Vec2, Ve
     })
 }
 
-pub(crate) fn grass_button(at: Vec2, armed: bool) -> Option<Command> {
-    buttons(armed).find_map(|(cmd, _, center, half)| {
+pub(crate) fn grass_button(at: Vec2, trial: &grass::Trial) -> Option<Command> {
+    buttons(trial).find_map(|(cmd, _, center, half)| {
         let d = at - center;
         (d.x.abs() <= half.x && d.y.abs() <= half.y).then_some(cmd)
     })
@@ -94,6 +102,11 @@ pub(super) fn shoots(
         );
         frame.push_primitive(-1, RenderPrimitive::Circle(kernel));
     }
+    for t in o.tissues.iter().filter(|t| t.role == Role::Moss) {
+        if let Some((foot, up, corner)) = trial.moss_foot(t) {
+            cushion(frame, -2, t, foot, up * CELL_SIZE, corner);
+        }
+    }
     // A clipping can consist of just the horizontal stem. Show its node
     // where it lands even if it has no energy left to produce a blade.
     for t in o.tissues.iter().filter(|t| trial.exposed_runner(t)) {
@@ -132,6 +145,82 @@ pub(super) fn shoots(
     }
 }
 
+// Unroll the nearest mat into a row so even a cushion only a few
+// pixels wide in the landscape can be inspected. Each bar is the
+// corresponding tissue's last light sample. New growth has no bar yet.
+fn moss_closeup(
+    frame: &mut RenderFrame,
+    state: &ScorchedState,
+    trial: &grass::Trial,
+    o: &Plants,
+) -> Option<u64> {
+    let tank = state
+        .physics
+        .motion(state.tanks[state.selected].body)?
+        .position;
+    let nearest = o
+        .tissues
+        .iter()
+        .filter(|t| t.role == Role::Moss)
+        .filter_map(|t| Some((t.organism, trial.pose(t.id)?.position.distance_to(tank))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?
+        .0;
+    let mut row: Vec<_> = o.tissues.iter().filter(|t| t.organism == nearest).collect();
+    row.sort_by_key(|t| t.cell);
+    let margin = 0.16;
+    let unit = (32. / row.len() as f32).min(8.);
+    let mut shaded = 0;
+    let mut sun = 0;
+    let mut contact = 0;
+    for (i, t) in row.iter().enumerate() {
+        let at = Vec2::new((i as f32 - (row.len() - 1) as f32 * 0.5) * unit, 18.);
+        let half = 0.5 * unit;
+        rect(
+            frame,
+            12,
+            at - Vec2::new(half, 1.55),
+            at + Vec2::X * half,
+            TERRAIN_COLOR,
+        );
+        cushion(frame, 13, t, at, Vec2::Y * unit, false);
+        if t.health > 0
+            && let Some(s) = trial.sunlight(t.id)
+        {
+            let tint = if s.intensity < f32::from(o.config.moss_light_threshold) {
+                shaded += 1;
+                RenderColor::rgb(0.39, 0.64, 0.89)
+            } else {
+                sun += 1;
+                RenderColor::rgb(1., 0.8, 0.34)
+            };
+            rect(
+                frame,
+                14,
+                at - Vec2::new(half - margin, 1.55),
+                at + Vec2::new(half - margin, -1.1),
+                tint,
+            );
+            contact += usize::from(o.ledger.surfaces.get(&t.id).is_some_and(|s| s.eligible));
+        }
+    }
+    text(frame, Vec2::new(0., 23.), "Moss near the tank", 16., INK);
+    text(
+        frame,
+        Vec2::new(32., 21.),
+        format!("{sun} in sun  ·  {shaded} shaded"),
+        16.,
+        INK,
+    );
+    text(
+        frame,
+        Vec2::new(32., 17.5),
+        format!("{contact} in contact with soil"),
+        14.,
+        RenderColor::rgb(0.78, 0.83, 0.76),
+    );
+    Some(nearest)
+}
+
 pub(super) fn panels(
     frame: &mut RenderFrame,
     state: &ScorchedState,
@@ -143,7 +232,31 @@ pub(super) fn panels(
     } else {
         "Angular"
     };
-    if let Some(damage) = trial.damage_stats() {
+    let mut focus = None;
+    if trial.mixed() {
+        text(
+            frame,
+            Vec2::new(0., 28.),
+            "SCORCHED EARTH   /   GRASS + MOSS",
+            21.,
+            INK,
+        );
+        text(
+            frame,
+            Vec2::new(-32., 21.),
+            format!("{shape}  ·  Tank {}  ·  {} s", state.selected + 1, o.tick),
+            16.,
+            INK,
+        );
+        text(
+            frame,
+            Vec2::new(-32., 17.5),
+            "Drive to cast shade",
+            14.,
+            RenderColor::rgb(0.68, 0.80, 0.84),
+        );
+        focus = moss_closeup(frame, state, trial, o);
+    } else if let Some(damage) = trial.damage_stats() {
         let tank = state.tanks[state.selected];
         let (cut, blast) = trial.weapon_losses();
         let crushed = damage.failures.saturating_sub(cut + blast);
@@ -225,7 +338,14 @@ pub(super) fn panels(
     for (i, (id, origin)) in trial.origins().enumerate() {
         let x = (i as f32 - 1.) * 30.;
         let base = Vec2::new(x, -20.);
-        let unit = 1.45;
+        let neighbor = trial.moss_neighbor(id);
+        let cushions = o.tissues.iter().filter(|t| Some(t.organism) == neighbor);
+        let radius = cushions
+            .clone()
+            .map(|t| t.cell[0].abs_diff(origin[0]))
+            .max()
+            .unwrap_or(0);
+        let unit = 1.45_f32.min(14. / (radius as f32 + 0.75));
         // Reserve room for the full growth radius below the surface.
         let depth = 4.4 / f32::from(grass::RADIUS + 1);
         rect(
@@ -282,15 +402,30 @@ pub(super) fn panels(
                 rect(frame, 14, at - half, at + half, tint);
             }
         }
-        text(
-            frame,
-            base + Vec2::Y * 5.55,
-            format!("Shoots {count} · Shaded {shaded}"),
-            13.,
-            INK,
-        );
+        let label = if trial.mixed() {
+            let mut moss = 0;
+            if focus.is_some() && focus == neighbor {
+                rect(
+                    frame,
+                    15,
+                    base + Vec2::new(-14.4, 6.85),
+                    base + Vec2::new(14.4, 7.05),
+                    RenderColor::rgb(0.41, 0.84, 0.68),
+                );
+            }
+            for t in cushions {
+                let foot = base + Vec2::X * ((t.cell[0] - origin[0]) as f32 * unit);
+                cushion(frame, 15, t, foot, Vec2::Y * unit, false);
+                moss += usize::from(t.health > 0);
+                shaded += usize::from(t.shade_ticks > 0 && t.health > 0);
+            }
+            format!("Grass {count} · Moss {moss} · Shade {shaded}")
+        } else {
+            format!("Shoots {count} · Shaded {shaded}")
+        };
+        text(frame, base + Vec2::Y * 5.55, label, 13., INK);
     }
-    for (command, label, at, half) in buttons(trial.armed()) {
+    for (command, label, at, half) in buttons(trial) {
         let tint = match command {
             Command::Fire => RenderColor::rgb(0.69, 0.23, 0.13),
             Command::Collapse | Command::Barrage if trial.cut_started() => {

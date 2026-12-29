@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 mod cuts;
 mod damage;
 mod inspection;
+mod moss;
 mod physiology;
 mod recovery;
 mod transfer;
@@ -43,6 +44,8 @@ pub enum Preset {
     Bare,
     /// Begin with both guns parked and the enlarged plant views.
     Trial,
+    /// Quiet mixed grass and moss habitat with enlarged views.
+    Moss,
 }
 
 const PATCHES: usize = 3;
@@ -62,6 +65,7 @@ fn traits() -> Traits {
 #[derive(Clone)]
 pub struct Trial {
     plants: Plants,
+    moss: Option<moss::Bed>,
     flowering: bool,
     patches: Vec<(plants::OrganismId, Grass)>,
     placement: Placement,
@@ -81,10 +85,19 @@ impl ScorchedState {
     /// A normal seeded hill field, with both weapons held while the grass
     /// grows. Select and drive either tank to change the shade.
     pub fn grass_trial(shape: GrainShape, seed: u64) -> Self {
+        Self::plant_trial(shape, seed, Preset::Trial)
+    }
+
+    /// Add small surface mats after the same grass has been planted.
+    pub fn moss_trial(shape: GrainShape, seed: u64) -> Self {
+        Self::plant_trial(shape, seed, Preset::Moss)
+    }
+
+    fn plant_trial(shape: GrainShape, seed: u64, grass: Preset) -> Self {
         Self::new(
             ScorchedConfig {
                 shape,
-                grass: Preset::Trial,
+                grass,
                 cpu_driving: false,
                 ..Default::default()
             },
@@ -108,7 +121,7 @@ impl ScorchedState {
         }
         self.duel.loose.track_release_origins(true);
         let mut grass = Trial::new(&self.duel, &self.physics);
-        if c.grass == Preset::Trial {
+        if matches!(c.grass, Preset::Trial | Preset::Moss) {
             self.duel.firing = false;
         } else {
             grass.enable_damage();
@@ -125,7 +138,7 @@ impl Duel {
     pub(crate) fn grass_experiment(&self) -> Option<&Trial> {
         self.grass
             .as_deref()
-            .filter(|_| self.config.grass == Preset::Trial)
+            .filter(|_| matches!(self.config.grass, Preset::Trial | Preset::Moss))
     }
 }
 
@@ -201,19 +214,22 @@ impl Trial {
 
     fn new(duel: &Duel, world: &PhysicsWorld) -> Self {
         let flowering = duel.config.grass == Preset::Living;
+        let mixed = duel.config.grass == Preset::Moss;
         let config = plants::Config {
             max_organisms: PATCHES
+                + usize::from(mixed) * PATCHES
                 + if flowering {
                     plants::grass::MAX_OFFSPRING
                 } else {
                     0
                 },
             max_tissues: CAPACITY,
-            max_intents: PATCHES,
+            max_intents: PATCHES + usize::from(mixed),
             ..plants::grass::physiology()
         };
         let mut trial = Self {
             plants: Plants::new(config, duel.seed ^ GRASS_STREAM).unwrap(),
+            moss: None,
             patches: Vec::new(),
             placement: Placement::default(),
             carriers: Carriers::default(),
@@ -230,6 +246,9 @@ impl Trial {
         };
         if let Some(soil) = ground(duel, world) {
             trial.plant(duel, &soil);
+            if mixed {
+                trial.establish_moss(duel, &soil, None);
+            }
             trial.bind(Land::new(duel, world));
         }
         trial
