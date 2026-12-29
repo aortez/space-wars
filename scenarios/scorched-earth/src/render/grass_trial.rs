@@ -94,7 +94,9 @@ pub(super) fn shoots(frame: &mut RenderFrame, trial: &grass::Trial, o: &Plants) 
         };
         polygon(
             frame,
-            -2,
+            // Several clippings can land together. Keep the one that
+            // owns the site visible under later arrivals.
+            if t.support.is_some() { -1 } else { -2 },
             [node - side, node - tip, node + side, node + tip],
             tint,
         );
