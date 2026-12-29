@@ -207,7 +207,15 @@ fn covering_does_not_move_the_mat_or_let_it_escape_and_reveal_has_a_deadline() {
 
 #[test]
 fn vanished_support_releases_the_whole_mat_without_replanting_on_landing() {
-    let mut s = ScorchedState::moss_trial(GrainShape::Hexagon, 309);
+    // Ordinary play also tests the clipping recovery path. A detached mat
+    // must never enter the grass rooting queue.
+    let mut s = ScorchedState::new(
+        ScorchedConfig {
+            two_player: true,
+            ..Default::default()
+        },
+        309,
+    );
     let initial = observed(&s);
     let pair = s.grass().unwrap().moss.as_ref().unwrap().patches[0].clone();
     let [x, y] = pair.origin;
@@ -228,6 +236,7 @@ fn vanished_support_releases_the_whole_mat_without_replanting_on_landing() {
             "{t:?}"
         );
         assert_eq!(landing.ledger.surfaces[&id].offered, [0; 3]);
+        assert!(!g.recovery.as_ref().unwrap().points.contains_key(&id));
         assert_eq!(t.stores[0], 0);
     }
     steps(&mut s, 100 * FIXED_HZ);
@@ -340,4 +349,34 @@ fn covering_shields_the_mat_from_shells_but_transmits_a_press_once() {
     assert_eq!(stats.failures, 1);
     assert_eq!(stats.loss, t.stores);
     assert_eq!(cell(&observed(&s), t.id).health, 0);
+}
+
+#[test]
+fn full_duel_preserves_both_species_and_the_seedling_when_dirt_breaks_away() {
+    for shape in SHAPES {
+        let mut s = ScorchedState::new(
+            ScorchedConfig {
+                shape,
+                two_player: true,
+                ..Default::default()
+            },
+            19,
+        );
+        steps(&mut s, 16 * FIXED_HZ);
+        let before = observed(&s);
+        assert_eq!(before.tissues.len(), CAPACITY);
+        assert_eq!(before.grass_seeds.sprouted, 1);
+        let pair = s.grass().unwrap().moss.as_ref().unwrap().patches[1].clone();
+        for id in pair.tissues {
+            let t = cell(&before, id);
+            let at = s.grass().unwrap().carriers.mats[&id].source(t.cell);
+            assert!(release(&mut s, 0, at));
+            let split = observed(&s);
+            exact_split(&before, &split);
+            assert_eq!(split.parents, before.parents);
+            assert_ne!(cell(&split, id).support, t.support);
+            assert!(s.grass().unwrap().carriers.mats[&id].loose);
+            s.audit().unwrap();
+        }
+    }
 }

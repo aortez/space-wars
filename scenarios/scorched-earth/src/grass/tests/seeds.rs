@@ -18,11 +18,9 @@ fn a_ripe_head_sheds_a_paid_seed_that_grows_a_new_patch_under_fire() {
     for shape in SHAPES {
         let mut s = duel(shape);
         let initial = observed(&s);
-        let mut balance = Balance::default();
+        let mut balance = Balance::new(&s);
         let mut advance = |s: &mut ScorchedState| {
-            steps(s, FIXED_HZ);
-            let o = observed(s);
-            balance.check(s.grass().unwrap(), &o);
+            let o = balance.advance(s);
             assert!(o.tissues.len() <= CAPACITY);
             assert!(o.ledger.results.len() <= PATCHES);
             assert!(s.grass().unwrap().patches.len() <= PATCHES + plants::grass::MAX_OFFSPRING);

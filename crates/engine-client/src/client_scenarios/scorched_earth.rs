@@ -541,6 +541,49 @@ mod tests {
     }
 
     #[test]
+    fn all_three_mats_change_the_hill_pixels_at_kiosk_resolution() {
+        use crate::raster::{RasterOptions, RasterRenderer};
+        for viewport in [Viewport::new(800., 480.), Viewport::new(1024., 768.)] {
+            let raster = |grass| {
+                let scene = ScorchedClient {
+                    profile: None,
+                    state: ScorchedScenario::init(
+                        ScorchedConfig {
+                            grass,
+                            ..Default::default()
+                        },
+                        19,
+                    ),
+                };
+                RasterRenderer::new()
+                    .image_from_frames_with_layout(
+                        &scene.render_frames(viewport),
+                        viewport,
+                        scene.frame_layout(),
+                        RasterOptions::default(),
+                    )
+                    .to_rgb8()
+                    .unwrap()
+            };
+            let control = raster(Preset::GrassOnly);
+            let mixed = raster(Preset::Living);
+            // Compare with the same grass and terrain. Look for a distinct
+            // patch of green in each third, even at the smaller resolution.
+            let mut changed = [0; 3];
+            let width = mixed.width() as usize;
+            for (i, (a, b)) in control.as_slice().iter().zip(mixed.as_slice()).enumerate() {
+                if a != b && b.g > b.r && b.g > b.b {
+                    changed[3 * (i % width) / width] += 1;
+                }
+            }
+            assert!(
+                changed.iter().all(|n| *n >= 2),
+                "{changed:?} at {viewport:?}"
+            );
+        }
+    }
+
+    #[test]
     fn remote_seat_drives_tank_2_independently_and_hands_back_to_cpu() {
         use crate::stations::remote::RemoteGamepadState;
         let (input, _pads) = crate::input::new_shared_input();

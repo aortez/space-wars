@@ -53,60 +53,76 @@ fn ordinary(
 fn manual_shot_keeps_its_solid_hit_on_both_suspensions() {
     for shape in SHAPES {
         for tuning in [WheelTuning::default(), WheelTuning::REFERENCE] {
-            let mut game = ordinary(309, Preset::Sparse, shape, tuning);
-            let mut bare = ordinary(309, Preset::Bare, shape, tuning);
-            // 50 to 22 degrees and 32 to 36 m/s through the same axes as a pad.
-            for frame in 0..=16 * FIXED_HZ {
-                let controls = Controls {
-                    aim: if frame < 42 { -1. } else { 0. },
-                    power: if frame < 20 { 1. } else { 0. },
-                    fire: frame == 16 * FIXED_HZ,
-                    ..Default::default()
-                };
-                let action = ScorchedAction::Controls(controls).encode();
-                for state in [&mut game, &mut bare] {
-                    ScorchedScenario::step(
-                        state,
-                        std::slice::from_ref(&action),
-                        Duration::from_secs_f32(DT),
-                    );
+            for (seed, preset, wait) in [(309, Preset::Sparse, 16), (110, Preset::Living, 2)] {
+                let mut game = ordinary(seed, preset, shape, tuning);
+                let mut bare = ordinary(seed, Preset::Bare, shape, tuning);
+                // 50 to 22 degrees and 32 to 36 m/s through the same axes as a pad.
+                for frame in 0..=wait * FIXED_HZ {
+                    let controls = Controls {
+                        aim: if frame < 42 { -1. } else { 0. },
+                        power: if frame < 20 { 1. } else { 0. },
+                        fire: frame == wait * FIXED_HZ,
+                        ..Default::default()
+                    };
+                    let action = ScorchedAction::Controls(controls).encode();
+                    for state in [&mut game, &mut bare] {
+                        ScorchedScenario::step(
+                            state,
+                            std::slice::from_ref(&action),
+                            Duration::from_secs_f32(DT),
+                        );
+                    }
+                }
+                assert_eq!(game.shells.len(), 1);
+                assert_eq!(game.shots, 1);
+                for _ in 0..SHELL_LIFETIME_TICKS {
+                    assert_eq!(game.shells[0].age, bare.shells[0].age);
+                    assert_eq!(game.shells[0].position, bare.shells[0].position);
+                    assert_eq!(game.shells[0].velocity, bare.shells[0].velocity);
+                    steps(&mut game, 1);
+                    steps(&mut bare, 1);
+                    assert_eq!(game.shells.len(), bare.shells.len());
+                    if game.shells.is_empty() {
+                        break;
+                    }
+                }
+                assert_eq!(game.impacts, 1);
+                let a = &game.impact_events()[0];
+                let b = &bare.impact_events()[0];
+                assert_eq!(a.source, b.source);
+                assert_eq!(a.collider, b.collider);
+                assert_eq!(a.point, b.point);
+                assert_eq!(a.velocity, b.velocity);
+                assert_eq!(a.absorbed, b.absorbed);
+                assert_eq!(game.audit().unwrap(), bare.audit().unwrap());
+                let damage = game.grass().unwrap().damage_stats().unwrap();
+                assert!(
+                    damage.projectile_work > 0.,
+                    "{shape:?} {tuning:?} {damage:?}"
+                );
+                let (cut, burst) = game.grass().unwrap().weapon_losses();
+                assert_eq!(damage.failures, cut + burst);
+                if preset == Preset::Living {
+                    let g = game.grass().unwrap();
+                    let o = g.observe();
+                    let patch = &g.moss.as_ref().unwrap().patches[1];
+                    for id in &patch.tissues {
+                        let t = transfers::cell(&o, *id);
+                        assert_eq!((t.health, t.stores), (0, [0; 3]), "{shape:?} {tuning:?}");
+                    }
+                    assert!(cut >= 2);
+                    assert!(g.moss_impact().is_none());
+                } else {
+                    assert!(damage.blast_work > 0.);
                 }
             }
-            assert_eq!(game.shells.len(), 1);
-            assert_eq!(game.shots, 1);
-            for _ in 0..SHELL_LIFETIME_TICKS {
-                assert_eq!(game.shells[0].age, bare.shells[0].age);
-                assert_eq!(game.shells[0].position, bare.shells[0].position);
-                assert_eq!(game.shells[0].velocity, bare.shells[0].velocity);
-                steps(&mut game, 1);
-                steps(&mut bare, 1);
-                assert_eq!(game.shells.len(), bare.shells.len());
-                if game.shells.is_empty() {
-                    break;
-                }
-            }
-            assert_eq!(game.impacts, 1);
-            let a = &game.impact_events()[0];
-            let b = &bare.impact_events()[0];
-            assert_eq!(a.source, b.source);
-            assert_eq!(a.collider, b.collider);
-            assert_eq!(a.point, b.point);
-            assert_eq!(a.velocity, b.velocity);
-            assert_eq!(a.absorbed, b.absorbed);
-            assert_eq!(game.audit().unwrap(), bare.audit().unwrap());
-            let damage = game.grass().unwrap().damage_stats().unwrap();
-            assert!(
-                damage.projectile_work > 0. && damage.blast_work > 0.,
-                "{shape:?} {tuning:?} {damage:?}"
-            );
-            let (cut, burst) = game.grass().unwrap().weapon_losses();
-            assert_eq!(damage.failures, cut + burst);
         }
     }
 }
 
 #[derive(Default, Serialize)]
 pub(super) struct Balance {
+    initial: plants::Resources,
     intake: plants::Resources,
     upkeep: plants::Resources,
     spent: plants::Resources,
@@ -114,16 +130,23 @@ pub(super) struct Balance {
 }
 
 impl Balance {
+    pub(super) fn new(s: &ScorchedState) -> Self {
+        assert_eq!(s.tick, 0);
+        Self {
+            initial: total(&observed(s)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn advance(&mut self, s: &mut ScorchedState) -> plants::Observation {
+        steps(s, FIXED_HZ);
+        let o = observed(s);
+        self.check(s.grass().unwrap(), &o);
+        o
+    }
+
     pub(super) fn check(&mut self, g: &Trial, o: &plants::Observation) {
         let remaining = total(o);
-        let mut initial = [252; 3];
-        if let Some(bed) = &g.moss {
-            for patch in &bed.patches {
-                for (store, reserve) in initial.iter_mut().zip(patch.reserves) {
-                    *store += reserve;
-                }
-            }
-        }
         let damage = g.damage_stats().unwrap();
         // Each one-second ledger is new. Mechanical and transfer losses
         // between those boundaries have their own lifetime counters.
@@ -133,7 +156,7 @@ impl Balance {
             self.spent[i] += o.ledger.growth[i];
             self.lost[i] += o.ledger.loss[i];
             assert_eq!(
-                initial[i] + self.intake[i],
+                self.initial[i] + self.intake[i],
                 remaining[i]
                     + self.upkeep[i]
                     + self.spent[i]
@@ -151,88 +174,132 @@ impl Balance {
 #[ignore = "two ten-minute simulation runs for Scorched qualification"]
 fn ten_minutes_of_combat_and_aftermath() {
     for (seed, winner) in [(19, Some(0)), (91, None)] {
-        let mut s = client_with(seed, Preset::Sparse);
-        s.command(Command::Demo);
-        s.command(Command::Reset);
-        let fresh = s.observation_hash();
-        let mut profile = Profile::default();
-        let mut balance = Balance::default();
-        let mut peak = [0; 7];
-        let mut full = 0;
-        let mut quiet = None;
-        let mut rays = 0;
-        for second in 1..=600 {
-            for _ in 0..FIXED_HZ {
-                profile.measure(|| steps(&mut s, 1));
-                let g = s.grass().unwrap();
-                let d = g.damage_stats().unwrap();
-                let work = [
-                    s.body_count(),
-                    s.loose_cells(),
-                    s.fragment_count(),
-                    g.carriers.clips.len(),
-                    d.contact_visits,
-                    d.footprint_tests,
-                    d.visibility_visits,
-                ];
-                for (max, n) in peak.iter_mut().zip(work) {
-                    *max = (*max).max(n);
-                }
-                assert!(
-                    s.loose_cells() <= s.config.max_grains
-                        && s.fragment_count() <= MAX_TERRAIN_FRAGMENTS
-                );
-                assert!(s.shells.len() <= MAX_SHELLS && s.shot_observations().len() <= 64);
-                assert!(
-                    d.contact_visits <= 512
-                        && d.visibility_visits <= engine_rapier::grass::damage::VISIBILITY_BUDGET
-                );
-                if !s.fighting() {
-                    let (_, shots) = *quiet.get_or_insert((s.tick, s.shots));
-                    assert_eq!(s.shots, shots);
-                }
-            }
-            s.audit().unwrap();
+        qualify(
+            seed,
+            Preset::Sparse,
+            ScorchedConfig::default().shape,
+            winner,
+        );
+    }
+}
+
+#[test]
+#[ignore = "four ten-minute runs comparing full grass physiology with and without moss"]
+fn ten_minutes_with_seeds_and_optional_moss() {
+    for shape in SHAPES {
+        for preset in [Preset::GrassOnly, Preset::Living] {
+            qualify(19, preset, shape, Some(0));
+        }
+    }
+}
+
+fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) {
+    let mut s = client_with(seed, preset);
+    s.config.shape = shape;
+    s.command(Command::Demo);
+    s.command(Command::Reset);
+    let fresh = s.observation_hash();
+    let mut profile = Profile::default();
+    let mut balance = Balance::new(&s);
+    let mut peak = [0; 7];
+    let mut moss_peak = 0;
+    let mut neighbor_peak = 0;
+    let mut step_time = Duration::ZERO;
+    let mut full = 0;
+    let mut quiet = None;
+    let mut rays = 0;
+    for second in 1..=600 {
+        for _ in 0..FIXED_HZ {
+            let start = std::time::Instant::now();
+            profile.measure(|| steps(&mut s, 1));
+            step_time += start.elapsed();
             let g = s.grass().unwrap();
-            let o = g.observe();
-            assert_eq!(o.tick, second);
-            balance.check(g, &o);
-            let count = o.tissues.len();
-            full += usize::from(count == CAPACITY);
-            assert!(count <= CAPACITY && o.ledger.results.len() <= PATCHES);
-            assert!(g.carriers.attached.len() <= count && g.carriers.poses.len() <= count);
-            assert!(g.carriers.moves.0.len() <= count && g.carriers.clips.len() <= count);
-            let sample = g.inspection();
-            let n = sample["rays"].as_u64().unwrap();
-            assert!(n <= CAPACITY as u64);
-            rays += n;
+            let d = g.damage_stats().unwrap();
+            let work = [
+                s.body_count(),
+                s.loose_cells(),
+                s.fragment_count(),
+                g.carriers.clips.len(),
+                d.contact_visits,
+                d.footprint_tests,
+                d.visibility_visits,
+            ];
+            for (max, n) in peak.iter_mut().zip(work) {
+                *max = (*max).max(n);
+            }
+            assert!(
+                s.loose_cells() <= s.config.max_grains
+                    && s.fragment_count() <= MAX_TERRAIN_FRAGMENTS
+            );
+            assert!(s.shells.len() <= MAX_SHELLS && s.shot_observations().len() <= 64);
+            assert!(
+                d.contact_visits <= 512
+                    && d.visibility_visits <= engine_rapier::grass::damage::VISIBILITY_BUDGET
+            );
+            if !s.fighting() {
+                let (_, shots) = *quiet.get_or_insert((s.tick, s.shots));
+                assert_eq!(s.shots, shots);
+            }
         }
-        let samples = profile.samples();
-        assert_eq!(samples["world_step"].calls, 600 * u64::from(FIXED_HZ));
-        assert_eq!(samples["grass_light"].calls, 600);
-        assert_eq!(samples["grass_biology"].calls, 600);
-        assert_eq!(s.winner(), winner);
-        assert!(quiet.is_some() && full > 500);
+        s.audit().unwrap();
         let g = s.grass().unwrap();
-        let d = g.damage_stats().unwrap();
-        assert_eq!((g.refused, d.rejected_contacts, d.rejected_rays), (0, 0, 0));
-        assert!(g.carriers.clips.is_empty() && g.retired > 0);
-        let end = g.observe();
-        let report = json!({
-            "seed":seed, "seconds": end.tick, "first_end_and_shots":quiet,
-            "seconds_at_cap":full, "rays":rays, "retired":g.retired,
-            "peak":{"bodies":peak[0],"grains":peak[1],"fragments":peak[2],"clippings":peak[3],
-                "contact_visits":peak[4], "footprint_tests":peak[5], "visibility_visits":peak[6]},
-            "transfer":g.inspection()["transfer"], "damage":d,"resources":balance,
-            "end":{"stores":total(&end),"bodies":s.body_count(),"loose":s.loose_cells(),
-                "tissues":end.tissues.len(),"history":s.shot_observations().len(),
-                "hash":format!("{:016x}",s.observation_hash())}
-        });
-        eprintln!("{report}");
-        for _ in 0..8 {
-            s.command(Command::Reset);
-            assert_eq!(s.observation_hash(), fresh);
-            steps(&mut s, FIXED_HZ);
+        let o = g.observe();
+        assert_eq!(o.tick, second);
+        balance.check(g, &o);
+        let count = o.tissues.len();
+        full += usize::from(count == CAPACITY);
+        assert!(
+            count <= CAPACITY && o.ledger.results.len() <= PATCHES + usize::from(g.moss.is_some())
+        );
+        if let Some(bed) = &g.moss {
+            let limit = bed.policy.as_ref().unwrap().traits.max_tissues;
+            let mats = o.tissues.iter().filter(|t| t.role == Role::Moss).count();
+            assert_eq!(mats, g.carriers.mats.len());
+            assert!(mats <= limit && bed.last.decisions.len() <= 4 * limit);
+            assert!(bed.last.intents.len() <= 1 && bed.displaced.is_empty());
+            moss_peak = moss_peak.max(mats);
+            neighbor_peak = neighbor_peak.max(bed.last.decisions.len());
         }
+        if let Some(r) = &g.recovery {
+            assert!(r.offsets.len() <= count && r.points.len() <= CAPACITY);
+            assert!(r.trace.0.len() <= 2 * CAPACITY);
+            assert!(g.patches.len() <= PATCHES + plants::grass::MAX_OFFSPRING);
+        }
+        assert!(g.carriers.attached.len() <= count && g.carriers.poses.len() <= count);
+        assert!(g.carriers.moves.0.len() <= count && g.carriers.clips.len() <= count);
+        let sample = g.inspection();
+        let n = sample["rays"].as_u64().unwrap();
+        assert!(n <= CAPACITY as u64);
+        rays += n;
+    }
+    let samples = profile.samples();
+    assert_eq!(samples["world_step"].calls, 600 * u64::from(FIXED_HZ));
+    assert_eq!(samples["grass_light"].calls, 600);
+    assert_eq!(samples["grass_biology"].calls, 600);
+    assert_eq!(s.winner(), winner);
+    assert!(quiet.is_some() && full > 500);
+    let g = s.grass().unwrap();
+    let d = g.damage_stats().unwrap();
+    assert_eq!((g.refused, d.rejected_contacts, d.rejected_rays), (0, 0, 0));
+    assert!(g.carriers.clips.is_empty() && g.retired > 0);
+    let end = g.observe();
+    let report = json!({
+        "preset":format!("{preset:?}"), "shape":format!("{shape:?}"),
+        "simulation_ms":step_time.as_secs_f64()*1000., "spans":samples,
+        "moss_peak":moss_peak, "neighbor_peak":neighbor_peak,
+        "seed":seed, "seconds": end.tick, "first_end_and_shots":quiet,
+        "seconds_at_cap":full, "rays":rays, "retired":g.retired,
+        "peak":{"bodies":peak[0],"grains":peak[1],"fragments":peak[2],"clippings":peak[3],
+            "contact_visits":peak[4], "footprint_tests":peak[5], "visibility_visits":peak[6]},
+        "transfer":g.inspection()["transfer"], "damage":d,"resources":balance,
+        "end":{"stores":total(&end),"bodies":s.body_count(),"loose":s.loose_cells(),
+            "tissues":end.tissues.len(),"history":s.shot_observations().len(),
+            "hash":format!("{:016x}",s.observation_hash())}
+    });
+    eprintln!("{report}");
+    for _ in 0..8 {
+        s.command(Command::Reset);
+        assert_eq!(s.observation_hash(), fresh);
+        steps(&mut s, FIXED_HZ);
     }
 }

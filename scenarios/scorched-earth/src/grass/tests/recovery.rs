@@ -230,7 +230,7 @@ fn a_funded_clipping_and_a_spent_one_share_the_same_ground() {
 fn bounded_rooting_through_combat_and_aftermath() {
     for shape in SHAPES {
         let mut game = duel(shape, Preset::Recovering);
-        let mut balance = Balance::default();
+        let mut balance = Balance::new(&game);
         let mut profile = Profile::default();
         let mut peaks = [0; 7];
         let mut capped = 0;
