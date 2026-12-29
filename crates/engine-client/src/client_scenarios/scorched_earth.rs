@@ -564,6 +564,7 @@ mod tests {
                     label,
                     "PARKED",
                     "YOU",
+                    "Cut bank",
                     "Reset",
                     &format!("{grips} root grips"),
                 ] {
@@ -588,6 +589,28 @@ mod tests {
                     })
                     .count();
                 assert!(count > 40, "evergreen sprays at {viewport:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn evergreen_cut_tracks_only_the_undermined_pine() {
+        use scenario_scorched_earth::Command;
+        let mut scene = ScorchedClient {
+            profile: None,
+            state: ScorchedState::evergreen_trial(engine_rapier::terrain::GrainShape::Hexagon, 320),
+        };
+        let viewport = Viewport::new(800., 480.);
+        for labels in [
+            ["Cut 1 of 2", "On hill 23", "On debris 5", "Undercut"],
+            ["Cut 2 of 2", "On hill 0", "On debris 28", "Cut done"],
+        ] {
+            scene.state.command(Command::Collapse);
+            let frames = scene.render_frames(viewport);
+            let overlay =
+                crate::render::raster_text_overlay(&frames, viewport, scene.frame_layout());
+            for label in labels {
+                assert!(overlay.iter().any(|t| t.text.contains(label)), "{label}");
             }
         }
     }

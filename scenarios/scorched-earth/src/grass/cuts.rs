@@ -112,3 +112,47 @@ impl Duel {
         }
     }
 }
+
+impl Duel {
+    /// Two excavations in the original hill. Give only the newly released
+    /// dirt an ejection impulse. Both pines and any cropped pieces respond
+    /// entirely through contacts and their own joints.
+    pub(crate) fn undermine(&mut self, world: &mut PhysicsWorld) {
+        let Some(grove) = self.grass.as_ref().and_then(|g| g.grove.as_ref()) else {
+            return;
+        };
+        let Some(tree) = grove.trees.first() else {
+            return;
+        };
+        let (columns, kick) = match grove.cuts {
+            0 => (-6..-2, Vec2::new(-11., 17.)),
+            1 => (-2..6, Vec2::new(-42., 38.)),
+            _ => return,
+        };
+        let field = &self.terrain[0].terrain;
+        let center = field.local_to_cell(tree.origin).expect("planted on hill");
+        // A 6 m wide trench, one row below the deepest roots. At most
+        // 12 x 16 cells across both stages, even on a steep slope.
+        let edits: Vec<_> = columns
+            .map(|x| TerrainEdit {
+                brush: Brush::Capsule {
+                    start: CellCoord::new(center.x + x, center.y - 14),
+                    end: CellCoord::new(center.x + x, center.y + 1),
+                    radius: 0,
+                },
+                mode: EditMode::Remove,
+            })
+            .collect();
+        let Ok(plan) = PreparedRelease::new(field, &edits) else {
+            return;
+        };
+        let first = self.loose.len();
+        if self.commit_releases(world, vec![(0, plan)]) {
+            for g in self.loose.iter().skip(first) {
+                let mass = world.body_mass(g.body()).unwrap();
+                world.apply_impulse(g.body(), kick * mass, true);
+            }
+            self.grass.as_mut().unwrap().grove.as_mut().unwrap().cuts += 1;
+        }
+    }
+}

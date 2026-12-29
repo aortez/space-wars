@@ -1,6 +1,8 @@
 use super::*;
 use crate::grass::tests::{steps, total};
 
+mod cuts;
+
 fn fixture() -> ScorchedState {
     ScorchedState::evergreen_trial(GrainShape::Hexagon, 320)
 }

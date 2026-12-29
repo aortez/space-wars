@@ -119,10 +119,11 @@ impl Environment for Habitat<'_, '_> {
         // Overlap within the tree is expected at its hinges. Only the
         // trunk foot can overlap the hill.
         let mut excluded = self.own.clone();
-        if c == [0, 1] && role == Role::Wood {
-            if let Some((id, _, _)) = self.source([0, 0]) {
-                excluded.push(id);
-            }
+        if c == [0, 1]
+            && role == Role::Wood
+            && let Some((id, _, _)) = self.source([0, 0])
+        {
+            excluded.push(id);
         }
         self.land.world.current_cuboid_is_clear(
             at,
@@ -270,7 +271,7 @@ impl Grove {
 }
 
 impl Pine {
-    fn habitat<'a, 'w>(
+    pub(super) fn habitat<'a, 'w>(
         &self,
         land: Land<'w>,
         bed: &'a Carriers,
@@ -318,6 +319,14 @@ impl Pine {
         let mut deferred = 0;
         intents.retain(|intent| match intent {
             Intent::Release { .. } => false,
+            // The plate cannot shed a conducting section out from under
+            // another root, or discard intact anchored wood at death.
+            // Leave ordinary pruning of live or unheld tips to the conifer.
+            Intent::Shed { tissue } => {
+                !self.root_links.iter().any(|(parent, _)| parent == tissue)
+                    && !(self.anchors.contains_key(tissue)
+                        && self.roots.iter().any(|r| r.id == *tissue && r.health == 0))
+            }
             Intent::Grow { role, .. } => {
                 let left = match role {
                     Role::Wood => &mut wood,

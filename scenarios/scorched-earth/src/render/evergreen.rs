@@ -31,8 +31,15 @@ fn pine(frame: &mut RenderFrame, world: &PhysicsWorld, tree: &Pine) {
             frame,
             at,
             0.16,
-            if tree.anchors.contains_key(&id) {
-                AMBER
+            if let Some(&j) = tree.anchors.get(&id) {
+                if world
+                    .connection(j)
+                    .is_some_and(|c| c.root_body.entity != GROUND)
+                {
+                    MINT
+                } else {
+                    AMBER
+                }
             } else {
                 TERRAIN_COLOR
             },
@@ -147,7 +154,14 @@ pub(super) fn draw(
         21.,
         INK,
     );
-    let sites = if n == SITES {
+    let sites = if grove.cuts > 0 {
+        let side = if grove.trees[0].origin.x < 0. {
+            "Left"
+        } else {
+            "Right"
+        };
+        format!("{side} pine   ·   Cut {} of 2", grove.cuts)
+    } else if n == SITES {
         format!("{n} trees")
     } else {
         format!("{n} of {SITES} trees   ·   Skipped {}", SITES - n)
@@ -179,12 +193,24 @@ pub(super) fn draw(
         Vec2::new(45.5, -18.),
         RenderColor::rgb(0.16, 0.14, 0.12),
     );
-    for (x, caption, tint) in [
-        (-33., format!("{grips} root grips"), AMBER),
-        (-11., format!("Limb load {:.0}%", peak as f32 * 0.1), INK),
-        (11., format!("Growth energy {spent}"), MINT),
-        (33., format!("Bed in shade {shaded}"), INK),
-    ] {
+    let readings = if grove.cuts > 0 {
+        let p = &grove.trees[0];
+        let [hill, pieces, loose] = p.support_counts();
+        [
+            (-33., format!("On hill {hill}"), AMBER),
+            (-11., format!("On debris {}", pieces + loose), MINT),
+            (11., format!("Pulled free {}", p.pulled()), INK),
+            (33., format!("Wood breaks {}", p.breaks()), INK),
+        ]
+    } else {
+        [
+            (-33., format!("{grips} root grips"), AMBER),
+            (-11., format!("Limb load {:.0}%", peak as f32 * 0.1), INK),
+            (11., format!("Growth energy {spent}"), MINT),
+            (33., format!("Bed in shade {shaded}"), INK),
+        ]
+    };
+    for (x, caption, tint) in readings {
         text(frame, Vec2::new(x, -21.), caption, 16., tint);
     }
 }

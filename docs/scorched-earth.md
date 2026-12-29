@@ -172,8 +172,37 @@ Drive either tank with the guns parked. **Reset** restores the original
 trees and hill. **Dirt shape** switches between Angular and Round.
 Use `SPACEWARS_SCORCHED_TRIAL=evergreen-round` to start on Round dirt.
 **J** leaves the experiment for the barrage scene. Ordinary duels still
-grow grass and moss alone. Crater transfer and live fire around trees
-belong to #321 and #322.
+grow grass and moss alone. Live fire around trees belongs to #322.
+
+### Cut the ground away (#321)
+
+On seed 320, watch the left pine and use the right one for comparison.
+Press **K**, the east face button or **Cut bank** at about three seconds.
+Five grips go with the excavated dirt. The remaining 23 still hold the
+bank while the trunk rocks. Press **K** again or choose **Undercut** to
+dig out the rest. **Reset** lets you try a different interval between cuts.
+With one pine the cuts target its hill. With no pines the button is idle.
+
+The four readings now follow just the pine above the cut. Gold marks a
+grip on the hill and mint marks a grip on moving dirt. **On debris**
+counts both solid pieces and loose grains. **Pulled free** counts roots
+that have lost their grip and remain on the plate. **Wood breaks**
+counts separated joints. A tree can grow new roots or prune an exposed
+tip, so the first three counts can change even after the dirt stops moving.
+
+The two cuts span a six-meter trench. Only the newly loosened grains get
+an impulse. The fixed-step test cuts at 3 and 6 seconds. The left pine
+falls across the bank on both dirt shapes. All its grips pull free and
+all 54 pieces of wood remain in the world. The right pine keeps all
+28 grips. A different cut time can leave a leaning pine caught on debris.
+
+A grip follows the same half-meter cell through a crop, a split, a loose
+grain and a deposit. The solver transfers the loaded joint before the old
+body retires. When a grain packs into a new cell, only the dirt end moves
+by the packing offset. A refused cut moves nothing. A severed grip stays
+gone even if the dirt returns. Only new growth paid for by living tissue
+in eligible soil makes a new grip. Dead wood can hold a load but cannot
+take up water or pass reserves between living sections.
 
 ### Where the trees fit
 
@@ -201,10 +230,10 @@ segments and 28 grips and spent 233 energy on growth.
 Each pine imports the shared [Garden Lab conifer](garden-lab.md#the-saved-conifer-229)
 at age 600 with 28 roots, 54 wood segments, 36 needle sprays and one cone. It brings
 6,422 nutrient units, 6,326 water and 6,326 energy once. The tree lattice
-has one-meter spacing. Each moving root samples the half-meter hill cell
-at its actual position. The root plate has mass and finite grips on the
-terrain body. Wood hinges and grips carry the load in the duel's normal
-gravity, with no settling script.
+has one-meter spacing. Each root samples its own tracked dirt cell.
+The root plate has mass and finite grips on the bodies carrying that dirt.
+Wood hinges and grips carry the load in the duel's normal gravity, with
+no settling script.
 
 Every 60 physics steps, the tree and ground cover share one overhead light
 reading. Wood casts a solid shadow. A needle spray passes 60% of the light

@@ -37,6 +37,7 @@ pub(crate) fn needle_radius(t: &Tissue) -> f32 {
 pub(crate) struct Grove {
     pub(crate) trees: Vec<Pine>,
     placement: Placement,
+    pub(crate) cuts: u8,
 }
 
 #[derive(Clone)]
@@ -180,6 +181,7 @@ impl Grove {
         use serde_json::json;
         let trees: Vec<_> = self.trees.iter().map(|p| {
             let o = p.plants.observe();
+            let [hill, pieces, loose] = p.support_counts();
             let stores: plants::Resources = std::array::from_fn(|i| o.tissues.iter().map(|t| t.stores[i]).sum());
             json!({
                 "origin":[p.origin.x,p.origin.y], "age": tree::GROWN_TICK + o.tick, "tick":o.tick,
@@ -187,13 +189,14 @@ impl Grove {
                 "maintenance":o.ledger.maintenance,"growth":o.ledger.growth,"spent":p.spent,
                 "loss":o.ledger.loss,"wood":p.wood.len(), "roots":p.roots.len(), "foliage":p.foliage_count(),
                 "live_wood":p.wood.values().filter(|b| b.alive).count(),
+                "hill":hill, "pieces":pieces, "loose":loose,
                 "anchors":p.anchors.len(),"pulled":p.pulled.len(),"breaks":p.breaks,
                 "mass_kg":p.balance.mass,"lean_mrad":p.balance.lean,
                 "hinge_load":p.balance.hinge_load,"root_load":p.balance.anchor_load,
                 "shaded":p.shaded,"queries":p.queries,"deferred":p.deferred,
             })
         }).collect();
-        json!({"target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
+        json!({"cuts":self.cuts, "target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
             "limits_per_tree":{"wood":MAX_WOOD,"roots":MAX_ROOTS,"foliage":MAX_FOLIAGE,
                 "queries":MAX_FOLIAGE + tree::MAX_PROBES,"organisms":MAX_WOOD+1}})
     }
@@ -250,6 +253,25 @@ impl Pine {
         };
         pine.trace_growth(env, &pine.plants.observe());
         Some(pine)
+    }
+
+    pub(crate) fn support_counts(&self) -> [usize; 3] {
+        let mut counts = [0; 3];
+        for s in &self.trace.0 {
+            counts[if s.loose {
+                2
+            } else {
+                usize::from(s.body != GROUND)
+            }] += 1;
+        }
+        counts
+    }
+
+    pub(crate) fn pulled(&self) -> usize {
+        self.pulled.len()
+    }
+    pub(crate) fn breaks(&self) -> u64 {
+        self.breaks
     }
 
     fn foliage_count(&self) -> usize {

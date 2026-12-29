@@ -98,7 +98,12 @@ impl Pine {
             }
         }
         for t in o.tissues.iter().filter(|t| t.role == Role::Wood) {
-            let Some(&parent) = parents.get(&t.id) else {
+            // A detached branch still has its original geometry even
+            // though it no longer shares stores with its former parent.
+            let Some(&parent) = parents
+                .get(&t.id)
+                .or_else(|| self.wood.get(&t.id).and_then(|b| by_id.get(&b.parent)))
+            else {
                 continue;
             };
             let on: Vec<_> = o
@@ -277,8 +282,9 @@ impl Pine {
                 self.plants.damage_many(&lost, 100).unwrap();
                 self.sync(world);
             }
-        } else if let Some((&id, b)) = self.wood.iter().find(|(_, b)| b.hinge() == joint) {
-            world.remove_connection(joint);
+        } else if let Some((&id, b)) = self.wood.iter().find(|(_, b)| b.hinge() == joint)
+            && world.remove_connection(joint)
+        {
             world.end_pass_through(b.body.entity);
             self.breaks += 1;
             if self.plants.observe().connections.contains(&(b.parent, id)) {
