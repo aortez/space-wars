@@ -15,16 +15,21 @@ fn terrain_grains_launch_pause_restart_and_both_renderers() {
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn scorched_earth_launch_pause_restart_and_both_renderers() {
-    run_terrain_lifecycle("scorched-earth");
+    // The backend is selected at startup. Relaunching a scenario in one
+    // client would exercise the same presentation path twice.
+    run_terrain_passes("scorched-earth", "winit-femtovg", &["femtovg"]);
+    run_terrain_passes("scorched-earth", "winit-software", &["software"]);
 }
 
 pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
-    // Slint's software backend does not draw Path items. Femtovg exercises
-    // actual vector paths as well as our software raster image and text overlay.
-    run_functional_test_with_backend(scenario, "winit-femtovg", |harness| {
+    run_terrain_passes(scenario, "winit-femtovg", &["first", "raster"]);
+}
+
+fn run_terrain_passes(scenario: &'static str, backend: &'static str, passes: &[&str]) {
+    run_functional_test_with_backend(scenario, backend, |harness| {
         let ready = harness.wait_until_ready();
         let mut state = harness.activate_until_scenario(scenario, ready);
-        for renderer in ["first", "raster"] {
+        for &renderer in passes {
             state = harness.activate_guarded("launcher.settings", &state);
             if matches!(
                 scenario,
