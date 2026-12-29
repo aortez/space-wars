@@ -21,7 +21,7 @@ fn exact_split(before: &plants::Observation, after: &plants::Observation) {
     }
 }
 
-fn release(s: &mut ScorchedState, index: usize, at: [i32; 2]) -> bool {
+pub(super) fn release(s: &mut ScorchedState, index: usize, at: [i32; 2]) -> bool {
     let edit = TerrainEdit {
         brush: Brush::Circle {
             center: CellCoord::new(at[0], at[1]),
@@ -193,20 +193,6 @@ fn occupied_deposit_keeps_a_root_on_its_grain_until_the_slot_clears() {
             s.audit().unwrap();
         }
     }
-}
-
-fn configured(config: ScorchedConfig) -> ScorchedState {
-    let mut s = ScorchedState::new(
-        ScorchedConfig {
-            cpu_driving: false,
-            ..config
-        },
-        309,
-    );
-    s.duel.firing = false;
-    s.duel.loose.track_release_origins(true);
-    s.duel.grass = Some(Box::new(Trial::new(&s.duel, &s.physics)));
-    s
 }
 
 #[test]

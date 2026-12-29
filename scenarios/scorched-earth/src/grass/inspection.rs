@@ -79,8 +79,9 @@ impl Trial {
             }));
             json!({"organism": id, "origin": origin, "decision": step})
         }).collect();
-        json!({
+        let mut report = json!({
             "tick": o.tick, "placement": self.placement, "patches": patches, "tissues": cells,
+            "damage":self.damage_stats(), "hits":self.hits,
             "cut": self.cut_started(), "chipped": self.chipped(),
             "transfer": {"severed":self.carriers.severed, "crushed":self.carriers.crushed,
                 "lost":self.carriers.lost, "released": self.carriers.released,
@@ -91,6 +92,10 @@ impl Trial {
             "rays": self.last.as_ref().map_or(0,|s| s.rays), "refused": self.refused,
             "intake": o.ledger.intake, "maintenance": o.ledger.maintenance, "growth": o.ledger.growth,
             "results": o.ledger.results.iter().map(|r|format!("{r:?}")).collect::<Vec<_>>(),
-        })
+        });
+        if let Some(roots) = &self.recovery {
+            report["recovery"] = roots.inspect();
+        }
+        report
     }
 }

@@ -2200,10 +2200,15 @@ impl Scene {
         }
     }
 
-    pub(crate) fn cutting(&self) -> Option<(BodyId, Vec2, f32, engine_rapier::tree::Crosscut)> {
+    pub(crate) fn cutting(
+        &self,
+    ) -> Option<(BodyId, Vec2, f32, Option<engine_rapier::tree::Crosscut>)> {
         self.spaceling
             .as_ref()
-            .and_then(|s| s.cutting())
+            .and_then(|s| {
+                s.cutting()
+                    .map(|(id, hand, p, cut)| (id, hand, p, Some(cut)))
+            })
             .or_else(|| self.monument.as_ref().and_then(|m| m.timber_cut()))
     }
 

@@ -585,10 +585,15 @@ impl CrewLauncher {
                 } else {
                     (frame.tank_x - view.tank.spec().half.y - 0.24).max(frame.deck_left_x + 0.30)
                 };
+                let on_low_plank = suit.grounded()
+                    && !on_gantry
+                    && here.y >= frame.deck_top_y + half_h + 0.12
+                    && here.y <= frame.deck_top_y + half_h + 0.35
+                    && here.x <= frame.deck_right_x + 0.15;
                 let arrived = if view.pad.mounted(world, view.booster, view.tank) {
                     on_gantry && (here.x - target_x).abs() <= 0.35
                 } else {
-                    on_gantry
+                    (on_gantry || (on_low_plank && (here.x - target_x).abs() <= 0.16))
                         && here.x <= frame.tank_x - view.tank.spec().half.y - 0.14
                         && here.x >= frame.deck_left_x + 0.20
                 };
@@ -628,7 +633,7 @@ impl CrewLauncher {
                 let need_lift = here.y < obstacle_top + half_h;
                 let standing_on_obstacle = suit.grounded()
                     && !on_gantry
-                    && here.y >= frame.deck_top_y + half_h + 0.25
+                    && here.y >= frame.deck_top_y + half_h + 0.16
                     && here.x <= frame.deck_right_x + 0.15;
                 let want_jump =
                     if on_gantry && (here.x - target_x).abs() > 0.25 && here.x > target_x {
@@ -680,7 +685,13 @@ impl CrewLauncher {
                         ..Default::default()
                     };
                 }
-                if !on_gantry {
+                let on_low_plank = suit.grounded()
+                    && !on_gantry
+                    && here.y >= frame.deck_top_y + half_h + 0.12
+                    && here.y <= frame.deck_top_y + half_h + 0.35
+                    && here.x >= frame.deck_left_x + 0.20
+                    && here.x <= frame.tank_x - view.tank.spec().half.y - 0.05;
+                if !on_gantry && !on_low_plank {
                     self.enter(ClimbGantry);
                     return HandAction::default();
                 }

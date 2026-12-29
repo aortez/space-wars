@@ -2843,6 +2843,7 @@ fn living_clock_second_spaceling_harvests_evergreen_timber_for_heavy_fuel() {
     // only a fresh dry HeavyBooster — and Spaceling #2 rides real Evergreen-
     // fueled propellant out the top of the Clock!
     let mut state = run_first_crewed_escape_with_evergreen(4.0 / 3.0, 42, &[[6, 3], [5, 3]]);
+    let before_breaks = state.evergreen().unwrap().breaks;
     let before_diag = state.stranded_state().unwrap().monument.unwrap();
     assert!(before_diag.intact);
     assert!(before_diag.tank_salvageable);
@@ -2880,13 +2881,24 @@ fn living_clock_second_spaceling_harvests_evergreen_timber_for_heavy_fuel() {
             assert_eq!(drop.kind, launch::RecoveryDropKind::SpaceportResupply);
             assert!(
                 saw_two_timber_staged,
-                "must harvest & stage both 75 kg Evergreen fuel blocks before SpaceportResupply (tick={step}, saw_cut={saw_timber_cut}, mon={:?}, pilot={:?})",
+                "must harvest & stage both 75 kg Evergreen fuel blocks before SpaceportResupply (tick={step}, saw_cut={saw_timber_cut}, mon={:?}, pilot={:?}, offcuts={:?})",
                 state.stranded_state().and_then(|s| s.monument),
                 state
                     .stranded
                     .spaceling
                     .as_ref()
                     .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+                state
+                    .grove
+                    .iter()
+                    .flat_map(|t| t.offcuts())
+                    .filter_map(|p| state
+                        .arena
+                        .world()
+                        .unwrap()
+                        .motion(p.body)
+                        .map(|m| (p.body.entity, m.position)))
+                    .collect::<Vec<_>>(),
             );
             saw_resupply = true;
         }
@@ -3009,18 +3021,64 @@ fn living_clock_second_spaceling_harvests_evergreen_timber_for_heavy_fuel() {
             .map(|p| (p.feet, p.phase, p.spaceling.energy())),
     );
     assert!(saw_resupply);
-    assert!(saw_recommissioned);
+    assert!(
+        saw_recommissioned,
+        "Part A: expected recommission after saw_two_staged (mon={:?}, pilot={:?}, drop={:?}, acc={:?})",
+        state.stranded_state().and_then(|s| s.monument),
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+        state.stranded.recovery_drop.as_ref().map(|d| d.kind),
+        state.stranded.accounting,
+    );
     assert!(
         saw_fuel_full,
-        "Part A: FuelPress must convert both 75 kg Evergreen blocks into 150 kg propellant"
+        "Part A: FuelPress must convert both 75 kg Evergreen blocks into 150 kg propellant (acc={:?}, heavy={:?})",
+        state.stranded.accounting,
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .and_then(|p| p.heavy_launch.as_ref().map(|h| (
+                h.diagnostics(),
+                h.foundry_driver.phase,
+                h.launcher.stage()
+            ))),
+    );
+    assert_eq!(
+        state.evergreen().unwrap().breaks,
+        before_breaks,
+        "Part A: must harvest already-fallen debris without pruning any standing branch"
     );
     assert_eq!(state.stranded.accounting.escaped_by_rocket, 2);
 
-    // Part B: With only ONE fallen 1.0 m Evergreen branch, Spaceling #2
-    // harvests 1 local 75 kg Evergreen fuel block (`timber_salvaged == 1`),
-    // SpaceportResupply packs exactly 1 orbital `HEAVY_FEEDSTOCK` block beside
-    // it without overlapping, and Spaceling #2 still fuels to 150 kg & escapes!
+    // Part B: With one already-cut 75.0 kg loose Evergreen offcut available on
+    // ARENA_FLOOR while the standing crown is in snow-catching winter mode
+    // (unprunable), Spaceling #2 reuses that 1 local Evergreen offcut
+    // (`timber_salvaged == 1`), SpaceportResupply packs exactly 1 orbital
+    // `HEAVY_FEEDSTOCK` block beside it without overlapping, and Spaceling #2
+    // still fuels to 150 kg & escapes!
     let mut partial = run_first_crewed_escape_with_evergreen(4.0 / 3.0, 42, &[[6, 3]]);
+    {
+        let world = partial.arena.world_mut().unwrap();
+        let log = partial.grove[0]
+            .loose_segments(world)
+            .next()
+            .expect("broken [6, 3] settled on ARENA_FLOOR");
+        assert!(
+            partial.grove[0]
+                .split_log(
+                    world,
+                    log,
+                    crate::evergreen::Cut::Log(engine_rapier::tree::Crosscut::Half),
+                )
+                .is_some(),
+            "cut one loose 75 kg Evergreen offcut before winter snow-catch"
+        );
+        partial.grove[0].catch_snow(world, true);
+    }
     partial.start_spaceling_preview();
     let mut saw_partial_recommission = false;
     for step in 0..380 * SECOND {
@@ -3061,6 +3119,422 @@ fn living_clock_second_spaceling_harvests_evergreen_timber_for_heavy_fuel() {
             break;
         }
     }
-    assert!(saw_partial_recommission);
+    assert!(
+        saw_partial_recommission,
+        "Part B: no recommission: acc={:?}, mon={:?}, pilot={:?}, offcuts={:?}",
+        partial.stranded.accounting,
+        partial.stranded_state().and_then(|s| s.monument),
+        partial.stranded.spaceling.as_ref().map(|p| (
+            p.feet,
+            p.phase,
+            p.spaceling.energy(),
+            p.spaceling
+                .grip(partial.arena.world().unwrap())
+                .map(|g| g.collider.entity)
+        )),
+        partial
+            .grove
+            .iter()
+            .flat_map(|t| t.offcuts())
+            .filter_map(|p| partial
+                .arena
+                .world()
+                .unwrap()
+                .motion(p.body)
+                .map(|m| (p.body.entity, m.position)))
+            .collect::<Vec<_>>(),
+    );
     assert_eq!(partial.stranded.accounting.escaped_by_rocket, 2);
+}
+
+#[test]
+fn living_clock_second_spaceling_prunes_standing_evergreen_for_heavy_fuel() {
+    // Part A: On a 100% untouched living Clock with a standing grown Evergreen
+    // (ZERO pre-broken branches!), Spaceling #2 salvages HeavyTank + booster
+    // ingot, flies into the living crown onto sturdy parent boughs, visibly
+    // prunes two outer leaf-tip branches via canonical `Evergreen::prune_branch`
+    // (leaving the rooted tree alive with >= 45 living wood segments and an
+    // untouched trunk/leader), lets them fall under 18 m/s^2 gravity, crosscuts
+    // both into 75.0 kg fuel blocks, stages both on `gantry_deck`, and launches
+    // with 0 orbital ingots AND 0 orbital fuel blocks!
+    let mut state = run_first_crewed_escape_with_evergreen(4.0 / 3.0, 42, &[]);
+    let before_tree = state.evergreen().unwrap();
+    assert_eq!(before_tree.breaks, 0);
+    let before_diag = state.stranded_state().unwrap().monument.unwrap();
+    assert!(before_diag.intact);
+    assert!(before_diag.tank_salvageable);
+    assert!(before_diag.booster_salvageable);
+    assert!(
+        before_diag.timber_salvageable,
+        "standing grown Evergreen crown must be reported timber_salvageable"
+    );
+    assert_eq!(before_diag.timber_salvaged, 0);
+
+    state.start_spaceling_preview();
+    let mut saw_prune_cut = false;
+    let mut saw_crosscut = false;
+    let mut saw_two_staged = false;
+    let mut saw_recommissioned = false;
+    let mut saw_fuel_full = false;
+    for step in 0..560 * SECOND {
+        advance_clock(&mut state);
+        if let Some((_, _, _, kind)) = state.stranded.cutting() {
+            if kind.is_none() {
+                if !saw_prune_cut {
+                    let frame = crate::ClockScenario::render_frame(&state);
+                    assert!(
+                        !frame.layers.is_empty(),
+                        "Clock renderer must draw live standing-branch pruning cut cleanly"
+                    );
+                }
+                saw_prune_cut = true;
+            } else {
+                saw_crosscut = true;
+            }
+        }
+        if let Some(diag) = state.stranded_state().and_then(|s| s.monument)
+            && diag.timber_salvaged == 2
+        {
+            saw_two_staged = true;
+        }
+        if let Some(drop) = &state.stranded.recovery_drop {
+            assert_eq!(drop.kind, launch::RecoveryDropKind::SpaceportResupply);
+            assert!(
+                saw_two_staged,
+                "Part A: must prune, crosscut, and stage 2 Evergreen fuel blocks before resupply (tick={step}, prune={saw_prune_cut}, crosscut={saw_crosscut}, mon={:?}, breaks={}, pilot={:?}, offcuts={:?})",
+                state.stranded_state().and_then(|s| s.monument),
+                state.evergreen().unwrap().breaks,
+                state
+                    .stranded
+                    .spaceling
+                    .as_ref()
+                    .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+                state
+                    .grove
+                    .iter()
+                    .flat_map(|t| t.offcuts())
+                    .filter_map(|p| state
+                        .arena
+                        .world()
+                        .unwrap()
+                        .motion(p.body)
+                        .map(|m| (p.body.entity, m.position)))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if let Some(pilot) = &state.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_recommissioned {
+                saw_recommissioned = true;
+                assert_eq!(heavy.ore_ingots.len(), 1);
+                assert_eq!(
+                    heavy.ore_ingots[0].body.entity,
+                    launch::heavy::SALVAGED_INGOT
+                );
+                assert_eq!(heavy.feedstock.len(), 2);
+                for block in &heavy.feedstock {
+                    assert!(
+                        canonical::EVERGREEN.contains(&block.body.entity.value()),
+                        "Part A: expected 0 orbital fuel blocks from live crown pruning (got {:?}, feed={:?}, offcuts={:?})",
+                        block.body.entity,
+                        heavy
+                            .feedstock
+                            .iter()
+                            .map(|f| (
+                                f.body.entity,
+                                state
+                                    .arena
+                                    .world()
+                                    .unwrap()
+                                    .motion(f.body)
+                                    .map(|m| m.position - Vec2::new(heavy.pad_x, heavy.deck_y))
+                            ))
+                            .collect::<Vec<_>>(),
+                        state
+                            .grove
+                            .iter()
+                            .flat_map(|t| t.offcuts())
+                            .map(|p| (
+                                p.body.entity,
+                                state.arena.world().unwrap().motion(p.body).map(|m| (
+                                    m.position - Vec2::new(heavy.pad_x, heavy.deck_y),
+                                    m.linear_velocity.length(),
+                                    m.angular_velocity
+                                ))
+                            ))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+            let diag = heavy.diagnostics();
+            if diag.fuel_grams >= 149_900 {
+                saw_fuel_full = true;
+            }
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Part A: live-pruned Evergreen flight halted at tick {step}: {diag:?}"
+            );
+        }
+        if state.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(
+        saw_prune_cut,
+        "Part A: expected visible base-hinge pruning animation on standing Evergreen"
+    );
+    assert!(
+        saw_crosscut,
+        "Part A: expected crosscutting of pruned branches on ARENA_FLOOR"
+    );
+    assert!(
+        saw_two_staged,
+        "Part A: saw_two_staged=false: acc={:?}, breaks={}, mon={:?}, pilot={:?}, pruned={:?}, offcuts={:?}, loose={:?}, prunable={:?}",
+        state.stranded.accounting,
+        state.evergreen().unwrap().breaks,
+        state.stranded_state().and_then(|s| s.monument),
+        state.stranded.spaceling.as_ref().map(|p| (
+            p.feet,
+            p.phase,
+            p.spaceling.energy(),
+            p.spaceling
+                .snapshot(state.arena.world().unwrap())
+                .map(|s| (s.grounded(), s.support.map(|c| c.collider.entity))),
+            p.spaceling
+                .grip(state.arena.world().unwrap())
+                .map(|g| g.collider.entity),
+        )),
+        state.stranded.monument.as_ref().map(|m| (
+            m.salvage.pruned_falling,
+            m.salvage.pruning_climb,
+            m.salvage.active_timber.map(|p| p.body.entity),
+            m.salvage.timber_elapsed_ticks,
+            m.salvage.timber_abandoned,
+        )),
+        state
+            .grove
+            .iter()
+            .flat_map(|t| t.offcuts())
+            .filter_map(|p| state
+                .arena
+                .world()
+                .unwrap()
+                .motion(p.body)
+                .map(|m| (p.body.entity, m.position)))
+            .collect::<Vec<_>>(),
+        state
+            .grove
+            .iter()
+            .flat_map(|t| t.loose_segments(state.arena.world().unwrap()))
+            .filter_map(|b| state
+                .arena
+                .world()
+                .unwrap()
+                .motion(b)
+                .map(|m| (b.entity, m.position)))
+            .collect::<Vec<_>>(),
+        state
+            .grove
+            .iter()
+            .flat_map(|t| t.prunable_branches(state.arena.world().unwrap(), 0.074, 0.076))
+            .map(|b| (b.body.entity, b.parent.entity, b.standing, b.parent_top))
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        saw_recommissioned,
+        "Part A: expected recommission after saw_two_staged (mon={:?}, pilot={:?}, drop={:?}, acc={:?})",
+        state.stranded_state().and_then(|s| s.monument),
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+        state.stranded.recovery_drop.as_ref().map(|d| d.kind),
+        state.stranded.accounting,
+    );
+    assert!(saw_fuel_full);
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 2);
+    let after_tree = state.evergreen().unwrap();
+    assert_eq!(
+        after_tree.breaks, 2,
+        "Part A: should prune only the 2 outer tips needed (got {} breaks)",
+        after_tree.breaks
+    );
+    let living_attached = after_tree
+        .wood
+        .iter()
+        .filter(|p| p.attached && p.alive)
+        .count();
+    assert!(
+        living_attached >= 45,
+        "Part A: standing Evergreen crown must remain healthy after pruning ({living_attached} attached living segments)"
+    );
+    assert!(
+        !after_tree.anchors.is_empty(),
+        "Part A: Evergreen must remain rooted after pruning"
+    );
+
+    // Part B: A single storm/battle snap at `[5, 3]` drops a still-hinged
+    // 2-segment bough (`[5, 3] + [6, 3]`) onto `ARENA_FLOOR`. Neither segment
+    // is in `loose_segments` initially. Spaceling #2 prefers the fallen bough
+    // over the standing crown, saws its hinge on `ARENA_FLOOR` (zero additional
+    // standing-crown cuts!), freeing both segments into 2x 75 kg fuel blocks!
+    let mut bough = run_first_crewed_escape_with_evergreen(4.0 / 3.0, 42, &[[5, 3]]);
+    let bough_before = bough.evergreen().unwrap();
+    let bough_floor_y = bough_before.ball.motion.position.y;
+    let bough_breaks_before = bough_before.breaks;
+    let bough_standing_before = bough_before
+        .wood
+        .iter()
+        .filter(|p| p.attached && p.alive && p.motion.position.y > bough_floor_y + 1.5)
+        .count();
+    assert!(
+        bough.grove[0]
+            .loose_segments(bough.arena.world().unwrap())
+            .next()
+            .is_none(),
+        "Part B: intact 2-segment fallen bough starts with 0 loose_segments until its hinge is sawn"
+    );
+    bough.start_spaceling_preview();
+    let mut saw_bough_recommission = false;
+    let mut saw_bough_prune = false;
+    for step in 0..420 * SECOND {
+        advance_clock(&mut bough);
+        if bough
+            .stranded
+            .cutting()
+            .is_some_and(|(_, _, _, kind)| kind.is_none())
+        {
+            saw_bough_prune = true;
+        }
+        if let Some(pilot) = &bough.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_bough_recommission {
+                saw_bough_recommission = true;
+                assert_eq!(heavy.feedstock.len(), 2);
+                for block in &heavy.feedstock {
+                    assert!(
+                        canonical::EVERGREEN.contains(&block.body.entity.value()),
+                        "Part B: expected both blocks harvested from the fallen 2-segment bough (got {:?}, tick={step}, prune={saw_bough_prune}, feed={:?}, offcuts={:?}, loose={:?}, prunable={:?}, breaks={})",
+                        block.body.entity,
+                        heavy
+                            .feedstock
+                            .iter()
+                            .map(|f| (
+                                f.body.entity,
+                                bough
+                                    .arena
+                                    .world()
+                                    .unwrap()
+                                    .motion(f.body)
+                                    .map(|m| m.position - Vec2::new(heavy.pad_x, heavy.deck_y))
+                            ))
+                            .collect::<Vec<_>>(),
+                        bough
+                            .grove
+                            .iter()
+                            .flat_map(|t| t.offcuts())
+                            .map(|p| (
+                                p.body.entity,
+                                bough
+                                    .arena
+                                    .world()
+                                    .unwrap()
+                                    .motion(p.body)
+                                    .map(|m| m.position - Vec2::new(heavy.pad_x, heavy.deck_y))
+                            ))
+                            .collect::<Vec<_>>(),
+                        bough
+                            .grove
+                            .iter()
+                            .flat_map(|t| t.loose_segments(bough.arena.world().unwrap()))
+                            .map(|b| (
+                                b.entity,
+                                bough.arena.world().unwrap().motion(b).map(|m| m.position)
+                            ))
+                            .collect::<Vec<_>>(),
+                        bough
+                            .grove
+                            .iter()
+                            .flat_map(|t| t.prunable_branches(
+                                bough.arena.world().unwrap(),
+                                0.074,
+                                0.076
+                            ))
+                            .map(|b| (b.body.entity, b.standing, b.position))
+                            .collect::<Vec<_>>(),
+                        bough.evergreen().unwrap().breaks,
+                    );
+                }
+            }
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Part B: fallen-bough flight halted at tick {step}: {diag:?}, foundry={:?}, crew={:?}, feet={:?}, ingots={:?}, tank={:?}, feed={:?}",
+                heavy.foundry_driver.phase,
+                heavy.launcher.stage(),
+                pilot.feet - Vec2::new(heavy.pad_x, heavy.deck_y),
+                heavy
+                    .ore_ingots
+                    .iter()
+                    .map(|i| (
+                        i.body.entity,
+                        bough
+                            .arena
+                            .world()
+                            .unwrap()
+                            .motion(i.body)
+                            .map(|m| m.position - Vec2::new(heavy.pad_x, heavy.deck_y))
+                    ))
+                    .collect::<Vec<_>>(),
+                heavy.tank.as_ref().and_then(|t| bough
+                    .arena
+                    .world()
+                    .unwrap()
+                    .motion(t.body())
+                    .map(|m| m.position - Vec2::new(heavy.pad_x, heavy.deck_y))),
+                heavy
+                    .feedstock
+                    .iter()
+                    .map(|f| (
+                        f.body.entity,
+                        bough
+                            .arena
+                            .world()
+                            .unwrap()
+                            .motion(f.body)
+                            .map(|m| m.position - Vec2::new(heavy.pad_x, heavy.deck_y))
+                    ))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if bough.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(
+        saw_bough_prune,
+        "Part B: expected hinge saw cut on fallen bough"
+    );
+    assert!(saw_bough_recommission);
+    assert_eq!(bough.stranded.accounting.escaped_by_rocket, 2);
+    let bough_after = bough.evergreen().unwrap();
+    assert_eq!(
+        bough_after.breaks,
+        bough_breaks_before + 1,
+        "Part B: should saw only the fallen 2-segment bough's single hinge"
+    );
+    let bough_standing_after = bough_after
+        .wood
+        .iter()
+        .filter(|p| p.attached && p.alive && p.motion.position.y > bough_floor_y + 1.5)
+        .count();
+    assert_eq!(
+        bough_standing_after, bough_standing_before,
+        "Part B: must dismantle the fallen 2-segment bough without cutting any standing crown branch"
+    );
 }

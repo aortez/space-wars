@@ -34,6 +34,10 @@
 # The grass control uses the same Plants On settings with moss admission suppressed.
 # The cut controller edits seed 42 after 30 seconds. recovery-on/off
 # excavates one cell on the first step of the same seed.
+# scorched-bare, scorched-grass and scorched-round exercise the standalone
+# duel at seed 19. They use temporary settings and run through the aftermath.
+# scorched-recover and scorched-recover-round follow a real release on seed
+# 455. scorched-established repeats the same Angular duel without rooting.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -49,11 +53,18 @@ untraced=${MATCH_CAPTURE_UNTRACED:-0}
 preset=${MATCH_CAPTURE_PRESET:-}
 backend=${MATCH_CAPTURE_BACKEND:-}
 snapshots=${MATCH_CAPTURE_SNAPSHOTS:-1}
+scenario=spacewars
 [[ "$snapshots" == 0 || "$snapshots" == 1 ]]
 if [[ -n "$preset" ]]; then
   setting=match_atmospheres
   expected=${preset##*-}
   case "$preset" in
+    scorched-bare|scorched-grass|scorched-round)
+      [[ "$seed" == 19 && "$simulation" == direct ]]
+      scenario=scorched-earth ;;
+    scorched-established|scorched-recover|scorched-recover-round)
+      [[ "$seed" == 455 && "$simulation" == direct ]]
+      scenario=scorched-earth ;;
     match-on|match-grass|match-off|match-missing)
       [[ "$seed" == 7 ]]
       setting=match_plants
@@ -70,7 +81,7 @@ if [[ -n "$preset" ]]; then
     *) [[ "$preset" =~ ^(quiet|storm|shots)-(on|off)$ ]] ;;
   esac
   if [[ "$expected" == grass ]]; then expected=on; fi
-  [[ -f "$root/$preset.toml" ]]
+  [[ "$scenario" == scorched-earth || -f "$root/$preset.toml" ]]
   [[ "$backend" == linuxkms-femtovg || "$backend" == linuxkms-software ]]
 fi
 default_poll=1
@@ -99,7 +110,18 @@ if [[ -e "$dropin" || -e "$renderer_env" ]]; then
   exit 1
 fi
 install -d -o spacewars -g spacewars -m 0750 "$out" "$out/config"
-if [[ -n "$preset" ]]; then
+if [[ "$scenario" == scorched-earth ]]; then
+  cat > "$out/settings.toml.new" <<SETTINGS
+last_scenario = "scorched-earth"
+[audio]
+muted = true
+[autostart]
+enabled = false
+[launch]
+scenario = "scorched-earth"
+seed = $seed
+SETTINGS
+elif [[ -n "$preset" ]]; then
   cp "$root/$preset.toml" "$out/settings.toml.new"
 else
   # The cabinet's saved preset, with its attract-mode autostart off so that
@@ -129,10 +151,14 @@ worker=0
 # the launcher in front, and the host does not step under the launcher. The
 # match starts from the launcher's Play, with the seed given here.
 args=(--fullscreen --config-dir "$out/config" --renderer raster --seed "$seed")
+if [[ "$scenario" == scorched-earth ]]; then args+=(--raster-scale 1.0 --ignore-physical-controllers); fi
 printf '%s\n' "$simulation" > "$out/simulation.txt"
 printf 'untraced=%s\npoll_secs=%s\n' "$untraced" "$poll_secs" > "$out/capture-mode.txt"
 printf '%q ' "$root/$client" "${args[@]}" > "$out/command.txt"
 printf 'snapshots=%s\n' "$snapshots" >> "$out/capture-mode.txt"
+if [[ "$scenario" == scorched-earth ]]; then
+  printf 'preset=%s\nbackend=%s\n' "$preset" "$backend" >> "$out/capture-mode.txt"
+fi
 uname -a > "$out/device.txt"
 tr '\0' '\n' < /proc/device-tree/model >> "$out/device.txt"
 cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor >> "$out/device.txt"
@@ -144,11 +170,20 @@ install -d -m 0755 "$dropin_dir"
   echo "Environment=SPACEWARS_CONFIG_DIR=$out/config"
   echo "Environment=SPACEWARS_MATCH_SIMULATION_WORKER=$worker"
   if [[ "$simulation" == free ]]; then echo "Environment=SPACEWARS_WORKER_DISPLAY_PHASE=0"; fi
-  if [[ -n "$preset" ]]; then
+  if [[ "$scenario" == scorched-earth ]]; then
+    echo "Environment=SPACEWARS_SCORCHED_PROFILE=1"
+    case "$preset" in
+      scorched-bare) echo "Environment=SPACEWARS_SCORCHED_TRIAL=bare" ;;
+      scorched-established|scorched-grass|scorched-round)
+        echo "Environment=SPACEWARS_SCORCHED_TRIAL=established" ;;
+    esac
+  elif [[ -n "$preset" ]]; then
     echo "Environment=SPACEWARS_AIR_PROFILE=1"
     if [[ "$preset" == *-grass ]]; then echo "Environment=SPACEWARS_PLANT_GRASS_ONLY=1"; fi
     if [[ "$preset" == cut-* ]]; then echo "Environment=SPACEWARS_PLANT_CUT=1"; fi
     if [[ "$preset" == recovery-* ]]; then echo "Environment=SPACEWARS_PLANT_CUT=recovery"; fi
+  fi
+  if [[ -n "$preset" ]]; then
     echo "SLINT_BACKEND=$backend" > "$renderer_env"
     echo "EnvironmentFile=$renderer_env"
   fi
@@ -166,8 +201,36 @@ for _ in {1..60}; do
 done
 "${cli[@]}" --socket "$socket" ui wait --screen launcher.main --timeout 30s --json > "$out/ui-launcher.json"
 "${cli[@]}" --socket "$socket" ui activate launcher.start --expect-screen launcher.main --json > "$out/ui-play.json"
-"${cli[@]}" --socket "$socket" ui wait --screen gameplay --scenario spacewars --timeout 30s --json > "$out/ui-start.json"
-if [[ -n "$preset" ]]; then
+"${cli[@]}" --socket "$socket" ui wait --screen gameplay --scenario "$scenario" --timeout 30s --json > "$out/ui-start.json"
+if [[ "$scenario" == scorched-earth ]]; then
+  # Verify human controls before a clean restart with both CPUs active.
+  pad() {
+    "${cli[@]}" --socket "$socket" input press "$1" --expect-screen gameplay --json > "$out/$1.json"
+  }
+  if [[ "$preset" == *-round ]]; then pad north; sleep 0.4; fi
+  pad south
+  sleep 2
+  "${cli[@]}" --socket "$socket" status > "$out/manual.txt"
+  grep -qx 'scorched_t1_shots=1' "$out/manual.txt"
+  grep -qx "kms_renderer=${backend#linuxkms-}" "$out/manual.txt"
+  grep -q '^scorched_profile=' "$out/manual.txt"
+  if [[ "$preset" == scorched-bare ]]; then
+    if grep -q '^scorched_grass=' "$out/manual.txt"; then exit 1; fi
+  else
+    grep -q '^scorched_grass=' "$out/manual.txt"
+    if [[ "$preset" == scorched-recover* ]]; then
+      grep -q '^scorched_grass=.*"recovery":' "$out/manual.txt"
+    elif grep -q '^scorched_grass=.*"recovery":' "$out/manual.txt"; then
+      exit 1
+    fi
+  fi
+  pad right-shoulder
+  sleep 0.5
+  "${cli[@]}" --socket "$socket" host pause > "$out/pause.txt"
+  "${cli[@]}" --socket "$socket" ui wait --screen pause.main --timeout 10s --json > "$out/pause-menu.json"
+  "${cli[@]}" --socket "$socket" ui activate pause.restart --expect-screen pause.main --json > "$out/restart.json"
+  "${cli[@]}" --socket "$socket" ui wait --screen gameplay --scenario "$scenario" --timeout 10s --json > "$out/restarted.json"
+elif [[ -n "$preset" ]]; then
   # The first gameplay snapshot can precede the worker's first update.
   for _ in {1..40}; do
     "${cli[@]}" --socket "$socket" status > "$out/ready.txt"
@@ -272,7 +335,20 @@ if [[ "$untraced" == 0 && "$backend" != linuxkms-software ]]; then
 fi
 "${cli[@]}" --socket "$socket" screenshot "$out/final.png" > "$out/screenshot.txt" || true
 echo "game_over=$over" > "$out/end.txt"
-if [[ "$preset" == recovery-* ]]; then
+if [[ "$scenario" == scorched-earth ]]; then
+  grep -Eq '^scorched_t2_shots=[1-9]' "$out/status-final.txt"
+  "${cli[@]}" --socket "$socket" host pause > "$out/paused.txt"
+  "${cli[@]}" --socket "$socket" ui wait --screen pause.main --timeout 10s --json > "$out/menu.json"
+  for i in 1 2; do
+    sleep 1
+    "${cli[@]}" --socket "$socket" status | grep '^scorched_' > "$out/frozen-$i.txt"
+  done
+  cmp "$out/frozen-1.txt" "$out/frozen-2.txt"
+  "${cli[@]}" --socket "$socket" ui activate pause.resume --expect-screen pause.main --json > "$out/resume.json"
+  sleep 2
+  "${cli[@]}" --socket "$socket" status | grep '^scorched_' > "$out/resumed.txt"
+  if cmp -s "$out/frozen-2.txt" "$out/resumed.txt"; then exit 1; fi
+elif [[ "$preset" == recovery-* ]]; then
   grep -Eq '^air_removed_cells=[1-9]' "$out"/status-*.txt
   if [[ "$expected" == on ]]; then
     grep -Eq '^plant_recovered=[1-9]' "$out"/status-*.txt

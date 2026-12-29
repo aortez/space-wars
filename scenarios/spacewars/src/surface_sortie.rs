@@ -87,6 +87,14 @@ pub mod recovery_sensors;
 mod render;
 pub use render::{ATMOSPHERE_BANDS, ATMOSPHERE_LAYER};
 pub mod return_trial;
+pub mod salvage;
+pub use salvage::{
+    BOOSTER_SCRAP_MASS, DEFENSE_SCRAP_MASS, DEFENSE_SPALL_SHARD_MASS, DEFENSE_WRECK_MASS,
+    HEAVY_WRECK_MASS, SALVAGE_INGOT_MASS, SALVAGE_PLATE_MASS, SHIP_WRECK_MAX_ALTITUDE,
+    SalvageIngotObservation, SalvageObservation, SalvageScrapObservation, SalvageTargetKind,
+    TORCH_CUT_DRAIN_PER_SEC, TORCH_CUT_SECONDS, TORCH_MIN_SUIT_ENERGY, TORCH_REACH_RANGE,
+    WreckKind, WreckObservation,
+};
 mod scene;
 pub use scene::{SurfaceScenePlanet, SurfaceSceneSeat, SurfaceSceneSnapshot};
 #[cfg(feature = "sensor-profile")]
@@ -352,6 +360,7 @@ pub(super) struct SurfacePilot {
     pub(super) outpost_kit_loaded: bool,
     pub(super) outpost_deploy_elapsed: f32,
     pub(super) field_repair: Option<heavy_launch::outpost::FieldRepairObservation>,
+    pub(super) salvage_cut: Option<salvage::ActiveTorchCut>,
 }
 
 impl SurfacePilot {
@@ -374,6 +383,7 @@ impl SurfacePilot {
             outpost_kit_loaded: false,
             outpost_deploy_elapsed: 0.0,
             field_repair: None,
+            salvage_cut: None,
             motion_metrics: SurfaceMotionMetrics::default(),
             idle_anchor: None,
             input: SurfaceSortieAction::default(),
@@ -1410,6 +1420,7 @@ impl Scenario for SurfaceSortieScenario {
             } else if state.has_heavy_launch_for(player) {
                 state.control_heavy_launch(player, dt.as_secs_f32());
                 state.control_forward_outposts(player, dt.as_secs_f32());
+                state.control_salvage(player, dt.as_secs_f32());
                 state.station_keep_orbital_ship(player);
             }
         }

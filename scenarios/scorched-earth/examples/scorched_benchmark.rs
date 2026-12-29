@@ -123,6 +123,7 @@ fn main() {
         "bombardment must fit inside --seconds"
     );
     let config = ScorchedConfig {
+        grass: scenario_scorched_earth::grass::Preset::Bare,
         demo: true,
         two_player: false,
         cpu_dodging: [args.dodge; 2],

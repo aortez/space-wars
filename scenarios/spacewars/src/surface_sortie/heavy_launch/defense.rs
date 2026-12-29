@@ -761,15 +761,27 @@ pub(crate) fn record_defense_blast(
 }
 
 /// Drain recorded weapon impacts on `FoundryCanopy` and `DefenseTurret` bodies,
-/// subtract real armor health, emit sparks, and shatter destroyed defenses into
-/// real `DebrisKind::Fragment` shards (removing their rigid body and `HULL`
-/// connection so the engineer can re-forge a replacement).
+/// subtract real armor health, emit sparks, and break destroyed `72 kg`
+/// defenses into exact conserved mass: four `4.5 kg` spall `DebrisKind::Fragment`
+/// shards (`18 kg`) plus a persistent `54 kg` scorched `BattlefieldWreck` hull
+/// ready to be plasma torch-cut into a `45 kg` salvage alloy plate.
 pub(crate) fn apply_surface_defense_damage(state: &mut SpacewarsState) {
     let hits = std::mem::take(&mut state.terrain.defense_hits);
     if hits.is_empty() {
         return;
     }
-    let mut destroyed: Vec<(PhysicsId, JointId, Vec2, Vec2, Color)> = Vec::new();
+    struct DestroyedDefense {
+        entity: PhysicsId,
+        joint: JointId,
+        kind: super::super::salvage::WreckKind,
+        planet: usize,
+        pos: Vec2,
+        angle: f32,
+        base_vel: Vec2,
+        ang_vel: f32,
+        color: Color,
+    }
+    let mut destroyed: Vec<DestroyedDefense> = Vec::new();
     for hit in hits {
         let mut matched: Option<(Vec2, Color)> = None;
         for heavy in &mut state.terrain.heavy_launches {
@@ -785,13 +797,17 @@ pub(crate) fn apply_surface_defense_damage(state: &mut SpacewarsState) {
                 if let Some(pose) = state.physics.world.motion(canopy.body.body) {
                     matched = Some((pose.position, seat_color));
                     if canopy.health <= 0.0 {
-                        destroyed.push((
-                            hit.entity,
-                            canopy.joint,
-                            pose.position,
-                            pose.linear_velocity,
-                            seat_color,
-                        ));
+                        destroyed.push(DestroyedDefense {
+                            entity: hit.entity,
+                            joint: canopy.joint,
+                            kind: super::super::salvage::WreckKind::CanopyHull,
+                            planet: heavy.planet,
+                            pos: pose.position,
+                            angle: pose.angle,
+                            base_vel: pose.linear_velocity,
+                            ang_vel: pose.angular_velocity,
+                            color: seat_color,
+                        });
                         heavy.canopy = None;
                     }
                 }
@@ -805,13 +821,17 @@ pub(crate) fn apply_surface_defense_damage(state: &mut SpacewarsState) {
                 if let Some(pose) = state.physics.world.motion(turret.body.body) {
                     matched = Some((pose.position, seat_color));
                     if turret.health <= 0.0 {
-                        destroyed.push((
-                            hit.entity,
-                            turret.pin,
-                            pose.position,
-                            pose.linear_velocity,
-                            seat_color,
-                        ));
+                        destroyed.push(DestroyedDefense {
+                            entity: hit.entity,
+                            joint: turret.pin,
+                            kind: super::super::salvage::WreckKind::TurretHull,
+                            planet: heavy.planet,
+                            pos: pose.position,
+                            angle: pose.angle,
+                            base_vel: pose.linear_velocity,
+                            ang_vel: pose.angular_velocity,
+                            color: seat_color,
+                        });
                         heavy.turret = None;
                     }
                 }
@@ -832,13 +852,17 @@ pub(crate) fn apply_surface_defense_damage(state: &mut SpacewarsState) {
                     if let Some(pose) = state.physics.world.motion(canopy.body.body) {
                         matched = Some((pose.position, seat_color));
                         if canopy.health <= 0.0 {
-                            destroyed.push((
-                                hit.entity,
-                                canopy.joint,
-                                pose.position,
-                                pose.linear_velocity,
-                                seat_color,
-                            ));
+                            destroyed.push(DestroyedDefense {
+                                entity: hit.entity,
+                                joint: canopy.joint,
+                                kind: super::super::salvage::WreckKind::CanopyHull,
+                                planet: outpost.planet,
+                                pos: pose.position,
+                                angle: pose.angle,
+                                base_vel: pose.linear_velocity,
+                                ang_vel: pose.angular_velocity,
+                                color: seat_color,
+                            });
                             outpost.canopy = None;
                         }
                     }
@@ -852,13 +876,17 @@ pub(crate) fn apply_surface_defense_damage(state: &mut SpacewarsState) {
                     if let Some(pose) = state.physics.world.motion(turret.body.body) {
                         matched = Some((pose.position, seat_color));
                         if turret.health <= 0.0 {
-                            destroyed.push((
-                                hit.entity,
-                                turret.pin,
-                                pose.position,
-                                pose.linear_velocity,
-                                seat_color,
-                            ));
+                            destroyed.push(DestroyedDefense {
+                                entity: hit.entity,
+                                joint: turret.pin,
+                                kind: super::super::salvage::WreckKind::TurretHull,
+                                planet: outpost.planet,
+                                pos: pose.position,
+                                angle: pose.angle,
+                                base_vel: pose.linear_velocity,
+                                ang_vel: pose.angular_velocity,
+                                color: seat_color,
+                            });
                             outpost.turret = None;
                         }
                     }
@@ -884,29 +912,47 @@ pub(crate) fn apply_surface_defense_damage(state: &mut SpacewarsState) {
             );
         }
     }
-    for (entity, joint, pos, base_vel, color) in destroyed {
-        let _ = state.physics.world.remove_connection(joint);
-        state.physics.world.remove_entity(entity);
-        state.terrain.wood.remove(&entity);
+    for d in destroyed {
+        let _ = state.physics.world.remove_connection(d.joint);
+        state.physics.world.remove_entity(d.entity);
+        state.terrain.wood.remove(&d.entity);
         state.physics.material_queries_dirty = true;
-        // Burst 4 real physical armor shards radiating outward from the shattered defense.
+        // Exact 72 kg conservation: four 4.5 kg flying spall shards (18 kg) bursting
+        // outward above the planet surface plus one persistent 54 kg scorched
+        // BattlefieldWreck hull resting on-site.
         let shard_shape = [
-            Vec2::new(-0.35, -0.22),
-            Vec2::new(0.42, 0.0),
-            Vec2::new(-0.28, 0.28),
+            Vec2::new(-0.30, -0.18),
+            Vec2::new(0.36, 0.0),
+            Vec2::new(-0.24, 0.22),
         ];
-        for i in 0..4 {
-            let theta = 0.45 + (i as f32) * (core::f32::consts::TAU / 4.0);
-            let radial = Vec2::from_radians(theta);
+        let outward = state
+            .planets
+            .get(d.planet)
+            .map(|p| (d.pos - p.position).normalized())
+            .filter(|v| v.length_squared() > 1e-4)
+            .unwrap_or(Vec2::Y);
+        let base_theta = libm::atan2f(outward.y, outward.x);
+        for (i, spread) in [-1.05_f32, -0.35, 0.35, 1.05].into_iter().enumerate() {
+            let radial = Vec2::from_radians(base_theta + spread);
             let mut shard = DebrisState::new_fragment(
-                pos + radial * 0.45,
+                d.pos + radial * 0.95,
                 shard_shape,
-                base_vel + radial * (7.0 + (i as f32) * 1.8),
+                d.base_vel + radial * (7.5 + (i as f32) * 1.6),
                 if i % 2 == 0 { 4.5 } else { -5.2 },
-                color,
+                d.color,
             );
-            shard.inertial_mass = Some(0.015);
+            shard.inertial_mass = Some(super::super::salvage::DEFENSE_SPALL_SHARD_MASS);
             state.debris.push(shard);
         }
+        let _ = super::super::salvage::spawn_battlefield_wreck(
+            state,
+            d.kind,
+            d.pos,
+            d.angle,
+            d.base_vel,
+            d.ang_vel,
+            d.color,
+            Some(d.planet),
+        );
     }
 }

@@ -405,11 +405,12 @@ outside #211; no visible presentation or device performance is established here.
 ## Recovery of uprooted grass (#349)
 
 The [clipping trial](garden-lab.md#clipping-trial),
-[Clock dirt banks](clock-grass-inspection.md#recovering-a-clipping-351) and
-[planted Spacewars matches](#recovering-clippings-in-spacewars-352) use
+[Clock dirt banks](clock-grass-inspection.md#recovering-a-clipping-351),
+[planted Spacewars matches](#recovering-clippings-in-spacewars-352) and
+[Scorched duels](scorched-earth.md#when-a-clipping-takes-root-353) use
 [grass recovery](../crates/engine-core/src/plants/grass/rooting.rs).
 The Orbit fixture and the [Scorched hill trial](scorched-earth.md#grass-in-flight-310)
-do not yet root loose clippings. A clipping
+keep loose clippings detached. A clipping
 keeps its living connections, tissue and organism IDs, grass policy
 `0x6772617373000002`, finite stores, health and deficit counters. A patch
 that keeps a living root in its soil continues on its support. A severed
@@ -764,12 +765,15 @@ without the bed. An approaching ship applies no load in flight. Its landing
 breaks two shoots. Roots and runners under the surface follow the soil
 through the existing edit and transfer rules.
 
-The [damage adapter](../scenarios/spacewars/src/surface_sortie/grass/damage.rs)
-uses the reference soft tissue, with 0.0005 m³ per size unit and a 0.01 m
+Spacewars, [Scorched duels](scorched-earth.md#living-hills-in-ordinary-duels-312)
+and the [Scorched live fire trial](scorched-earth.md#live-fire-311)
+share a [damage adapter](../crates/engine-rapier/src/grass/damage.rs).
+It uses the reference soft tissue, with 0.0005 m³ per size unit and a 0.01 m
 thick section deforming over 0.1 m. A new size-one shoot can absorb
 0.03 tonne m²/s² of permanent work. One failed region costs the plant that
-tissue's share of stores exactly once. The material and physiology records
-remain separate until failure.
+tissue's share of stores exactly once. When several tissues fail in one
+physics step, each loses the share it held before the first loss. Only
+then does the plant redistribute the remaining stores among survivors.
 
 - A laser pulse shares its energy with the shoots along its traced path.
   Seven size-one shoots absorb 0.21 in total. The asteroid behind them
@@ -1125,7 +1129,7 @@ Dead tissue disappears after the usual five-second retention period.
 Cleanup leaves the terrain alone.
 
 A laser or shell can hit exposed moss up to its first hard target. The
-[damage pass](../scenarios/spacewars/src/surface_sortie/grass/damage.rs)
+[damage pass](../crates/engine-rapier/src/grass/damage.rs)
 uses the same soft tissue material as grass. In the grazing beam test,
 five cushions and five shoots absorbed 0.30 tonne m²/s² together. The
 beam hit the same hard target at the same point as on bare terrain.

@@ -2,6 +2,34 @@ use super::*;
 
 const SHAPES: [GrainShape; 2] = [GrainShape::Round, GrainShape::Hexagon];
 
+fn client(seed: u64) -> ScorchedState {
+    client_with(seed, Preset::Recovering)
+}
+
+fn client_with(seed: u64, grass: Preset) -> ScorchedState {
+    ScorchedScenario::init(
+        ScorchedConfig {
+            grass,
+            cpu_footing: [true; 2],
+            cpu_policy: [CpuPolicy::Reactive; 2],
+            course_goal_driving: true,
+            ..Default::default()
+        },
+        seed,
+    )
+}
+
+fn configured(config: ScorchedConfig) -> ScorchedState {
+    ScorchedState::new(
+        ScorchedConfig {
+            grass: Preset::Trial,
+            cpu_driving: false,
+            ..config
+        },
+        309,
+    )
+}
+
 fn steps(state: &mut ScorchedState, n: u32) {
     for _ in 0..n {
         ScorchedScenario::step(state, &[], Duration::from_secs_f32(DT));
@@ -10,6 +38,25 @@ fn steps(state: &mut ScorchedState, n: u32) {
 
 fn observed(state: &ScorchedState) -> plants::Observation {
     state.grass().unwrap().observe()
+}
+
+fn live_shoots(s: &ScorchedState, patch: u64) -> usize {
+    observed(s)
+        .tissues
+        .iter()
+        .filter(|t| t.organism == patch && t.health > 0 && t.role == Role::Shoot)
+        .count()
+}
+
+fn play_to_result(s: &mut ScorchedState) {
+    s.command(Command::Demo);
+    for _ in 0..55 * FIXED_HZ {
+        steps(s, 1);
+        if !s.fighting() {
+            return;
+        }
+    }
+    panic!("duel did not end");
 }
 
 fn total(o: &plants::Observation) -> plants::Resources {
@@ -21,7 +68,13 @@ fn sparse_placement_preserves_both_hill_fields_tanks_and_rng() {
     for shape in SHAPES {
         for seed in [0, 1, 7, 17, 42, 309, 991] {
             let s = ScorchedState::grass_trial(shape, seed);
-            let ordinary = ScorchedState::new(s.config, seed);
+            let ordinary = ScorchedState::new(
+                ScorchedConfig {
+                    grass: Preset::Bare,
+                    ..s.config
+                },
+                seed,
+            );
             assert!(ordinary.grass().is_none());
             assert_eq!(
                 s.duel.observe(&s.physics).payload,
@@ -381,4 +434,8 @@ fn hill_light_refuses_an_extra_batch_and_a_repeated_step() {
     assert_eq!(sample(&mut publisher, &tissues), Err(LightingError::Stale));
 }
 
+mod combat;
+mod duel;
+mod qualification;
+mod recovery;
 mod transfers;

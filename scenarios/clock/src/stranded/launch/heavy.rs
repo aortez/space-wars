@@ -30,7 +30,7 @@
 //! out the top of 4:3, 5:3, and 16:9 Clock frames.
 
 use super::*;
-use crate::evergreen::{Cut, Evergreen};
+use crate::evergreen::{Cut, Evergreen, PrunableBranch};
 use engine_common::{ClockCrewLaunch, ClockCrewLaunchStage};
 use engine_material::{Beam, Connection, HULL};
 use engine_rapier::{
@@ -173,6 +173,10 @@ pub(crate) enum HarvestTimber {
     /// Detached fallen `Evergreen` branch segment ready to crosscut into a
     /// `75.0 kg` fuel block via `Evergreen::split_log`.
     FallenLog { body: BodyId, cut: Crosscut },
+    /// Hinged outer leaf-tip `Evergreen` branch (either on a fallen
+    /// multi-segment bough on `ARENA_FLOOR` or on a standing established crown)
+    /// ready to prune at its base hinge via `Evergreen::prune_branch`.
+    PruneBranch(PrunableBranch),
 }
 
 #[derive(Default)]
@@ -192,10 +196,16 @@ pub(crate) struct MonumentSalvage {
     pub(crate) booster_elapsed_ticks: u64,
     pub(crate) booster_abandoned: bool,
     pub(crate) timber_cut_target: Option<BodyId>,
-    pub(crate) timber_cut_kind: Option<Crosscut>,
+    /// `Some(Some(cut))` for a crosscut via `Evergreen::split_log`;
+    /// `Some(None)` for a base-hinge pruning cut via `Evergreen::prune_branch`.
+    pub(crate) timber_cut_kind: Option<Option<Crosscut>>,
     pub(crate) timber_cut_elapsed: f32,
     pub(crate) timber_cut_hand: Option<Vec2>,
-    pub(crate) pending_timber_cut: Option<(BodyId, Crosscut)>,
+    pub(crate) pending_timber_cut: Option<(BodyId, Option<Crosscut>)>,
+    pub(crate) pruned_falling: Option<(BodyId, u64)>,
+    pub(crate) pruning_climb: bool,
+    pub(crate) prunes_done: u8,
+    pub(crate) walk_stall_ticks: u16,
     pub(crate) active_timber: Option<LooseWood>,
     pub(crate) timber_elapsed_ticks: u64,
     pub(crate) timber_abandoned: bool,
@@ -211,6 +221,8 @@ impl MonumentSalvage {
         self.carry_lip_boost = 0.0;
         self.carry_cleared = false;
         self.carry_airborne_ticks = 0;
+        self.pruning_climb = false;
+        self.walk_stall_ticks = 0;
         self.reset_timber_cut();
     }
 
@@ -226,7 +238,7 @@ impl MonumentSalvage {
         self.cut_elapsed > 0.0
     }
 
-    pub(crate) fn timber_cut(&self) -> Option<(BodyId, Vec2, f32, Crosscut)> {
+    pub(crate) fn timber_cut(&self) -> Option<(BodyId, Vec2, f32, Option<Crosscut>)> {
         let log = self.timber_cut_target?;
         let hand = self.timber_cut_hand?;
         let cut = self.timber_cut_kind?;
@@ -1055,7 +1067,7 @@ impl HeavyMonument {
             .is_some_and(|c| c.failure.is_none() && c.body == self.sled.body())
     }
 
-    pub(crate) fn timber_cut(&self) -> Option<(BodyId, Vec2, f32, Crosscut)> {
+    pub(crate) fn timber_cut(&self) -> Option<(BodyId, Vec2, f32, Option<Crosscut>)> {
         self.salvage.timber_cut()
     }
 
@@ -1104,9 +1116,9 @@ impl HeavyMonument {
 
     pub(crate) fn next_feedstock_slot_x(&self, world: &PhysicsWorld, from_right: bool) -> f32 {
         let slots = if from_right {
-            [-3.55_f32, -2.88]
+            [-3.56_f32, -2.80, -2.40]
         } else {
-            [-2.48_f32, -3.35]
+            [-2.48_f32, -3.32, -3.56]
         };
         slots
             .into_iter()
@@ -1115,7 +1127,7 @@ impl HeavyMonument {
                     !self.feedstock_block_staged(world, p)
                         || world
                             .motion(p.body)
-                            .is_none_or(|m| ((m.position.x - self.pad_x) - sx).abs() >= 0.56)
+                            .is_none_or(|m| ((m.position.x - self.pad_x) - sx).abs() >= 0.58)
                 })
             })
             .unwrap_or(slots[0])
@@ -1266,12 +1278,88 @@ impl HeavyMonument {
                 }
             }
         }
-        best_log.map(|(_, body, cut)| HarvestTimber::FallenLog { body, cut })
+        if let Some((_, body, cut)) = best_log {
+            return Some(HarvestTimber::FallenLog { body, cut });
+        }
+
+        // Next prefer storm/battle-snapped multi-segment boughs already lying
+        // on `ARENA_FLOOR` before pruning outer tips off a standing crown.
+        let mut best_fallen_bough: Option<(f32, PrunableBranch)> = None;
+        let mut best_standing_tip: Option<(f32, PrunableBranch)> = None;
+        for tree in grove {
+            for branch in tree.prunable_branches(world, FUEL_BLOCK_MIN_MASS, FUEL_BLOCK_MAX_MASS) {
+                if branch.position.x < min_x
+                    || branch.position.x > max_x
+                    || branch.hinge_pos.x < min_x
+                    || branch.hinge_pos.x > max_x
+                    || trunk_between(branch.position.x)
+                    || trunk_between(branch.parent_top.x)
+                {
+                    continue;
+                }
+                let under_trestle = branch.position.x > pit_left
+                    && branch.position.x < pit_right
+                    && branch.position.y < self.deck_y - 0.20;
+                if under_trestle {
+                    continue;
+                }
+                if !branch.standing {
+                    if branch.position.y < floor_y - 0.20 || branch.position.y > floor_y + 1.60 {
+                        continue;
+                    }
+                    let dist = (branch.hinge_pos.x - from_x).abs();
+                    if best_fallen_bough.is_none_or(|(best, _)| dist < best) {
+                        best_fallen_bough = Some((dist, branch));
+                    }
+                } else {
+                    let rise = branch.parent_top.y - floor_y;
+                    if !(1.50..=7.50).contains(&rise) {
+                        continue;
+                    }
+                    // Prefer lowest reachable bough tier first, breaking ties
+                    // toward square `Crosscut::Half` blocks and proximity.
+                    let score = rise * 10.0
+                        + if branch.square_half { 0.0 } else { 2.0 }
+                        + (branch.position.x - from_x).abs() * 0.02;
+                    if best_standing_tip.is_none_or(|(best, _)| score < best) {
+                        best_standing_tip = Some((score, branch));
+                    }
+                }
+            }
+        }
+        if let Some((_, branch)) = best_fallen_bough {
+            return Some(HarvestTimber::PruneBranch(branch));
+        }
+        best_standing_tip.map(|(_, branch)| HarvestTimber::PruneBranch(branch))
+    }
+
+    pub(crate) fn has_falling_pruned_timber(&self, world: &PhysicsWorld) -> bool {
+        if self.salvage.timber_abandoned
+            || !self.intact(world)
+            || self.staged_feedstock_count(world) >= 2
+        {
+            return false;
+        }
+        let Some((body, wait)) = self.salvage.pruned_falling else {
+            return false;
+        };
+        if wait >= 8 * SECOND || !world.contains_body(body) {
+            return false;
+        }
+        let min_x = self.floor_span[0] + 0.30;
+        let max_x = self.floor_span[1] - 0.30;
+        world.motion(body).is_some_and(|pose| {
+            pose.position.x >= min_x
+                && pose.position.x <= max_x
+                && pose.position.y >= self.floor_y() - 0.30
+        })
     }
 
     pub(crate) fn timber_salvageable(&self, world: &PhysicsWorld, grove: &[Evergreen]) -> bool {
-        self.next_harvestable_timber(world, grove, self.pad_x)
-            .is_some()
+        self.has_falling_pruned_timber(world)
+            || self
+                .next_harvestable_timber(world, grove, self.pad_x)
+                .is_some()
     }
 
     /// True if `collider` is a local `Evergreen` timber block currently being
@@ -1334,9 +1422,11 @@ impl HeavyMonument {
             self.salvage.reset_timber_cut();
             return false;
         }
-        if self.salvage.timber_cut_target != Some(log) {
+        if self.salvage.timber_cut_target != Some(log)
+            || self.salvage.timber_cut_kind != Some(Some(cut))
+        {
             self.salvage.timber_cut_target = Some(log);
-            self.salvage.timber_cut_kind = Some(cut);
+            self.salvage.timber_cut_kind = Some(Some(cut));
             self.salvage.timber_cut_elapsed = 0.0;
         }
         self.salvage.timber_cut_elapsed += dt;
@@ -1348,15 +1438,72 @@ impl HeavyMonument {
         self.salvage.timber_cut_hand =
             Some(suit.motion.position + Vec2::new(0.32 * hand_side, 0.04));
         if self.salvage.timber_cut_elapsed >= TIMBER_CUT_SECONDS {
-            self.salvage.pending_timber_cut = Some((log, cut));
+            self.salvage.pending_timber_cut = Some((log, Some(cut)));
+            return true;
+        }
+        false
+    }
+
+    /// Advance physical `1.0 s` handsaw pruning at the base hinge of an outer
+    /// leaf-tip `Evergreen` branch (either perched on its parent bough in a
+    /// standing crown or standing beside a fallen multi-segment bough on
+    /// `ARENA_FLOOR`). Flags `pending_timber_cut` at `1.0 s` so
+    /// `finish_timber_cut` detaches it via canonical `Evergreen::prune_branch`.
+    pub(crate) fn step_prune_timber(
+        &mut self,
+        world: &PhysicsWorld,
+        branch: PrunableBranch,
+        suit: SpacelingSnapshot,
+        holding: bool,
+        dt: f32,
+    ) -> bool {
+        if !world.contains_body(branch.body)
+            || !suit.grounded()
+            || suit.needs_get_up()
+            || suit.relative_speed.abs() > 0.25
+            || holding
+            || suit
+                .support
+                .is_some_and(|s| s.collider.entity == branch.body.entity)
+        {
+            self.salvage.reset_timber_cut();
+            return false;
+        }
+        let Some(pose) = world.motion(branch.body) else {
+            self.salvage.reset_timber_cut();
+            return false;
+        };
+        if (suit.motion.position - branch.hinge_pos).length() > 1.55
+            || pose.linear_velocity.length() > 0.35
+        {
+            self.salvage.reset_timber_cut();
+            return false;
+        }
+        if self.salvage.timber_cut_target != Some(branch.body)
+            || self.salvage.timber_cut_kind != Some(None)
+        {
+            self.salvage.timber_cut_target = Some(branch.body);
+            self.salvage.timber_cut_kind = Some(None);
+            self.salvage.timber_cut_elapsed = 0.0;
+        }
+        self.salvage.timber_cut_elapsed += dt;
+        let hand_side = if suit.motion.position.x >= branch.hinge_pos.x {
+            -1.0_f32
+        } else {
+            1.0_f32
+        };
+        self.salvage.timber_cut_hand =
+            Some(suit.motion.position + Vec2::new(0.30 * hand_side, 0.02));
+        if self.salvage.timber_cut_elapsed >= TIMBER_CUT_SECONDS {
+            self.salvage.pending_timber_cut = Some((branch.body, None));
             return true;
         }
         false
     }
 
     /// Commit any completed `1.0 s` handsaw cut via canonical
-    /// `Evergreen::split_log`, conserving exact mass and retaining the live
-    /// foliage tip on `ARENA_FLOOR`.
+    /// `Evergreen::split_log` (crosscutting a loose log) or
+    /// `Evergreen::prune_branch` (detaching a leaf-tip branch at its hinge).
     pub(crate) fn finish_timber_cut(
         &mut self,
         world: &mut PhysicsWorld,
@@ -1365,15 +1512,33 @@ impl HeavyMonument {
         let Some((log, cut)) = self.salvage.pending_timber_cut.take() else {
             return false;
         };
-        let piece = grove
-            .iter_mut()
-            .find_map(|tree| tree.split_log(world, log, Cut::Log(cut)));
         self.salvage.reset_timber_cut();
-        if let Some(piece) = piece {
-            self.salvage.active_timber = Some(piece);
-            true
+        if let Some(cut) = cut {
+            let piece = grove
+                .iter_mut()
+                .find_map(|tree| tree.split_log(world, log, Cut::Log(cut)));
+            if let Some(piece) = piece {
+                self.salvage.active_timber = Some(piece);
+                true
+            } else {
+                false
+            }
         } else {
-            false
+            let pruned = grove.iter_mut().any(|tree| tree.prune_branch(world, log));
+            if pruned {
+                if world
+                    .motion(log)
+                    .is_some_and(|pose| pose.position.y > self.floor_y() + 1.40)
+                {
+                    self.salvage.pruned_falling = Some((log, 0));
+                    if self.salvage.prunes_done < 2 {
+                        self.salvage.prunes_done += 1;
+                        self.salvage.timber_elapsed_ticks = 0;
+                    }
+                }
+                self.salvage.pruning_climb = false;
+            }
+            pruned
         }
     }
 
@@ -4173,7 +4338,15 @@ impl Stranded {
                 (pad_left + 0.35, monument.pad_x - 4.15)
             }
         } else {
-            (monument.floor_span[0] + 0.45, monument.floor_span[1] - 0.45)
+            let floor_min = monument.floor_span[0] + 0.45;
+            let floor_max = monument.floor_span[1] - 0.45;
+            if target_pose.position.x <= pad_left {
+                (floor_min, (pad_left - 0.15).max(floor_min))
+            } else if target_pose.position.x >= pad_right {
+                ((pad_right + 0.15).min(floor_max), floor_max)
+            } else {
+                (floor_min, floor_max)
+            }
         };
         let stand_offset = if cutting_phase { 0.74 } else { 0.58 };
         let prefer_x = target_pose.position.x + outward * stand_offset;
@@ -4592,6 +4765,118 @@ impl Stranded {
         true
     }
 
+    /// Drive an active canonical `Carry` flight for a `75.0 kg` `Evergreen`
+    /// timber block held on the trailing hand (matching `engine-rapier`'s
+    /// `carrying_a_half_log` physics: pure `Carry::control` with continuous
+    /// full-thrust climb and natural trailing-pendulum stability for both
+    /// `0.50 x 0.50 m` squares and `0.25 x 0.71 m` planks).
+    fn step_timber_carry(
+        &mut self,
+        suit: SpacelingSnapshot,
+        monument: &mut HeavyMonument,
+        load_entity: PhysicsId,
+        load_pose: BodyMotion,
+    ) -> bool {
+        let (Some(carry), Some(target)) = (
+            monument.salvage.carry.as_mut(),
+            monument.salvage.carry_target,
+        ) else {
+            return false;
+        };
+        let standing_on_load = suit
+            .support
+            .is_some_and(|s| s.collider.entity == load_entity);
+        let grounded_real = suit.grounded() && !standing_on_load;
+        if carry.launched() {
+            monument.salvage.carry_airborne_ticks += 1;
+            let moving_left = target.x < monument.salvage.carry_lip_x;
+            let past_lip = if moving_left {
+                self.feet.x <= monument.salvage.carry_lip_x
+            } else {
+                self.feet.x >= monument.salvage.carry_lip_x
+            };
+            if past_lip && suit.motion.position.y >= target.y + 0.15 {
+                monument.salvage.carry_cleared = true;
+            }
+        }
+        let landed_after_flight = monument.salvage.carry_airborne_ticks >= 20
+            && grounded_real
+            && ((suit.motion.position.x - target.x).abs() <= 0.95
+                || (monument.salvage.carry_airborne_ticks >= 30
+                    && suit.relative_speed.abs() <= 0.30)
+                || monument.salvage.carry_airborne_ticks >= 120);
+        if landed_after_flight || monument.salvage.carry_airborne_ticks >= 240 {
+            monument.salvage.carry = None;
+            monument.salvage.carry_target = None;
+            monument.salvage.carry_lip_boost = 0.0;
+            monument.salvage.carry_cleared = false;
+            monument.salvage.carry_airborne_ticks = 0;
+            self.control = SpacelingControl::default();
+            if self.phase != Phase::Standing {
+                self.enter(Phase::Standing);
+            }
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+        let goal_y = if monument.salvage.carry_cleared {
+            target.y
+        } else {
+            target.y + monument.salvage.carry_lip_boost
+        };
+        let Some(pack) = self.spaceling.jetpack() else {
+            return false;
+        };
+        let mut carry_suit = suit;
+        if carry.launched() && standing_on_load {
+            carry_suit.support = None;
+        }
+        let mut ctrl = carry.control(
+            &carry_suit,
+            pack,
+            NavigationGoal {
+                id: 0,
+                position: Vec2::new(target.x, goal_y),
+                velocity: Vec2::ZERO,
+                arrival: None,
+                deadline_ticks: None,
+            },
+            DT,
+        );
+        if carry.launched() {
+            // Slung-load attitude protection: when continuous full thrust keeps
+            // the 75 kg grip saturated long enough to roll the suit past ~35 deg
+            // and still rotating outward, pause vertical thrust for a few ticks
+            // so the grip unloads and airborne balance arrests the roll before
+            // reaching the 45 deg (`0.785 rad`) `needs_get_up()` threshold.
+            let angle = suit.motion.angle;
+            let spin = suit.motion.angular_velocity;
+            if suit.motion.linear_velocity.y > -0.5
+                && ((angle.abs() > 0.62 && angle * spin > 0.0) || angle.abs() > 0.72)
+            {
+                ctrl.jump_held = false;
+            }
+            if standing_on_load {
+                ctrl.jump_held = self.control.jump_held;
+                ctrl.walk = if suit.motion.position.x >= load_pose.position.x {
+                    0.20
+                } else {
+                    -0.20
+                };
+            }
+        }
+        let next_phase = if carry.launched() || ctrl.walk != 0.0 || ctrl.jump_held {
+            Phase::Walking
+        } else {
+            Phase::Standing
+        };
+        if self.phase != next_phase {
+            self.enter(next_phase);
+        }
+        self.control = ctrl;
+        self.place = Place::Floor(self.feet);
+        true
+    }
+
     /// Phase C of monument prep: harvest up to two local `75.0 kg` fuel blocks
     /// from fallen Clock `Evergreen` branches (`Evergreen::split_log`) or loose
     /// offcuts and carry them onto `gantry_deck`'s left feedstock bay before
@@ -4682,8 +4967,9 @@ impl Stranded {
                     || !monument.feedstock_block_staged(world, p)
                     || world
                         .motion(p.body)
-                        .is_none_or(|m| (m.position.x - timber_pose.position.x).abs() >= 0.54)
+                        .is_none_or(|m| (m.position.x - timber_pose.position.x).abs() >= 0.58)
             });
+            let block_reach = timber.half.x.max(timber.half.y);
             let clear_of_tank = !monument.tank.as_ref().is_some_and(|t| {
                 world.motion(t.body()).is_some_and(|tm| {
                     tm.position.y >= gantry_top - 0.15
@@ -4692,13 +4978,14 @@ impl Stranded {
             });
 
             // Reached an open feedstock slot on `gantry_deck`: settle and release!
+            let max_feed_x = if block_reach > 0.30 { -2.60 } else { -2.28 };
             if on_deck
-                && loc.x >= -3.82
-                && loc.x <= -2.28
+                && loc.x >= -3.65
+                && loc.x <= max_feed_x
                 && loc.y >= gantry_local_y - 0.15
                 && clear_of_staged
                 && clear_of_tank
-                && (loc.x - slot_x).abs() <= 0.30
+                && (loc.x - slot_x).abs() <= 0.24
             {
                 monument.salvage.carry = None;
                 monument.salvage.carry_target = None;
@@ -4718,8 +5005,8 @@ impl Stranded {
                 return true;
             }
 
-            // Continue active 75 kg Carry flight.
-            if self.step_heavy_block_carry(suit, monument, timber.body.entity, timber_pose, true) {
+            // Continue active 75 kg trailing-hand Carry flight.
+            if self.step_timber_carry(suit, monument, timber.body.entity, timber_pose) {
                 return true;
             }
 
@@ -4756,21 +5043,78 @@ impl Stranded {
                 self.place = Place::Floor(self.feet);
                 return true;
             }
+            let scrap_behind_left = monument.booster_scrap.is_some_and(|scrap| {
+                world.motion(scrap.body).is_some_and(|m| {
+                    (m.position.y - floor_y).abs() <= 0.70
+                        && m.position.x < self.feet.x
+                        && self.feet.x - m.position.x < 1.15
+                })
+            });
+            let scrap_behind_right = monument.booster_scrap.is_some_and(|scrap| {
+                world.motion(scrap.body).is_some_and(|m| {
+                    (m.position.y - floor_y).abs() <= 0.70
+                        && m.position.x > self.feet.x
+                        && m.position.x - self.feet.x < 1.15
+                })
+            });
+            let on_right_floor_now = self.feet.x >= monument.pad_x;
+            // Hold the 75 kg timber block on the trailing hand (left hand when
+            // flying right, right hand when flying left) so `Carry` matches
+            // `engine-rapier`'s trailing-pendulum lift physics.
+            let wrong_hand_now = if on_right_floor_now {
+                timber_pose.position.x < suit.motion.position.x - 0.08
+            } else {
+                timber_pose.position.x > suit.motion.position.x + 0.08
+            };
+            let opposite_face_x =
+                timber_pose.position.x + if on_right_floor_now { -0.58 } else { 0.58 };
+            let opposite_face_blocked = !on_deck
+                && !on_foundry
+                && !on_left_trestle
+                && !on_right_trestle
+                && wrong_hand_now
+                && ((!on_right_floor_now && opposite_face_x > pad_left - 0.25)
+                    || (on_right_floor_now && opposite_face_x < pad_right + 0.25)
+                    || grove.iter().any(|tree| {
+                        tree.loose_segments(world).any(|seg| {
+                            seg.entity != timber.body.entity
+                                && world.motion(seg).is_some_and(|m| {
+                                    (m.position.y - floor_y).abs() <= 0.85
+                                        && (m.position.x - opposite_face_x).abs() < 0.78
+                                })
+                        })
+                    })
+                    || monument.booster_scrap.is_some_and(|scrap| {
+                        world.motion(scrap.body).is_some_and(|m| {
+                            (m.position.y - floor_y).abs() <= 0.70
+                                && (m.position.x - opposite_face_x).abs() < 0.68
+                        })
+                    }));
             let walking_clear_of_sill = !on_deck
                 && !on_foundry
                 && !on_left_trestle
                 && !on_right_trestle
-                && ((self.feet.x < monument.pad_x && self.feet.x > pad_left - 2.00)
-                    || (self.feet.x >= monument.pad_x && self.feet.x < pad_right + 2.00));
+                && ((self.feet.x < monument.pad_x
+                    && self.feet.x > pad_left - 1.85
+                    && !scrap_behind_left)
+                    || (self.feet.x >= monument.pad_x
+                        && self.feet.x < pad_right + 1.85
+                        && !scrap_behind_right));
+            let dragging_out_of_gantry_overhang = on_left_trestle
+                && self.feet.x >= monument.pad_x - 6.05
+                && timber_pose.position.x > suit.motion.position.x + 0.08
+                && timber_pose.position.x > monument.pad_x - 4.45;
             let needs_carry_charge = !walking_clear_of_sill
+                && !dragging_out_of_gantry_overhang
                 && (!on_foundry
-                    || (self.feet.x >= monument.pad_x - 5.70
-                        && self.feet.x <= monument.pad_x - 5.38))
+                    || timber_pose.position.x > monument.pad_x - 5.15
+                    || (timber_pose.position.x < suit.motion.position.x - 0.08
+                        && self.feet.x >= monument.pad_x - 5.65
+                        && self.feet.x <= monument.pad_x - 5.15))
                 && (!on_deck || tank_blocking_on_deck || staged_blocking_on_deck)
                 && !(on_left_trestle
-                    && ((self.feet.x >= monument.pad_x - 6.80
-                        && self.feet.x < monument.pad_x - 4.95)
-                        || self.feet.x > monument.pad_x - 4.78));
+                    && self.feet.x < monument.pad_x - 6.05
+                    && self.feet.x > monument.pad_x - 7.22);
             if needs_carry_charge && self.spaceling.energy() < 0.95 {
                 if self.phase != Phase::Standing {
                     self.enter(Phase::Standing);
@@ -4821,7 +5165,17 @@ impl Stranded {
                     return true;
                 }
                 let err = slot_x - loc.x;
-                let walk = (err * 1.4).clamp(-0.32, 0.32);
+                let mut walk = (err * 1.4).clamp(-0.32, 0.32);
+                let tank_close_right = monument.tank.as_ref().is_some_and(|t| {
+                    world.motion(t.body()).is_some_and(|tm| {
+                        tm.position.y >= gantry_top - 0.15
+                            && tm.position.x > timber_pose.position.x
+                            && tm.position.x - timber_pose.position.x < 0.72
+                    })
+                });
+                if walk > 0.0 && tank_close_right {
+                    walk = 0.0;
+                }
                 if self.phase != Phase::Walking {
                     self.enter(Phase::Walking);
                 }
@@ -4833,23 +5187,11 @@ impl Stranded {
                 return true;
             }
 
-            // On `HEAVY_RIGHT_TRESTLE` / `HEAVY_SLED`: carry over `HeavyTank`
-            // directly into the open left feedstock slot (`-3.55` then `-2.88`).
+            // On `HEAVY_RIGHT_TRESTLE` / `HEAVY_SLED`: carry with the block on
+            // the trailing (right) hand over `HeavyTank` into the open left
+            // feedstock slot (`-2.78` then `-3.42`).
             if on_right_trestle {
-                if timber_pose.position.x > suit.motion.position.x + 0.08 {
-                    if timber_pose.position.x > pad_right - 1.15
-                        && self.feet.x > monument.pad_x + 0.65
-                    {
-                        if self.phase != Phase::Walking {
-                            self.enter(Phase::Walking);
-                        }
-                        self.control = SpacelingControl {
-                            walk: -0.32,
-                            jump_held: false,
-                        };
-                        self.place = Place::Floor(self.feet);
-                        return true;
-                    }
+                if timber_pose.position.x < suit.motion.position.x - 0.08 {
                     if monument.salvage.grip_cooldown == 0 {
                         self.spaceling.release_grip(world);
                         monument.salvage.grip_cooldown = 16;
@@ -4870,35 +5212,79 @@ impl Stranded {
                     return true;
                 }
                 let tank_on_bay = monument.tank_salvaged(world);
-                let hop_slot = monument.next_feedstock_slot_x(world, true);
-                let target = Vec2::new(monument.pad_x + hop_slot + 0.55, gantry_top + half_h);
-                let climb_x = self.feet.x.max(monument.pad_x + 0.90);
-                let approach = (climb_x - target.x).max(3.0);
-                monument.salvage.carry = Some(Carry::over_ledge(approach));
+                let hop_slot = monument.next_feedstock_slot_x(world, false);
+                let land_x = (monument.pad_x + hop_slot - 0.52).max(monument.pad_x - 3.85);
+                let target = Vec2::new(land_x, gantry_top + half_h);
+                monument.salvage.carry = Some(Carry::default());
                 monument.salvage.carry_target = Some(target);
                 monument.salvage.carry_lip_x =
                     monument.pad_x - if tank_on_bay { 2.10 } else { 1.05 };
-                monument.salvage.carry_lip_boost = if tank_on_bay { 0.85 } else { 0.55 };
+                monument.salvage.carry_lip_boost = if tank_on_bay { 0.45 } else { 0.15 };
                 monument.salvage.carry_cleared = false;
                 monument.salvage.carry_airborne_ticks = 0;
                 self.place = Place::Floor(self.feet);
                 return true;
             }
 
-            // On `CLOCK_FOUNDRY`: lift directly from `-5.50` (clear of
-            // `gantry_deck`'s `-3.984` overhang and `2.9 m` below `ClockCanopy`,
-            // matching `AirliftTank` / `AirliftCore`) straight onto `gantry_deck`.
+            // On `CLOCK_FOUNDRY`: lift directly from `-5.45` with the block
+            // trailing on the left hand straight onto `gantry_deck`.
             if on_foundry {
-                if timber_pose.position.x < suit.motion.position.x - 0.08
-                    && monument.salvage.grip_cooldown == 0
-                {
-                    self.spaceling.release_grip(world);
-                    monument.salvage.grip_cooldown = 16;
+                if timber_pose.position.x > suit.motion.position.x + 0.08 {
+                    if timber_pose.position.x > monument.pad_x - 5.15 {
+                        // Block is still down in the `[-5.20, -4.00]` bay right
+                        // of the hearth: hoist it left onto the hearth center
+                        // on the trailing right hand instead of dropping it back.
+                        let target = Vec2::new(
+                            monument.pad_x - 6.30,
+                            deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y + half_h,
+                        );
+                        monument.salvage.carry = Some(Carry::default());
+                        monument.salvage.carry_target = Some(target);
+                        monument.salvage.carry_lip_x = monument.pad_x - 5.40;
+                        monument.salvage.carry_lip_boost = 0.45;
+                        monument.salvage.carry_cleared = false;
+                        monument.salvage.carry_airborne_ticks = 0;
+                        self.place = Place::Floor(self.feet);
+                        return true;
+                    }
+                    if timber_pose.position.x > monument.pad_x - 5.80
+                        && self.feet.x > monument.pad_x - 6.55
+                    {
+                        // Pull a block resting near the right edge of the hearth
+                        // back to the hearth center so there is room to stand to
+                        // its right on `ClockFoundry` for the trailing-hand lift.
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: -0.35,
+                            jump_held: false,
+                        };
+                        self.place = Place::Floor(self.feet);
+                        return true;
+                    }
+                    if self.feet.x < monument.pad_x - 5.90
+                        && timber_pose.position.x < monument.pad_x - 6.35
+                    {
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: 0.35,
+                            jump_held: false,
+                        };
+                        self.place = Place::Floor(self.feet);
+                        return true;
+                    }
+                    if monument.salvage.grip_cooldown == 0 {
+                        self.spaceling.release_grip(world);
+                        monument.salvage.grip_cooldown = 16;
+                    }
                     self.control = SpacelingControl::default();
                     self.place = Place::Floor(self.feet);
                     return true;
                 }
-                if self.feet.x < monument.pad_x - 5.70 {
+                if self.feet.x < monument.pad_x - 5.65 {
                     if self.phase != Phase::Walking {
                         self.enter(Phase::Walking);
                     }
@@ -4906,7 +5292,7 @@ impl Stranded {
                         walk: 0.35,
                         jump_held: false,
                     };
-                } else if self.feet.x > monument.pad_x - 5.38 {
+                } else if self.feet.x > monument.pad_x - 5.25 {
                     if self.phase != Phase::Walking {
                         self.enter(Phase::Walking);
                     }
@@ -4915,15 +5301,27 @@ impl Stranded {
                         jump_held: false,
                     };
                 } else {
-                    let hop_slot = monument.next_feedstock_slot_x(world, false);
-                    let land_x = (monument.pad_x + hop_slot - 0.52).max(monument.pad_x - 3.76);
+                    let hop_slot = monument.next_feedstock_slot_x(world, true);
+                    let has_staged = monument.staged_feedstock_count(world) >= 1;
+                    let tank_max_x = monument
+                        .tank
+                        .as_ref()
+                        .and_then(|t| world.motion(t.body()))
+                        .filter(|m| m.position.y >= gantry_top - 0.15)
+                        .map_or(monument.pad_x - 2.02, |m| {
+                            (m.position.x - 0.58).min(monument.pad_x - 2.02)
+                        });
+                    let land_x = (monument.pad_x + hop_slot + if has_staged { 0.64 } else { 0.52 })
+                        .clamp(monument.pad_x - 3.05, tank_max_x.max(monument.pad_x - 2.35));
                     let target = Vec2::new(land_x, gantry_top + half_h);
-                    let climb_x = self.feet.x.min(monument.pad_x - 5.40);
-                    let approach = (climb_x - target.x).min(-1.8);
-                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                    monument.salvage.carry = Some(Carry::default());
                     monument.salvage.carry_target = Some(target);
-                    monument.salvage.carry_lip_x = monument.pad_x - 3.65;
-                    monument.salvage.carry_lip_boost = 1.05;
+                    monument.salvage.carry_lip_x = if has_staged {
+                        (land_x - 0.15).max(monument.pad_x - 2.50)
+                    } else {
+                        monument.pad_x - 3.45
+                    };
+                    monument.salvage.carry_lip_boost = if has_staged { 0.75 } else { 0.55 };
                     monument.salvage.carry_cleared = false;
                     monument.salvage.carry_airborne_ticks = 0;
                 }
@@ -4931,33 +5329,29 @@ impl Stranded {
                 return true;
             }
 
-            // On `HEAVY_LEFT_TRESTLE`: step up onto `ClockFoundry` from the
-            // left apron, or back clear of `gantry_deck`'s `-3.984` overhang
-            // before hopping up onto `gantry_deck` (`-2.78` then `-3.42`).
+            // On `HEAVY_LEFT_TRESTLE`: step up onto `ClockFoundry` (either from
+            // the left apron or from the narrow bay beside `gantry_deck`'s
+            // overhang) so the final lift to `gantry_deck` always clears the
+            // `-3.984` deck lip with the trailing block.
             if on_left_trestle {
-                if timber_pose.position.x < suit.motion.position.x - 0.08
-                    && monument.salvage.grip_cooldown == 0
-                {
+                let right_of_foundry = self.feet.x >= monument.pad_x - 6.05;
+                let wrong_trestle_hand = if right_of_foundry {
+                    // Flying LEFT onto `ClockFoundry`: trailing hand is RIGHT.
+                    timber_pose.position.x < suit.motion.position.x - 0.08
+                } else {
+                    // Flying RIGHT onto `ClockFoundry`: trailing hand is LEFT.
+                    timber_pose.position.x > suit.motion.position.x + 0.08
+                };
+                if wrong_trestle_hand && monument.salvage.grip_cooldown == 0 {
                     self.spaceling.release_grip(world);
                     monument.salvage.grip_cooldown = 16;
                     self.control = SpacelingControl::default();
                     self.place = Place::Floor(self.feet);
                     return true;
                 }
-                if self.feet.x < monument.pad_x - 6.80 {
-                    let target = Vec2::new(
-                        monument.pad_x - 5.95,
-                        deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y + half_h,
-                    );
-                    let climb_x = self.feet.x.min(monument.pad_x - 7.45);
-                    let approach = (climb_x - target.x).min(-1.0);
-                    monument.salvage.carry = Some(Carry::over_ledge(approach));
-                    monument.salvage.carry_target = Some(target);
-                    monument.salvage.carry_lip_x = monument.pad_x - 6.80;
-                    monument.salvage.carry_lip_boost = 0.25;
-                    monument.salvage.carry_cleared = false;
-                    monument.salvage.carry_airborne_ticks = 0;
-                } else if self.feet.x > monument.pad_x - 4.78 {
+                // Drag a block tucked beneath `gantry_deck`'s `-3.984` overhang
+                // cleanly left on foot before hopping up onto `ClockFoundry`.
+                if dragging_out_of_gantry_overhang {
                     if self.phase != Phase::Walking {
                         self.enter(Phase::Walking);
                     }
@@ -4965,39 +5359,101 @@ impl Stranded {
                         walk: -0.35,
                         jump_held: false,
                     };
-                } else if self.feet.x >= monument.pad_x - 4.95 {
-                    let hop_slot = monument.next_feedstock_slot_x(world, false);
-                    let land_x = (monument.pad_x + hop_slot - 0.52).max(monument.pad_x - 3.76);
-                    let target = Vec2::new(land_x, gantry_top + half_h);
-                    let climb_x = self.feet.x.min(monument.pad_x - 4.85);
-                    let approach = (climb_x - target.x).min(-1.5);
-                    monument.salvage.carry = Some(Carry::over_ledge(approach));
-                    monument.salvage.carry_target = Some(target);
-                    monument.salvage.carry_lip_x = monument.pad_x - 3.65;
-                    monument.salvage.carry_lip_boost = 1.05;
-                    monument.salvage.carry_cleared = false;
-                    monument.salvage.carry_airborne_ticks = 0;
-                } else {
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                // Step clear of `ClockFoundry`'s `-6.90` left wall so wall
+                // contact jitter never keeps `Carry`'s steady timer from firing.
+                if !right_of_foundry && self.feet.x > monument.pad_x - 7.22 {
                     if self.phase != Phase::Walking {
                         self.enter(Phase::Walking);
                     }
                     self.control = SpacelingControl {
-                        walk: 0.35,
+                        walk: -0.30,
                         jump_held: false,
                     };
+                    self.place = Place::Floor(self.feet);
+                    return true;
                 }
+                let target = Vec2::new(
+                    monument.pad_x - if right_of_foundry { 6.25 } else { 5.50 },
+                    deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y + half_h,
+                );
+                monument.salvage.carry = Some(Carry::default());
+                monument.salvage.carry_target = Some(target);
+                monument.salvage.carry_lip_x = if right_of_foundry {
+                    monument.pad_x - 5.35
+                } else {
+                    monument.pad_x - 6.55
+                };
+                monument.salvage.carry_lip_boost = if right_of_foundry { 0.45 } else { 0.20 };
+                monument.salvage.carry_cleared = false;
+                monument.salvage.carry_airborne_ticks = 0;
                 self.place = Place::Floor(self.feet);
                 return true;
             }
 
             // Carrying 75 kg `Evergreen` block on `ARENA_FLOOR`: relay toward
-            // the nearer elevated trestle wing and lift cleanly up onto its deck.
+            // the nearer elevated trestle wing on the trailing hand and lift
+            // cleanly up onto its deck via canonical `Carry::default()`.
             let on_right_floor = self.feet.x >= monument.pad_x;
             let wrong_hand = if on_right_floor {
-                timber_pose.position.x > suit.motion.position.x + 0.08
-            } else {
                 timber_pose.position.x < suit.motion.position.x - 0.08
+            } else {
+                timber_pose.position.x > suit.motion.position.x + 0.08
             };
+            if wrong_hand && opposite_face_blocked {
+                let under_overhang = (!on_right_floor && timber_pose.position.x > pad_left - 0.55)
+                    || (on_right_floor && timber_pose.position.x < pad_right + 0.55);
+                if under_overhang {
+                    // Block is tucked underneath the trestle overhang: drag it
+                    // cleanly out on foot instead of jumping up into the sill.
+                    let pull_dir = if on_right_floor { 1.0_f32 } else { -1.0_f32 };
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.45 * pull_dir,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                // Near the trestle sill (scrap/overhang clutter), hop outward
+                // on the trailing hand into open floor; out under the Evergreen
+                // crown, hop toward the spaceport away from the tree trunk.
+                let near_sill = if on_right_floor {
+                    self.feet.x <= pad_right + 4.0
+                } else {
+                    self.feet.x >= pad_left - 4.0
+                };
+                let hop_dir = match (on_right_floor, near_sill) {
+                    (true, true) | (false, false) => 1.0_f32,
+                    (true, false) | (false, true) => -1.0_f32,
+                };
+                let min_bound = self.layout.bounds_min.x + self.layout.frame_width + 1.2;
+                let max_bound = self.layout.bounds_max.x - self.layout.frame_width - 1.2;
+                let mut hop_x = (self.feet.x + hop_dir * 2.4).clamp(min_bound, max_bound);
+                if !near_sill {
+                    if !on_right_floor {
+                        hop_x = hop_x.min(pad_left - 2.05);
+                    } else {
+                        hop_x = hop_x.max(pad_right + 2.05);
+                    }
+                }
+                if (hop_x - self.feet.x).abs() < 1.0 {
+                    hop_x = (self.feet.x - hop_dir * 2.4).clamp(min_bound, max_bound);
+                }
+                let target = Vec2::new(hop_x, floor_y + half_h);
+                monument.salvage.carry = Some(Carry::default());
+                monument.salvage.carry_target = Some(target);
+                monument.salvage.carry_lip_x = target.x;
+                monument.salvage.carry_lip_boost = 0.0;
+                monument.salvage.carry_cleared = false;
+                monument.salvage.carry_airborne_ticks = 0;
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
             if wrong_hand && monument.salvage.grip_cooldown == 0 {
                 self.spaceling.release_grip(world);
                 monument.salvage.grip_cooldown = 16;
@@ -5007,29 +5463,43 @@ impl Stranded {
             }
             let drain = self.layout.drain_half_width() + 1.2;
             if on_right_floor {
-                if self.feet.x < pad_right + 2.00 {
-                    if self.phase != Phase::Walking {
-                        self.enter(Phase::Walking);
+                if self.feet.x < pad_right + 1.55 {
+                    if scrap_behind_right {
+                        let hop_x = monument
+                            .booster_scrap
+                            .and_then(|s| world.motion(s.body))
+                            .map_or(pad_right + 2.00, |m| {
+                                (m.position.x + 1.05).max(pad_right + 1.80)
+                            });
+                        let target = Vec2::new(hop_x, floor_y + half_h);
+                        monument.salvage.carry = Some(Carry::default());
+                        monument.salvage.carry_target = Some(target);
+                        monument.salvage.carry_lip_x = target.x;
+                        monument.salvage.carry_lip_boost = 0.0;
+                        monument.salvage.carry_cleared = false;
+                        monument.salvage.carry_airborne_ticks = 0;
+                    } else {
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: 0.45,
+                            jump_held: false,
+                        };
                     }
-                    self.control = SpacelingControl {
-                        walk: 0.45,
-                        jump_held: false,
-                    };
                     self.place = Place::Floor(self.feet);
                     return true;
                 }
-                let trestle_target = Vec2::new(monument.pad_x + 1.45, deck_y + half_h);
-                if self.feet.x <= pad_right + 2.85 {
-                    let climb_x = self.feet.x.max(pad_right + 2.10);
-                    let approach = (climb_x - trestle_target.x).max(2.8);
-                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                let trestle_target = Vec2::new(monument.pad_x + 1.25, deck_y + half_h);
+                if self.feet.x <= pad_right + 2.60 {
+                    monument.salvage.carry = Some(Carry::default());
                     monument.salvage.carry_target = Some(trestle_target);
                     monument.salvage.carry_lip_x = pad_right - 0.55;
-                    monument.salvage.carry_lip_boost = 0.70;
+                    monument.salvage.carry_lip_boost = 0.20;
                 } else {
-                    let mut hop_x = (self.feet.x - 5.5).max(pad_right + 2.15);
+                    let mut hop_x = (self.feet.x - 5.5).max(pad_right + 1.85);
                     if hop_x.abs() < drain {
-                        hop_x = (-drain).max(pad_right + 2.15);
+                        hop_x = (-drain).max(pad_right + 1.85);
                     }
                     let target = Vec2::new(hop_x, floor_y + half_h);
                     monument.salvage.carry = Some(Carry::default());
@@ -5038,35 +5508,50 @@ impl Stranded {
                     monument.salvage.carry_lip_boost = 0.0;
                 }
             } else {
-                if self.feet.x > pad_left - 2.00 {
-                    if self.phase != Phase::Walking {
-                        self.enter(Phase::Walking);
+                if self.feet.x > pad_left - 1.85 {
+                    if scrap_behind_left {
+                        let hop_x = monument
+                            .booster_scrap
+                            .and_then(|s| world.motion(s.body))
+                            .map_or(pad_left - 2.20, |m| {
+                                (m.position.x - 1.05).min(pad_left - 2.05)
+                            });
+                        let target = Vec2::new(hop_x, floor_y + half_h);
+                        monument.salvage.carry = Some(Carry::default());
+                        monument.salvage.carry_target = Some(target);
+                        monument.salvage.carry_lip_x = target.x;
+                        monument.salvage.carry_lip_boost = 0.0;
+                        monument.salvage.carry_cleared = false;
+                        monument.salvage.carry_airborne_ticks = 0;
+                    } else {
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: -0.45,
+                            jump_held: false,
+                        };
                     }
-                    self.control = SpacelingControl {
-                        walk: -0.45,
-                        jump_held: false,
-                    };
                     self.place = Place::Floor(self.feet);
                     return true;
                 }
-                // Fly cleanly OVER any staged `SALVAGED_INGOT` (`[-8.85, -8.25]`)
-                // onto open `HEAVY_LEFT_TRESTLE` (`-7.55`) without disturbing it.
-                let apron_target = Vec2::new(monument.pad_x - 7.55, deck_y + half_h);
-                if self.feet.x >= pad_left - 2.85 {
-                    let climb_x = self.feet.x.min(pad_left - 2.10);
-                    let approach = (climb_x - apron_target.x).min(-3.0);
-                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                // Trailing-hand `Carry::default()` climbs cleanly over any
+                // staged `SALVAGED_INGOT` (`[-8.85, -8.25]`) onto open
+                // `HEAVY_LEFT_TRESTLE` (`-7.15`, trailing block at `-7.70`).
+                let apron_target = Vec2::new(monument.pad_x - 7.15, deck_y + half_h);
+                if self.feet.x >= pad_left - 2.75 {
+                    monument.salvage.carry = Some(Carry::default());
                     monument.salvage.carry_target = Some(apron_target);
-                    monument.salvage.carry_lip_x = pad_left + 1.40;
+                    monument.salvage.carry_lip_x = pad_left + 1.65;
                     monument.salvage.carry_lip_boost = if monument.ingot_salvaged(world) {
-                        1.15
+                        0.85
                     } else {
-                        0.70
+                        0.25
                     };
                 } else {
-                    let mut hop_x = (self.feet.x + 5.5).min(pad_left - 2.15);
+                    let mut hop_x = (self.feet.x + 5.5).min(pad_left - 2.05);
                     if hop_x.abs() < drain {
-                        hop_x = drain.min(pad_left - 2.15);
+                        hop_x = drain.min(pad_left - 2.05);
                     }
                     let target = Vec2::new(hop_x, floor_y + half_h);
                     monument.salvage.carry = Some(Carry::default());
@@ -5081,15 +5566,77 @@ impl Stranded {
             return true;
         }
 
-        // 2. Empty-handed: pick the next harvestable `Evergreen` offcut or
-        //    fallen branch segment, saw it if needed, then grip it.
+        // 2. Empty-handed: wait for any just-pruned standing branch to finish
+        //    tumbling down to `ARENA_FLOOR`, otherwise pick the next harvestable
+        //    offcut, fallen log, fallen multi-segment bough, or standing tip.
         monument.salvage.carry = None;
         monument.salvage.carry_target = None;
+        if let Some((falling_body, wait_ticks)) = monument.salvage.pruned_falling {
+            let still_valid = monument.has_falling_pruned_timber(world);
+            let settled_free = world.motion(falling_body).is_some_and(|pose| {
+                grove
+                    .iter()
+                    .any(|t| t.loose_segments(world).any(|b| b == falling_body))
+                    && pose.position.y <= floor_y + 1.40
+                    && pose.linear_velocity.length() <= 0.35
+                    && pose.angular_velocity.abs() <= 0.40
+            });
+            if !still_valid || settled_free {
+                monument.salvage.pruned_falling = None;
+            } else {
+                monument.salvage.pruned_falling = Some((falling_body, wait_ticks + 1));
+                monument.salvage.reset_timber_cut();
+                monument.salvage.pruning_climb = false;
+                if let Some(pose) = world.motion(falling_body) {
+                    let pad_dir = if pose.position.x < monument.pad_x {
+                        1.0_f32
+                    } else {
+                        -1.0_f32
+                    };
+                    if self.feet.y > floor_y + 0.90 {
+                        if suit.grounded() && !suit.needs_get_up() {
+                            // Step cleanly off the cut end of the parent bough
+                            // back down toward `ARENA_FLOOR`.
+                            self.facing = pad_dir;
+                            if self.phase != Phase::Walking {
+                                self.enter(Phase::Walking);
+                            }
+                            self.control = SpacelingControl {
+                                walk: pad_dir * 0.50,
+                                jump_held: false,
+                            };
+                        } else {
+                            // Gentle jetpack brake on descent so boots land upright.
+                            let brake =
+                                suit.motion.linear_velocity.y < -4.2 && self.feet.y < floor_y + 2.4;
+                            self.control = SpacelingControl {
+                                walk: pad_dir * 0.25,
+                                jump_held: brake,
+                            };
+                        }
+                    } else {
+                        if self.phase != Phase::Standing {
+                            self.enter(Phase::Standing);
+                        }
+                        self.control = SpacelingControl::default();
+                    }
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+            }
+        }
+
         let Some(candidate) = monument.next_harvestable_timber(world, grove, self.feet.x) else {
             monument.salvage.reset_timber_cut();
+            monument.salvage.pruning_climb = false;
             return false;
         };
+        if let HarvestTimber::PruneBranch(branch) = candidate {
+            return self.tend_monument_timber_prune(world, suit, grove, monument, branch);
+        }
+        monument.salvage.pruning_climb = false;
         let (target_pose, sawing_log, timber_collider) = match candidate {
+            HarvestTimber::PruneBranch(_) => unreachable!("handled above"),
             HarvestTimber::FallenLog { body, cut } => {
                 let Some(pose) = world.motion(body) else {
                     monument.salvage.reset_timber_cut();
@@ -5125,7 +5672,9 @@ impl Stranded {
             }
         };
 
-        let stand_y = if target_pose.position.y >= gantry_top - 0.15 {
+        let stand_y = if target_pose.position.y >= gantry_top - 0.15
+            && target_pose.position.x >= monument.pad_x - 6.95
+        {
             gantry_top
         } else if target_pose.position.y >= deck_y + SLED_DECK_HEIGHT - 0.12
             && (target_pose.position.x - monument.pad_x).abs() <= SLED_OUTER_HALF + 0.25
@@ -5156,26 +5705,28 @@ impl Stranded {
                 let right_blocked =
                     deck_tank_x.is_some_and(|tx| (target_pose.position.x + 0.58 - tx).abs() < 0.78);
                 if right_blocked { -1.0_f32 } else { 1.0_f32 }
-            } else if loc_x >= -2.0 {
-                1.0_f32
-            } else {
+            } else if loc_x >= -2.0 || (stand_y < deck_y + 0.20 && loc_x >= -5.20) {
                 -1.0_f32
+            } else {
+                1.0_f32
             }
-        } else if sawing_log.is_some() {
-            // Stand on the spaceport-facing open side of a fallen branch
-            // (away from the `Evergreen` trunk behind the bough).
+        } else {
+            // Stand on the spaceport-facing open side of a fallen branch or
+            // offcut (away from the `Evergreen` trunk, and placing the carried
+            // block on the trailing hand for `Carry`).
             if target_pose.position.x >= monument.pad_x {
                 -1.0_f32
             } else {
                 1.0_f32
             }
-        } else if target_pose.position.x >= monument.pad_x {
-            1.0_f32
-        } else {
-            -1.0_f32
         };
         let (min_x, max_x) = if stand_y >= gantry_top - 0.05 {
             (monument.pad_x - 3.90, monument.pad_x - 0.80)
+        } else if stand_y >= deck_y + CLOCK_FOUNDRY_HALF.y
+            && (target_pose.position.x - (monument.pad_x + CLOCK_FOUNDRY_X)).abs()
+                <= CLOCK_FOUNDRY_HALF.x + 0.15
+        {
+            (monument.pad_x - 6.80, monument.pad_x - 5.26)
         } else if stand_y >= deck_y - 0.05 {
             if target_pose.position.x >= monument.pad_x - 2.0 {
                 (monument.pad_x - 0.35, pad_right - 0.35)
@@ -5183,38 +5734,128 @@ impl Stranded {
                 (pad_left + 0.35, monument.pad_x - 4.15)
             }
         } else {
-            (monument.floor_span[0] + 0.45, monument.floor_span[1] - 0.45)
+            let floor_min = monument.floor_span[0] + 0.45;
+            let floor_max = monument.floor_span[1] - 0.45;
+            if target_pose.position.x < monument.pad_x {
+                (floor_min, (pad_left - 0.15).max(floor_min))
+            } else {
+                ((pad_right + 0.15).min(floor_max), floor_max)
+            }
         };
         let stand_offset = if sawing_log.is_some() { 0.80 } else { 0.58 };
         let prefer_x = target_pose.position.x + outward * stand_offset;
+        let target_entity = timber_collider
+            .map(|c| c.entity)
+            .or_else(|| sawing_log.map(|(log, _)| log.entity));
         let trunk_blocks = |x: f32| {
             (!on_trestle_or_deck
-                && grove.iter().any(|tree| {
+                && (grove.iter().any(|tree| {
                     world
                         .motion(tree.ball())
                         .is_some_and(|m| (m.position.x - x).abs() < 0.85)
-                }))
+                        || tree.loose_segments(world).any(|seg| {
+                            Some(seg.entity) != target_entity
+                                && world.motion(seg).is_some_and(|m| {
+                                    (m.position.y - floor_y).abs() <= 0.85
+                                        && (m.position.x - x).abs() < 0.72
+                                })
+                        })
+                }) || monument.booster_scrap.is_some_and(|scrap| {
+                    world.motion(scrap.body).is_some_and(|m| {
+                        (m.position.y - floor_y).abs() <= 0.70 && (m.position.x - x).abs() < 0.65
+                    })
+                })))
                 || (on_trestle_or_deck
                     && monument.salvaged_ingot.is_some_and(|ingot| {
                         world.motion(ingot.body).is_some_and(|m| {
-                            m.position.y >= deck_y - 0.15 && (m.position.x - x).abs() < 0.65
+                            m.position.y >= deck_y - 0.15 && (m.position.x - x).abs() < 0.44
                         })
                     }))
         };
-        let (stand_x, want_facing) =
-            if prefer_x >= min_x && prefer_x <= max_x && !trunk_blocks(prefer_x) {
-                (prefer_x, -outward)
-            } else {
-                (
-                    (target_pose.position.x - outward * stand_offset).clamp(min_x, max_x),
-                    outward,
-                )
-            };
+        let obstacle_top_y = |x: f32| -> f32 {
+            let mut top = floor_y;
+            if on_trestle_or_deck {
+                return top;
+            }
+            for tree in grove {
+                for seg in tree.loose_segments(world) {
+                    if Some(seg.entity) != target_entity
+                        && let Some((lo, hi)) = world.body_solid_bounds(seg)
+                        && hi.x > x - 0.35
+                        && lo.x < x + 0.35
+                        && lo.y < floor_y + 0.85
+                    {
+                        top = top.max(hi.y);
+                    }
+                }
+            }
+            if let Some(scrap) = monument.booster_scrap
+                && let Some((lo, hi)) = world.body_solid_bounds(scrap.body)
+                && hi.x > x - 0.30
+                && lo.x < x + 0.30
+                && lo.y < floor_y + 0.70
+            {
+                top = top.max(hi.y);
+            }
+            top
+        };
+        let alt_x = target_pose.position.x - outward * stand_offset;
+        let stand_x = if prefer_x >= min_x && prefer_x <= max_x && !trunk_blocks(prefer_x) {
+            prefer_x
+        } else if alt_x >= min_x && alt_x <= max_x && !trunk_blocks(alt_x) {
+            alt_x
+        } else if alt_x >= min_x
+            && alt_x <= max_x
+            && (prefer_x < min_x
+                || prefer_x > max_x
+                || (!on_trestle_or_deck && obstacle_top_y(alt_x) + 0.05 < obstacle_top_y(prefer_x)))
+        {
+            alt_x
+        } else {
+            prefer_x.clamp(min_x, max_x)
+        };
+        let want_facing = if target_pose.position.x >= stand_x {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
         let spot = Vec2::new(stand_x, stand_y);
         let dx = spot.x - self.feet.x;
         let dy = (self.feet.y - spot.y).abs();
 
-        if dx.abs() <= 0.65 && dy <= 0.45 && suit.grounded() && !suit.needs_get_up() {
+        let dy_ok = dy <= 0.45 || (dy <= 0.62 && !on_trestle_or_deck);
+        let standing_on_target =
+            target_entity.is_some_and(|e| suit.support.is_some_and(|s| s.collider.entity == e));
+        // If an offcut is perched atop a fallen remnant log (on the floor) or
+        // atop `SALVAGED_INGOT` (on the trestle), a small hop raises the suit's
+        // chest clear of the obstacle so the hand sightline reaches the
+        // offcut's clean side face directly.
+        if !suit.grounded()
+            && !suit.needs_get_up()
+            && !standing_on_target
+            && target_pose.position.y > stand_y + 0.48
+            && dx.abs() <= 0.85
+            && monument.salvage.grip_cooldown == 0
+            && let Some(col) = timber_collider
+            && self
+                .spaceling
+                .grip_target(world, want_facing, |id| id == col)
+                .is_some()
+        {
+            self.facing = want_facing;
+            self.spaceling
+                .control_grip(world, &mut self.facing, 0.0, true, |id| id == col);
+            monument.salvage.grip_cooldown = 14;
+            self.control = SpacelingControl::default();
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+        if dx.abs() <= 0.65
+            && dy_ok
+            && !standing_on_target
+            && suit.grounded()
+            && !suit.needs_get_up()
+        {
             if self.spaceling.grip(world).is_some() {
                 self.spaceling.release_grip(world);
                 monument.salvage.reset_timber_cut();
@@ -5234,9 +5875,18 @@ impl Stranded {
             if !close_enough {
                 monument.salvage.reset_timber_cut();
                 let walk = (dx * 2.2).clamp(-0.45, 0.45);
-                let blocked_floor = !on_trestle_or_deck
+                if !on_trestle_or_deck
+                    && suit.grounded()
                     && walk.abs() >= 0.20
                     && suit.relative_speed.abs() < 0.08
+                {
+                    monument.salvage.walk_stall_ticks =
+                        monument.salvage.walk_stall_ticks.saturating_add(1);
+                } else {
+                    monument.salvage.walk_stall_ticks = 0;
+                }
+                let blocked_floor = !on_trestle_or_deck
+                    && monument.salvage.walk_stall_ticks >= 18
                     && self.spaceling.energy() >= 0.35;
                 self.facing = walk.signum();
                 if self.phase != Phase::Walking {
@@ -5298,11 +5948,52 @@ impl Stranded {
                 self.place = Place::Floor(self.feet);
                 return true;
             }
+            let can_perched_hop = !on_trestle_or_deck || target_pose.position.y > stand_y + 0.48;
+            if can_perched_hop && suit.grounded() && suit.relative_speed.abs() < 0.08 {
+                monument.salvage.walk_stall_ticks =
+                    monument.salvage.walk_stall_ticks.saturating_add(1);
+            } else if suit.grounded() {
+                monument.salvage.walk_stall_ticks = 0;
+            }
+            let perched_hop = can_perched_hop
+                && monument.salvage.walk_stall_ticks >= 18
+                && self.spaceling.energy() >= 0.35;
             if self.phase != Phase::Walking {
                 self.enter(Phase::Walking);
             }
             self.control = SpacelingControl {
-                walk: 0.20 * want_facing,
+                walk: (if perched_hop { 0.35 } else { 0.20 }) * want_facing,
+                jump_held: perched_hop && (self.age % 24) < 8,
+            };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // If we are perched up on a standing Evergreen bough while our target
+        // offcut or fallen log is down on ARENA_FLOOR, step off the outer end
+        // of the bough to drop cleanly down to the floor.
+        if !on_trestle_or_deck
+            && self.feet.y > floor_y + 1.0
+            && suit.grounded()
+            && !suit.needs_get_up()
+            && suit
+                .support
+                .is_some_and(|s| canonical::EVERGREEN.contains(&s.collider.entity.value()))
+        {
+            monument.salvage.reset_timber_cut();
+            self.spaceling.release_grip(world);
+            let pad_dir = if self.feet.x < monument.pad_x {
+                1.0_f32
+            } else {
+                -1.0_f32
+            };
+            self.facing = pad_dir;
+            self.flight = None;
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl {
+                walk: pad_dir * 0.50,
                 jump_held: false,
             };
             self.place = Place::Floor(self.feet);
@@ -5325,16 +6016,25 @@ impl Stranded {
             || monument.salvaged_ingot.is_some_and(|ingot| {
                 suit.support
                     .is_some_and(|s| s.collider.entity == ingot.body.entity)
-            });
+            })
+            || monument.booster_scrap.is_some_and(|scrap| {
+                suit.support
+                    .is_some_and(|s| s.collider.entity == scrap.body.entity)
+            })
+            || (!on_trestle_or_deck
+                && suit
+                    .support
+                    .is_some_and(|s| canonical::EVERGREEN.contains(&s.collider.entity.value())));
         let past_target = if spot.x < target_pose.position.x {
             self.feet.x <= target_pose.position.x - 0.55
         } else {
             self.feet.x >= target_pose.position.x + 0.55
         };
-        let near_target_hop = (on_trestle_or_deck
-            && self.feet.x >= pad_left - 0.20
-            && self.feet.x <= pad_right + 0.20
-            || (!on_trestle_or_deck && (self.feet.x - target_pose.position.x).abs() <= 2.40))
+        let near_target_hop = self.phase != Phase::Flying
+            && (on_trestle_or_deck
+                && self.feet.x >= pad_left - 0.20
+                && self.feet.x <= pad_right + 0.20
+                || (!on_trestle_or_deck && (self.feet.x - target_pose.position.x).abs() <= 2.40))
             && self.feet.y >= stand_y - 0.20
             && self.feet.y <= stand_y + 2.20
             && !suit.needs_get_up();
@@ -5343,12 +6043,20 @@ impl Stranded {
         {
             self.spaceling.release_grip(world);
             let dir = (spot.x - target_pose.position.x).signum();
+            let on_target_itself =
+                target_entity.is_some_and(|e| suit.support.is_some_and(|s| s.collider.entity == e));
             if on_target_or_obstacle {
+                let step_dir = if on_target_itself {
+                    dir
+                } else {
+                    let toward_spot = (spot.x - self.feet.x).signum();
+                    if toward_spot == 0.0 { dir } else { toward_spot }
+                };
                 if self.phase != Phase::Walking {
                     self.enter(Phase::Walking);
                 }
                 self.control = SpacelingControl {
-                    walk: 0.55 * dir,
+                    walk: 0.55 * step_dir,
                     jump_held: false,
                 };
                 self.place = Place::Floor(self.feet);
@@ -5378,7 +6086,19 @@ impl Stranded {
             return true;
         }
         if near_target_hop && !suit.grounded() {
-            self.control = SpacelingControl::default();
+            let hopping_obstacle = !on_trestle_or_deck
+                && same_side
+                && past_target
+                && monument.salvage.walk_stall_ticks >= 18;
+            let walk = if hopping_obstacle {
+                0.65 * dx.signum()
+            } else if same_side && past_target {
+                (dx * 1.4).clamp(-0.45, 0.45)
+            } else {
+                0.0
+            };
+            let jump_held = hopping_obstacle && self.feet.y < floor_y + 0.95;
+            self.control = SpacelingControl { walk, jump_held };
             self.place = Place::Floor(self.feet);
             return true;
         }
@@ -5386,13 +6106,14 @@ impl Stranded {
         let on_foundry = suit
             .support
             .is_some_and(|s| s.collider.entity == CLOCK_FOUNDRY);
+        let max_walk = if on_trestle_or_deck { 6.0 } else { 8.5 };
         let clear_walk = dy <= 0.65
             && (suit.grounded()
                 || (on_trestle_or_deck
                     && self.feet.y >= deck_y - 0.10
                     && self.feet.y <= deck_y + 1.10))
             && !suit.needs_get_up()
-            && dx.abs() <= 6.0
+            && dx.abs() <= max_walk
             && same_side
             && (on_trestle_or_deck
                 || (suit.grounded()
@@ -5403,6 +6124,16 @@ impl Stranded {
             let walk = (dx * 1.8).clamp(-0.55, 0.55);
             if walk != 0.0 {
                 self.facing = walk.signum();
+            }
+            if !on_trestle_or_deck
+                && suit.grounded()
+                && walk.abs() >= 0.20
+                && suit.relative_speed.abs() < 0.08
+            {
+                monument.salvage.walk_stall_ticks =
+                    monument.salvage.walk_stall_ticks.saturating_add(1);
+            } else if suit.grounded() {
+                monument.salvage.walk_stall_ticks = 0;
             }
             let step_up = on_trestle_or_deck
                 && !on_foundry
@@ -5422,8 +6153,7 @@ impl Stranded {
                             && self.feet.y < m.position.y + CLOCK_ORE_HALF.y + 0.12
                     })
                 });
-            let blocked_floor =
-                !on_trestle_or_deck && walk.abs() >= 0.20 && suit.relative_speed.abs() < 0.08;
+            let blocked_floor = !on_trestle_or_deck && monument.salvage.walk_stall_ticks >= 18;
             let want_hop = step_up || ingot_ahead || blocked_floor;
             if suit.grounded() && want_hop && self.spaceling.energy() < 0.35 {
                 if self.phase != Phase::Standing {
@@ -5448,39 +6178,463 @@ impl Stranded {
             return true;
         }
 
+        self.fly_toward_floor_timber_spot(
+            world, suit, grove, monument, spot, floor_y, deck_y, gantry_top, pad_left, pad_right,
+        )
+    }
+
+    /// Approach and prune an outer leaf-tip `Evergreen` branch at its base
+    /// hinge: either standing on `ARENA_FLOOR` beside a fallen multi-segment
+    /// bough, or climbing smoothly through open sky onto its sturdy parent
+    /// bough in a standing Clock `Evergreen` crown.
+    fn tend_monument_timber_prune(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        grove: &[Evergreen],
+        monument: &mut HeavyMonument,
+        branch: PrunableBranch,
+    ) -> bool {
+        let floor_y = monument.floor_y();
+        let deck_y = monument.deck_y;
+        let gantry_top = monument.gantry_top();
+        let pad_left = monument.pad_x - HEAVY_LEFT_OUTER;
+        let pad_right = monument.pad_x + HEAVY_RIGHT_OUTER;
+        let floor_min = monument.floor_span[0] + 0.45;
+        let floor_max = monument.floor_span[1] - 0.45;
+        let pad_dir = if branch.position.x < monument.pad_x {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
+
+        if !branch.standing {
+            // Fallen multi-segment bough lying on `ARENA_FLOOR`: stand on the
+            // spaceport-facing side of its hinge and saw it apart on foot.
+            monument.salvage.pruning_climb = false;
+            let stand_x = (branch.hinge_pos.x + pad_dir * 0.72).clamp(floor_min, floor_max);
+            let want_facing = (branch.hinge_pos.x - stand_x).signum();
+            let spot = Vec2::new(stand_x, floor_y);
+            let dx = spot.x - self.feet.x;
+            let dy = (self.feet.y - spot.y).abs();
+            let on_branch = suit.support.is_some_and(|s| {
+                s.collider.entity == branch.body.entity || s.collider.entity == branch.parent.entity
+            });
+
+            if on_branch && suit.grounded() && !suit.needs_get_up() {
+                monument.salvage.reset_timber_cut();
+                self.spaceling.release_grip(world);
+                self.facing = pad_dir;
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk: pad_dir * 0.50,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            if dx.abs() <= 0.70 && dy <= 0.45 && suit.grounded() && !suit.needs_get_up() {
+                if self.spaceling.grip(world).is_some() {
+                    self.spaceling.release_grip(world);
+                    monument.salvage.reset_timber_cut();
+                    return true;
+                }
+                let in_reach = (suit.motion.position - branch.hinge_pos).length() <= 1.35;
+                if dx.abs() > 0.22 && !in_reach {
+                    monument.salvage.reset_timber_cut();
+                    let walk = (dx * 2.2).clamp(-0.45, 0.45);
+                    if walk.abs() >= 0.20 && suit.relative_speed.abs() < 0.08 {
+                        monument.salvage.walk_stall_ticks =
+                            monument.salvage.walk_stall_ticks.saturating_add(1);
+                    } else {
+                        monument.salvage.walk_stall_ticks = 0;
+                    }
+                    let blocked =
+                        monument.salvage.walk_stall_ticks >= 18 && self.spaceling.energy() >= 0.35;
+                    self.facing = walk.signum();
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk,
+                        jump_held: blocked && (self.age % 24) < 8,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if self.facing * want_facing < 0.0 {
+                    monument.salvage.reset_timber_cut();
+                    self.facing = want_facing;
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.12 * want_facing,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if suit.relative_speed.abs() > 0.20 {
+                    monument.salvage.reset_timber_cut();
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                monument.step_prune_timber(world, branch, suit, false, DT);
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            monument.salvage.reset_timber_cut();
+            if dy <= 0.55
+                && suit.grounded()
+                && !suit.needs_get_up()
+                && dx.abs() <= 8.5
+                && ((spot.x <= pad_left - 0.10 && self.feet.x <= pad_left - 0.10)
+                    || (spot.x >= pad_right + 0.10 && self.feet.x >= pad_right + 0.10))
+            {
+                self.spaceling.release_grip(world);
+                let walk = (dx * 1.8).clamp(-0.55, 0.55);
+                if walk != 0.0 {
+                    self.facing = walk.signum();
+                }
+                if walk.abs() >= 0.20 && suit.relative_speed.abs() < 0.08 {
+                    monument.salvage.walk_stall_ticks =
+                        monument.salvage.walk_stall_ticks.saturating_add(1);
+                } else {
+                    monument.salvage.walk_stall_ticks = 0;
+                }
+                let blocked =
+                    monument.salvage.walk_stall_ticks >= 18 && self.spaceling.energy() >= 0.35;
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk,
+                    jump_held: blocked && (self.age % 20) < 8,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            return self.fly_toward_floor_timber_spot(
+                world, suit, grove, monument, spot, floor_y, deck_y, gantry_top, pad_left,
+                pad_right,
+            );
+        }
+
+        // Standing crown outer leaf tip: perch cleanly on `branch.parent`, face
+        // outward toward `branch.hinge_pos`, and saw the hinge free so the tip
+        // drops straight down to `ARENA_FLOOR`.
+        let stand_spot = branch.parent_top;
+        let want_facing = (branch.hinge_pos.x - stand_spot.x).signum();
+        let approach_x = (branch.position.x + pad_dir * 1.65).clamp(floor_min, floor_max);
+        let dx = stand_spot.x - self.feet.x;
+        let dy = (self.feet.y - stand_spot.y).abs();
+        let on_cut_branch = suit
+            .support
+            .is_some_and(|s| s.collider.entity == branch.body.entity);
+        let on_parent = suit
+            .support
+            .is_some_and(|s| s.collider.entity == branch.parent.entity);
+
+        // 1. Landed on the outer tip we're about to cut: walk inward onto parent.
+        if on_cut_branch && suit.grounded() && !suit.needs_get_up() {
+            monument.salvage.pruning_climb = false;
+            monument.salvage.reset_timber_cut();
+            self.spaceling.release_grip(world);
+            let dir = (stand_spot.x - self.feet.x).signum();
+            self.facing = dir;
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl {
+                walk: dir * 0.45,
+                jump_held: false,
+            };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // 2. Perched on the parent bough right beside the base hinge: saw!
+        if (on_parent || (dx.abs() <= 0.55 && dy <= 0.45))
+            && !on_cut_branch
+            && suit.grounded()
+            && !suit.needs_get_up()
+        {
+            monument.salvage.pruning_climb = false;
+            if self.spaceling.grip(world).is_some() {
+                self.spaceling.release_grip(world);
+                monument.salvage.reset_timber_cut();
+                return true;
+            }
+            if dx.abs() > 0.24 {
+                monument.salvage.reset_timber_cut();
+                let walk = (dx * 2.0).clamp(-0.35, 0.35);
+                self.facing = walk.signum();
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if self.facing * want_facing < 0.0 {
+                monument.salvage.reset_timber_cut();
+                self.facing = want_facing;
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk: 0.12 * want_facing,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if suit.relative_speed.abs() > 0.24 {
+                monument.salvage.reset_timber_cut();
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            monument.step_prune_timber(world, branch, suit, false, DT);
+            if self.phase != Phase::Standing {
+                self.enter(Phase::Standing);
+            }
+            self.control = SpacelingControl::default();
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // 3. Controlled vertical-then-lateral tier-corridor climb from open sky
+        //    at `approach_x` right onto `branch.parent` (never overshooting up
+        //    into the next bough tier above).
+        monument.salvage.reset_timber_cut();
+        let near_approach = (self.feet.x - approach_x).abs() <= 1.25
+            && (self.feet.y - floor_y).abs() <= 0.55
+            && suit.grounded()
+            && !suit.needs_get_up();
+        if self.phase != Phase::Flying && (monument.salvage.pruning_climb || near_approach) {
+            self.spaceling.release_grip(world);
+            if suit.needs_get_up() {
+                monument.salvage.pruning_climb = false;
+                return false;
+            }
+            if suit.grounded() {
+                if (self.feet.y - stand_spot.y).abs() <= 0.55
+                    && (self.feet.x - stand_spot.x).abs() <= 1.65
+                {
+                    // Touched down on a neighboring bough segment in the same tier:
+                    // walk horizontally onto `parent`.
+                    monument.salvage.pruning_climb = false;
+                    let walk = ((stand_spot.x - self.feet.x) * 1.8).clamp(-0.45, 0.45);
+                    if walk != 0.0 {
+                        self.facing = walk.signum();
+                    }
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if (self.feet.x - approach_x).abs() > 1.35 {
+                    monument.salvage.pruning_climb = false;
+                } else if self.spaceling.energy() < 0.85 {
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                } else {
+                    monument.salvage.pruning_climb = true;
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: ((approach_x - self.feet.x) * 0.8).clamp(-0.25, 0.25),
+                        jump_held: (self.age % 14) < 8,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+            } else {
+                let clear_y = branch.parent_top.y.max(branch.branch_top_y) + 0.16;
+                if (self.feet.x - stand_spot.x).abs() <= 0.32 && self.feet.y >= stand_spot.y - 0.05
+                {
+                    // Centered right above `parent` — cut thrust and settle gently.
+                    let walk = ((stand_spot.x - self.feet.x) * 1.2).clamp(-0.35, 0.35);
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let cleared_bough = self.feet.y >= clear_y - 0.08;
+                let target_x = if cleared_bough {
+                    stand_spot.x
+                } else {
+                    approach_x
+                };
+                let walk = ((target_x - self.feet.x) * 0.95).clamp(-0.68, 0.68);
+                let desired_y = clear_y + 0.08;
+                let target_vy = ((desired_y - self.feet.y) * 2.6).clamp(-1.4, 2.8);
+                let climb = suit.motion.linear_velocity.y;
+                let jump_held = if self.control.jump_held {
+                    climb < target_vy + 0.45
+                } else {
+                    climb < target_vy - 0.25
+                };
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl { walk, jump_held };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+        }
+
+        // 4. Not yet at `approach_x`: walk or floor-hop across `ARENA_FLOOR` to
+        //    the open-sky staging point just outside the bough tip.
+        let approach_spot = Vec2::new(approach_x, floor_y);
+        let adx = approach_spot.x - self.feet.x;
+        let ady = (self.feet.y - floor_y).abs();
+        if ady <= 0.55
+            && suit.grounded()
+            && !suit.needs_get_up()
+            && adx.abs() <= 6.0
+            && ((approach_spot.x <= pad_left - 0.10 && self.feet.x <= pad_left - 0.10)
+                || (approach_spot.x >= pad_right + 0.10 && self.feet.x >= pad_right + 0.10))
+        {
+            self.spaceling.release_grip(world);
+            let walk = (adx * 1.8).clamp(-0.55, 0.55);
+            if walk != 0.0 {
+                self.facing = walk.signum();
+            }
+            if walk.abs() >= 0.20 && suit.relative_speed.abs() < 0.08 {
+                monument.salvage.walk_stall_ticks =
+                    monument.salvage.walk_stall_ticks.saturating_add(1);
+            } else {
+                monument.salvage.walk_stall_ticks = 0;
+            }
+            let blocked =
+                monument.salvage.walk_stall_ticks >= 18 && self.spaceling.energy() >= 0.35;
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl {
+                walk,
+                jump_held: blocked && (self.age % 20) < 8,
+            };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+        self.fly_toward_floor_timber_spot(
+            world,
+            suit,
+            grove,
+            monument,
+            approach_spot,
+            floor_y,
+            deck_y,
+            gantry_top,
+            pad_left,
+            pad_right,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fly_toward_floor_timber_spot(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        grove: &[Evergreen],
+        monument: &HeavyMonument,
+        spot: Vec2,
+        floor_y: f32,
+        deck_y: f32,
+        gantry_top: f32,
+        pad_left: f32,
+        pad_right: f32,
+    ) -> bool {
         if suit.grounded() && !suit.needs_get_up() {
             self.spaceling.release_grip(world);
             if self.step_clear_of_trestle_sill(suit, monument.pad_x, floor_y, spot.x) {
                 return true;
             }
-            let crossing_pad = (self.feet.x <= pad_left && spot.x >= pad_right)
-                || (self.feet.x >= pad_right && spot.x <= pad_left);
+            // Never launch a parabolic jetpack arc directly beneath a standing
+            // Evergreen crown — land at the open-sky drip-line on the
+            // spaceport-facing side first and walk under the boughs on foot.
+            let min_bound = self.layout.bounds_min.x + self.layout.frame_width + 1.2;
+            let max_bound = self.layout.bounds_max.x - self.layout.frame_width - 1.2;
+            let mut fly_spot = spot;
+            if (spot.y - floor_y).abs() <= 0.30 {
+                for tree in grove {
+                    if let Some(m) = world.motion(tree.ball())
+                        && (spot.x - m.position.x).abs() < 6.8
+                    {
+                        let open_side = if monument.pad_x >= m.position.x {
+                            1.0_f32
+                        } else {
+                            -1.0_f32
+                        };
+                        let drip_x = (m.position.x + open_side * 7.2).clamp(min_bound, max_bound);
+                        if (self.feet.x - drip_x).abs() > 1.0 {
+                            fly_spot = Vec2::new(drip_x, floor_y);
+                        }
+                        break;
+                    }
+                }
+            }
+            let crossing_pad = (self.feet.x <= pad_left && fly_spot.x >= pad_right)
+                || (self.feet.x >= pad_right && fly_spot.x <= pad_left);
             if self.spaceling.energy() >= 0.85 {
                 let gantry_hop = Vec2::new(monument.pad_x - 3.15, gantry_top);
                 let right_hop = Vec2::new(monument.pad_x + 1.55, deck_y);
                 let destination = if crossing_pad && self.reachable(world, gantry_hop) {
                     gantry_hop
-                } else if !crossing_pad && self.reachable(world, spot) {
-                    spot
+                } else if !crossing_pad && self.reachable(world, fly_spot) {
+                    fly_spot
                 } else if self.feet.y >= deck_y - 0.15
-                    && spot.x >= pad_right
+                    && fly_spot.x >= pad_right
                     && self.feet.x < monument.pad_x + 0.60
                     && self.reachable(world, right_hop)
                 {
                     right_hop
                 } else {
-                    // Step in bounded 10 m floor hops toward `spot` across wide
-                    // Clock rooms so trees on the opposite bank are always reachable.
                     let pad_min = pad_left - 0.8;
                     let pad_max = pad_right + 0.8;
                     let drain = self.layout.drain_half_width() + 1.2;
-                    let min_bound = self.layout.bounds_min.x + self.layout.frame_width + 1.2;
-                    let max_bound = self.layout.bounds_max.x - self.layout.frame_width - 1.2;
-                    let mut step_x = (self.feet.x + (spot.x - self.feet.x).clamp(-10.0, 10.0))
+                    let mut step_x = (self.feet.x + (fly_spot.x - self.feet.x).clamp(-10.0, 10.0))
                         .clamp(min_bound, max_bound);
                     if step_x.abs() < drain {
-                        step_x =
-                            (drain * (spot.x - self.feet.x).signum()).clamp(min_bound, max_bound);
+                        step_x = (drain * (fly_spot.x - self.feet.x).signum())
+                            .clamp(min_bound, max_bound);
                     }
                     if step_x > pad_min && step_x < pad_max {
                         let right_clear = pad_max + 0.4;
