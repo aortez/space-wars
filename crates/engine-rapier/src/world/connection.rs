@@ -474,6 +474,29 @@ impl PhysicsWorld {
         })
     }
 
+    /// Apply externally priced irreversible work to the same section that
+    /// carries solver loads. A weapon or contact pass can settle several
+    /// payments in order after sampling the beam. A spent joint parts once,
+    /// leaving both bodies in place just as a solver overload does.
+    pub fn absorb_connection_work(
+        &mut self,
+        id: JointId,
+        work: f32,
+    ) -> Result<(), ConnectionRejection> {
+        use ConnectionRejection as R;
+        let record = self.connections.get_mut(&id).ok_or(R::Missing)?;
+        if record.failure.is_some() {
+            return Err(R::Exhausted);
+        }
+        let excess = record.connection.absorb(work).map_err(|_| R::Geometry)?;
+        if record.connection.failed() {
+            record.failure = Some(ConnectionFailure { excess });
+            self.severed_connections.push(id);
+            self.remove_joint(id);
+        }
+        Ok(())
+    }
+
     /// World position and beam angle at a live connection's root.
     /// Follows the actual joint after a support handoff. A severed
     /// connection retains its load record but has no pose.
