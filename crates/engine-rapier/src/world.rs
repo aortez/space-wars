@@ -5734,16 +5734,17 @@ fn valid_shape(shape: &ColliderShape) -> bool {
                 return false;
             }
             let a = vertices[0];
-            let mut basis: Option<Vec2> = None;
+            let mut basis: Option<(f64, f64)> = None;
             for &p in &vertices[1..] {
-                let d = p - a;
-                if d.length_squared() <= 1e-12 {
+                let dx = f64::from(p.x) - f64::from(a.x);
+                let dy = f64::from(p.y) - f64::from(a.y);
+                if dx * dx + dy * dy <= 1e-12 {
                     continue;
                 }
                 match basis {
-                    None => basis = Some(d),
-                    Some(b) => {
-                        if (b.x * d.y - b.y * d.x).abs() > 1e-6 {
+                    None => basis = Some((dx, dy)),
+                    Some((bx, by)) => {
+                        if (bx * dy - by * dx).abs() > 1e-12 {
                             return true;
                         }
                     }
