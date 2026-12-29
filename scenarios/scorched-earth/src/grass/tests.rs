@@ -2,6 +2,18 @@ use super::*;
 
 const SHAPES: [GrainShape; 2] = [GrainShape::Round, GrainShape::Hexagon];
 
+fn client(seed: u64) -> ScorchedState {
+    ScorchedScenario::init(
+        ScorchedConfig {
+            cpu_footing: [true; 2],
+            cpu_policy: [CpuPolicy::Reactive; 2],
+            course_goal_driving: true,
+            ..Default::default()
+        },
+        seed,
+    )
+}
+
 fn configured(config: ScorchedConfig) -> ScorchedState {
     ScorchedState::new(
         ScorchedConfig {
@@ -419,4 +431,5 @@ fn hill_light_refuses_an_extra_batch_and_a_repeated_step() {
 
 mod combat;
 mod duel;
+mod qualification;
 mod transfers;

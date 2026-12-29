@@ -81,7 +81,7 @@ we isolated the middle patch's last root and shoot before firing. The
 shot killed both. The patch stayed empty through the rest of the duel
 and three more simulated minutes, while other grass survived. The field
 stayed within its 64-tissue limit. Only Reset brought that patch back.
-Device performance checks follow in #313.
+See the [combat, endurance and display checks](design/scorched-grass-qualification.md) for the fixtures, limits and Pi results.
 
 ## Living hills trial (#309)
 

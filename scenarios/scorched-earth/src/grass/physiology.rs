@@ -143,7 +143,9 @@ impl Environment for Habitat<'_, '_, '_> {
 
 impl Trial {
     fn tick(&mut self, land: Land<'_>, tick: u64, soil: &RootUptake<'_>) {
+        let _span = engine_rapier::profile::span("grass_biology");
         let before = self.observe();
+        let light_span = engine_rapier::profile::span("grass_light");
         let Ok(light) = PlantLight::publish_terrain(
             &mut self.light,
             tick,
@@ -157,6 +159,7 @@ impl Trial {
             self.refused += 1;
             return;
         };
+        drop(light_span);
         let env = Habitat {
             land,
             light: Some(&light),

@@ -138,6 +138,7 @@ impl Duel {
     pub(crate) fn finish_grass_damage(&mut self, world: &PhysicsWorld, events: &[WeaponEvent]) {
         let Some(g) = self.grass.as_mut() else { return };
         let Some(damage) = &mut g.damage else { return };
+        let _span = engine_rapier::profile::span("grass_damage");
         for event in events {
             damage.record(event);
             if let WeaponEvent::Delivered {

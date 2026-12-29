@@ -386,6 +386,10 @@ impl Duel {
             + self.response.as_ref().map_or(0, |t| t.dust.cells())
             + self.sediment_cells()
     }
+    /// Detached terrain assemblies, excluding the original field and loose grains.
+    pub fn fragment_count(&self) -> usize {
+        self.terrain.len().saturating_sub(1)
+    }
     /// The tanks' new impacts in the step just taken, as contact charges
     /// priced them.
     pub fn contacts(&self) -> &[host::Contact] {
@@ -633,6 +637,7 @@ impl Duel {
         id
     }
     pub(crate) fn aim_bot(&mut self, physics: &mut PhysicsWorld, player: usize) {
+        let _span = engine_rapier::profile::span("bot_aim");
         if self.calibrated_cpu(player) {
             self.aim_calibrated(physics, player);
             return;

@@ -234,6 +234,7 @@ impl Trial {
     }
 
     pub(crate) fn reconcile(&mut self, land: Land<'_>) {
+        let _span = engine_rapier::profile::span("grass_transfer");
         let c = &mut self.carriers;
         let before = self.plants.observe();
         let mut arrivals = BTreeSet::new();
@@ -297,6 +298,7 @@ impl Trial {
 impl Duel {
     pub(crate) fn move_grass(&mut self, world: &PhysicsWorld) {
         let Some(g) = &mut self.grass else { return };
+        let _span = engine_rapier::profile::span("grass_motion");
         let land = Land {
             world,
             fields: &self.terrain,

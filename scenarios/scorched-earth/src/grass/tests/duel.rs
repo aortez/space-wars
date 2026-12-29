@@ -1,17 +1,5 @@
 use super::*;
 
-fn client(seed: u64) -> ScorchedState {
-    ScorchedScenario::init(
-        ScorchedConfig {
-            cpu_footing: [true; 2],
-            cpu_policy: [CpuPolicy::Reactive; 2],
-            course_goal_driving: true,
-            ..Default::default()
-        },
-        seed,
-    )
-}
-
 #[test]
 fn ordinary_seeds_start_sparse_and_leave_initial_tanks_and_dirt_alone() {
     for shape in SHAPES {

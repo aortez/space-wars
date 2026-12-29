@@ -419,11 +419,13 @@ pub struct Site {
 
 impl Recipients for Damage {
     fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable> {
+        let _span = crate::profile::span("grass_near");
         self.circles()
             .filter(|c| c.center.distance_to(center) <= radius + c.radius)
             .collect()
     }
     fn tissue_visible(&mut self, world: &PhysicsWorld, from: Vec2, to: Vec2) -> bool {
+        let _span = crate::profile::span("grass_visibility");
         self.visible(world, from, to)
     }
     fn region(&self, key: u64) -> Option<(Region, Section)> {

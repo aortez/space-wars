@@ -553,6 +553,7 @@ impl Duel {
         if let Some(grass) = self.grass.as_mut().and_then(|g| g.damage.as_mut())
             && grass.active()
         {
+            let _span = engine_rapier::profile::span("grass_loads");
             let mut press = Press(Surfaces {
                 parts: &contacts.parts,
                 tanks,
