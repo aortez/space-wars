@@ -2171,14 +2171,21 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             window.set_launcher_p2_side(SharedString::from(side_label(probe.side(1))));
             window.set_launcher_p3_side(SharedString::from(side_label(probe.side(2))));
             window.set_launcher_p4_side(SharedString::from(side_label(probe.side(3))));
-            // Keep explicit custom lengths (15 min / Unlimited), while updating
-            // mode-default clocks to match the #885 per-seat defaults.
+            // Keep explicit custom lengths (Unlimited), while updating
+            // mode-default clocks for Ships vs. Planetary Start.
             let current_len = window.get_launcher_match_length();
-            if matches!(current_len.as_str(), "5 min" | "6 min" | "10 min") {
-                let default_len = match probe.seat_count {
-                    2 => "10 min",
-                    3 => "6 min",
-                    _ => "5 min",
+            if matches!(
+                current_len.as_str(),
+                "5 min" | "6 min" | "10 min" | "15 min"
+            ) {
+                let planetary = window.get_launcher_match_start().as_str()
+                    == engine_common::MatchStart::Planetary.label();
+                let default_len = match (planetary, probe.seat_count) {
+                    (true, 2) => "15 min",
+                    (true, _) => "10 min",
+                    (false, 2) => "10 min",
+                    (false, 3) => "6 min",
+                    (false, _) => "5 min",
                 };
                 window.set_launcher_match_length(SharedString::from(default_len));
             }
@@ -2311,14 +2318,26 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             )
             .into(),
         ),
-        "launcher.settings.match.start" => window.set_launcher_match_start(
-            cycle_label(
-                window.get_launcher_match_start().as_str(),
-                &engine_common::MatchStart::CHOICES.map(engine_common::MatchStart::label),
-                delta,
-            )
-            .into(),
-        ),
+        "launcher.settings.match.start" => {
+            let choices = engine_common::MatchStart::CHOICES.map(engine_common::MatchStart::label);
+            let next = cycle_label(window.get_launcher_match_start().as_str(), &choices, delta);
+            window.set_launcher_match_start(next.into());
+            let current_len = window.get_launcher_match_length();
+            if matches!(
+                current_len.as_str(),
+                "5 min" | "6 min" | "10 min" | "15 min"
+            ) {
+                let planetary = next == engine_common::MatchStart::Planetary.label();
+                let default_len = match (planetary, seat_count) {
+                    (true, 2) => "15 min",
+                    (true, _) => "10 min",
+                    (false, 2) => "10 min",
+                    (false, 3) => "6 min",
+                    (false, _) => "5 min",
+                };
+                window.set_launcher_match_length(SharedString::from(default_len));
+            }
+        }
         "launcher.settings.match.water" => {
             window.set_launcher_match_water(!window.get_launcher_match_water());
         }

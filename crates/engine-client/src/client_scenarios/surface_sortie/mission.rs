@@ -1561,6 +1561,16 @@ impl ClientScenario for MaterialMissionClientScenario {
             } else {
                 start_line.push_str("\nmatch_plants=off");
             }
+            let evergreens = self.sortie.state.evergreen_trees();
+            let evergreen_rooted = evergreens.iter().filter(|t| t.rooted).count();
+            let evergreen_offcuts = self.sortie.state.evergreen_offcuts().len();
+            let _ = write!(
+                start_line,
+                "\nevergreen_trees={}\nevergreen_rooted={}\nevergreen_offcuts={}",
+                evergreens.len(),
+                evergreen_rooted,
+                evergreen_offcuts,
+            );
         }
         start_line.push_str(&format!(
             "\nmatch_seats={}\nmatch_visible_views={}",
@@ -2662,6 +2672,11 @@ mod tests {
     #[test]
     fn plants_apply_only_when_a_material_match_is_created() {
         let mut settings = Settings::default();
+        assert!(
+            settings.spacewars_match.plants,
+            "plants default to on in fresh Spacewars match settings"
+        );
+        settings.spacewars_match.plants = false;
         let start = |registration: &'static ScenarioRegistration, seed, settings: &Settings| {
             registration
                 .create(
@@ -2745,6 +2760,7 @@ mod tests {
     #[test]
     fn only_the_match_opts_into_atmospheres_and_rematches_repeat_them() {
         let mut settings = Settings::default();
+        settings.spacewars_match.plants = false;
         settings.spacewars.player_1_controller = RuleBot;
         let start = |registration: &'static ScenarioRegistration, settings: &Settings| {
             registration

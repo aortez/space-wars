@@ -46,8 +46,8 @@ fn seeded_planetary_evergreens_root_on_orbiting_planets_without_disturbing_grass
     let planted = with_trees.enable_planetary_evergreens(7);
 
     assert!(
-        planted >= 1,
-        "expected at least one living conifer planted in seeded match"
+        planted >= 2,
+        "expected a multi-tree evergreen grove across vegetated planets in seeded match, got {planted}"
     );
     assert_eq!(
         with_trees.match_planting(),

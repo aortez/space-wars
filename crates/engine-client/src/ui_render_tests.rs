@@ -2347,16 +2347,16 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             if tag == "settings-2v2-plants" {
                 // The last row must scroll into view above the fixed buttons.
                 let next_x = (width as f32 + page_w) / 2.0 - 62.0;
-                assert!(!ui.get_launcher_match_plants());
+                assert!(ui.get_launcher_match_plants());
                 click_at(next_x, bar_y - 56.0);
-                assert!(ui.get_launcher_match_plants(), "{width}x{height}");
+                assert!(!ui.get_launcher_match_plants(), "{width}x{height}");
                 ui.window().dispatch_event(WindowEvent::KeyPressed {
                     text: slint::platform::Key::LeftArrow.into(),
                 });
                 ui.window().dispatch_event(WindowEvent::KeyReleased {
                     text: slint::platform::Key::LeftArrow.into(),
                 });
-                assert!(!ui.get_launcher_match_plants());
+                assert!(ui.get_launcher_match_plants());
             }
             if tag == "settings-2v2-wind" {
                 let next_x = (width as f32 + page_w) / 2.0 - 62.0;

@@ -541,6 +541,9 @@ impl SurfaceSortieState {
         planet: usize,
         player: usize,
     ) -> Option<PlanetClaimObservation> {
+        if player >= MAX_SPACEWARS_SEATS {
+            return None;
+        }
         let claim = self.claims.get(planet)?;
         let mut observation = claim.observation(
             self.world.planets[planet].owner_id,
@@ -638,7 +641,7 @@ impl SurfaceSortieScenario {
         state
     }
 
-    fn place_capture_trial_flag(
+    pub(super) fn place_capture_trial_flag(
         state: &mut SurfaceSortieState,
         planet: usize,
         owner: PlayerId,

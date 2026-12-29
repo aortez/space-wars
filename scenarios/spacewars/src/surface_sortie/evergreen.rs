@@ -43,10 +43,11 @@ use engine_rapier::{
 };
 
 /// Non-colliding `PhysicsId` range reserved for planetary Evergreen forests
-/// (`47_000..49_999`, `256` IDs per tree slot × up to `MAX_PLANETARY_TREES`).
+/// (`47_000..50_071`, `256` IDs per tree slot × up to `MAX_PLANETARY_TREES`).
 const EVERGREEN_ID_BASE: u64 = 47_000;
 const EVERGREEN_SLOT_STRIDE: u64 = 256;
-pub const MAX_PLANETARY_TREES: usize = 6;
+pub const MAX_PLANETARY_TREES: usize = 12;
+const MAX_TREES_PER_PLANET: usize = 3;
 
 const MAX_WOOD: usize = 96;
 const MAX_ROOTS: usize = 35;
@@ -1585,22 +1586,63 @@ impl SurfaceSortieState {
             }
             let planet_rad = self.world.planets[planet_index].radius;
             let frame = self.planet_frame(planet_index);
-            let start_idx = (random_range_f32(&mut rng, 0.0, 24.0) as usize) % 24;
-            for step in 0..24 {
-                let bearing = ((start_idx + step) % 24) as f32 * (core::f32::consts::TAU / 24.0);
+            let mut on_planet = 0usize;
+            let try_bearing = |this: &mut Self, bearing: f32, on_planet: &mut usize| -> bool {
+                if *on_planet >= MAX_TREES_PER_PLANET
+                    || this.world.terrain.evergreens.trees.len() >= MAX_PLANETARY_TREES
+                {
+                    return false;
+                }
                 let up = Vec2::from_radians(bearing);
                 let right = Vec2::new(up.y, -up.x);
                 let Some(surface) =
-                    self.evergreen_surface_point(planet_index, frame, planet_rad, up)
+                    this.evergreen_surface_point(planet_index, frame, planet_rad, up)
                 else {
-                    continue;
+                    return false;
                 };
-                if !self.evergreen_site_clear(planet_index, surface, up, right) {
-                    continue;
+                if !this.evergreen_site_clear(planet_index, surface, up, right) {
+                    return false;
                 }
-                if self.plant_evergreen_at(planet_index, surface).is_some() {
-                    planted += 1;
+                if this.plant_evergreen_at(planet_index, surface).is_some() {
+                    *on_planet += 1;
+                    return true;
+                }
+                false
+            };
+
+            // On vegetated Planetary Start homeworlds, try a scenic conifer
+            // just beyond the 22 m pad clearance (~25..42 m along the rim) so
+            // forests are visible on the launch horizon without obstructing work.
+            let pad_bearing = self
+                .world
+                .terrain
+                .heavy_launches
+                .iter()
+                .find(|h| h.planet == planet_index)
+                .and_then(|h| self.heavy_pad_pose_for(h.owner))
+                .map(|(origin, _, _)| {
+                    let d = origin - frame.position;
+                    libm::atan2f(d.y, d.x)
+                });
+            if let Some(pb) = pad_bearing {
+                for offset in [0.46_f32, -0.46, 0.62, -0.62, 0.80, -0.80] {
+                    if try_bearing(self, pb + offset, &mut on_planet) {
+                        planted += 1;
+                        break;
+                    }
+                }
+            }
+
+            let start_idx = (random_range_f32(&mut rng, 0.0, 24.0) as usize) % 24;
+            for step in 0..24 {
+                if on_planet >= MAX_TREES_PER_PLANET
+                    || self.world.terrain.evergreens.trees.len() >= MAX_PLANETARY_TREES
+                {
                     break;
+                }
+                let bearing = ((start_idx + step) % 24) as f32 * (core::f32::consts::TAU / 24.0);
+                if try_bearing(self, bearing, &mut on_planet) {
+                    planted += 1;
                 }
             }
         }
