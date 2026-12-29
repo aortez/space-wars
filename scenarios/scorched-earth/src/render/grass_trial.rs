@@ -77,7 +77,23 @@ fn length(field: &grass::Trial, o: &Plants, t: &Tissue) -> f32 {
 }
 
 /// The same world-space shoots in a duel and in the enlarged inspection view.
-pub(super) fn shoots(frame: &mut RenderFrame, trial: &grass::Trial, o: &Plants) {
+pub(super) fn shoots(
+    frame: &mut RenderFrame,
+    state: &ScorchedState,
+    trial: &grass::Trial,
+    o: &Plants,
+) {
+    let fraction = (state.tick % u64::from(FIXED_HZ)) as f32 / FIXED_HZ as f32;
+    if let Some(seed) = &o.grass_seeds.pending
+        && let Some(at) = grass::seed_position(state, seed, o.tick, fraction)
+    {
+        let kernel = RenderCircle::filled(
+            point(at),
+            0.23 * CELL_SIZE,
+            RenderColor::rgb(1., 0.78, 0.15),
+        );
+        frame.push_primitive(-1, RenderPrimitive::Circle(kernel));
+    }
     // A clipping can consist of just the horizontal stem. Show its node
     // where it lands even if it has no energy left to produce a blade.
     for t in o.tissues.iter().filter(|t| trial.exposed_runner(t)) {
@@ -103,15 +119,15 @@ pub(super) fn shoots(frame: &mut RenderFrame, trial: &grass::Trial, o: &Plants) 
     }
     for t in o.tissues.iter().filter(|t| t.role == Role::Shoot) {
         if let Some(p) = trial.pose(t.id) {
-            blade(
-                frame,
-                p.position - p.up * (CELL_SIZE * 0.5),
-                p.up,
-                length(trial, o, t) * CELL_SIZE,
-                CELL_SIZE,
-                color(trial, t),
-                -2,
-            );
+            let up = p.up * CELL_SIZE;
+            let base = p.position - up * 0.5;
+            let height = length(trial, o, t);
+            let mut tint = color(trial, t);
+            if let Some(head) = o.grass_seeds.flower(t, o.tick, fraction) {
+                head.draw(frame, -2, base + up * height, up, 0.);
+                tint = head.blade(tint);
+            }
+            blade(frame, base, p.up, height * CELL_SIZE, CELL_SIZE, tint, -2);
         }
     }
 }

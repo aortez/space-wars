@@ -362,9 +362,21 @@ fn manual_fire_can_end_a_patch_for_the_rest_of_a_duel_and_its_aftermath() {
     steps(&mut s, 16 * FIXED_HZ);
     s.duel.tanks[0].elevation = 22_f32.to_radians();
     s.duel.tanks[0].speed = 36.;
+    // The middle patch has already seeded a new patch inside the blast.
+    // Only the parent's original pair is isolated by kill_last_root.
+    let before = observed(&s);
+    let (&child, &parent) = before.parents.first_key_value().unwrap();
+    assert_eq!(parent, 2);
     kill_last_root(&mut s);
     assert_eq!(s.shots, 1);
-    assert_eq!(stats(&s).failures, 2);
+    let killed: Vec<_> = before
+        .tissues
+        .iter()
+        .filter(|t| t.organism == child && s.grass().unwrap().broken(t.id))
+        .map(|t| t.role)
+        .collect();
+    assert_eq!(killed, [Role::Root, Role::Shoot, Role::Runner]);
+    assert_eq!(stats(&s).failures, 2 + killed.len() as u64);
 
     s.set_two_player(false);
     play_to_result(&mut s);
@@ -373,7 +385,7 @@ fn manual_fire_can_end_a_patch_for_the_rest_of_a_duel_and_its_aftermath() {
         steps(&mut s, FIXED_HZ);
         let g = s.grass().unwrap();
         let o = g.observe();
-        assert!(o.tissues.iter().all(|t| t.organism != 2));
+        assert!(o.tissues.iter().all(|t| t.organism != parent));
         assert!(o.tissues.len() <= CAPACITY);
         assert!(g.carriers.attached.len() <= CAPACITY);
         assert!(g.carriers.clips.len() <= CAPACITY);

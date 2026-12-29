@@ -174,12 +174,7 @@ fn bed_with_limit(shape: GrainShape, shoot: bool, reserves: u64, limit: usize) -
     config.max_organisms = config.max_organisms.min(limit);
     let mut plants = Plants::new(config, 309).unwrap();
     let c = Carriers::default();
-    let env = Habitat {
-        land,
-        light: None,
-        current: &[],
-        carriers: &c,
-    };
+    let env = Habitat::new(land, &c);
     let batch = plants
         .admit(&spec, policy.origin, Some(policy.support), &env)
         .unwrap();
@@ -298,7 +293,7 @@ fn bounded_rooting_through_combat_and_aftermath() {
     }
 }
 
-fn break_tissue(s: &mut ScorchedState, id: u64) {
+pub(super) fn break_tissue(s: &mut ScorchedState, id: u64) {
     let damage = s.duel.grass.as_mut().unwrap().damage.as_mut().unwrap();
     assert!(damage.absorb(engine_rapier::grass::damage::TISSUE | id, 1.));
     s.duel.finish_grass_damage(&s.physics, &[]);
@@ -464,12 +459,7 @@ fn a_full_bed_or_a_new_neighbor_refuses_a_root_without_eviction_or_spending() {
         let site = roots(&occupied).policy.attempt(1).unwrap().site;
         let mut g = occupied.duel.grass.take().unwrap();
         let land = Land::new(&occupied.duel, &occupied.physics);
-        let env = Habitat {
-            land,
-            light: None,
-            current: &[],
-            carriers: &g.carriers,
-        };
+        let env = Habitat::new(land, &g.carriers);
         let id = g
             .plants
             .seed(

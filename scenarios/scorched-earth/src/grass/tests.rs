@@ -3,7 +3,7 @@ use super::*;
 const SHAPES: [GrainShape; 2] = [GrainShape::Round, GrainShape::Hexagon];
 
 fn client(seed: u64) -> ScorchedState {
-    client_with(seed, Preset::Recovering)
+    client_with(seed, ScorchedConfig::default().grass)
 }
 
 fn client_with(seed: u64, grass: Preset) -> ScorchedState {
@@ -60,7 +60,12 @@ fn play_to_result(s: &mut ScorchedState) {
 }
 
 fn total(o: &plants::Observation) -> plants::Resources {
-    std::array::from_fn(|i| o.tissues.iter().map(|t| t.stores[i]).sum())
+    let seed = o
+        .grass_seeds
+        .pending
+        .as_ref()
+        .map_or([0; 3], |s| s.grass.traits.starting_reserves);
+    std::array::from_fn(|i| seed[i] + o.tissues.iter().map(|t| t.stores[i]).sum::<u64>())
 }
 
 #[test]
@@ -268,12 +273,7 @@ fn the_live_tank_footprint_blocks_a_shoot_without_changing_the_dirt() {
     let cell = [x, y + 1];
     let position = foot(&soil, cell) + Vec2::Y * 0.5;
     let available = |s: &ScorchedState| {
-        let env = Habitat {
-            land: Land::new(&s.duel, &s.physics),
-            light: None,
-            current: &[],
-            carriers: &s.grass().unwrap().carriers,
-        };
+        let env = Habitat::new(Land::new(&s.duel, &s.physics), &s.grass().unwrap().carriers);
         assert!(env.space_available([x, y], Role::Root, 2));
         env.space_available(cell, Role::Shoot, 2)
     };
@@ -438,4 +438,5 @@ mod combat;
 mod duel;
 mod qualification;
 mod recovery;
+mod seeds;
 mod transfers;

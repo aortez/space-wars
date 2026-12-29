@@ -384,7 +384,7 @@ fn ceiling_light_contract_canonical_silhouettes_block_without_aabb_shadows() {
                 let samples = OpticalScene {
                     footprints: &[],
                     polygons: &[],
-                    geometry: Some(&snapshot),
+                    geometry: Some(OpticalWorld::Room(&snapshot)),
                     transparent: &[],
                 }
                 .query_light(0, 0, std::slice::from_ref(&source), &receivers)

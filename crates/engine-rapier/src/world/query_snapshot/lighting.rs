@@ -84,10 +84,20 @@ impl QuerySnapshot {
         &'a self,
         footprints: &'a [OpaqueFootprint],
     ) -> Result<LightingVisibility<'a>, LightingError> {
+        self.terrain_lighting_visibility_excluding(footprints, &[])
+    }
+
+    /// A host can supply its own optical surfaces for selected colliders
+    /// (for instance, Clock's soil) alongside opaque terrain chunks.
+    pub fn terrain_lighting_visibility_excluding<'a>(
+        &'a self,
+        footprints: &'a [OpaqueFootprint],
+        transparent: &[ColliderId],
+    ) -> Result<LightingVisibility<'a>, LightingError> {
         if footprints.len() > 64 {
             return Err(LightingError::Capacity);
         }
-        self.admit_lighting(footprints, &[], 131_072)
+        self.admit_lighting(footprints, transparent, 131_072)
     }
 
     fn admit_lighting<'a>(
