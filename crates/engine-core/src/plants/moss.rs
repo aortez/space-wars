@@ -109,6 +109,19 @@ impl Moss {
         env: &impl Environment,
         lit: impl Fn(TissueId) -> bool,
     ) -> Plan {
+        self.plan_with_surface(o, env, lit, |_, _| true)
+    }
+
+    /// In a crater, adjacent air cells can have their feet on opposite
+    /// walls. Hosts tracking the original faces can reject that crossing
+    /// and still consider the parent's other neighbors in the same turn.
+    pub fn plan_with_surface(
+        &self,
+        o: &Observation,
+        env: &impl Environment,
+        lit: impl Fn(TissueId) -> bool,
+        joined: impl Fn(&Tissue, [i32; 2]) -> bool,
+    ) -> Plan {
         let mut plan = Plan::default();
         if !o
             .tick
@@ -171,7 +184,9 @@ impl Moss {
                     Limit::Occupied
                 } else if !env.support_valid(Some(self.support), cell) {
                     Limit::Support
-                } else if !env.space_available(cell, Role::Moss, TISSUE_SIZE) {
+                } else if !env.space_available_on(Some(self.support), cell, Role::Moss, TISSUE_SIZE)
+                    || !joined(t, cell)
+                {
                     Limit::Space
                 } else if (0..3).any(|i| available[i] < cost[i]) {
                     Limit::Resource

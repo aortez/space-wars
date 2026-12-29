@@ -58,36 +58,26 @@ impl Bed {
                 .or(contact.map(|r| r.support))
                 .map(|s| physics::primary_body(PhysicsId::new(s.body)));
             let pose = self.poses[&t.id];
-            let (foot, radius, exposed) = if t.role == Role::Moss {
-                let a = self.moss.as_ref().unwrap().anchors[&t.id];
-                let covered = a.buried && body.is_some();
-                // The same thin soft section as a blade, with a disk half
-                // the height of the 0.34 m cushion. A covering cell is hard
-                // terrain. Only a solved press on its face can load the mat.
-                let reach = if covered { a.reach() } else { -a.reach() };
-                (pose.position + pose.up * reach, 0.17, !covered)
-            } else if matches!(t.role, Role::Root | Role::Runner) {
-                (pose.position, 0.10, true)
+            let site = if t.role == Role::Moss {
+                self.moss.as_ref().unwrap().anchors[&t.id].damage_site(pose, 1., body.is_some())
             } else {
-                (
-                    pose.position - pose.up * 0.5,
-                    (0.5 * shoot_height(&t)).min(0.45),
-                    true,
-                )
-            };
-            let position = foot + pose.up * radius;
-            damage.place(
-                physics,
-                t.id,
-                body,
+                let (foot, radius) = if matches!(t.role, Role::Root | Role::Runner) {
+                    (pose.position, 0.10)
+                } else {
+                    (
+                        pose.position - pose.up * 0.5,
+                        (0.5 * shoot_height(&t)).min(0.45),
+                    )
+                };
                 DamageSite {
                     foot,
-                    center: position,
+                    center: foot + pose.up * radius,
                     radius,
-                    exposed,
-                    contact_radius: if t.role == Role::Moss { 0.5 } else { radius },
-                },
-            );
+                    exposed: true,
+                    contact_radius: radius,
+                }
+            };
+            damage.place(physics, t.id, body, site);
         }
     }
 

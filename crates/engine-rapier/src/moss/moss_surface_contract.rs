@@ -762,3 +762,18 @@ fn contour_surfaces_carry_moss_around_a_round_rock() {
     assert!(living.iter().any(|t| t.cell[0] >= 8 && t.cell[1] <= 6));
     assert!(living.len() >= 12, "{living:?}");
 }
+
+#[test]
+fn adjacent_air_may_wrap_a_corner_but_cannot_bridge_opposite_walls() {
+    let top = Anchor {
+        up: [0, 1],
+        material: DIRT,
+        loose: false,
+        buried: false,
+    };
+    let corner = Anchor { up: [1, 1], ..top };
+    let opposite = Anchor { up: [-1, 0], ..top };
+    assert!(top.touches([2, 4], corner, [3, 4]));
+    assert!(top.touches([2, 4], top, [3, 4]));
+    assert!(!top.touches([2, 4], opposite, [3, 4]));
+}

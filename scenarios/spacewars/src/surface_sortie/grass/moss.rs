@@ -1,6 +1,7 @@
 //! Mixed planetary habitat. The host owns placement and surface identity.
 //! The shared moss policy owns every subsequent growth decision.
 use super::*;
+pub(super) use engine_rapier::moss::Anchor;
 use plants::moss::{self, Moss};
 
 const STREAM: u64 = 0x4d4f_5353_5f53_0001;
@@ -42,45 +43,6 @@ pub struct MossObservation {
     pub accepted: plants::Resources,
     pub simultaneous: u64,
     pub neighbor_checks: usize,
-}
-
-/// Fixed in the material frame. A crop changes the coordinates of both
-/// points, but never changes the offset or selects a replacement neighbor.
-#[derive(Clone, Copy)]
-pub(super) struct Anchor {
-    pub loose: bool,
-    pub buried: bool,
-    pub up: [i32; 2],
-    pub material: MaterialId,
-}
-
-impl Anchor {
-    pub fn reach(self) -> f32 {
-        if self.up.contains(&0) {
-            0.5
-        } else {
-            std::f32::consts::FRAC_1_SQRT_2
-        }
-    }
-
-    /// A rotating grain packs back into the receiving grid. Select the
-    /// nearest of its eight faces by direction, never by free space.
-    pub fn pack(&mut self, normal: Vec2) {
-        self.up = FACES
-            .into_iter()
-            .chain([[1, 1], [-1, 1], [1, -1], [-1, -1]])
-            .max_by(|&a, &b| {
-                vector(a)
-                    .normalized()
-                    .dot(normal)
-                    .total_cmp(&vector(b).normalized().dot(normal))
-            })
-            .unwrap();
-    }
-
-    pub fn source(self, cell: [i32; 2]) -> [i32; 2] {
-        [cell[0] - self.up[0], cell[1] - self.up[1]]
-    }
 }
 
 pub(super) fn material(r: &RootUptake<'_>, cell: [i32; 2]) -> Option<MaterialId> {
