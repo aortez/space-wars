@@ -69,6 +69,10 @@ fn create(
                 config.grass = Preset::Sparse;
                 None
             }
+            "evergreen-round" => Some(ScorchedState::evergreen_trial(GrainShape::Round, seed)),
+            "evergreen" | "evergreen-angular" => {
+                Some(ScorchedState::evergreen_trial(GrainShape::Hexagon, seed))
+            }
             "moss-round" => Some(ScorchedState::moss_trial(GrainShape::Round, seed)),
             "moss" | "moss-angular" => Some(ScorchedState::moss_trial(GrainShape::Hexagon, seed)),
             "grass-round" => Some(ScorchedState::grass_trial(GrainShape::Round, seed)),
@@ -536,6 +540,54 @@ mod tests {
                         > 80,
                     "both physical tank hulls must be visible"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn evergreen_trial_shows_roots_both_tanks_and_failed_sites() {
+        use crate::raster::{RasterOptions, RasterRenderer};
+        for (seed, grips, label) in [(320, 56, "2 trees"), (640, 28, "Skipped 1")] {
+            let scene = ScorchedClient {
+                profile: None,
+                state: ScorchedState::evergreen_trial(
+                    engine_rapier::terrain::GrainShape::Hexagon,
+                    seed,
+                ),
+            };
+            for viewport in [Viewport::new(800., 480.), Viewport::new(1024., 768.)] {
+                let frames = scene.render_frames(viewport);
+                let overlay =
+                    crate::render::raster_text_overlay(&frames, viewport, scene.frame_layout());
+                for caption in [
+                    "EVERGREENS",
+                    label,
+                    "PARKED",
+                    "YOU",
+                    "Reset",
+                    &format!("{grips} root grips"),
+                ] {
+                    assert!(
+                        overlay.iter().any(|t| t.text.contains(caption)),
+                        "{caption}"
+                    );
+                }
+                assert!(!overlay.iter().any(|t| t.text == "Live fire"));
+                let image = RasterRenderer::new().image_from_frames_with_layout(
+                    &frames,
+                    viewport,
+                    scene.frame_layout(),
+                    RasterOptions::default(),
+                );
+                let pixels = image.to_rgb8().unwrap();
+                let count = pixels
+                    .as_slice()
+                    .iter()
+                    .filter(|p| {
+                        p.g.abs_diff(128) <= 1 && p.r.abs_diff(23) <= 1 && p.b.abs_diff(90) <= 1
+                    })
+                    .count();
+                assert!(count > 40, "evergreen sprays at {viewport:?}");
             }
         }
     }

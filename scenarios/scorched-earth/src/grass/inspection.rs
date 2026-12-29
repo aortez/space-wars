@@ -110,6 +110,9 @@ impl Trial {
             "intake": o.ledger.intake, "maintenance": o.ledger.maintenance, "growth": o.ledger.growth,
             "results": o.ledger.results.iter().map(|r|format!("{r:?}")).collect::<Vec<_>>(),
         });
+        if let Some(grove) = &self.grove {
+            report["evergreen"] = grove.inspection();
+        }
         if let Some(bed) = &self.moss {
             let c = &o.config;
             let i = Role::Moss.index();

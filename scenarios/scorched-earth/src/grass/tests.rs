@@ -30,7 +30,7 @@ fn configured(config: ScorchedConfig) -> ScorchedState {
     )
 }
 
-fn steps(state: &mut ScorchedState, n: u32) {
+pub(super) fn steps(state: &mut ScorchedState, n: u32) {
     for _ in 0..n {
         ScorchedScenario::step(state, &[], Duration::from_secs_f32(DT));
     }
@@ -59,7 +59,7 @@ fn play_to_result(s: &mut ScorchedState) {
     panic!("duel did not end");
 }
 
-fn total(o: &plants::Observation) -> plants::Resources {
+pub(super) fn total(o: &plants::Observation) -> plants::Resources {
     let seed = o
         .grass_seeds
         .pending

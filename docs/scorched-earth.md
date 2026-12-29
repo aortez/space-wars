@@ -153,6 +153,82 @@ The walkthrough uses `SPACEWARS_SCORCHED_TRIAL=rooting` to isolate
 clipping recovery from seed dispersal. To disable both, set
 `SPACEWARS_SCORCHED_TRIAL=established` before launching the duel.
 
+## Two pines on the hills (#320)
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=evergreen cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 320 --config-dir "$(mktemp -d)"
+```
+
+Watch the grass between the trees turn amber. The lower branches cast
+shade on three blades and two moss cushions. Look up as the pines shed
+some of their own shaded needles. The gold dots below ground show which
+roots still grip the dirt. **Limb load** shows the most heavily loaded
+wood joint as a percentage of its safe load. **Growth energy** adds up
+the energy the trees have spent on growth. **Bed in shade** counts the
+grass and moss receivers that lost some sunlight at the last reading.
+
+Drive either tank with the guns parked. **Reset** restores the original
+trees and hill. **Dirt shape** switches between Angular and Round.
+Use `SPACEWARS_SCORCHED_TRIAL=evergreen-round` to start on Round dirt.
+**J** leaves the experiment for the barrage scene. Ordinary duels still
+grow grass and moss alone. Crater transfer and live fire around trees
+belong to #321 and #322.
+
+### Where the trees fit
+
+The trial plants the usual grass and moss first. A separate seeded search
+tries one site on each half of the hill, favoring a crown over grass.
+The trunks start at least 15 m apart and 9.5 m from the tanks horizontally.
+The muzzle needs 7.5 m of horizontal clearance. The search checks every
+root against real dirt and leaves occupied sites alone. A slope can take
+the trunk foot one extra half-meter cell down.
+
+The placement test samples seeds 0 through 990 in steps of ten, plus 19,
+309 and the maximum unsigned 64-bit seed. The terrain, tanks and starting
+grass and moss matched the controls in all 206 comparisons across the two
+dirt shapes. The test checks the actual wood boxes for intersections.
+
+A separate run advanced seeds 0 through 999 for one second each. On each
+dirt shape, 822 fields admitted both trees, 177 admitted one and one
+admitted neither. Try **640** for a single pine and **995** for two
+skipped sites. No tree lost a grip or broke a limb during that first
+second. Over five minutes on seed 320, each pine kept its 54 wood
+segments and 28 grips and spent 233 energy on growth.
+
+### What the trial owns
+
+Each pine imports the shared [Garden Lab conifer](garden-lab.md#the-saved-conifer-229)
+at age 600 with 28 roots, 54 wood segments, 36 needle sprays and one cone. It brings
+6,422 nutrient units, 6,326 water and 6,326 energy once. The tree lattice
+has one-meter spacing. Each moving root samples the half-meter hill cell
+at its actual position. The root plate has mass and finite grips on the
+terrain body. Wood hinges and grips carry the load in the duel's normal
+gravity, with no settling script.
+
+Every 60 physics steps, the tree and ground cover share one overhead light
+reading. Wood casts a solid shadow. A needle spray passes 60% of the light
+through its disk. The ground cover takes the first turn at free space.
+Each tree then pays for upkeep and growth from its own stores and current
+intake. Inspect `scorched_grass.evergreen` in `spacewars-cli status` for
+placement misses, stores, intake, costs, loads and deferred growth.
+
+| Budget | Per tree | Two trees plus the existing bed |
+| --- | ---: | ---: |
+| Tissue slots | 195 | 454 including 64 for grass and moss |
+| Organism slots | 97 | 202 including 8 for the bed |
+| Wood bodies | 96 | 192 plus two root plates |
+| Wood hinges and root grips | 96 + 35 | 262 |
+| Sprays and cones | 64 | 128 |
+| Light receivers per second | 64 tips + 64 probes | 320 including the bed |
+
+Each tree reserves an organism slot for every possible broken hinge.
+The species limits a single tree to 160 tissues. Retained wood and its
+foliage count against their limits even after the tissue dies or falls.
+New growth waits when a limit is full. The trial admits no new trees
+from cones. It keeps the latest readings and running totals. Leaving
+the hills or resetting releases the whole scene.
+
 ## Grass and moss trial (#316)
 
 ```sh
