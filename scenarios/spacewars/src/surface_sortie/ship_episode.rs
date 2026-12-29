@@ -260,7 +260,7 @@ impl SurfaceSortieState {
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         let settle_progress = self.free_flight_observation(player).map_or(0.0, |f| {
-            if f.landing.phase == LandingPhase::Landed {
+            if orders.want_land && f.landing.phase == LandingPhase::Landed {
                 1.0
             } else {
                 0.0

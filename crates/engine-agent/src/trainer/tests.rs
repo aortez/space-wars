@@ -2267,4 +2267,150 @@ fn spacewars_ship_curriculum_balances_touchdown_liftoff_and_review_parity() {
         .filter(|pair| pair[0].seed() % 2 == 1 && (pair[0].seed() >> 1) % 2 == 1)
         .count();
     assert_eq!((touchdowns, grounded, tilted), (4, 2, 2));
+
+    // B1 regression: singleton primary batches (count=1 and count=2 at T2) must
+    // cycle through touchdowns, grounded takeoffs, and tilted recoveries across
+    // 4 consecutive generations and robust samples.
+    for count in [1usize, 2] {
+        let mut td = 0usize;
+        let mut gr = 0usize;
+        let mut ti = 0usize;
+        for generation in 0..4u64 {
+            let batch = creature_task::curriculum_training_cases(
+                CreatureTask::SpacewarsShip,
+                42,
+                generation,
+                2,
+                count,
+            )
+            .unwrap();
+            let s = batch[0][0].seed();
+            if s % 2 == 0 {
+                td += 1;
+            } else if (s >> 1) % 2 == 0 {
+                gr += 1;
+            } else {
+                ti += 1;
+            }
+        }
+        assert_eq!(
+            (td, gr, ti),
+            (2, 1, 1),
+            "singleton T2 batch (count={count}) must visit 2 touchdowns, 1 grounded, 1 tilted in 4 gens"
+        );
+    }
+
+    // B2 regression: multi-review batches (count=6, 8, 12) must not pin fixed
+    // previous-tier review slots to one parity or exclude grounded takeoff.
+    for count in [6usize, 8, 12] {
+        // T3 reviewing T2 (tier-1 slot): must exercise touchdown, grounded, and tilted.
+        let mut t2_td = 0usize;
+        let mut t2_gr = 0usize;
+        let mut t2_ti = 0usize;
+        let primary_t3 = creature_task::curriculum_primary_slots(3, count);
+        for generation in 0..8u64 {
+            for sample in 0..3usize {
+                let batch = creature_task::curriculum_robust_cases(
+                    CreatureTask::SpacewarsShip,
+                    42,
+                    generation,
+                    sample,
+                    3,
+                    count,
+                )
+                .unwrap();
+                for pair in &batch[primary_t3..] {
+                    if pair[0].pattern() == CoursePattern::SpacewarsShip(P::ShipLanding) {
+                        let s = pair[0].seed();
+                        if s % 2 == 0 {
+                            t2_td += 1;
+                        } else if (s >> 1) % 2 == 0 {
+                            t2_gr += 1;
+                        } else {
+                            t2_ti += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            t2_td > 0 && t2_gr > 0 && t2_ti > 0,
+            "T3 review (count={count}) must exercise T2 touchdowns, grounded takeoffs, and tilted recoveries (got td={t2_td} gr={t2_gr} ti={t2_ti})"
+        );
+
+        // T4 reviewing T3 (tier-1 slot): must exercise both hover (even) and weave (odd).
+        let mut t3_even = 0usize;
+        let mut t3_odd = 0usize;
+        let primary_t4 = creature_task::curriculum_primary_slots(4, count);
+        for generation in 0..4u64 {
+            let batch = creature_task::curriculum_training_cases(
+                CreatureTask::SpacewarsShip,
+                42,
+                generation,
+                4,
+                count,
+            )
+            .unwrap();
+            for pair in &batch[primary_t4..] {
+                if pair[0].pattern() == CoursePattern::SpacewarsShip(P::ShipGunnery) {
+                    if pair[0].seed() % 2 == 0 {
+                        t3_even += 1;
+                    } else {
+                        t3_odd += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            t3_even > 0 && t3_odd > 0,
+            "T4 review (count={count}) must exercise both T3 hover and weave targets (got {t3_even}/{t3_odd})"
+        );
+
+        // T2 reviewing T0: must exercise both stationary (even) and moving (odd).
+        let mut t0_even = 0usize;
+        let mut t0_odd = 0usize;
+        let primary_t2 = creature_task::curriculum_primary_slots(2, count);
+        for generation in 0..8u64 {
+            let batch = creature_task::curriculum_training_cases(
+                CreatureTask::SpacewarsShip,
+                42,
+                generation,
+                2,
+                count,
+            )
+            .unwrap();
+            for pair in &batch[primary_t2..] {
+                if pair[0].pattern() == CoursePattern::SpacewarsShip(P::ShipFlight) {
+                    if pair[0].seed() % 2 == 0 {
+                        t0_even += 1;
+                    } else {
+                        t0_odd += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            t0_even > 0 && t0_odd > 0,
+            "T2 review (count={count}) must exercise both T0 stationary and moving targets (got {t0_even}/{t0_odd})"
+        );
+    }
+
+    // Mixed-pattern qualification balances parity/subtype within each chosen pattern.
+    let all_patterns: Vec<CoursePattern> = P::ALL
+        .into_iter()
+        .map(CoursePattern::SpacewarsShip)
+        .collect();
+    let qual =
+        creature_task::qualification_cases(CreatureTask::SpacewarsShip, 236, 8, &all_patterns);
+    let qual_t2: Vec<u64> = qual
+        .iter()
+        .filter(|pair| pair[0].pattern() == CoursePattern::SpacewarsShip(P::ShipLanding))
+        .map(|pair| pair[0].seed())
+        .collect();
+    if qual_t2.len() >= 2 {
+        assert!(
+            qual_t2.iter().any(|&s| s % 2 == 0) && qual_t2.iter().any(|&s| s % 2 == 1),
+            "mixed qualification T2 cases must include both touchdown and lift-off (got {qual_t2:?})"
+        );
+    }
 }

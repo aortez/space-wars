@@ -491,6 +491,12 @@ impl ShipTrainingEpisode {
                     break;
                 }
             }
+            if !state
+                .free_flight_observation(0)
+                .is_some_and(|f| f.landing.phase == LandingPhase::Landed)
+            {
+                return Err("grounded takeoff ship failed to settle onto landing pad");
+            }
             goal_spec = GoalSpec::PlanetArc {
                 bearing: pad_bearing + goal_offset,
                 altitude: goal_alt,
@@ -2072,9 +2078,52 @@ mod tests {
                     .free_flight_observation(0)
                     .expect("primary ship at tick 0");
                 assert_eq!(
+                    start.landing.phase,
+                    LandingPhase::Landed,
+                    "grounded takeoff seed={seed} right={entrance_right} must start Landed (got {:?})",
+                    start.landing
+                );
+                assert_eq!(
                     start.landing.supported_feet, 2,
                     "grounded takeoff seed={seed} right={entrance_right} must start with both feet supported (got {:?})",
                     start.landing
+                );
+                // Live and training observations must agree on settle_progress=0.0
+                // when sitting physically Landed with an ascent order (want_land=false).
+                let sensor = ep.shared_sensor().unwrap();
+                let mut train_obs = CreatureObservation::default();
+                let mut live_obs = CreatureObservation::default();
+                ep.observation_into(&sensor, &mut train_obs).unwrap();
+                ep.state
+                    .ship_creature_observation_with_orders_into(
+                        0,
+                        &sensor,
+                        ep.orders,
+                        ShipControls::default(),
+                        0.0,
+                        &mut live_obs,
+                    )
+                    .unwrap();
+                assert_eq!(train_obs.ship_extras[4], 0.0);
+                assert_eq!(
+                    live_obs.ship_extras[4], 0.0,
+                    "live observation must report settle_progress=0 on a landed ship with want_land=false"
+                );
+                let mut land_orders = ep.orders;
+                land_orders.want_land = true;
+                ep.state
+                    .ship_creature_observation_with_orders_into(
+                        0,
+                        &sensor,
+                        land_orders,
+                        ShipControls::default(),
+                        0.0,
+                        &mut live_obs,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    live_obs.ship_extras[4], 1.0,
+                    "live observation must report settle_progress=1 when landed with want_land=true"
                 );
                 assert!(
                     start.landing.angle_degrees < 10.0,

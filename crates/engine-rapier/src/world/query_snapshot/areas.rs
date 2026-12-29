@@ -84,6 +84,7 @@ impl PhysicsWorld {
             || !finite_vec2(anchor_position)
             || !angle.is_finite()
             || !anchor_angle.is_finite()
+            || !valid_shape(shape)
         {
             return None;
         }

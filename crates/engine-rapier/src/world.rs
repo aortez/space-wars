@@ -4412,7 +4412,7 @@ impl PhysicsWorld {
         position: Vec2,
         angle: f32,
     ) -> Option<bool> {
-        if !finite_vec2(position) || !angle.is_finite() {
+        if !finite_vec2(position) || !angle.is_finite() || !valid_shape(shape) {
             return None;
         }
         let collider = self.raw.colliders.get(self.collider_handle(id)?)?;
