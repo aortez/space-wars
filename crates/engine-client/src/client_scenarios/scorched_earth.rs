@@ -80,7 +80,7 @@ impl ClientScenario for ScorchedClient {
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
         let mut primary = controls(input);
-        if self.state.grass().is_some() {
+        if self.state.grass().is_some_and(|g| !g.armed()) {
             // The observation trial holds fire. Let the D-pad drive the
             // shading tank directly, including on a single-stick cabinet.
             if primary.drive == 0.0 {
@@ -302,6 +302,33 @@ mod tests {
             panic!("expected tank controls");
         };
         assert_eq!((c.drive, c.aim), (-1., 0.));
+    }
+
+    #[test]
+    fn live_fire_returns_the_d_pad_to_aim_and_keeps_the_other_tank_parked() {
+        let mut client = ScorchedClient {
+            state: ScorchedState::grass_trial(engine_rapier::terrain::GrainShape::Round, 309),
+        };
+        let mut keys = ClientInput::default();
+        let mut step = |input: &mut ClientInput| {
+            let actions = client.map_input(input, false);
+            client.step(&actions, Duration::from_secs_f32(1. / 60.));
+            client.state.tank_summary(0)
+        };
+        keys.press(GameKey::P1Wing);
+        let start = step(&mut keys);
+        keys.clear();
+        keys.press(GameKey::NesLeft);
+        assert!(step(&mut keys).1 < start.1);
+        keys.clear();
+        keys.press(GameKey::P1Laser);
+        assert_eq!(step(&mut keys).3, 1);
+        keys.clear();
+        for _ in 0..320 {
+            step(&mut keys);
+        }
+        assert_eq!(client.state.tank_summary(1).3, 0);
+        assert!(client.state.grass().unwrap().armed());
     }
 
     #[test]

@@ -2,6 +2,20 @@ use super::*;
 
 const SHAPES: [GrainShape; 2] = [GrainShape::Round, GrainShape::Hexagon];
 
+fn configured(config: ScorchedConfig) -> ScorchedState {
+    let mut s = ScorchedState::new(
+        ScorchedConfig {
+            cpu_driving: false,
+            ..config
+        },
+        309,
+    );
+    s.duel.firing = false;
+    s.duel.loose.track_release_origins(true);
+    s.duel.grass = Some(Box::new(Trial::new(&s.duel, &s.physics)));
+    s
+}
+
 fn steps(state: &mut ScorchedState, n: u32) {
     for _ in 0..n {
         ScorchedScenario::step(state, &[], Duration::from_secs_f32(DT));
@@ -381,4 +395,5 @@ fn hill_light_refuses_an_extra_batch_and_a_repeated_step() {
     assert_eq!(sample(&mut publisher, &tissues), Err(LightingError::Stale));
 }
 
+mod combat;
 mod transfers;
