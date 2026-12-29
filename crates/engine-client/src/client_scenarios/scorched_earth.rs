@@ -117,6 +117,10 @@ impl ClientScenario for ScorchedClient {
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::EqualHorizontal
     }
+    fn reset_round(&mut self) -> bool {
+        self.state.command(scenario_scorched_earth::Command::Reset);
+        true
+    }
     fn configure_remote_seats(
         &mut self,
         _local_views: Vec<usize>,
@@ -403,6 +407,13 @@ mod tests {
                 RasterOptions::default(),
             );
             let pixels = image.to_rgb8().unwrap();
+            // Green blades share the ordinary tank view at either aspect ratio.
+            let green = pixels
+                .as_slice()
+                .iter()
+                .filter(|p| p.g > 200 && p.r < 165 && p.b < 130)
+                .count();
+            assert!(green > 15, "{green} grass pixels at {viewport:?}");
             for (r, g, b) in [(97_u8, 207_u8, 171_u8), (245, 135, 79)] {
                 assert!(
                     pixels

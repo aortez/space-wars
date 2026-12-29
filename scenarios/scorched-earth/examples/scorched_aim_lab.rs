@@ -41,6 +41,7 @@ fn run(args: &Args) -> Value {
     let mut state = if args.case == "duel" {
         ScorchedState::new(
             ScorchedConfig {
+                grass: scenario_scorched_earth::grass::Preset::Bare,
                 shape,
                 demo: true,
                 cpu_footing: [true; 2],

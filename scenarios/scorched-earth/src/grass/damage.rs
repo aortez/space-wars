@@ -1,4 +1,4 @@
-//! The live-fire trial uses the duel's own round traces and solver loads.
+//! Grass receives damage from the duel's own round traces and solver loads.
 //! There are no plant colliders. All work goes through the shared tissue law.
 use super::*;
 use engine_rapier::{
@@ -13,6 +13,10 @@ pub(super) struct Hits {
 }
 
 impl Trial {
+    pub(super) fn enable_damage(&mut self) {
+        self.damage = Some(Damage::new(&self.plants, host::SHELL_QUERY));
+    }
+
     pub fn weapon_losses(&self) -> (u64, u64) {
         (self.hits.projectile, self.hits.blast)
     }
@@ -118,7 +122,7 @@ impl Duel {
         if g.armed() || g.cut_started() {
             return;
         }
-        g.damage = Some(Damage::new(&g.plants, host::SHELL_QUERY));
+        g.enable_damage();
         self.firing = true;
         // Both tanks are under manual control in the range. Make their
         // first shots available after any length of time watching growth.

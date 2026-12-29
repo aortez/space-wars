@@ -44,6 +44,7 @@ fn capture(args: &Args) -> Result<(ScorchedState, TravelGoal), String> {
     };
     let mut state = ScorchedScenario::init(
         ScorchedConfig {
+            grass: scenario_scorched_earth::grass::Preset::Bare,
             shape: if args.shape == "round" {
                 GrainShape::Round
             } else {

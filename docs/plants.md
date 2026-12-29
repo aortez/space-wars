@@ -764,7 +764,8 @@ without the bed. An approaching ship applies no load in flight. Its landing
 breaks two shoots. Roots and runners under the surface follow the soil
 through the existing edit and transfer rules.
 
-Spacewars and the [Scorched live fire trial](scorched-earth.md#live-fire-311)
+Spacewars, [Scorched duels](scorched-earth.md#living-hills-in-ordinary-duels-312)
+and the [Scorched live fire trial](scorched-earth.md#live-fire-311)
 share a [damage adapter](../crates/engine-rapier/src/grass/damage.rs).
 It uses the reference soft tissue, with 0.0005 m³ per size unit and a 0.01 m
 thick section deforming over 0.1 m. A new size-one shoot can absorb

@@ -357,7 +357,7 @@ impl Duel {
         }
     }
     pub(crate) fn is_cpu_controlled(&self, player: usize) -> bool {
-        if self.external_seats[player].is_some() {
+        if self.external_seats[player].is_some() || self.grass_experiment().is_some() {
             return false;
         }
         self.config.demo || (!self.config.two_player && player != self.selected)
@@ -813,8 +813,7 @@ impl Duel {
                     continue;
                 }
                 self.advance_plot(physics, player);
-                if self.grass.is_none()
-                    && self.is_cpu_controlled(player)
+                if self.is_cpu_controlled(player)
                     && self.tick >= self.tanks[player].next_shot
                     && self.bot_allows_fire(player)
                     && (!self.config.cpu_driving
