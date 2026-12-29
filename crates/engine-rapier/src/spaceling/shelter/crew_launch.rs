@@ -761,9 +761,11 @@ impl CrewLauncher {
                 self.settle = 0.0;
                 // If the dry tank snagged at an angle on the booster's left
                 // nose corner and stalled against the grip limit, release
-                // briefly so gravity seats it flat before re-gripping.
-                if self.elapsed > 2.5
-                    && tank_err < -0.04
+                // briefly so gravity seats it flat before re-gripping. Also
+                // rescue a prolonged stall in `(-0.04, -0.012)` (e.g. tilted
+                // against the right stop post) without affecting normal seating.
+                if ((self.elapsed > 2.5 && tank_err < -0.04)
+                    || (self.elapsed > 6.0 && !(min_err..=0.014).contains(&tank_err)))
                     && suit.relative_speed.abs() < 0.08
                     && self.cooldown <= 0.0
                 {

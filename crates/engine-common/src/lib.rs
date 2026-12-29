@@ -2735,6 +2735,14 @@ pub struct ClockSpaceportMonument {
     /// onto the spaceport loading bay for direct reuse on the next flight.
     #[serde(default)]
     pub tank_salvaged: bool,
+    /// True when the prior flight's spent Stage-1 `HeavyBooster` (or its cut
+    /// `75 kg` alloy ingot) is intact inside Clock bounds and ready to recycle.
+    #[serde(default)]
+    pub booster_salvageable: bool,
+    /// True once a `75 kg` alloy ingot cut from the spent Stage-1
+    /// `HeavyBooster` has been carried onto the left foundry apron for reuse.
+    #[serde(default)]
+    pub ingot_salvaged: bool,
 }
 
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,
