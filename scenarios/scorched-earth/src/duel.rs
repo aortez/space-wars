@@ -1089,6 +1089,13 @@ impl ScorchedState {
 
 impl Duel {
     pub(crate) fn observe(&self, physics: &PhysicsWorld) -> Observation {
+        self.observe_with_grass(physics, None)
+    }
+    pub(super) fn observe_with_grass(
+        &self,
+        physics: &PhysicsWorld,
+        grass: Option<&grass::Trial>,
+    ) -> Observation {
         let state = self;
         let motion = |body| {
             let m = state
@@ -1123,6 +1130,9 @@ impl Duel {
             "deposited": state.deposited_cells(), "fields": fields, "grains": grains,
             "tanks": tanks, "shells": state.shells,
         });
+        if let Some(grass) = grass {
+            payload["grass"] = grass.inspection();
+        }
         // Preserve existing observations when the experiment is disabled.
         if let Some(trial) = &state.response {
             payload["dust"] = crate::response::dust::observe(&trial.dust, physics);

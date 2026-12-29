@@ -24,6 +24,40 @@ pub fn physiology() -> Config {
     }
 }
 
+/// Three root/shoot pairs joined by two runners. Health is 100 and each
+/// unit of size brings six units of each reserve, once, at world creation.
+pub fn established_patch(up: [i32; 2]) -> Established {
+    let [x, y] = up;
+    let tissue = |role, size: u16, across: i32, height: i32| EstablishedTissue {
+        role,
+        size,
+        cell: [across * y + height * x, -across * x + height * y],
+        health: 100,
+        stores: [6 * u64::from(size); 3],
+        development: [0; 3],
+        invested: [0; 3],
+        shade_ticks: 0,
+        shortage_ticks: 0,
+        bare_ticks: 0,
+        allocation: 0,
+    };
+    Established {
+        policy: POLICY,
+        age: 0,
+        tissues: vec![
+            tissue(Role::Root, 2, 0, 0),
+            tissue(Role::Shoot, 2, 0, 1),
+            tissue(Role::Runner, 1, 1, 0),
+            tissue(Role::Root, 2, 1, -1),
+            tissue(Role::Shoot, 2, 1, 1),
+            tissue(Role::Runner, 1, -1, 0),
+            tissue(Role::Root, 2, -1, -1),
+            tissue(Role::Shoot, 2, -1, 1),
+        ],
+        connections: vec![[1, 0], [2, 0], [3, 2], [4, 2], [5, 0], [6, 5], [7, 5]],
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Traits {
     pub identity: u64,
