@@ -1052,6 +1052,8 @@ export component MainWindow inherits Window {
     in property <bool> duck-job;
     in property <[string]> duck-action-labels: ["Move", "Jump", "Run", "Dive"];
     in property <string> duck-brain-footer-legend: "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub";
+    in property <string> duck-brain-polar-marker-label: "Haz";
+    in property <color> duck-brain-polar-marker-color: #ff5252;
     in property <bool> duck-can-edit;
     in property <bool> duck-can-edit-workers;
     in property <bool> duck-can-edit-generations;
@@ -4442,6 +4444,8 @@ export component MainWindow inherits Window {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
             identity: root.duck-compare ? (root.duck-inspect == 0 ? root.duck-left-heading : root.duck-right-heading) : root.duck-inspect == 0 ? "Latest" : "Best";
             footer-legend: root.duck-brain-footer-legend;
+            polar-marker-label: root.duck-brain-polar-marker-label;
+            polar-marker-color: root.duck-brain-polar-marker-color;
             action: root.duck-action-labels[clamp(root.duck-action, 0, max(0, root.duck-action-labels.length - 1))];
             status: root.duck-inspect-status; polar: root.duck-polar;
             units: root.duck-units; memory-units: root.duck-memory-units; memory-summary: root.duck-memory-summary;
