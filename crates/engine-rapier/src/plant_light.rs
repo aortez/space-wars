@@ -45,9 +45,18 @@ pub struct WorldOccluders<'a> {
     pub transparent: &'a [ColliderId],
 }
 
+/// A moving canopy above a terrain bed. World-space tips and empty growth
+/// probes share the bed's snapshot, so both layers see each other's shade.
+/// Up to MAX_TISSUES disks and MAX_TISSUES receivers, in request order.
+#[derive(Default)]
+pub struct TerrainCanopy {
+    pub disks: Vec<TranslucentFootprint>,
+    pub receivers: Vec<Receiver>,
+}
+
 enum Scene<'a> {
     Ordinary(WorldOccluders<'a>),
-    Terrain,
+    Terrain(&'a TerrainCanopy),
 }
 
 /// One publication per completed tick, shared by every plant on this support.
@@ -60,6 +69,7 @@ pub struct PlantLight<'a, 'w> {
     tick: u64,
     geometry_generation: u64,
     pub work: crate::world::VisibilityCounters,
+    pub canopy: Vec<lighting::Exposure>,
 }
 impl<'a, 'w> PlantLight<'a, 'w> {
     /// `namespace` must be reserved from physical IDs and other tissue sets;
@@ -134,7 +144,34 @@ impl<'a, 'w> PlantLight<'a, 'w> {
         namespace: u64,
         placed: &dyn Fn(&Tissue) -> Option<engine_core::Vec2>,
     ) -> Result<Self, LightingError> {
-        if tissues.len() > lighting::MAX_RECEIVERS {
+        Self::publish_terrain_with_canopy(
+            publisher,
+            tick,
+            source,
+            roots,
+            tissues,
+            namespace,
+            placed,
+            &TerrainCanopy::default(),
+        )
+    }
+
+    /// Publish a terrain batch together with the foliage above it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_terrain_with_canopy(
+        publisher: &mut LightingPublisher,
+        tick: u64,
+        source: DirectionalSource,
+        roots: &'a RootUptake<'w>,
+        tissues: &[Tissue],
+        namespace: u64,
+        placed: &dyn Fn(&Tissue) -> Option<engine_core::Vec2>,
+        canopy: &TerrainCanopy,
+    ) -> Result<Self, LightingError> {
+        if tissues.len() > lighting::MAX_RECEIVERS
+            || canopy.disks.len() > MAX_TISSUES
+            || canopy.receivers.len() > MAX_TISSUES
+        {
             return Err(LightingError::Capacity);
         }
         Self::measure(
@@ -145,7 +182,7 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             roots,
             tissues,
             namespace,
-            Scene::Terrain,
+            Scene::Terrain(canopy),
             &[],
             &|_| 0.0,
             placed,
@@ -204,7 +241,7 @@ impl<'a, 'w> PlantLight<'a, 'w> {
         placed: &dyn Fn(&Tissue) -> Option<engine_core::Vec2>,
     ) -> Result<Self, LightingError> {
         let external = match &scene {
-            Scene::Terrain => &[][..],
+            Scene::Terrain(_) => &[][..],
             Scene::Ordinary(occluders) => {
                 if occluders.tick != tick {
                     return Err(LightingError::Stale);
@@ -264,7 +301,7 @@ impl<'a, 'w> PlantLight<'a, 'w> {
                 use crate::world::{BodyId, BodyRole, PhysicsId};
                 let body = BodyId::new(PhysicsId::new(s.body), BodyRole::PRIMARY);
                 s == roots.assembly.plant_support()
-                    || (matches!(scene, Scene::Terrain)
+                    || (matches!(scene, Scene::Terrain(_))
                         && placement.is_some()
                         && crate::grass::transfer::body_support(roots.world, body) == Some(s))
             });
@@ -323,8 +360,18 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             })
             .collect();
         let geometry = roots.world.query_snapshot();
+        let mut canopy = Vec::new();
         let visibility = match scene {
-            Scene::Terrain => geometry.terrain_lighting_visibility(&footprints)?,
+            Scene::Terrain(crown) => {
+                let mut view = geometry.terrain_lighting_visibility(&footprints)?;
+                if !crown.disks.is_empty() {
+                    view = view.with_translucent(&crown.disks)?;
+                }
+                for batch in crown.receivers.chunks(lighting::MAX_RECEIVERS) {
+                    canopy.extend(snapshot.query(tick, geometry_generation, batch, &view)?);
+                }
+                view
+            }
             Scene::Ordinary(occluders) => geometry
                 .lighting_visibility(&footprints, occluders.transparent)?
                 .with_translucent(&translucent)?,
@@ -358,6 +405,7 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             tick,
             geometry_generation,
             work: visibility.counters(),
+            canopy,
         })
     }
 

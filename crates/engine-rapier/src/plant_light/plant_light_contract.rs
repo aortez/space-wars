@@ -889,3 +889,58 @@ fn plant_light_contract_a_placed_tissue_shades_and_samples_where_it_lies() {
         Some(LightingError::InvalidInput)
     );
 }
+
+#[test]
+fn terrain_canopy_batches_share_shade_and_commit_atomically() {
+    let (world, terrain, geometry, assembly) = fixture();
+    let r = roots(&world, &terrain, &geometry, &assembly);
+    let bed = [shoot(&assembly, 1, [5, 3])];
+    let center = terrain.cell_center(engine_terrain::CellCoord::new(5, 3));
+    let mut publisher = LightingPublisher::default();
+    let disk = TranslucentFootprint {
+        id: LightId(100, 1),
+        center: center + Vec2::Y * 2.,
+        radius: 0.4,
+        transmits: 0.6,
+    };
+    let mut crown = TerrainCanopy {
+        disks: vec![disk],
+        receivers: vec![
+            Receiver {
+                position: center + Vec2::Y,
+                surface: None
+            };
+            MAX_TISSUES + 1
+        ],
+    };
+    let mut sample = |canopy: &TerrainCanopy| {
+        PlantLight::publish_terrain_with_canopy(
+            &mut publisher,
+            1,
+            full_sun(Vec2::Y),
+            &r,
+            &bed,
+            u64::MAX,
+            &|_| None,
+            canopy,
+        )
+    };
+    assert!(matches!(sample(&crown), Err(LightingError::Capacity)));
+    crown.receivers.pop();
+    crown.disks[0].id = LightId(u64::MAX, 1);
+    assert!(matches!(
+        sample(&crown),
+        Err(LightingError::ConflictingIdentity)
+    ));
+    crown.disks[0] = disk;
+    crown.receivers.last_mut().unwrap().position = center - Vec2::Y;
+    let light = sample(&crown).unwrap();
+    assert_eq!(light.work.rays, MAX_TISSUES as u64 + 1);
+    assert_eq!(light.diagnostic(&bed[0], 1).unwrap().intensity, 600.);
+    assert_eq!(light.canopy[0].intensity, 600.);
+    assert_eq!(
+        light.canopy[MAX_TISSUES - 1].first_blocker,
+        Some(LightId(u64::MAX, 1))
+    );
+    assert!(matches!(sample(&crown), Err(LightingError::Stale)));
+}
