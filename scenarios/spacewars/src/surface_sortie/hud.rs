@@ -295,6 +295,19 @@ impl SurfaceSortieState {
                 "Foundry pad · Kit stowed".into()
             }
         } else if on_foot
+            && let Some(salvage) = self.salvage_observation(player)
+            && (salvage.cutting || salvage.ready_to_cut)
+        {
+            if salvage.cutting {
+                format!(
+                    "TORCH-CUTTING · {} ({:.0}%)",
+                    salvage.target_kind.label(),
+                    salvage.progress * 100.0
+                )
+            } else {
+                format!("Salvage {} · Hold RB / J", salvage.target_kind.label())
+            }
+        } else if on_foot
             && self
                 .forward_outpost_deploy_observation(player)
                 .is_some_and(|d| d.can_deploy)
@@ -685,6 +698,20 @@ impl SurfaceSortieState {
                     return Some(HudPrompt::new("Tipped pod", "Brake + thrust to lift"));
                 }
             }
+            if let Some(salvage) = self.salvage_observation(player)
+                && salvage.cutting
+            {
+                return Some(
+                    HudPrompt::new(
+                        format!("Torch-cutting {}", salvage.target_kind.label()),
+                        format!(
+                            "Keep holding RB / J · yields {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    )
+                    .progress(salvage.progress),
+                );
+            }
             if let Some(prompt) = recovery_prompt(recovery) {
                 return Some(prompt);
             }
@@ -742,8 +769,33 @@ impl SurfaceSortieState {
             return transfer;
         }
         if let Some((tank, readiness)) = boarding {
+            if let Some(salvage) = self.salvage_observation(player)
+                && salvage.cutting
+            {
+                return Some(
+                    HudPrompt::new(
+                        format!("Torch-cutting {}", salvage.target_kind.label()),
+                        format!(
+                            "Keep holding RB / J · yields {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    )
+                    .progress(salvage.progress),
+                );
+            }
             if let Some(claim) = &o.planet_claim {
                 if let Some(prompt) = claim_prompt(claim) {
+                    if let Some(salvage) = self.salvage_observation(player)
+                        && salvage.ready_to_cut
+                    {
+                        return Some(HudPrompt::new(
+                            format!("SALVAGE · {}", salvage.target_kind.label()),
+                            format!(
+                                "Hold RB / J (1.5 s) · cut {:.0} kg foundry alloy",
+                                salvage.yield_mass * 1000.0
+                            ),
+                        ));
+                    }
                     return Some(prompt);
                 }
             } else if let Some(post) = o
@@ -757,6 +809,20 @@ impl SurfaceSortieState {
                         post.capture_status.label(),
                     )
                     .progress(post.capture_progress),
+                );
+            }
+            if let Some(salvage) = self.salvage_observation(player)
+                && salvage.cutting
+            {
+                return Some(
+                    HudPrompt::new(
+                        format!("Torch-cutting {}", salvage.target_kind.label()),
+                        format!(
+                            "Keep holding RB / J · yields {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    )
+                    .progress(salvage.progress),
                 );
             }
             if let Some(deploy) = self.forward_outpost_deploy_observation(player) {
@@ -805,6 +871,23 @@ impl SurfaceSortieState {
             }
             if let Some(prompt) = self.forward_outpost_prompt(player, o) {
                 return Some(prompt);
+            }
+            if let Some(salvage) = self.salvage_observation(player) {
+                if salvage.ready_to_cut {
+                    return Some(HudPrompt::new(
+                        format!("SALVAGE · {}", salvage.target_kind.label()),
+                        format!(
+                            "Hold RB / J (1.5 s) · cut {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    ));
+                }
+                if salvage.low_energy {
+                    return Some(HudPrompt::warning(
+                        "Torch low energy",
+                        "Recharge suit energy before cutting salvage",
+                    ));
+                }
             }
             if matches!(o.hand, Some(SurfaceHand::Reachable { .. })) {
                 return Some(HudPrompt::new(

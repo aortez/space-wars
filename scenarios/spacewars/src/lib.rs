@@ -1700,7 +1700,9 @@ impl SpacewarsScenario {
             );
         }
         for heavy in &mut state.terrain.heavy_launches {
-            state.physics.world.clear_body_forces(heavy.booster.body());
+            if state.physics.world.contains_body(heavy.booster.body()) {
+                state.physics.world.clear_body_forces(heavy.booster.body());
+            }
             if let Some(planet) = state.planets.get(heavy.planet) {
                 let planet_vel = state
                     .physics
@@ -3087,12 +3089,20 @@ fn apply_world_gravity_with_pilots(
         }))
         .chain(terrain.heavy_launches.iter().flat_map(|heavy| {
             [
-                Some(heavy.pad.sled.body()),
-                Some(heavy.booster.body()),
-                heavy
-                    .tank
-                    .as_ref()
-                    .map(engine_rapier::thruster::PropellantTank::body),
+                physics
+                    .world
+                    .contains_body(heavy.pad.sled.body())
+                    .then_some(heavy.pad.sled.body()),
+                physics
+                    .world
+                    .contains_body(heavy.booster.body())
+                    .then_some(heavy.booster.body()),
+                heavy.tank.as_ref().and_then(|tank| {
+                    physics
+                        .world
+                        .contains_body(tank.body())
+                        .then_some(tank.body())
+                }),
             ]
             .into_iter()
             .flatten()
@@ -4059,6 +4069,8 @@ fn handle_ship_deaths_with_surface_pilots(
     pilots: &mut [surface_sortie::SurfacePilot],
 ) {
     let mut fragments = Vec::new();
+    let planetary_start = !state.terrain.heavy_launches.is_empty();
+    let mut ship_wrecks: Vec<(usize, Vec2, f32, Vec2, f32, Color)> = Vec::new();
 
     for (index, ship) in state.ships.iter_mut().enumerate() {
         if !ship.dead || ship.fragmented || ship.form != ShipForm::Ship {
@@ -4070,6 +4082,39 @@ fn handle_ship_deaths_with_surface_pilots(
             .find(|pilot| pilot.vehicle_index() == index && pilot.recovery_enabled());
         let mut breakup =
             ship_breakup_fragments(ship, state.seed, state.tick, fragments.len() as u64);
+        if planetary_start {
+            let center = ship.position + SHIP_PIVOT;
+            if let Some((planet_idx, alt)) =
+                surface_sortie::salvage::nearest_planet_for_point(&state.planets, center)
+                && alt <= surface_sortie::salvage::SHIP_WRECK_MAX_ALTITUDE
+            {
+                let total_frag_mass: f32 = breakup.iter().map(|f| f.mass()).sum();
+                if total_frag_mass > surface_sortie::salvage::HEAVY_WRECK_MASS * 2.0 {
+                    let scale = (total_frag_mass - surface_sortie::salvage::HEAVY_WRECK_MASS)
+                        / total_frag_mass;
+                    for fragment in &mut breakup {
+                        fragment.inertial_mass = Some(fragment.mass() * scale);
+                    }
+                }
+                let aft = if ship.direction.length_squared() > 1e-4 {
+                    ship.direction.normalized()
+                } else {
+                    Vec2::Y
+                };
+                let color = state
+                    .players
+                    .get(ship.owner_id)
+                    .map_or(Color::DIM_GREY, |p| p.color);
+                ship_wrecks.push((
+                    planet_idx,
+                    center - aft * 1.4,
+                    ship.rotation_radians,
+                    ship.velocity - aft * 2.0,
+                    ship.omega * 0.5,
+                    color,
+                ));
+            }
+        }
         if survivor.is_some() {
             // Expedition's transient fragment filter protects the new pod and
             // external creatures while the initially overlapping pieces disperse.
@@ -4087,6 +4132,18 @@ fn handle_ship_deaths_with_surface_pilots(
     }
 
     state.debris.extend(fragments);
+    for (planet_idx, pos, angle, vel, omega, color) in ship_wrecks {
+        let _ = surface_sortie::salvage::spawn_battlefield_wreck(
+            state,
+            surface_sortie::salvage::WreckKind::ShipHull,
+            pos,
+            angle,
+            vel,
+            omega,
+            color,
+            Some(planet_idx),
+        );
+    }
 }
 
 fn update_game_over(state: &mut SpacewarsState) {
@@ -5101,6 +5158,7 @@ fn handle_tank_deaths(
     pilots: &mut [surface_sortie::SurfacePilot],
 ) -> Vec<DebrisState> {
     let mut outpost_wrecks = Vec::new();
+    let planetary_start = !state.terrain.heavy_launches.is_empty();
     let wrecks = state.physics.tanks.remove_failed(&mut state.physics.world);
     state.tank_losses = wrecks.iter().map(|wreck| wreck.loss).collect();
     for wreck in wrecks {
@@ -5111,14 +5169,35 @@ fn handle_tank_deaths(
         // the low chassis and kicks its fragments up as they separate.
         let mut pieces = physics::tank_spec();
         pieces.wheel_radius *= 0.5;
-        let fragments = tank_breakup_fragments(
+        let color = tank_color(state, wreck.loss.allegiance);
+        let mut fragments = tank_breakup_fragments(
             &pieces,
             bodies,
-            tank_color(state, wreck.loss.allegiance),
+            color,
             state.seed,
             state.tick,
             0xDEAD_7A4C ^ wreck.loss.id.entity(),
         );
+        if planetary_start {
+            let total_mass: f32 = fragments.iter().map(|f| f.mass()).sum();
+            if total_mass > surface_sortie::salvage::HEAVY_WRECK_MASS * 2.0 {
+                let scale = (total_mass - surface_sortie::salvage::HEAVY_WRECK_MASS) / total_mass;
+                for fragment in &mut fragments {
+                    fragment.inertial_mass = Some(fragment.mass() * scale);
+                }
+            }
+            let (chassis_motion, _) = bodies[0];
+            let _ = surface_sortie::salvage::spawn_battlefield_wreck(
+                state,
+                surface_sortie::salvage::WreckKind::TankHull,
+                chassis_motion.position,
+                chassis_motion.angle,
+                chassis_motion.linear_velocity,
+                chassis_motion.angular_velocity,
+                color,
+                None,
+            );
+        }
         // Wreckage enters Rapier next step. Let the actual occupant test the
         // six new shapes before committing its release and these pieces.
         if let Some(pilot) = pilots

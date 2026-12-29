@@ -106,7 +106,8 @@ fn handles<'a>(
                 .tank
                 .as_ref()
                 .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
-            (heavy.flight.is_none() && !mounted).then(|| heavy.booster.collider())
+            (heavy.flight.is_none() && !mounted && world.contains_body(heavy.booster.body()))
+                .then(|| heavy.booster.collider())
         })
         .collect();
     let heavy_tanks: Vec<_> = terrain
@@ -121,6 +122,7 @@ fn handles<'a>(
     move |id| {
         if deck.is_some_and(|ids| ids.contains(&Some(id.entity)))
             || heavy_fixtures.contains(&id.entity)
+            || terrain.salvage.contains_wreck(id.entity)
         {
             return false;
         }
