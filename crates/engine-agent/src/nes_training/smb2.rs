@@ -129,6 +129,7 @@ const ADDR_PLAYER_SCREEN_X: usize = 0x0428;
 const ADDR_PLAYER_SCREEN_Y_HI: usize = 0x042a;
 const ADDR_PLAYER_SCREEN_Y_LO: usize = 0x042b;
 const ADDR_CARRIED_OBJ_INDEX: usize = 0x042d;
+const ADDR_ENEMY_THROW_TIMER: usize = 0x042f;
 const ADDR_ENEMY_HP: usize = 0x0465;
 const ADDR_ENEMY_FLAGS_46E: usize = 0x046e;
 const ADDR_ENEMY_VAR_480: usize = 0x0480;
@@ -182,8 +183,8 @@ const ENEMY_STATE_ALIVE: u8 = 0x01;
 const ENEMY_STATE_DEAD: u8 = 0x02;
 
 const OBJECT_SLOTS: usize = 9;
-const MAX_PASSIVE_GRASS_SAND_TILES: usize = 8;
-const MAX_PASSIVE_VINE_TILES: usize = 6;
+const MAX_PASSIVE_GRASS_SAND_TILES: usize = 6;
+const MAX_PASSIVE_VINE_TILES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NesSmb2Case {
@@ -596,26 +597,79 @@ fn is_exit_hawkmouth_enemy(et: u8) -> bool {
 }
 
 /// True when Crystal Ball (`0x44`) or 7-2 Key (`0x3D`) is still hidden inside
-/// live Birdo (`B2:$91CB..$9213`: `$046E,X = $07`, `$79,X == 0`).
+/// live Birdo (`B2:$91CB..$9213`: `$79,X == 0`, and either `$046E,X` has bit 2
+/// set or a live Birdo `0x1C` occupies the same page on the first active frame
+/// before `$046E,X` initializes to `$07`).
 #[inline]
 fn is_hidden_inside_birdo(ram: &[u8], slot: usize) -> bool {
-    (ram[ADDR_ENEMY_FLAGS_46E + slot] & 0x04) != 0 && ram[ADDR_ENEMY_VAR_79 + slot] == 0
+    if ram[ADDR_ENEMY_VAR_79 + slot] != 0 {
+        return false;
+    }
+    if (ram[ADDR_ENEMY_FLAGS_46E + slot] & 0x04) != 0 {
+        return true;
+    }
+    let page = ram[ADDR_OBJECT_X_HI + slot];
+    (0..OBJECT_SLOTS).any(|other| {
+        other != slot
+            && ram[ADDR_ENEMY_STATE + other] == ENEMY_STATE_ALIVE
+            && base_enemy_type(ram[ADDR_OBJECT_TYPE + other]) == 0x1c
+            && ram[ADDR_OBJECT_X_HI + other] == page
+    })
+}
+
+/// True when normal exit Hawkmouth (`0x43`, `B2:$8DC3`) has finished its
+/// opening animation and reached the swallow threshold (`$04B5 >= $30`).
+#[inline]
+fn is_exit_hawkmouth_enterable(ram: &[u8]) -> bool {
+    ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] >= 0x30
+}
+
+/// Stable zone bucket distinguishing separate Birdo (`0x1C`) spawns inside the
+/// same area (`7-2 A2` has Birdo #1 at `p5` and a walled-off Birdo #2 at `p7`)
+/// without splitting a single roaming Birdo across page boundaries elsewhere.
+#[inline]
+fn birdo_zone_bucket(level: u8, area: u8, page: u8) -> u8 {
+    if level == 19 && area == 2 {
+        u8::from(page >= 7)
+    } else {
+        0
+    }
 }
 
 /// True when `7-2` `HawkmouthBoss` (`0x2D`, `B3:$AFFB..$B0EA`) has taken its
-/// killing 3rd hit (`$0480,X >= 2`, `$046E,X == $06`) and opened its safe doorway
-/// to Wart's room.
+/// killing 3rd hit (`$0480,X >= 2`, even on the frame before `$046E` clears to `6`).
 #[inline]
-fn is_hawkmouth_boss_open(ram: &[u8], slot: usize) -> bool {
+fn is_hawkmouth_boss_defeated(ram: &[u8], slot: usize) -> bool {
     ram[ADDR_ENEMY_VAR_480 + slot] >= 2
+}
+
+/// True when `7-2` `HawkmouthBoss` (`0x2D`) is collision-safe (`$046E,X == $06`).
+#[inline]
+fn is_hawkmouth_boss_safe(ram: &[u8], slot: usize) -> bool {
+    (ram[ADDR_ENEMY_FLAGS_46E + slot] & 0x04) != 0
+}
+
+/// True when `7-2` `HawkmouthBoss` (`0x2D`) has opened wide enough for the
+/// swallow doorway handler at Bank 3 `$B067` (`$0480,X >= $30` and safe).
+#[inline]
+fn is_hawkmouth_boss_enterable(ram: &[u8], slot: usize) -> bool {
+    ram[ADDR_ENEMY_VAR_480 + slot] >= 0x30 && is_hawkmouth_boss_safe(ram, slot)
 }
 
 /// True while `7-2` `HawkmouthBoss` (`0x2D`) is awake and actively attacking
 /// (`$04B5 != 0` and `$0480,X < 2`, or `$046E,X == $03`).
 #[inline]
 fn is_hawkmouth_boss_attacking(ram: &[u8], slot: usize) -> bool {
-    !is_hawkmouth_boss_open(ram, slot)
+    !is_hawkmouth_boss_defeated(ram, slot)
         && (ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] != 0 || ram[ADDR_ENEMY_FLAGS_46E + slot] == 0x03)
+}
+
+/// True when an Egg (`0x1E`) or Clawgrip Rock (`0x22`) was just thrown by the
+/// player and is inside the Bank 3 `$B653–$B65A` player-collision immunity window
+/// (`1 <= $042F,X <= 31`).
+#[inline]
+fn is_player_thrown_projectile_immune(ram: &[u8], slot: usize, base_et: u8) -> bool {
+    matches!(base_et, 0x1e | 0x22) && (1..=31).contains(&ram[ADDR_ENEMY_THROW_TIMER + slot])
 }
 
 #[inline]
@@ -623,29 +677,57 @@ fn is_non_entity_spawner(et: u8) -> bool {
     matches!(base_enemy_type(et), 0x15 | 0x16 | 0x47 | 0x48 | 0x49 | 0x4a)
 }
 
+#[inline]
+fn is_key_pointer_jar_room(level: u8, area: u8) -> bool {
+    matches!((level, area), (1, 3) | (15, 3))
+}
+
 /// Stage-specific ROM topology overrides for areas whose static tilemap contains
-/// a deceptive optional/backtrack/buried/walled-off door that cannot be
+/// deceptive optional/backtrack/buried/disconnected doors or jars that cannot be
 /// distinguished from the real forward exit by tile ID alone.
-fn known_area_primary_exit(level: u8, area: u8, entry: (i32, i32)) -> Option<(i32, i32)> {
+fn known_area_primary_exit(
+    level: u8,
+    area: u8,
+    key_phase: u8,
+    entry: (i32, i32),
+) -> Option<(i32, i32)> {
     match (level, area) {
         // 1-1 A5: HawkmouthL at p2 (x=744) vs walled-off bonus cave door at p4(11,8) (x=1208).
         (0, 5) if entry.0 < 960 => Some((744, 144)),
         (0, 5) => Some((1208, 136)),
+        // 1-2 A3 (pointer-jar Key room): descend to Key before pickup, climb out after pickup.
+        (1, 3) if key_phase == 0 => Some((entry.0, 200)),
+        (1, 3) => Some((entry.0, 16)),
         // 3-1 A4: HawkmouthL at p1 (x=408) vs walled-off door at p3(13,4) (x=984).
         (6, 4) if entry.0 < 640 => Some((408, 144)),
         (6, 4) => Some((984, 72)),
         // 3-2 A0: buried boss door at p0(12,11) under solid floor; surface spawn (y < 120)
         // must cross pages 1..8 right to bomb/descend into A1 before returning underground.
         (7, 0) if entry.1 < 120 => Some((2152, 160)),
+        // 3-2 A1: enter at p7 (x≈2000) from A0@p8, head LEFT to p1 climbable vine back into A0.
+        (7, 1) => Some((392, 16)),
         // 3-2 A2: left-going Birdo/Hawkmouth room (enter right p3 x=824 -> HawkmouthL p1 x=504).
         (7, 2) => Some((504, 144)),
+        // 6-1 A1: p1 jars (x=328..456) lead to empty A5; real Key Jar is p2(3,11) (x=568, y=184).
+        (15, 1) if key_phase == 0 => Some((568, 184)),
+        // 6-1 A3 (V 3p pointer-jar Key room): Key is at p1(6,9) (104, 392); climb out after pickup.
+        (15, 3) if key_phase == 0 => Some((104, 392)),
+        (15, 3) => Some((entry.0, 16)),
         // 6-3 A4: real exit to Birdo/Tryclyde is p2(9,9) (x=664, y=152); p4(10,2) backtracks to A1.
         (17, 4) => Some((664, 152)),
         // 7-1 A1: enter at p2 (x≈640), ride Albatoss LEFT to p0 Rocket (x=64), not p6 bonus hut.
         (18, 1) => Some((64, 128)),
-        // 7-2 A4 post-unlock teleport (`p2 -> A4@p7`, x >= 1536): head right across p7..p9
-        // toward Crystal Ball & HawkmouthBoss (do not point left back to p2/p3 behind the wall).
+        // 7-2 A2 disconnected p7 Birdo+Key room (entered from A4@p3): fight Birdo/grab Key at
+        // p7(11,7..8) (x=1976), then return via reachable p7(8,7..8) door (x=1928) — NOT p9 behind wall.
+        (19, 2) if (1792..=2047).contains(&entry.0) && key_phase == 0 => Some((1976, 136)),
+        (19, 2) if (1792..=2047).contains(&entry.0) => Some((1928, 136)),
+        // 7-2 A4:
+        // - post-unlock teleport (`p2 -> A4@p7`, x >= 1536): head right across p7..p9 to Boss!
+        // - before Key (climbed from A2@p5 into A4@p1): head right to p3(7,11) Key-room door (x=888)!
+        // - carrying Key (returned to A4@p3): head left to p2(8,11) Locked Door (x=648)!
         (19, 4) if entry.0 >= 1536 => Some((2488, 144)),
+        (19, 4) if key_phase == 1 => Some((648, 184)),
+        (19, 4) if key_phase == 0 => Some((888, 184)),
         _ => None,
     }
 }
@@ -664,15 +746,17 @@ struct AreaLegKey {
     area: u8,
     /// `0` = before key/unlock, `1` = carrying key, `2` = after unlock.
     key_phase: u8,
-    /// Distinguishes genuine multi-pass routes inside the same area (`3-2 A0`
-    /// surface vs underground, `7-2 A4` post-unlock teleport `@p7`, dynamic `$56`
-    /// post-boss exit door) without allowing normal door-bounce farming.
+    /// Distinguishes only verified forward multi-pass sections (`1-2 A0@p6`,
+    /// `3-2 A0` underground, `7-2 A2@p7`, `7-2 A4@p7`, dynamic `$56` boss exit),
+    /// keeping `0` for normal corridors so post-unlock door backtracking never
+    /// allocates a new farmable leg.
     sub_leg: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AreaLegProgress {
     key: AreaLegKey,
+    entry_x: i32,
     target: (i32, i32),
     initial_dist: u32,
     best_progress_px: u32,
@@ -682,6 +766,10 @@ struct AreaLegProgress {
 struct BossEncounterProgress {
     area: u8,
     boss_type: u8,
+    /// Distinguishes separate Birdo spawns within the same area (e.g. `7-2 A2`
+    /// Birdo #1 at `p5` vs Birdo #2 at `p7`) while keeping a single roaming boss
+    /// on one encounter record.
+    page_bucket: u8,
     peak_hp: u32,
     min_hp_seen: u32,
     hp_progress_px: u32,
@@ -892,10 +980,18 @@ impl Smb2Adapter {
     }
 
     #[inline]
-    fn current_area_boss_beaten(&self, area: u8) -> bool {
-        self.boss_encounters
-            .iter()
-            .any(|e| e.area == area && e.beaten_bonus_px > 0)
+    fn current_area_boss_beaten(&self, ram: &[u8]) -> bool {
+        if Self::active_boss_encounter(ram).is_some() {
+            return false;
+        }
+        let level = ram[ADDR_CURRENT_LEVEL];
+        let area = ram[ADDR_CURRENT_LEVEL_AREA];
+        let player_bucket = birdo_zone_bucket(level, area, ram[ADDR_PLAYER_X_HI]);
+        self.boss_encounters.iter().any(|e| {
+            e.area == area
+                && e.beaten_bonus_px > 0
+                && (e.boss_type != 0x1c || e.page_bucket == player_bucket)
+        })
     }
 
     /// Scans the decompressed area tilemap (`prg_ram[0..pages*240]` or `ram[$0700..$07EF]`)
@@ -972,8 +1068,13 @@ impl Smb2Adapter {
                     } else if !in_sub && is_tile_climbable(tile) {
                         if !is_horiz && page == 0 && row <= 1 {
                             top_vine = Some((wx, wy));
-                        } else if is_horiz && page + 1 == pages && row <= 4 {
-                            // Horizontal end-page vine exit (e.g. 2-2 A1 p9, 5-2 A1 p9).
+                        } else if is_horiz
+                            && page + 1 == pages
+                            && row <= 4
+                            && (wx - entry.0).abs() >= 48
+                        {
+                            // Horizontal end-page vine exit (e.g. 2-2 A1 p9, 5-2 A1 p9),
+                            // excluding the entry vine when descending from above (3-2 A1 p7).
                             if horiz_end_vine.is_none_or(|(vx, _)| wx > vx) {
                                 horiz_end_vine = Some((wx, wy));
                             }
@@ -994,13 +1095,14 @@ impl Smb2Adapter {
         let computed_primary = if let Some(end_door) = has_end_door {
             // C1: Dynamic post-boss `$56` exit door always takes top priority.
             Some((end_door.world_x, end_door.world_y))
-        } else if in_sub || in_pointer_jar {
-            // C5a: Subspace or pointer-jar room (`$04EE == 2`, e.g. 1-2 A3, 6-1 A3, 5-2 A4):
-            // exit back out the top of the jar instead of pointing down to the floor/pit.
-            Some((entry.0, 16))
-        } else if let Some(known) = known_area_primary_exit(level, area, entry) {
-            // C2: Known deceptive-door / left-going / walled-off ROM topologies.
+        } else if !in_sub
+            && let Some(known) = known_area_primary_exit(level, area, key_phase, entry)
+        {
+            // C2 / C5a / 6-1 / 7-2: Known deceptive-door, key-jar, left-going, or disconnected routes.
             Some(known)
+        } else if in_sub || in_pointer_jar {
+            // C5a: Subspace or optional pointer-jar room (`$04EE == 2`): exit back out top.
+            Some((entry.0, 16))
         } else if key_phase == 1
             && let Some(ld) = locked_door
         {
@@ -1077,16 +1179,26 @@ impl Smb2Adapter {
             }
         };
 
-        // Determine the stable travel-progress leg key for this main-area pass.
-        if !in_sub && !in_pointer_jar {
+        // Determine the stable travel-progress leg key for this pass.
+        // Key-bearing pointer-jar rooms (`1-2 A3`, `6-1 A3`) get bounded descent (`phase 0`)
+        // and return-climb (`phase 1`) legs; optional jars (`5-2 A4`, `6-1 A5/A6`) stay excluded.
+        let tracks_travel_leg =
+            !in_sub && (!in_pointer_jar || is_key_pointer_jar_room(level, area));
+        if tracks_travel_leg {
             let sub_leg = if has_end_door.is_some() {
                 255_u8
             } else if level == 7 && area == 0 {
                 // 3-2 A0 surface pass (0) vs underground return pass (1).
                 u8::from(entry.1 >= 120)
-            } else if key_phase == 2 {
-                // Post-unlock legs (e.g. 1-2 A0@p6, 7-2 A4@p7) track per entry page.
-                entry_page
+            } else if level == 1 && area == 0 && key_phase == 2 && entry_page >= 5 {
+                // 1-2 A0 post-unlock return at p6 (`p6 -> p7`).
+                1
+            } else if level == 19 && area == 2 && (1792..=2047).contains(&entry.0) {
+                // 7-2 A2 disconnected p7 Birdo+Key room.
+                1
+            } else if level == 19 && area == 4 && (entry_page >= 6 || entry.0 >= 1536) {
+                // 7-2 A4 post-unlock same-area teleport (`p2 -> A4@p7`).
+                1
             } else {
                 0
             };
@@ -1097,8 +1209,8 @@ impl Smb2Adapter {
             };
             if let Some(existing) = self.area_legs.iter().find(|l| l.key == leg_key) {
                 // C6 + anti-bounce: re-entering an already-started leg (e.g. Subspace exit
-                // or bouncing back through an exit door) keeps the original target and
-                // initial_dist so forward progress resumes seamlessly without backward farming.
+                // or post-unlock backtracking through a completed corridor) keeps the original
+                // target and initial_dist so forward progress resumes seamlessly without farming.
                 self.area_primary_exit = Some(existing.target);
                 self.current_leg_key = Some(leg_key);
             } else if let Some(target) = computed_primary {
@@ -1106,6 +1218,7 @@ impl Smb2Adapter {
                     (target.0 - entry.0).unsigned_abs() + (target.1 - entry.1).unsigned_abs();
                 self.area_legs.push(AreaLegProgress {
                     key: leg_key,
+                    entry_x: entry.0,
                     target,
                     initial_dist,
                     best_progress_px: 0,
@@ -1129,19 +1242,12 @@ impl Smb2Adapter {
             .sum()
     }
 
-    /// Returns `(base_boss_type, remaining_hits)` for the active boss encounter in RAM.
-    ///
-    /// Boss HP conventions in US NTSC SMB2:
-    /// - Fryguy split phase (`0x2b`): 4 mini-flames share `$04F8` (`FryguySplitFlames`,
-    ///   initialized to `3`, decremented per extinguished flame, `BossBeaten` on underflow),
-    ///   so remaining hits is `FryguySplitFlames + 1` (counted once, never per sprite).
-    /// - Wart (`0x2c`): `EnemyHP` is initialized to `6` and triggers death when `EnemyHP == 0`.
-    /// - All other bosses (Birdo `0x1c`, Mouser `0x1d`, Tryclyde `0x1f`, Clawgrip `0x21`,
-    ///   Fryguy main `0x2a`, HawkmouthBoss `0x2d`): `EnemyHP` triggers knockout on underflow,
-    ///   so remaining hits is `EnemyHP + 1`.
-    fn active_boss_encounter(ram: &[u8]) -> Option<(u8, u32)> {
+    /// Returns `(base_boss_type, page_bucket, remaining_hits)` for the active boss
+    /// encounter in RAM (`page_bucket` separates distinct Birdo spawns in the same
+    /// area such as `7-2 A2` `p5` vs `p7`, while keeping single-arena bosses at `0`).
+    fn active_boss_encounter(ram: &[u8]) -> Option<(u8, u8, u32)> {
         let mut fryguy_split_alive = false;
-        let mut main_boss: Option<(u8, u32)> = None;
+        let mut main_boss: Option<(u8, u8, u32)> = None;
         for slot in 0..OBJECT_SLOTS {
             if ram[ADDR_ENEMY_STATE + slot] != ENEMY_STATE_ALIVE {
                 continue;
@@ -1155,7 +1261,7 @@ impl Smb2Adapter {
                 // C3: 7-2 HawkmouthBoss (`0x2D`) is an active boss ONLY while attacking
                 // (`$04B5 != 0 && $0480,X < 2`, `EnemyHP` dies at `0` -> `$0480,X = 2`).
                 if is_hawkmouth_boss_attacking(ram, slot) && main_boss.is_none() {
-                    main_boss = Some((0x2d, u32::from(ram[ADDR_ENEMY_HP + slot])));
+                    main_boss = Some((0x2d, 0, u32::from(ram[ADDR_ENEMY_HP + slot])));
                 }
                 continue;
             }
@@ -1167,15 +1273,134 @@ impl Smb2Adapter {
                 } else {
                     u32::from(ram[ADDR_ENEMY_HP + slot]) + 1
                 };
-                main_boss = Some((base, hits));
+                let bucket = if base == 0x1c {
+                    birdo_zone_bucket(
+                        ram[ADDR_CURRENT_LEVEL],
+                        ram[ADDR_CURRENT_LEVEL_AREA],
+                        ram[ADDR_OBJECT_X_HI + slot],
+                    )
+                } else {
+                    0
+                };
+                main_boss = Some((base, bucket, hits));
             }
         }
         if fryguy_split_alive {
             let raw = ram[ADDR_FRYGUY_SPLIT_FLAMES];
             let remaining = if raw < 0x80 { u32::from(raw) + 1 } else { 0 };
-            return Some((0x2b, remaining));
+            return Some((0x2b, 0, remaining));
         }
         main_boss
+    }
+
+    /// Updates per-encounter boss HP and defeat tracking from RAM, shared by both
+    /// episode scoring (`update_from_ram`) and live client play (`sync_live_area_from_ram`)
+    /// so `smb2_extras[10]` (`boss_beaten`) matches identically in live play and training.
+    /// Returns `true` when a verified boss HP drop or boss defeat occurred.
+    fn update_boss_encounters_from_ram(&mut self, ram: &[u8]) -> bool {
+        let level = ram[ADDR_CURRENT_LEVEL];
+        let area = ram[ADDR_CURRENT_LEVEL_AREA];
+        let in_sub = ram[ADDR_IN_SUBSPACE_OR_JAR];
+        if in_sub != 0 {
+            return false;
+        }
+        let mut verified = false;
+        let active_boss = Self::active_boss_encounter(ram);
+        if let Some((boss_type, page_bucket, hits_left)) = active_boss {
+            let idx = if let Some(i) = self.boss_encounters.iter().position(|e| {
+                e.area == area && e.boss_type == boss_type && e.page_bucket == page_bucket
+            }) {
+                i
+            } else {
+                self.boss_encounters.push(BossEncounterProgress {
+                    area,
+                    boss_type,
+                    page_bucket,
+                    peak_hp: hits_left,
+                    min_hp_seen: hits_left,
+                    hp_progress_px: 0,
+                    beaten_bonus_px: 0,
+                });
+                self.boss_encounters.len() - 1
+            };
+            let enc = &mut self.boss_encounters[idx];
+            if hits_left > enc.peak_hp {
+                enc.peak_hp = hits_left;
+            }
+            if hits_left < enc.min_hp_seen {
+                enc.min_hp_seen = hits_left;
+                verified = true;
+            }
+            if enc.peak_hp > 0 {
+                let dealt = enc.peak_hp.saturating_sub(hits_left);
+                let hp_px = (dealt.saturating_mul(SMB2_BOSS_HP_BUDGET_PX)) / enc.peak_hp;
+                if hp_px > enc.hp_progress_px {
+                    enc.hp_progress_px = hp_px;
+                }
+            }
+            if hits_left == 0 && enc.beaten_bonus_px < SMB2_BOSS_BEATEN_PX {
+                enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
+                enc.beaten_bonus_px = SMB2_BOSS_BEATEN_PX;
+                verified = true;
+            }
+        }
+
+        let carried_idx = usize::from(ram[ADDR_CARRIED_OBJ_INDEX]);
+        let holding_item = ram[ADDR_HOLDING_ITEM] != 0;
+        let hawkmouth_boss_defeated = (0..OBJECT_SLOTS).any(|slot| {
+            ram[ADDR_ENEMY_STATE + slot] == ENEMY_STATE_ALIVE
+                && base_enemy_type(ram[ADDR_OBJECT_TYPE + slot]) == 0x2d
+                && is_hawkmouth_boss_defeated(ram, slot)
+        });
+        let boss_beaten_flag = ram[ADDR_BOSS_BEATEN] != 0;
+
+        for enc in &mut self.boss_encounters {
+            if enc.area != area {
+                continue;
+            }
+            let is_currently_active =
+                active_boss.is_some_and(|(bt, pb, _)| bt == enc.boss_type && pb == enc.page_bucket);
+            if is_currently_active {
+                continue;
+            }
+            if enc.boss_type == 0x2a && active_boss.is_some_and(|(bt, _, _)| bt == 0x2b) {
+                if enc.hp_progress_px < SMB2_BOSS_HP_BUDGET_PX {
+                    enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
+                    verified = true;
+                }
+                enc.min_hp_seen = 0;
+            } else {
+                // Only match Birdo defeat evidence on that specific Birdo's page bucket,
+                // excluding any carried item so carrying an unrelated Key never marks a
+                // live/unbeaten Birdo dead.
+                let this_birdo_defeated = enc.boss_type == 0x1c
+                    && ((0..OBJECT_SLOTS).any(|slot| {
+                        if holding_item && slot == carried_idx {
+                            return false;
+                        }
+                        let st = ram[ADDR_ENEMY_STATE + slot];
+                        let base = base_enemy_type(ram[ADDR_OBJECT_TYPE + slot]);
+                        let bucket = birdo_zone_bucket(level, area, ram[ADDR_OBJECT_X_HI + slot]);
+                        if bucket != enc.page_bucket {
+                            return false;
+                        }
+                        (base == 0x1c && st == ENEMY_STATE_DEAD)
+                            || (st == ENEMY_STATE_ALIVE
+                                && matches!(base, 0x44 | 0x3d)
+                                && !is_hidden_inside_birdo(ram, slot))
+                    }) || (enc.page_bucket == 0 && ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0));
+                let defeated = boss_beaten_flag
+                    || this_birdo_defeated
+                    || (enc.boss_type == 0x2d && hawkmouth_boss_defeated);
+                if defeated && enc.beaten_bonus_px < SMB2_BOSS_BEATEN_PX {
+                    enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
+                    enc.beaten_bonus_px = SMB2_BOSS_BEATEN_PX;
+                    enc.min_hp_seen = 0;
+                    verified = true;
+                }
+            }
+        }
+        verified
     }
 
     fn reset_level_state(&mut self, ram: &[u8], prg_ram: &[u8]) {
@@ -1236,6 +1461,7 @@ impl Smb2Adapter {
             && Self::prg_ram_has_end_door(ram, prg_ram);
         if level != self.prev_level {
             self.reset_level_state(ram, prg_ram);
+            let _ = self.update_boss_encounters_from_ram(ram);
             return;
         }
         if area != self.prev_area
@@ -1252,6 +1478,8 @@ impl Smb2Adapter {
             self.prev_key_phase = key_phase;
             self.scan_current_area(ram, prg_ram);
         }
+        // Keep boss-defeat observation state in lockstep with training episodes.
+        let _ = self.update_boss_encounters_from_ram(ram);
     }
 
     /// Computes the dynamic screen-space objective vector shared between polar
@@ -1308,8 +1536,8 @@ impl Smb2Adapter {
         let mut crystal_pos: Option<Vec2> = None;
         let mut boss_pos: Option<Vec2> = None;
         let mut key_pos: Option<Vec2> = None;
-        let mut hawkmouth_boss_attacking = false;
-        let mut hawkmouth_boss_open = false;
+        let mut hawkmouth_boss_present = false;
+        let mut hawkmouth_boss_enterable = false;
         for slot in 0..OBJECT_SLOTS {
             if ram[ADDR_ENEMY_STATE + slot] != ENEMY_STATE_ALIVE {
                 continue;
@@ -1341,11 +1569,11 @@ impl Smb2Adapter {
             if is_exit_hawkmouth_enemy(et) {
                 hawkmouth_pos = Some(pos);
             } else if base_et == 0x2d {
-                if is_hawkmouth_boss_open(ram, slot) {
-                    hawkmouth_boss_open = true;
+                hawkmouth_boss_present = true;
+                if is_hawkmouth_boss_enterable(ram, slot) {
+                    hawkmouth_boss_enterable = true;
                     hawkmouth_pos = Some(pos);
                 } else if is_hawkmouth_boss_attacking(ram, slot) {
-                    hawkmouth_boss_attacking = true;
                     boss_pos = Some(pos);
                 }
             } else if base_et == 0x38 {
@@ -1361,8 +1589,11 @@ impl Smb2Adapter {
                 key_pos = Some(pos);
             }
         }
-        let hawkmouth_open = (ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0 && !hawkmouth_boss_attacking)
-            || hawkmouth_boss_open;
+        let hawkmouth_open = if hawkmouth_boss_present {
+            hawkmouth_boss_enterable
+        } else {
+            is_exit_hawkmouth_enterable(ram)
+        };
         self.compute_dynamic_goal(
             ram,
             origin,
@@ -1395,8 +1626,7 @@ impl Smb2Adapter {
         let in_sub = in_sub_val != 0;
         let has_key = Self::is_holding_key(ram);
         let key_used = ram[ADDR_KEY_USED] != 0;
-        let boss_beaten = ram[ADDR_BOSS_BEATEN] != 0
-            || self.current_area_boss_beaten(ram[ADDR_CURRENT_LEVEL_AREA]);
+        let boss_beaten = ram[ADDR_BOSS_BEATEN] != 0 || self.current_area_boss_beaten(ram);
 
         // Build exact camera-aligned 17x16 TileGrid covering visible screen [0..256) x [0..240)
         // using visible-interval overlap across all 16 sub-tile scroll phases.
@@ -1534,8 +1764,8 @@ impl Smb2Adapter {
         let mut rocket_pos: Option<Vec2> = None;
         let mut key_pos: Option<Vec2> = None;
         let mut boss_active = false;
-        let mut hawkmouth_boss_attacking = false;
-        let mut hawkmouth_boss_open = false;
+        let mut hawkmouth_boss_present = false;
+        let mut hawkmouth_boss_enterable = false;
         let carried_idx = usize::from(ram[ADDR_CARRIED_OBJ_INDEX]);
 
         for slot in 0..OBJECT_SLOTS {
@@ -1593,14 +1823,16 @@ impl Smb2Adapter {
                     radius: 16.0,
                     hazard_radius: 0.0,
                     hazard_enabled: false,
-                    active_frame: ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0,
+                    active_frame: is_exit_hawkmouth_enterable(ram),
                 });
                 continue;
             }
             if base_et == 0x2d {
-                // C3: 7-2 HawkmouthBoss: sleeping -> attacking boss -> safe open doorway (`$0480 >= 2`).
-                if is_hawkmouth_boss_open(ram, slot) {
-                    hawkmouth_boss_open = true;
+                // C3 + #7: 7-2 HawkmouthBoss separates defeat (`$0480 >= 2`), collision safety
+                // (`$046E & 4 != 0`), and swallow enterability (Bank 3 `$B067`: `$0480 >= $30`).
+                hawkmouth_boss_present = true;
+                if is_hawkmouth_boss_enterable(ram, slot) {
+                    hawkmouth_boss_enterable = true;
                     hawkmouth_pos = Some(pos);
                     objects.push(NesObject {
                         kind: ObjectKind::ClockExit,
@@ -1611,8 +1843,18 @@ impl Smb2Adapter {
                         hazard_enabled: false,
                         active_frame: true,
                     });
+                } else if is_hawkmouth_boss_defeated(ram, slot) {
+                    let safe = is_hawkmouth_boss_safe(ram, slot);
+                    objects.push(NesObject {
+                        kind: ObjectKind::ClockExit,
+                        position: pos,
+                        velocity: Vec2::ZERO,
+                        radius: 16.0,
+                        hazard_radius: if safe { 0.0 } else { 14.0 },
+                        hazard_enabled: !safe,
+                        active_frame: false,
+                    });
                 } else if is_hawkmouth_boss_attacking(ram, slot) {
-                    hawkmouth_boss_attacking = true;
                     boss_active = true;
                     boss_pos = Some(pos);
                     objects.push(NesObject {
@@ -1721,10 +1963,12 @@ impl Smb2Adapter {
 
             // Remaining live enemies (including M4 Birdo Eggs `0x1E` and Clawgrip Rocks `0x22`):
             // split by `SpriteFlags46E` (`bit 0` = top-damage hazard -> `Sun`;
-            // `bit 0 == 0` = rideable & potentially liftable side-damaging enemy -> `OtherSolid`).
+            // `bit 0 == 0` = rideable & potentially liftable side-damaging enemy -> `OtherSolid`),
+            // suppressing player-hazard reporting during the player-throw immunity window (`$042F` in `1..=31`).
             let flags = ram[ADDR_ENEMY_FLAGS_46E + slot];
             let top_damage = (flags & 0x01) != 0;
             let liftable = (flags & 0x02) == 0;
+            let throw_immune = is_player_thrown_projectile_immune(ram, slot, base_et);
             if top_damage {
                 objects.push(NesObject {
                     kind: ObjectKind::Sun,
@@ -1741,8 +1985,8 @@ impl Smb2Adapter {
                     position: pos,
                     velocity: Vec2::new(vx, vy),
                     radius: 9.0,
-                    hazard_radius: 8.0,
-                    hazard_enabled: true,
+                    hazard_radius: if throw_immune { 0.0 } else { 8.0 },
+                    hazard_enabled: !throw_immune,
                     active_frame: liftable,
                 });
             }
@@ -1772,8 +2016,11 @@ impl Smb2Adapter {
             objects.push(obj);
         }
 
-        let hawkmouth_open = (ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0 && !hawkmouth_boss_attacking)
-            || hawkmouth_boss_open;
+        let hawkmouth_open = if hawkmouth_boss_present {
+            hawkmouth_boss_enterable
+        } else {
+            is_exit_hawkmouth_enterable(ram)
+        };
 
         // Compute dynamic Polar goal in screen coordinates (shared with `tick_sample`).
         let goal = self.compute_dynamic_goal(
@@ -2022,9 +2269,10 @@ impl Smb2Adapter {
             {
                 let (mut wx, wy) = Self::player_world_xy(ram);
                 let (gx, gy) = leg.target;
-                // C2: In horizontal Hawkmouth rooms (1-1 A5, 6-3 A5, 7-1 A4, 3-2 A2, etc.),
-                // clamp horizontal progress at the live exit Hawkmouth X so jumping onto or
-                // past Hawkmouth's roof earns zero extra pixels.
+                // C2 + #5: In horizontal Hawkmouth rooms (1-1 A5, 6-3 A5, 7-1 A4, 3-2 A2, etc.),
+                // clamp horizontal progress beyond the live exit Hawkmouth X using the leg's
+                // original approach direction (`leg.entry_x <= hx` vs `leg.entry_x > hx`) so
+                // leftward rooms like `3-2 A2` never snap progress forward when Hawkmouth spawns.
                 if ram[ADDR_IS_HORIZONTAL] != 0 {
                     for slot in 0..OBJECT_SLOTS {
                         if ram[ADDR_ENEMY_STATE + slot] != ENEMY_STATE_ALIVE {
@@ -2035,7 +2283,7 @@ impl Smb2Adapter {
                             let hx = ((i32::from(ram[ADDR_OBJECT_X_HI + slot]) << 8)
                                 | i32::from(ram[ADDR_OBJECT_X_LO + slot]))
                                 + 8;
-                            if gx >= hx {
+                            if leg.entry_x <= hx {
                                 wx = wx.min(hx);
                             } else {
                                 wx = wx.max(hx);
@@ -2060,102 +2308,8 @@ impl Smb2Adapter {
                 verified_milestone_event = true;
             }
 
-            // Per-encounter boss HP & defeat tracking keyed by `(area, boss_type)` so
-            // X-3 Birdo + Crystal never suppress World Boss damage credit, Fryguy's
-            // main (`0x2a`) and split (`0x2b`) phases score cleanly, normal Birdo (`0x1c`)
-            // credits death via `EnemyState == 2` / dropped Crystal without `$04B8`, and
-            // `7-2` `HawkmouthBoss` (`0x2d`) credits defeat via `$0480 >= 2`.
-            let active_boss = if in_sub == 0 {
-                Self::active_boss_encounter(ram)
-            } else {
-                None
-            };
-            if let Some((boss_type, hits_left)) = active_boss {
-                let idx = if let Some(i) = self
-                    .boss_encounters
-                    .iter()
-                    .position(|e| e.area == area && e.boss_type == boss_type)
-                {
-                    i
-                } else {
-                    self.boss_encounters.push(BossEncounterProgress {
-                        area,
-                        boss_type,
-                        peak_hp: hits_left,
-                        min_hp_seen: hits_left,
-                        hp_progress_px: 0,
-                        beaten_bonus_px: 0,
-                    });
-                    self.boss_encounters.len() - 1
-                };
-                let enc = &mut self.boss_encounters[idx];
-                if hits_left > enc.peak_hp {
-                    enc.peak_hp = hits_left;
-                }
-                // m5: Only reset stall when reaching a strictly new lowest HP so
-                // despawning and respawning a boss can never refresh stall_ticks.
-                if hits_left < enc.min_hp_seen {
-                    enc.min_hp_seen = hits_left;
-                    verified_milestone_event = true;
-                }
-                if enc.peak_hp > 0 {
-                    let dealt = enc.peak_hp.saturating_sub(hits_left);
-                    let hp_px = (dealt.saturating_mul(SMB2_BOSS_HP_BUDGET_PX)) / enc.peak_hp;
-                    if hp_px > enc.hp_progress_px {
-                        enc.hp_progress_px = hp_px;
-                    }
-                }
-                if hits_left == 0 && enc.beaten_bonus_px < SMB2_BOSS_BEATEN_PX {
-                    enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
-                    enc.beaten_bonus_px = SMB2_BOSS_BEATEN_PX;
-                    verified_milestone_event = true;
-                }
-            }
-
-            // Detect normal Birdo (`0x1C`) death (`EnemyState == 2` or Crystal/Key dropped
-            // with `$046E & 4 == 0`, since `$04B8` is never written for normal Birdo) and
-            // `7-2` `HawkmouthBoss` (`0x2D`) defeat (`$0480 >= 2`).
-            let birdo_dead_or_dropped = (0..OBJECT_SLOTS).any(|slot| {
-                let st = ram[ADDR_ENEMY_STATE + slot];
-                let base = base_enemy_type(ram[ADDR_OBJECT_TYPE + slot]);
-                (base == 0x1c && st == ENEMY_STATE_DEAD)
-                    || (st == ENEMY_STATE_ALIVE
-                        && matches!(base, 0x44 | 0x3d)
-                        && !is_hidden_inside_birdo(ram, slot))
-            }) || ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0;
-            let hawkmouth_boss_defeated = (0..OBJECT_SLOTS).any(|slot| {
-                ram[ADDR_ENEMY_STATE + slot] == ENEMY_STATE_ALIVE
-                    && base_enemy_type(ram[ADDR_OBJECT_TYPE + slot]) == 0x2d
-                    && is_hawkmouth_boss_open(ram, slot)
-            });
-
-            // Credit completed prior boss encounters in this area.
-            let boss_beaten_flag = ram[ADDR_BOSS_BEATEN] != 0;
-            for enc in &mut self.boss_encounters {
-                if enc.area != area {
-                    continue;
-                }
-                let is_currently_active = active_boss.is_some_and(|(bt, _)| bt == enc.boss_type);
-                if is_currently_active {
-                    continue;
-                }
-                if enc.boss_type == 0x2a && active_boss.is_some_and(|(bt, _)| bt == 0x2b) {
-                    if enc.hp_progress_px < SMB2_BOSS_HP_BUDGET_PX {
-                        enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
-                        verified_milestone_event = true;
-                    }
-                    enc.min_hp_seen = 0;
-                } else {
-                    let defeated = boss_beaten_flag
-                        || (enc.boss_type == 0x1c && birdo_dead_or_dropped)
-                        || (enc.boss_type == 0x2d && hawkmouth_boss_defeated);
-                    if defeated && enc.beaten_bonus_px < SMB2_BOSS_BEATEN_PX {
-                        enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
-                        enc.beaten_bonus_px = SMB2_BOSS_BEATEN_PX;
-                        enc.min_hp_seen = 0;
-                        verified_milestone_event = true;
-                    }
-                }
+            if self.update_boss_encounters_from_ram(ram) {
+                verified_milestone_event = true;
             }
 
             // Separate crystal/hawkmouth objective (never blocks subsequent World Boss HP credit).

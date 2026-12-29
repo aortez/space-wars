@@ -3487,7 +3487,7 @@ fn smb2_ram_encoding_classifies_sprites_flags46e_items_and_character_traits() {
     ram[0x054c] = 0xb4_u8; // Jump
     ram[0x0553] = 90; // Princess JumpFloatLength
     ram[0x0557] = 0x18; // Run speed
-    ram[0x04b5] = 12; // Hawkmouth open
+    ram[0x04b5] = 0x30; // Hawkmouth fully open (B2:$8DC3)
     ram[0x04b8] = 1; // BossBeaten
 
     // Slot 0: Rideable Shyguy (`$01`, flags46E = 0x00 -> rideable & liftable -> OtherSolid)
@@ -7990,7 +7990,9 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
             "C2: 5-2 A1 past p3 optional jar must keep pointing RIGHT to p9 vine"
         );
 
-        // 2c. 1-1 A5 Hawkmouth horizontal clamp: jumping onto Hawkmouth's roof earns 0 extra px.
+        // 2c. 1-1 A5 Hawkmouth horizontal clamp with non-zero remaining distance:
+        // walking from x=64 -> x=712 (32 px before Hawkmouth at x=744), then jumping onto
+        // Hawkmouth's roof (x=776 -> x=820), awards only the remaining 32 px to x=744 and 0 past it.
         let mut ram = make_ram(0, 5, true, 5, 64, 144);
         let mut prg_ram = [0_u8; 8192];
         prg_ram[4 * 0xf0 + 8 * 16 + 11] = 0x51; // walled-off p4 cave door (x=1208)
@@ -8001,18 +8003,93 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
         ram[0x0033] = 112;
         let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
         adapter.reset_from_ram(&ram, &prg_ram);
+        set_pos(&mut ram, 712, 144);
+        let p_before = adapter.update_from_ram(&ram, &prg_ram, 10);
         set_pos(&mut ram, 744, 144);
-        let p_mouth = adapter.update_from_ram(&ram, &prg_ram, 10);
+        let p_mouth = adapter.update_from_ram(&ram, &prg_ram, 15);
+        assert!(
+            prog_val(p_mouth) > prog_val(p_before),
+            "C2: advancing x=712 -> x=744 toward Hawkmouth must earn the remaining 32 px"
+        );
         set_pos(&mut ram, 776, 144);
         let p_roof = adapter.update_from_ram(&ram, &prg_ram, 20);
+        set_pos(&mut ram, 820, 144);
+        let p_past_roof = adapter.update_from_ram(&ram, &prg_ram, 25);
         assert_eq!(
             prog_val(p_roof),
             prog_val(p_mouth),
-            "C2: jumping onto/past Hawkmouth roof in 1-1 A5 must earn 0 extra px"
+            "C2: jumping onto Hawkmouth roof in 1-1 A5 must earn 0 extra px"
+        );
+        assert_eq!(
+            prog_val(p_past_roof),
+            prog_val(p_mouth),
+            "C2: walking past Hawkmouth roof in 1-1 A5 must earn 0 extra px"
+        );
+
+        // 2d. Codex #5: 3-2 A2 leftward Hawkmouth spawn must clamp by approach direction (`entry_x > hx`)
+        // so spawning Hawkmouth at x=504 while player moves 665 -> 662 earns only 3 px (not +161 px!).
+        let mut ram = make_ram(7, 2, true, 4, 824, 144);
+        let prg_ram = [0_u8; 8192];
+        let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2World3);
+        adapter.reset_from_ram(&ram, &prg_ram);
+        set_pos(&mut ram, 665, 144);
+        let p_f76 = adapter.update_from_ram(&ram, &prg_ram, 76);
+        // HawkmouthLeft spawns at x=496 -> hx=504 on frame 77 as player moves left 3 px to 662.
+        ram[0x0051] = 1;
+        ram[0x0090] = 0x43;
+        ram[0x0015] = (496 >> 8) as u8;
+        ram[0x0029] = (496 & 0xff) as u8;
+        ram[0x0033] = 112;
+        set_pos(&mut ram, 662, 144);
+        let p_f77 = adapter.update_from_ram(&ram, &prg_ram, 77);
+        let delta_milli = prog_val(p_f77) - prog_val(p_f76);
+        assert!(
+            delta_milli > 0 && delta_milli < 50,
+            "Codex #5: spawning Hawkmouth in leftward 3-2 A2 at x=662 must earn ~3 px, not jump +161 px (delta={delta_milli})"
+        );
+        set_pos(&mut ram, 521, 144);
+        let p_f140 = adapter.update_from_ram(&ram, &prg_ram, 140);
+        assert!(
+            prog_val(p_f140) > prog_val(p_f77),
+            "Codex #5: continuing left 662 -> 521 in 3-2 A2 must keep earning progress"
+        );
+        set_pos(&mut ram, 504, 144);
+        let p_at_mouth = adapter.update_from_ram(&ram, &prg_ram, 150);
+        set_pos(&mut ram, 460, 144);
+        let p_past_left = adapter.update_from_ram(&ram, &prg_ram, 160);
+        assert_eq!(
+            prog_val(p_past_left),
+            prog_val(p_at_mouth),
+            "Codex #5: passing leftward past Hawkmouth in 3-2 A2 must earn 0 extra px"
+        );
+
+        // 2e. Codex #4: 3-2 A1 underground enters at p7 vine (x=2000, y=16), must point LEFT to p1 vine (392, 16).
+        let mut ram = make_ram(7, 1, true, 8, 2000, 16);
+        let mut prg_ram = [0_u8; 8192];
+        prg_ram[7 * 0xf0 + 13] = 0x80; // p7 entry vine (x=2008, y=8)
+        prg_ram[0xf0 + 16 + 8] = 0x80; // p1 exit vine (x=392, y=24)
+        let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2World3);
+        adapter.reset_from_ram(&ram, &prg_ram);
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&ram, &prg_ram, 1, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[0] < 0.0,
+            "Codex #4: 3-2 A1 underground must point LEFT toward p1 vine, not back to p7 entry vine; got {:?}",
+            &obs.self_goal[..2]
+        );
+        set_pos(&mut ram, 1833, 16);
+        let p_left_a1 = adapter.update_from_ram(&ram, &prg_ram, 20);
+        assert!(
+            prog_val(p_left_a1) > 0,
+            "Codex #4: walking left in 3-2 A1 (2000 -> 1833) must earn progress"
         );
     }
 
-    // 3. C3: 7-2 HawkmouthBoss (`0x2D`) attacking vs defeated/open (`$0480 >= 2`), plus M2 Y+32!
+    // 3. C3 + Codex #6 + #7: 7-2 HawkmouthBoss (`0x2D`) 4-stage split (attacking -> killing hit
+    //    `$0480=2,$046E=3` -> opening `$0480=10,$046E=6` -> enterable `$0480=0x30,$046E=6` ->
+    //    re-closing), normal Hawkmouth `$04B5=0x30`, M2 Y+32, AND live vs episode parity!
     {
         let mut ram = make_ram(19, 4, true, 10, 2360, 144);
         let prg_ram = [0_u8; 8192];
@@ -8028,91 +8105,246 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
         ram[0x04b5] = 0x40; // SMB2 sets $04B5=$40 on wake-up!
 
         let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
+        let mut live_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
         adapter.reset_from_ram(&ram, &prg_ram);
+        live_adapter.reset_from_ram(&ram, &prg_ram);
+
+        let assert_live_parity = |ep: &mut Smb2Adapter,
+                                  live: &mut Smb2Adapter,
+                                  ram: &[u8],
+                                  prg: &[u8],
+                                  tick: u64,
+                                  label: &str|
+         -> CreatureObservation {
+            live.sync_live_area_from_ram(ram, prg);
+            let mut obs_ep = CreatureObservation::default();
+            let mut obs_live = CreatureObservation::default();
+            ep.encode_ram_into(ram, prg, tick, Smb2Controls::default(), &mut obs_ep)
+                .unwrap();
+            live.encode_ram_into(ram, prg, tick, Smb2Controls::default(), &mut obs_live)
+                .unwrap();
+            assert_eq!(
+                obs_live.smb2_extras, obs_ep.smb2_extras,
+                "Codex #6 ({label}): live smb2_extras must match episode exactly"
+            );
+            assert_eq!(
+                obs_live.self_goal, obs_ep.self_goal,
+                "Codex #6 ({label}): live self_goal must match episode exactly"
+            );
+            assert_eq!(
+                obs_live.objects, obs_ep.objects,
+                "Codex #6 ({label}): live objects must match episode exactly"
+            );
+            obs_ep
+        };
+
         let p0 = adapter.update_from_ram(&ram, &prg_ram, 10);
-        let mut obs_fight = CreatureObservation::default();
-        adapter
-            .encode_ram_into(&ram, &prg_ram, 10, Smb2Controls::default(), &mut obs_fight)
-            .unwrap();
+        let obs_fight = assert_live_parity(
+            &mut adapter,
+            &mut live_adapter,
+            &ram,
+            &prg_ram,
+            10,
+            "0x2D attacking",
+        );
         assert_eq!(
             obs_fight.smb2_extras[9], 1.0,
             "C3: attacking 0x2D must set boss_active=1"
+        );
+        assert_eq!(
+            obs_fight.smb2_extras[10], 0.0,
+            "C3: attacking 0x2D must set boss_beaten=0"
         );
         assert_eq!(
             obs_fight.smb2_extras[11], 0.0,
             "C3: attacking 0x2D must NOT report hawkmouth_open=1 despite $04B5=$40"
         );
 
-        // 2 hits (3 -> 1) advance progress, then 3rd killing hit resets EnemyHP=3 and sets $0480=2, $046E=6!
+        // 2 hits (3 -> 1) advance progress, then 3rd killing hit resets EnemyHP=3 and sets
+        // `$0480=2` while `$046E` is STILL `3` (unsafe for 1 frame!).
         ram[0x0465] = 1;
         let p_mid = adapter.update_from_ram(&ram, &prg_ram, 20);
+        live_adapter.sync_live_area_from_ram(&ram, &prg_ram);
         assert!(prog_val(p_mid) > prog_val(p0));
+
         ram[0x0465] = 3; // ROM resets HP to 3 same frame!
-        ram[0x0480] = 2; // Mouth opening!
-        ram[0x046e] = 0x06; // Safe!
-        let p_defeated = adapter.update_from_ram(&ram, &prg_ram, 30);
+        ram[0x0480] = 2; // Defeated, starting to open!
+        ram[0x046e] = 0x03; // Still unsafe on killing frame!
+        let p_defeated = adapter.update_from_ram(&ram, &prg_ram, 25);
         assert!(
             prog_val(p_defeated) > prog_val(p_mid),
             "C3: killing 3rd hit on 0x2D ($0480=2) must award full HP + boss beaten bonus"
         );
-        let mut obs_open = CreatureObservation::default();
-        adapter
-            .encode_ram_into(&ram, &prg_ram, 30, Smb2Controls::default(), &mut obs_open)
-            .unwrap();
-        assert_eq!(
-            obs_open.smb2_extras[9], 0.0,
-            "C3: open 0x2D must clear boss_active"
+        let obs_kill_frame = assert_live_parity(
+            &mut adapter,
+            &mut live_adapter,
+            &ram,
+            &prg_ram,
+            25,
+            "0x2D kill frame",
         );
+        assert_eq!(obs_kill_frame.smb2_extras[9], 0.0);
+        assert_eq!(obs_kill_frame.smb2_extras[10], 1.0);
         assert_eq!(
-            obs_open.smb2_extras[10], 1.0,
-            "C3: defeated 0x2D must set boss_beaten=1"
+            obs_kill_frame.smb2_extras[11], 0.0,
+            "Codex #7: $0480=2 must NOT report hawkmouth_open=1 before $0480==$30"
         );
+        assert!(
+            obs_kill_frame.objects.iter().any(|r| {
+                r[0] > 0.5
+                    && r[ObjectKind::ClockExit as usize] > 0.5
+                    && r[HAZARD_ENABLED_COL] > 0.5
+                    && r[ACTIVE_FRAME_COL] < 0.5
+            }),
+            "Codex #7: killing frame ($046E=3, $0480=2) must stay hazard_enabled=1 and active_frame=0"
+        );
+
+        // Next frame: `$046E=6` (safe), `$0480=10` (still opening, not swallowable yet).
+        ram[0x046e] = 0x06;
+        ram[0x0480] = 10;
+        let _ = adapter.update_from_ram(&ram, &prg_ram, 30);
+        let obs_opening = assert_live_parity(
+            &mut adapter,
+            &mut live_adapter,
+            &ram,
+            &prg_ram,
+            30,
+            "0x2D opening",
+        );
+        assert_eq!(obs_opening.smb2_extras[10], 1.0);
+        assert_eq!(
+            obs_opening.smb2_extras[11], 0.0,
+            "Codex #7: opening 0x2D ($0480=10) must keep hawkmouth_open=0"
+        );
+        assert!(
+            obs_opening.objects.iter().any(|r| {
+                r[0] > 0.5
+                    && r[ObjectKind::ClockExit as usize] > 0.5
+                    && r[HAZARD_ENABLED_COL] < 0.5
+                    && r[ACTIVE_FRAME_COL] < 0.5
+            }),
+            "Codex #7: opening 0x2D ($046E=6, $0480=10) must be safe (hazard=0) and non-active (active_frame=0)"
+        );
+
+        // 46 frames later: `$0480 == $30`, `$046E == 6` -> Bank 3 `$B067` swallow doorway active!
+        ram[0x0480] = 0x30;
+        let _ = adapter.update_from_ram(&ram, &prg_ram, 76);
+        let obs_open = assert_live_parity(
+            &mut adapter,
+            &mut live_adapter,
+            &ram,
+            &prg_ram,
+            76,
+            "0x2D enterable",
+        );
+        assert_eq!(obs_open.smb2_extras[9], 0.0);
+        assert_eq!(obs_open.smb2_extras[10], 1.0);
         assert_eq!(
             obs_open.smb2_extras[11], 1.0,
-            "C3: open 0x2D must set hawkmouth_open=1"
+            "Codex #7: fully open 0x2D ($0480=$30, $046E=6) must set hawkmouth_open=1"
         );
         let open_exit = obs_open.objects.iter().find(|r| {
             r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5 && r[ACTIVE_FRAME_COL] > 0.5
         });
         assert!(
             open_exit.is_some_and(|r| r[HAZARD_ENABLED_COL] < 0.5),
-            "C3: open 0x2D doorway must be a SAFE non-hazard ClockExit"
+            "C3: open 0x2D doorway must be a SAFE active ClockExit"
         );
         // M2: Verify mouth Y is at oy+32 = 144 (near player center 163), NOT forehead oy+8 = 120!
-        let sample =
-            adapter.encode_ram_into(&ram, &prg_ram, 30, Smb2Controls::default(), &mut obs_open);
-        assert!(sample.is_ok());
-        // Player screen center Y_up = 240 - (144 + 19) = 77; mouth Y_up = 240 - 144 = 96 (dy = +19, NOT +43).
         assert!(
             obs_open.self_goal[1] * 288.0 < 30.0,
             "M2: Hawkmouth goal Y should target mouth (+19 px), not forehead (+43 px); got {}",
             obs_open.self_goal[1] * 288.0
         );
+
+        // Closing again (`$0480 = 0x10`) drops `hawkmouth_open` back to 0!
+        ram[0x0480] = 0x10;
+        let _ = adapter.update_from_ram(&ram, &prg_ram, 90);
+        let obs_closing = assert_live_parity(
+            &mut adapter,
+            &mut live_adapter,
+            &ram,
+            &prg_ram,
+            90,
+            "0x2D closing",
+        );
+        assert_eq!(
+            obs_closing.smb2_extras[11], 0.0,
+            "Codex #7: closing 0x2D ($0480=0x10) must clear hawkmouth_open back to 0"
+        );
     }
 
-    // 4. C4: 7-2 A4 same-area Locked Door teleport (`$0533: 3 -> 7`) re-scans & scores cleanly!
+    // 4. C4 + Codex #3 + #11: 7-2 A4 (`p1 -> p3`, `p3 -> p2` with Key, independent `$0533: 3 -> 7`
+    //    teleport without changing `KeyUsed`), plus 7-2 A2@p7 Birdo/Key -> reachable return door!
     {
-        let mut ram = make_ram(19, 4, true, 10, 800, 184);
-        ram[0x0533] = 3; // entry page 3
+        // 4a. 7-2 A4@p1 before Key: even with a p0 door present, must point RIGHT to p3(7,11) (x=888).
+        let mut ram = make_ram(19, 4, true, 10, 320, 184);
+        ram[0x0533] = 1;
         let mut prg_ram = [0_u8; 8192];
+        prg_ram[11 * 16 + 4] = 0x51; // p0 backtrack door
         prg_ram[2 * 0xf0 + 11 * 16 + 8] = 0x50; // p2 Locked Door (x=648)
+        prg_ram[3 * 0xf0 + 11 * 16 + 7] = 0x51; // p3 Key-room door (x=888)
         prg_ram[7 * 0xf0 + 11 * 16 + 7] = 0x51; // p7 exit arrival door (x=1912)
         let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
         adapter.reset_from_ram(&ram, &prg_ram);
-        // Teleport via Locked Door to A4@p7 (same area == 4, only $0533 changes 3 -> 7 & key_used = 1).
-        ram[0x04b0] = 1; // KeyUsed
-        ram[0x0533] = 7;
-        set_pos(&mut ram, 1912, 184);
-        let p_tp = adapter.update_from_ram(&ram, &prg_ram, 20);
-        set_pos(&mut ram, 2360, 144);
-        let p_boss_hall = adapter.update_from_ram(&ram, &prg_ram, 30);
-        assert!(
-            prog_val(p_boss_hall) > prog_val(p_tp),
-            "C4: walking p7 -> p9 after same-area teleport in 7-2 A4 must earn progress"
-        );
         let mut obs = CreatureObservation::default();
         adapter
-            .encode_ram_into(&ram, &prg_ram, 30, Smb2Controls::default(), &mut obs)
+            .encode_ram_into(&ram, &prg_ram, 1, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[0] > 0.0,
+            "Codex #3: 7-2 A4@p1 before Key must point RIGHT to p3 Key-room door, not left to p0; got {:?}",
+            &obs.self_goal[..2]
+        );
+
+        // 4b. 7-2 A2@p7 disconnected Key room: carrying Key must point LEFT to reachable p7 return door (x=1928),
+        // NOT right past solid wall to p9 (x=2504)!
+        let mut a2_ram = make_ram(19, 2, true, 10, 1970, 136);
+        a2_ram[0x0533] = 7;
+        a2_ram[0x009c] = 1; // Holding Key
+        a2_ram[0x042d] = 0;
+        a2_ram[0x0051] = 1;
+        a2_ram[0x0090] = 0x3d;
+        let mut a2_prg = [0_u8; 8192];
+        a2_prg[7 * 0xf0 + 8 * 16 + 8] = 0x51; // p7 reachable return door (x=1928)
+        a2_prg[9 * 0xf0 + 8 * 16 + 12] = 0x51; // p9 door behind solid wall (x=2504)
+        let mut a2_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
+        a2_adapter.reset_from_ram(&a2_ram, &a2_prg);
+        let p_key_grab = a2_adapter.update_from_ram(&a2_ram, &a2_prg, 10);
+        set_pos(&mut a2_ram, 2020, 136);
+        let p_wrong_wall = a2_adapter.update_from_ram(&a2_ram, &a2_prg, 20);
+        assert_eq!(
+            prog_val(p_wrong_wall),
+            prog_val(p_key_grab),
+            "Codex #3: moving right toward wall (1970 -> 2020) in 7-2 A2@p7 with Key must earn 0"
+        );
+        set_pos(&mut a2_ram, 1928, 136);
+        let p_return_door = a2_adapter.update_from_ram(&a2_ram, &a2_prg, 30);
+        assert!(
+            prog_val(p_return_door) > prog_val(p_key_grab),
+            "Codex #3: returning left to p7 door (1970 -> 1928) in 7-2 A2@p7 with Key must earn progress"
+        );
+
+        // 4c. Independent `$0533` same-area teleport detection (Codex #11):
+        // KeyUsed is ALREADY 1 BEFORE `$0533` changes `3 -> 7`, so `key_phase` does NOT change!
+        let mut tp_ram = make_ram(19, 4, true, 10, 648, 184);
+        tp_ram[0x0533] = 3;
+        tp_ram[0x04b0] = 1; // KeyUsed already 1 before teleport!
+        let mut tp_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
+        tp_adapter.reset_from_ram(&tp_ram, &prg_ram);
+        let _ = tp_adapter.update_from_ram(&tp_ram, &prg_ram, 10);
+        // Now ONLY `$0533` changes `3 -> 7` (same area 4, same key_phase 2).
+        tp_ram[0x0533] = 7;
+        set_pos(&mut tp_ram, 1912, 184);
+        let p_tp = tp_adapter.update_from_ram(&tp_ram, &prg_ram, 20);
+        set_pos(&mut tp_ram, 2360, 144);
+        let p_boss_hall = tp_adapter.update_from_ram(&tp_ram, &prg_ram, 30);
+        assert!(
+            prog_val(p_boss_hall) > prog_val(p_tp),
+            "C4/Codex #11: independent $0533 3->7 teleport without key_phase change must score p7 -> p9"
+        );
+        tp_adapter
+            .encode_ram_into(&tp_ram, &prg_ram, 30, Smb2Controls::default(), &mut obs)
             .unwrap();
         assert!(
             obs.self_goal[0] > 0.0,
@@ -8120,28 +8352,101 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
         );
     }
 
-    // 5. C5 + C6 + C7: Pointer-jar Key room ($04EE=2), single-door Key room (1-3 A1),
-    //    1-2 A0 Key-first targeting & non-freezing re-entry, and Subspace return continuity!
+    // 5. C5 + C6 + C7 + Codex #1 + #2: Pointer-jar Key rooms (1-2 A3, 6-1 A1/A3), single-door Key room
+    //    (1-3 A1), 1-2 A0 Key-first & post-unlock non-backtracking (`A1@p3 -> p0`), and Subspace return!
     {
-        // 5a. Pointer-jar Key room (1-2 A3: $04EE == 2, $0628 == 0): holding Key points UP!
-        let mut ram = make_ram(1, 3, false, 1, 128, 160);
+        // 5a. Pointer-jar Key room (1-2 A3: $04EE=2): points DOWN before Key, UP after Key!
+        let mut ram = make_ram(1, 3, false, 1, 128, 32);
         ram[0x04ee] = 2; // InJarType = PointerJar
-        ram[0x009c] = 1; // HoldingItem
-        ram[0x042d] = 0;
-        ram[0x0051] = 1;
-        ram[0x0090] = 0x3d; // Key
         let prg_ram = [0_u8; 8192];
         let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_2);
         adapter.reset_from_ram(&ram, &prg_ram);
         let mut obs = CreatureObservation::default();
         adapter
-            .encode_ram_into(&ram, &prg_ram, 10, Smb2Controls::default(), &mut obs)
+            .encode_ram_into(&ram, &prg_ram, 5, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[1] < -0.1,
+            "Codex #2: 1-2 A3 pointer-jar Key room must point DOWN before Key pickup, got {:?}",
+            &obs.self_goal[..2]
+        );
+        set_pos(&mut ram, 128, 160);
+        let p_descend = adapter.update_from_ram(&ram, &prg_ram, 10);
+        assert!(
+            prog_val(p_descend) > 0,
+            "Codex #2: descending in 1-2 A3 before Key pickup must earn bounded progress"
+        );
+        ram[0x009c] = 1; // Holding Key
+        ram[0x042d] = 0;
+        ram[0x0051] = 1;
+        ram[0x0090] = 0x3d; // Key
+        let p_grab = adapter.update_from_ram(&ram, &prg_ram, 15);
+        adapter
+            .encode_ram_into(&ram, &prg_ram, 15, Smb2Controls::default(), &mut obs)
             .unwrap();
         assert!(
             obs.self_goal[1] > 0.1,
             "C5: pointer-jar Key room ($04EE=2) must point UP out of jar after grabbing Key, got {:?}",
             &obs.self_goal[..2]
         );
+        set_pos(&mut ram, 128, 32);
+        let p_climb = adapter.update_from_ram(&ram, &prg_ram, 20);
+        assert!(
+            prog_val(p_climb) > prog_val(p_grab),
+            "Codex #2: climbing out of 1-2 A3 with Key must earn bounded return progress"
+        );
+
+        // 5a2. Codex #2: 6-1 A1 selects p2 real Key Jar (x=568), NOT p1 empty jar (x=328),
+        //      and 6-1 A3 distinguishes descent to (104, 392) from return climb to (entry, 16)!
+        let mut r61 = make_ram(15, 1, true, 4, 64, 184);
+        let mut p61 = [0_u8; 8192];
+        p61[0xf0 + 11 * 16 + 4] = 0x6f; // p1 empty jar (x=328 -> A5)
+        p61[2 * 0xf0 + 11 * 16 + 3] = 0x6f; // p2 real Key Jar (x=568 -> A3)
+        p61[3 * 0xf0 + 11 * 16 + 8] = 0x50; // p3 Locked Door
+        let mut a61 = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
+        a61.reset_from_ram(&r61, &p61);
+        set_pos(&mut r61, 328, 184);
+        let p_wrong_jar = a61.update_from_ram(&r61, &p61, 10);
+        set_pos(&mut r61, 560, 184);
+        let p_real_jar = a61.update_from_ram(&r61, &p61, 20);
+        assert!(
+            prog_val(p_real_jar) > prog_val(p_wrong_jar),
+            "Codex #2: 6-1 A1 must keep earning progress past p1 empty jar (328) toward p2 Key Jar (568)"
+        );
+        a61.encode_ram_into(&r61, &p61, 20, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[0] > 0.0,
+            "Codex #2: 6-1 A1 at x=560 must point RIGHT to p2 Key Jar (568), not left to p1 jar; got {:?}",
+            &obs.self_goal[..2]
+        );
+        // Enter 6-1 A3 (V 3p pointer-jar Key room).
+        let mut r61a3 = make_ram(15, 3, false, 3, 128, 48);
+        r61a3[0x04ee] = 2;
+        let _ = a61.update_from_ram(&r61a3, &p61, 30);
+        a61.encode_ram_into(&r61a3, &p61, 30, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[1] < -0.1,
+            "Codex #2: 6-1 A3 before Key pickup must point DOWN to Key at (104, 392)"
+        );
+        set_pos(&mut r61a3, 104, 392);
+        let p_61_down = a61.update_from_ram(&r61a3, &p61, 40);
+        assert!(prog_val(p_61_down) > prog_val(p_real_jar));
+        r61a3[0x009c] = 1;
+        r61a3[0x042d] = 0;
+        r61a3[0x0051] = 1;
+        r61a3[0x0090] = 0x3d;
+        let p_61_key = a61.update_from_ram(&r61a3, &p61, 50);
+        a61.encode_ram_into(&r61a3, &p61, 50, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[1] > 0.1,
+            "Codex #2: 6-1 A3 after Key pickup must point UP out of jar"
+        );
+        set_pos(&mut r61a3, 104, 48);
+        let p_61_up = a61.update_from_ram(&r61a3, &p61, 60);
+        assert!(prog_val(p_61_up) > prog_val(p_61_key));
 
         // 5b. Single-door 1-page Key room (1-3 A1): holding Key points back to the exit door, NOT ceiling!
         let mut ram = make_ram(2, 1, false, 1, 128, 184);
@@ -8166,12 +8471,16 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
             &obs.self_goal[..2]
         );
 
-        // 5c. C6 + C7: 1-2 A0 (p3 Key Jar x=1016, p4 Locked Door x=1240, p7 exit x=1992).
+        // 5c. C6 + C7 + Codex #1: 1-2 A0 (p3 Key Jar x=1016, p4 Locked Door x=1240, p7 exit x=1992)
+        //     -> A1 (`p0 -> p3`) -> A0@p6 -> backtrack into A1@p3 -> walk backward `p3 -> p0`!
         let mut ram = make_ram(1, 0, true, 8, 64, 184);
         let mut prg_ram = [0_u8; 8192];
         prg_ram[3 * 0xf0 + 11 * 16 + 15] = 0x6f; // p3 Key Jar (x=1016)
         prg_ram[4 * 0xf0 + 11 * 16 + 13] = 0x50; // p4 Locked Door (x=1240)
         prg_ram[7 * 0xf0 + 8 * 16 + 12] = 0x51; // p7 exit door (x=1992)
+        let mut a1_prg = [0_u8; 8192];
+        a1_prg[11 * 16 + 4] = 0x51; // A1 p0 entrance door (x=72)
+        a1_prg[3 * 0xf0 + 11 * 16 + 8] = 0x51; // A1 p3 exit door (x=904)
         let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_2);
         adapter.reset_from_ram(&ram, &prg_ram);
         // Walk to Key Jar p3 (x=1016): earns full leg 0 progress.
@@ -8204,16 +8513,59 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
             prog_val(p_at_locked) > prog_val(p_key),
             "C6: carrying Key from p3 -> p4 in 1-2 A0 must advance progress"
         );
-        // Unlock p4, visit A1, return to A0@p6 (x=1584, entry_page=6) -> p6 -> p7 must advance!
+        // Unlock p4, cross A1 from p0 (x=72) -> p3 (x=904), enter A0@p6 (x=1584).
         ram[0x009c] = 0;
         ram[0x0051] = 0;
         ram[0x04b0] = 1; // KeyUsed
         ram[0x0532] = 1;
-        let _ = adapter.update_from_ram(&ram, &prg_ram, 60);
+        ram[0x0533] = 0;
+        ram[0x053f] = 3; // 4 pages in A1
+        set_pos(&mut ram, 72, 184);
+        let _ = adapter.update_from_ram(&ram, &a1_prg, 60);
+        set_pos(&mut ram, 904, 184);
+        let p_a1_end = adapter.update_from_ram(&ram, &a1_prg, 65);
         ram[0x0532] = 0;
         ram[0x0533] = 6;
+        ram[0x053f] = 7;
         set_pos(&mut ram, 1584, 184);
         let p_return_p6 = adapter.update_from_ram(&ram, &prg_ram, 70);
+        assert_eq!(prog_val(p_return_p6), prog_val(p_a1_end));
+
+        // Codex #1: Backtrack from A0@p6 right back into A1@p3 and walk backward `p3 -> p0`!
+        // Must earn ZERO extra progress and keep pointing RIGHT back to `p3` (not `p0`)!
+        ram[0x0532] = 1;
+        ram[0x0533] = 3;
+        ram[0x053f] = 3;
+        set_pos(&mut ram, 904, 184);
+        let _ = adapter.update_from_ram(&ram, &a1_prg, 72);
+        set_pos(&mut ram, 500, 184);
+        let p_backtrack_mid = adapter.update_from_ram(&ram, &a1_prg, 74);
+        set_pos(&mut ram, 72, 184);
+        let p_backtrack_p0 = adapter.update_from_ram(&ram, &a1_prg, 76);
+        assert_eq!(
+            prog_val(p_backtrack_mid),
+            prog_val(p_return_p6),
+            "Codex #1: backtracking A1@p3 -> x=500 after unlock must earn 0 extra progress"
+        );
+        assert_eq!(
+            prog_val(p_backtrack_p0),
+            prog_val(p_return_p6),
+            "Codex #1: backtracking A1@p3 -> p0 after unlock must earn 0 extra progress"
+        );
+        adapter
+            .encode_ram_into(&ram, &a1_prg, 76, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[0] > 0.0,
+            "Codex #1: after backtracking into A1@p3 -> p0, goal must still point RIGHT to p3 exit, got {:?}",
+            &obs.self_goal[..2]
+        );
+        // Now return forward to A0@p6 -> p7: final leg still advances cleanly!
+        ram[0x0532] = 0;
+        ram[0x0533] = 6;
+        ram[0x053f] = 7;
+        set_pos(&mut ram, 1584, 184);
+        let _ = adapter.update_from_ram(&ram, &prg_ram, 78);
         set_pos(&mut ram, 1992, 136);
         let p_exit_p7 = adapter.update_from_ram(&ram, &prg_ram, 80);
         assert!(
@@ -8239,11 +8591,13 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
         );
     }
 
-    // 6. M1 (Normal Birdo 0x1C death without $04B8), M3 (hidden Crystal/Key inside Birdo),
-    //    M4 (Egg/Rock hazard_enabled), M5 (grass cannot evict Door/Key/Jar), m1/m2/m3!
+    // 6. M1 (Normal Birdo 0x1C death without $04B8 + live parity), Codex #8 (distinct 7-2 A2 Birdos
+    //    & carried Key exclusion), M3 + Codex #10 (hidden Crystal/Key inside Birdo incl. frame-1 `$046E=0`),
+    //    M4 + Codex #9 (both Egg 0x1E & Rock 0x22 incoming hazard vs `$042F` throw immunity),
+    //    M5 + Codex #11 (mixed crowd preserves actual Key 0x3D, Door, Jar, Rocket), m1/m2/m3!
     {
         let mut ram = make_ram(0, 5, true, 3, 64, 160);
-        let mut prg_ram = [0_u8; 8192];
+        let prg_ram = [0_u8; 8192];
         // M1: Normal Birdo (0x1C) dies (`EnemyState: 1 -> 2`) with `$04B8 == 0`.
         ram[0x0051] = 1;
         ram[0x0090] = 0x1c;
@@ -8257,12 +8611,17 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
         ram[0x0033 + 1] = 174;
         ram[0x046e + 1] = 0x07;
         ram[0x0079 + 1] = 0;
-        // M4: Birdo Egg (`0x1E`) and Clawgrip Rock (`0x22`).
+        // M4 + Codex #9: incoming Birdo Egg (`0x1E`) AND incoming Clawgrip Rock (`0x22`), `$042F == 0`.
         ram[0x0051 + 2] = 1;
         ram[0x0090 + 2] = 0x1e;
         ram[0x0029 + 2] = 120;
         ram[0x0033 + 2] = 160;
         ram[0x046e + 2] = 0x40;
+        ram[0x0051 + 4] = 1;
+        ram[0x0090 + 4] = 0x22;
+        ram[0x0029 + 4] = 140;
+        ram[0x0033 + 4] = 160;
+        ram[0x046e + 4] = 0x40;
         // m1: Decorative entrance HawkmouthRight (`0x42`) at x=16 -> must NOT emit ClockExit!
         ram[0x0051 + 3] = 1;
         ram[0x0090 + 3] = 0x42;
@@ -8270,30 +8629,57 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
         ram[0x0033 + 3] = 112;
 
         let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
+        let mut live_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
         adapter.reset_from_ram(&ram, &prg_ram);
+        live_adapter.reset_from_ram(&ram, &prg_ram);
         let mut obs = CreatureObservation::default();
         adapter
             .encode_ram_into(&ram, &prg_ram, 1, Smb2Controls::default(), &mut obs)
             .unwrap();
-        // Only live Birdo (hazard_enabled=1) should be ClockExit — NOT hidden Crystal ($44) and NOT entrance 0x42!
         assert!(
             !obs.objects.iter().any(|r| {
                 r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5 && r[HAZARD_ENABLED_COL] < 0.5
             }),
             "M3/m1: hidden Crystal inside Birdo and entrance 0x42 must NOT emit safe ClockExit"
         );
-        assert!(
-            obs.objects.iter().any(|r| {
-                r[0] > 0.5
-                    && r[ObjectKind::OtherSolid as usize] > 0.5
-                    && r[HAZARD_ENABLED_COL] > 0.5
-            }),
-            "M4: Birdo Egg (0x1E) must emit hazard_enabled OtherSolid"
+        assert_eq!(
+            obs.objects
+                .iter()
+                .filter(|r| {
+                    r[0] > 0.5
+                        && r[ObjectKind::OtherSolid as usize] > 0.5
+                        && r[HAZARD_ENABLED_COL] > 0.5
+                })
+                .count(),
+            2,
+            "M4/Codex #9: both incoming Egg (0x1E) and incoming Rock (0x22) must emit hazard_enabled OtherSolid"
         );
+        // Codex #9: Setting throw immunity `$042F = 10` on both suppresses player-hazard reporting!
+        ram[0x042f + 2] = 10;
+        ram[0x042f + 4] = 10;
+        adapter
+            .encode_ram_into(&ram, &prg_ram, 2, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert_eq!(
+            obs.objects
+                .iter()
+                .filter(|r| {
+                    r[0] > 0.5
+                        && r[ObjectKind::OtherSolid as usize] > 0.5
+                        && r[HAZARD_ENABLED_COL] > 0.5
+                })
+                .count(),
+            0,
+            "Codex #9: player-thrown Egg and Rock ($042F in 1..=31) must NOT report hazard_enabled=1"
+        );
+        ram[0x042f + 2] = 0;
+        ram[0x042f + 4] = 0;
 
         let p_b0 = adapter.update_from_ram(&ram, &prg_ram, 10);
+        live_adapter.sync_live_area_from_ram(&ram, &prg_ram);
         ram[0x0465] = 0; // 1 hit left
         let p_b2 = adapter.update_from_ram(&ram, &prg_ram, 20);
+        live_adapter.sync_live_area_from_ram(&ram, &prg_ram);
         assert!(prog_val(p_b2) > prog_val(p_b0));
         // 3rd hit kills Birdo: EnemyState=2, $04B8 stays 0, Crystal drops ($046E=0, $79=1)!
         ram[0x0051] = 2; // DEAD
@@ -8301,16 +8687,25 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
         ram[0x046e + 1] = 0;
         ram[0x0079 + 1] = 1;
         let p_bdead = adapter.update_from_ram(&ram, &prg_ram, 30);
+        live_adapter.sync_live_area_from_ram(&ram, &prg_ram);
         assert!(
             prog_val(p_bdead) > prog_val(p_b2),
             "M1: normal Birdo death (EnemyState=2, $04B8=0) must award final HP + boss beaten bonus"
         );
+        let mut live_obs = CreatureObservation::default();
         adapter
             .encode_ram_into(&ram, &prg_ram, 30, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        live_adapter
+            .encode_ram_into(&ram, &prg_ram, 30, Smb2Controls::default(), &mut live_obs)
             .unwrap();
         assert_eq!(
             obs.smb2_extras[10], 1.0,
             "M1: beaten normal Birdo must set boss_beaten=1"
+        );
+        assert_eq!(
+            live_obs.smb2_extras, obs.smb2_extras,
+            "Codex #6: live client must report identical boss_beaten=1 after normal Birdo death"
         );
         assert!(
             obs.objects.iter().any(|r| {
@@ -8319,22 +8714,135 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
             "M3: dropped Crystal ($79=1) must now emit safe ClockExit"
         );
 
-        // M5: 32 closer pullable grass tiles must NEVER evict a farther Door, Jar, or Key!
+        // Codex #8 + #10: 7-2 A2 has two separate Birdos (p5 at x=1456, p7 at x=1968),
+        // frame-1 hidden Key (`$79=0, $046E=0`) next to live Birdo must be suppressed,
+        // and carrying a Key must not falsely mark a live Birdo dead!
+        let mut b72 = make_ram(19, 2, true, 10, 1400, 160);
+        b72[0x04be] = 5; // cam_x = 1280
+        b72[0x0051] = 1;
+        b72[0x0090] = 0x1c; // Birdo #1 at p5 (x=1456)
+        b72[0x0015] = 5;
+        b72[0x0029] = 176;
+        b72[0x0033] = 160;
+        b72[0x0465] = 2;
+        let mut a72 = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
+        a72.reset_from_ram(&b72, &prg_ram);
+        let _ = a72.update_from_ram(&b72, &prg_ram, 10);
+        b72[0x0051] = 2; // Birdo #1 dies
+        let p_b1_done = a72.update_from_ram(&b72, &prg_ram, 20);
+        // Now enter p7 with Birdo #2 (x=1968) AND frame-1 hidden Key (`$79=0, $046E=0`)!
+        set_pos(&mut b72, 1920, 136);
+        b72[0x04be] = 7; // cam_x = 1792
+        b72[0x0051] = 1;
+        b72[0x0090] = 0x1c; // Birdo #2 at p7
+        b72[0x0015] = 7;
+        b72[0x0029] = 176;
+        b72[0x0033] = 136;
+        b72[0x0465] = 2;
+        b72[0x0051 + 1] = 1;
+        b72[0x0090 + 1] = 0x3d; // Frame-1 hidden Key: $79=0 AND $046E=0!
+        b72[0x0015 + 1] = 7;
+        b72[0x0029 + 1] = 176;
+        b72[0x0033 + 1] = 136;
+        b72[0x046e + 1] = 0x00;
+        b72[0x0079 + 1] = 0x00;
+        let p_b2_start = a72.update_from_ram(&b72, &prg_ram, 30);
+        a72.encode_ram_into(&b72, &prg_ram, 30, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert_eq!(
+            obs.smb2_extras[9], 1.0,
+            "Codex #8: Birdo #2 in 7-2 A2 must be active"
+        );
+        assert_eq!(
+            obs.smb2_extras[10], 0.0,
+            "Codex #8: Birdo #2 in 7-2 A2 must NOT appear simultaneously beaten from Birdo #1"
+        );
+        assert!(
+            !obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::Planet as usize] > 0.5),
+            "Codex #10: frame-1 hidden Key ($79=0, $046E=0) alongside live Birdo must be suppressed"
+        );
+        // Damaging and killing Birdo #2 must earn fresh boss HP & defeat credit!
+        b72[0x0465] = 0;
+        let p_b2_hurt = a72.update_from_ram(&b72, &prg_ram, 40);
+        assert!(
+            prog_val(p_b2_hurt) > prog_val(p_b2_start),
+            "Codex #8: damaging Birdo #2 after beating Birdo #1 must earn fresh boss HP progress"
+        );
+        b72[0x0051] = 2;
+        b72[0x0079 + 1] = 1; // Key dropped!
+        let p_b2_dead = a72.update_from_ram(&b72, &prg_ram, 50);
+        assert!(
+            prog_val(p_b2_dead) > prog_val(p_b2_hurt) && prog_val(p_b2_dead) > prog_val(p_b1_done),
+            "Codex #8: killing Birdo #2 must award fresh boss defeat credit"
+        );
+        a72.encode_ram_into(&b72, &prg_ram, 50, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::Planet as usize] > 0.5),
+            "Codex #10: dropped Key ($79=1) must appear as Planet"
+        );
+        // Also verify carrying an unrelated Key does NOT mark a live/unbeaten Birdo dead when
+        // Birdo briefly despawns (EnemyState=0)!
+        let mut carried_ram = make_ram(0, 5, true, 3, 64, 160);
+        carried_ram[0x0051] = 1;
+        carried_ram[0x0090] = 0x1c;
+        carried_ram[0x0029] = 160;
+        carried_ram[0x0033] = 160;
+        carried_ram[0x0465] = 2;
+        let mut ca = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
+        ca.reset_from_ram(&carried_ram, &prg_ram);
+        let p_cb0 = ca.update_from_ram(&carried_ram, &prg_ram, 10);
+        carried_ram[0x0051] = 0; // Birdo temporarily despawned
+        carried_ram[0x009c] = 1; // Player carrying a Key in slot 1
+        carried_ram[0x042d] = 1;
+        carried_ram[0x0051 + 1] = 1;
+        carried_ram[0x0090 + 1] = 0x3d;
+        carried_ram[0x0079 + 1] = 1;
+        let p_cb_carried = ca.update_from_ram(&carried_ram, &prg_ram, 20);
+        assert_eq!(
+            prog_val(p_cb_carried) - prog_val(p_cb0),
+            (192 * 1000) / 512, // ONLY the one-time Key pickup bonus (192/512 = 375), NOT Birdo's defeat!
+            "Codex #8: carrying a Key must NOT falsely credit Birdo death when Birdo despawns"
+        );
+
+        // M5 + Codex #11: Mixed crowd (7 live hazards + 24 grass + 16 vines + farther Door, Jar,
+        // Rocket, AND actual Key `0x3D`) must preserve ALL objectives without eviction!
         let mut cram = make_ram(0, 0, true, 1, 32, 160);
-        for r in 8..12 {
+        let mut cprg = [0_u8; 8192];
+        for r in 6..9 {
             for c in 0..8 {
-                prg_ram[r * 16 + c] = 0x44; // 32 pullable grass tiles
+                cprg[r * 16 + c] = 0x44; // 24 pullable grass tiles
             }
         }
-        prg_ram[10 * 16 + 13] = 0x51; // farther Door
-        prg_ram[10 * 16 + 14] = 0x6f; // farther Pointer Jar
-        cram[0x0051] = 1;
-        cram[0x0090] = 0x38; // m3: Enemy_Rocket!
-        cram[0x0029] = 224;
-        cram[0x0033] = 144;
-        adapter.reset_from_ram(&cram, &prg_ram);
+        for r in 9..11 {
+            for c in 0..8 {
+                cprg[r * 16 + c] = 0x80; // 16 climbable vine tiles
+            }
+        }
+        cprg[10 * 16 + 13] = 0x51; // farther Door
+        cprg[10 * 16 + 14] = 0x6f; // farther Pointer Jar
+        for s in 0..7 {
+            cram[0x0051 + s] = 1;
+            cram[0x0090 + s] = 0x06; // Pokey top-damage hazard
+            cram[0x0029 + s] = 48 + (s as u8) * 10;
+            cram[0x0033 + s] = 160;
+            cram[0x046e + s] = 0x01;
+        }
+        cram[0x0051 + 7] = 1;
+        cram[0x0090 + 7] = 0x38; // m3: Rocket
+        cram[0x0029 + 7] = 224;
+        cram[0x0033 + 7] = 144;
+        cram[0x0051 + 8] = 1;
+        cram[0x0090 + 8] = 0x3d; // Actual Key (`0x3D`)!
+        cram[0x0029 + 8] = 232;
+        cram[0x0033 + 8] = 144;
+        adapter.reset_from_ram(&cram, &cprg);
         adapter
-            .encode_ram_into(&cram, &prg_ram, 1, Smb2Controls::default(), &mut obs)
+            .encode_ram_into(&cram, &cprg, 1, Smb2Controls::default(), &mut obs)
             .unwrap();
         assert!(
             obs.objects
@@ -8342,13 +8850,19 @@ fn smb2_endings_key_rooms_bosses_and_sensing_fixes() {
                 .filter(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5)
                 .count()
                 >= 2,
-            "M5/m3: farther Door and Rocket must both survive 32 closer pullable grass tiles as ClockExit"
+            "M5/m3: farther Door and Rocket must both survive mixed crowd as ClockExit"
         );
         assert!(
             obs.objects
                 .iter()
                 .any(|r| r[0] > 0.5 && r[ObjectKind::ClockEntrance as usize] > 0.5),
-            "M5: farther Pointer Jar must survive 32 closer pullable grass tiles"
+            "M5: farther Pointer Jar must survive mixed crowd"
+        );
+        assert!(
+            obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::Planet as usize] > 0.5),
+            "Codex #11: actual farther Key (0x3D) must survive mixed hazard+grass+vine crowd"
         );
 
         // m2: Subspace Warp Jar (`0x74` when `InSubspaceOrJar == 2`) must NOT emit ClockEntrance!
@@ -8464,6 +8978,175 @@ fn smb2_real_rom_endings_key_rooms_and_bosses() {
         assert!(
             obs.self_goal[0] > 0.0,
             "C2: real 3-2 A0 at page 4 must keep pointing RIGHT, not back to buried p0 door"
+        );
+    }
+
+    // 4. Real 3-2 A1 underground (`p7 -> p1` vine) & 3-2 A2 leftward Hawkmouth spawn smoothness
+    //    (Codex #4 + #5), using native SMB2 area transition (`$04EC = 2, $0534 = 1`).
+    {
+        use engine_nes::{ControllerButtons, FrameInput};
+
+        let load_area = |m: &mut NesMachine,
+                         area: u8,
+                         entry_page: u8,
+                         transition_type: u8,
+                         seq: &mut u64| {
+            {
+                let ram = m.bus_mut().ram_mut();
+                let level = ram[0x0531];
+                // `$E4BA -> $F6A1` reads the destination `(level, (area << 4) | entry_page)`
+                // from `$051D[2 * $0535]` and runs SMB2's full native area loader.
+                ram[0x051d] = level;
+                ram[0x051e] = (area << 4) | (entry_page & 0x0f);
+                ram[0x0535] = 0;
+                ram[0x0534] = transition_type;
+                ram[0x04ae] = 0;
+                ram[0x0627] = 1; // DoAreaTransition
+            }
+            for _ in 0..240 {
+                let input = FrameInput::new(*seq, [ControllerButtons::NONE; 2]);
+                *seq += 1;
+                m.run_frame_with_input(input).unwrap();
+                let r = m.bus().ram();
+                if r[0x0532] == area
+                    && r[0x0627] == 0
+                    && r[0x04ec] == 0
+                    && r[0x0100] == 0xc0
+                    && r[0x04ae] != 0
+                {
+                    return;
+                }
+            }
+            panic!(
+                "SMB2 did not finish native area transition to area={area} page={entry_page} (ram: area={} do_tr={} mode={} init={} irq={:#x})",
+                m.bus().ram()[0x0532],
+                m.bus().ram()[0x0627],
+                m.bus().ram()[0x04ec],
+                m.bus().ram()[0x04ae],
+                m.bus().ram()[0x0100]
+            );
+        };
+
+        let seed_3_2 = (0..1000_u64)
+            .find(|&s| NesSmb2CoursePattern::Smb2World3.start_level_index(s) == 7)
+            .expect("seed for 3-2");
+        let (mut m, mut a) = boot_pattern(NesSmb2CoursePattern::Smb2World3, seed_3_2);
+        let mut seq = 10_000_u64;
+
+        // 4a. 3-2 A1@p7: real underground room loaded natively by ROM (TransitionType=0 vine/drop)!
+        load_area(&mut m, 1, 7, 0, &mut seq);
+        let p_a1_start = a.update_after_step(&m, 10, a.default_action());
+        let mut obs = CreatureObservation::default();
+        a.observe_into(&m, 10, a.default_action(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[0] < 0.0,
+            "Codex #4: real 3-2 A1@p7 must point LEFT toward p1 vine, got {:?}",
+            &obs.self_goal[..2]
+        );
+        // Walk left with native controller input on real ROM -> must earn progress!
+        for t in 11..130_u64 {
+            let input = FrameInput::new(seq, [ControllerButtons::LEFT, ControllerButtons::NONE]);
+            seq += 1;
+            m.run_frame_with_input(input).unwrap();
+            let _ = a.update_after_step(&m, t, a.default_action());
+        }
+        let p_a1_left = a.update_after_step(&m, 130, a.default_action());
+        assert!(
+            p_a1_left.crossings * 1000 + p_a1_left.crossing_milli
+                > p_a1_start.crossings * 1000 + p_a1_start.crossing_milli,
+            "Codex #4: native LEFT input in real 3-2 A1@p7 must earn forward progress"
+        );
+
+        // 4b. 3-2 A2@p3: leftward Birdo/Hawkmouth room loaded natively by ROM on a fresh 3-2 boot!
+        // Place player at p3(3,4) door exit (x=816, y=64), then walk left with native LEFT until
+        // HawkmouthLeft (0x43) spawns natively -> verify no single-frame +161 px jump!
+        let (mut m32_a2, mut a32_a2) = boot_pattern(NesSmb2CoursePattern::Smb2World3, seed_3_2);
+        load_area(&mut m32_a2, 2, 3, 1, &mut seq);
+        {
+            let ram = m32_a2.bus_mut().ram_mut();
+            ram[0x0014] = (816 >> 8) as u8;
+            ram[0x0028] = (816 & 0xff) as u8;
+            ram[0x001e] = 0;
+            ram[0x0032] = 64;
+        }
+        a32_a2.reset_episode_tracker(&m32_a2);
+        let mut prev_prog = a32_a2.update_after_step(&m32_a2, 200, a32_a2.default_action());
+        let mut saw_hawk = false;
+        let mut max_frame_jump = 0_u32;
+        for t in 201..420_u64 {
+            let input = FrameInput::new(seq, [ControllerButtons::LEFT, ControllerButtons::NONE]);
+            seq += 1;
+            m32_a2.run_frame_with_input(input).unwrap();
+            let cur = a32_a2.update_after_step(&m32_a2, t, a32_a2.default_action());
+            let prev_v = prev_prog.crossings * 1000 + prev_prog.crossing_milli;
+            let cur_v = cur.crossings * 1000 + cur.crossing_milli;
+            let delta = cur_v.saturating_sub(prev_v);
+            if delta > max_frame_jump {
+                max_frame_jump = delta;
+            }
+            if (0..9).any(|s| {
+                m32_a2.bus().ram()[0x0051 + s] == 1 && m32_a2.bus().ram()[0x0090 + s] == 0x43
+            }) {
+                saw_hawk = true;
+                break;
+            }
+            prev_prog = cur;
+        }
+        assert!(
+            saw_hawk,
+            "Codex #5: walking left in real 3-2 A2@p3 must spawn HawkmouthLeft (0x43) (x={}, y={}, area={}, enemies={:?})",
+            ((usize::from(m32_a2.bus().ram()[0x0014]) << 8)
+                | usize::from(m32_a2.bus().ram()[0x0028])),
+            m32_a2.bus().ram()[0x0032],
+            m32_a2.bus().ram()[0x0532],
+            (0..9)
+                .map(|s| (
+                    m32_a2.bus().ram()[0x0051 + s],
+                    m32_a2.bus().ram()[0x0090 + s]
+                ))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            max_frame_jump < 50,
+            "Codex #5: real 3-2 A2 Hawkmouth spawn must not jump progress (max_frame_jump={max_frame_jump})"
+        );
+
+        // 4c. Real 6-1 A1 (`level = 15, area = 1`): must target p2 Key Jar (x=568), NOT p1 empty jar (x=328)!
+        let seed_6_1 = (0..1000_u64)
+            .find(|&s| NesSmb2CoursePattern::Smb2LateGame.start_level_index(s) == 15)
+            .expect("seed for 6-1");
+        let (mut m61, mut a61) = boot_pattern(NesSmb2CoursePattern::Smb2LateGame, seed_6_1);
+        assert_eq!(m61.bus().ram()[0x0531], 15);
+        load_area(&mut m61, 1, 0, 1, &mut seq);
+        {
+            let ram = m61.bus_mut().ram_mut();
+            ram[0x0014] = (560 >> 8) as u8;
+            ram[0x0028] = (560 & 0xff) as u8;
+        }
+        let _ = a61.update_after_step(&m61, 10, a61.default_action());
+        a61.observe_into(&m61, 10, a61.default_action(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[0] > 0.0,
+            "Codex #2: real 6-1 A1 at x=560 must point RIGHT to p2 Key Jar (568), not left to p1 jar; got {:?}",
+            &obs.self_goal[..2]
+        );
+
+        // 4d. Real 7-2 A4@p1 (`level = 19, area = 4`): must point RIGHT to p3 Key-room door (x=888)!
+        let seed_7_2 = (0..1000_u64)
+            .find(|&s| NesSmb2CoursePattern::Smb2LateGame.start_level_index(s) == 19)
+            .expect("seed for 7-2");
+        let (mut m72, mut a72) = boot_pattern(NesSmb2CoursePattern::Smb2LateGame, seed_7_2);
+        assert_eq!(m72.bus().ram()[0x0531], 19);
+        load_area(&mut m72, 4, 1, 1, &mut seq);
+        let _ = a72.update_after_step(&m72, 10, a72.default_action());
+        a72.observe_into(&m72, 10, a72.default_action(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.self_goal[0] > 0.0,
+            "Codex #3: real 7-2 A4@p1 before Key must point RIGHT to p3 Key-room door, got {:?}",
+            &obs.self_goal[..2]
         );
     }
 }
