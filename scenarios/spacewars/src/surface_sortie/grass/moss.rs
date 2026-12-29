@@ -5,7 +5,6 @@ use plants::moss::{self, Moss};
 
 const STREAM: u64 = 0x4d4f_5353_5f53_0001;
 pub(super) const PATCHES: usize = 3;
-const AGE: u64 = 8;
 const FACES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const WIDTH: usize = 65;
 const CANDIDATES: usize = FACES.len() * WIDTH;
@@ -162,28 +161,6 @@ impl HabitatState {
     }
 }
 
-fn pair([x, y]: [i32; 2], reserves: plants::Resources) -> plants::Established {
-    let tissue = |cell| plants::EstablishedTissue {
-        role: Role::Moss,
-        cell,
-        size: moss::TISSUE_SIZE,
-        health: 100,
-        stores: reserves.map(|n| n / 2),
-        development: [0; 3],
-        invested: [0; 3],
-        shortage_ticks: 0,
-        shade_ticks: 0,
-        bare_ticks: 0,
-        allocation: 0,
-    };
-    plants::Established {
-        policy: moss::POLICY,
-        age: AGE,
-        tissues: vec![tissue([0, 0]), tissue([y, -x])],
-        connections: vec![[1, 0]],
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Ground {
     planet: usize,
@@ -329,7 +306,7 @@ impl Bed {
                     report.obstructed += 1;
                     continue;
                 }
-                let pair = pair(site.up, traits.starting_reserves);
+                let pair = moss::established_pair(site.up, traits.starting_reserves);
                 let Ok(admitted) =
                     self.plants
                         .admit(&pair, cell, Some(support), &Habitat(&r, None))
