@@ -83,6 +83,30 @@ and three more simulated minutes, while other grass survived. The field
 stayed within its 64-tissue limit. Only Reset brought that patch back.
 See the [combat, endurance and display checks](design/scorched-grass-qualification.md) for the fixtures, limits and Pi results.
 
+### When a clipping takes root (#353)
+
+Try **Angular** dirt on seed **455**. Switch on **Demo** with **V**, then
+press **R**. Watch the patch just to the left of the orange tank.
+
+```sh
+cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 455 --config-dir "$(mktemp -d)"
+```
+
+Around 18 seconds a shell cuts a crater through the patch. A tiny amber
+runner drops into it. At 21 seconds it turns green as it grows a root.
+It can draw water again, but has spent its last energy and has no leaf
+to replace it. Other clippings can land there too. Only one owns the site.
+The [replay and measurements](design/scorched-grass-rooting.md) follow the
+same runner on both dirt shapes.
+
+In manual play and Demo, a live runner or root needs half a second of
+steady contact, room in the dirt and enough reserves to grow a root.
+A shoot alone cannot take root. A patch that stays in its own soil can
+keep growing while the soil moves. Growth continues after the last shot.
+For the original comparison with rooting disabled, set
+`SPACEWARS_SCORCHED_TRIAL=established` before launching the duel.
+
 ## Living hills trial (#309)
 
 Start a quiet hill field with working tanks and three small patches of grass.
@@ -208,7 +232,9 @@ left patch crushed two shoots in one step. Holding it there for another
 second cost the plant nothing more. Grass provides no support, armor or
 rolling resistance.
 
-Rooting loose clippings is a separate follow-up (#353).
+The inspection and live fire trials keep the original clipping behavior.
+Return to the [ordinary duel](#when-a-clipping-takes-root-353) to see
+loose runners take root.
 
 ## Controls
 
