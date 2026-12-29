@@ -227,6 +227,7 @@ impl ShipTrainingEpisode {
             1.0_f32
         };
 
+        let mut grounded_pad_start: Option<(f32, f32, f32)> = None;
         let (mut state, fail_on_damage, want_land, weapons_free, target_behavior, goal_spec) =
             match case.pattern {
                 SpacewarsShipCoursePattern::ShipFlight => {
@@ -319,6 +320,37 @@ impl ShipTrainingEpisode {
                             TargetBehavior::None,
                             GoalSpec::SurfacePad {
                                 bearing_hint: pad_hint,
+                            },
+                        )
+                    } else if (case.seed >> 1).is_multiple_of(2) {
+                        // Grounded pad takeoff under full surface gravity to an ascent waypoint.
+                        let pad_hint = mirror * rng.range(-0.35, 0.35);
+                        let start = MaterialFlightStart {
+                            bearing: pad_hint,
+                            altitude: 50.0,
+                            radial_speed: 0.0,
+                            lateral_speed: 0.0,
+                            heading_offset: 0.0,
+                        };
+                        let mut s = SurfaceSortieScenario::init_material_flight(
+                            case.seed,
+                            1,
+                            &[(PlayerId::PLAYER_1, start)],
+                        );
+                        s.enable_pilot_combat();
+                        s.world.planets[0].wrapper_omega = mirror * rng.range(0.010, 0.024);
+                        let goal_offset = mirror * rng.range(-0.18, 0.28);
+                        let goal_alt = rng.range(80.0, 102.0);
+                        grounded_pad_start = Some((pad_hint, goal_offset, goal_alt));
+                        (
+                            s,
+                            true,
+                            false,
+                            false,
+                            TargetBehavior::None,
+                            GoalSpec::PlanetArc {
+                                bearing: pad_hint + goal_offset,
+                                altitude: goal_alt,
                             },
                         )
                     } else {
@@ -425,6 +457,51 @@ impl ShipTrainingEpisode {
 
         // One real neutral physics tick arms ordinary controls and refreshes BVH queries.
         SurfaceSortieScenario::step(&mut state, &[], FLIGHT_DT);
+
+        let mut goal_spec = goal_spec;
+        if let Some((pad_hint, goal_offset, goal_alt)) = grounded_pad_start {
+            let frame = motion::SurfaceFrame::read(&state.world.physics, 0);
+            let (pad_bearing, position, normal) = find_grounded_site(&state, 0, pad_hint, mirror);
+            let velocity = motion::point_velocity(frame, position);
+            let angle = rotation_for_direction(normal);
+            let ship = &mut state.world.ships[0];
+            ship.position = position - SHIP_PIVOT;
+            ship.velocity = velocity;
+            ship.rotation_radians = angle;
+            ship.direction = normal;
+            let body = state.world.physics.ship_body(0);
+            let _ = state
+                .world
+                .physics
+                .world
+                .set_pose(body, position, angle, true);
+            let _ = state.world.physics.world.set_velocity(
+                body,
+                velocity,
+                frame.angular_velocity,
+                true,
+            );
+            // Settle cleanly onto both rear feet before episode tick 0.
+            for _ in 0..30 {
+                SurfaceSortieScenario::step(&mut state, &[], FLIGHT_DT);
+                if state
+                    .free_flight_observation(0)
+                    .is_some_and(|f| f.landing.phase == LandingPhase::Landed)
+                {
+                    break;
+                }
+            }
+            if !state
+                .free_flight_observation(0)
+                .is_some_and(|f| f.landing.phase == LandingPhase::Landed)
+            {
+                return Err("grounded takeoff ship failed to settle onto landing pad");
+            }
+            goal_spec = GoalSpec::PlanetArc {
+                bearing: pad_bearing + goal_offset,
+                altitude: goal_alt,
+            };
+        }
 
         let primary_flight = state
             .free_flight_observation(0)
@@ -843,18 +920,23 @@ impl ShipTrainingEpisode {
                 let zone_r = LANDING_PAD_RADIUS + 12.0;
                 if dist <= zone_r {
                     let prox = (1.0 - (dist - LANDING_PAD_RADIUS).max(0.0) / 12.0).clamp(0.0, 1.0);
-                    let speed_match = (1.0 - (rel_speed - 1.5).max(0.0) / 12.0).clamp(0.0, 1.0);
-                    let spin_match =
-                        (1.0 - (flight.ship.spin.abs() - 0.35).max(0.0) / 1.5).clamp(0.0, 1.0);
-                    let upright_match = (1.0
-                        - (flight.landing.angle_degrees - 15.0).max(0.0) / 45.0)
+                    let speed_match = (1.0 - (rel_speed - 1.2).max(0.0) / 10.0).clamp(0.0, 1.0);
+                    let spin_match = (1.0
+                        - (flight.landing.relative_spin.abs() - 0.15).max(0.0) / 0.85)
                         .clamp(0.0, 1.0);
-                    let feet_match = (flight.landing.supported_feet.min(2) as f32 * 0.5)
-                        * f32::from(dist <= LANDING_PAD_RADIUS);
-                    prox * (0.25 * speed_match
-                        + 0.20 * spin_match
-                        + 0.25 * upright_match
-                        + 0.30 * feet_match)
+                    let upright_match = (1.0
+                        - (flight.landing.angle_degrees - 5.0).max(0.0) / 25.0)
+                        .clamp(0.0, 1.0);
+                    let wings_open = 1.0 - flight.flight.sweep.clamp(0.0, 1.0);
+                    let attitude = upright_match * spin_match * speed_match;
+                    let on_pad = f32::from(dist <= LANDING_PAD_RADIUS);
+                    let one_foot = f32::from(flight.landing.supported_feet >= 1) * on_pad;
+                    let two_feet = f32::from(flight.landing.supported_feet >= 2) * on_pad;
+                    prox * (0.15 * speed_match
+                        + 0.15 * upright_match * spin_match
+                        + 0.10 * attitude * wings_open
+                        + 0.20 * one_foot * upright_match * spin_match * wings_open
+                        + 0.40 * two_feet * attitude * wings_open)
                 } else {
                     0.0
                 }
@@ -1285,16 +1367,18 @@ enum GoalSpec {
 }
 
 /// Raycasts candidate bearings on planet `planet_index` to pick a physically
-/// flat, unobstructed terrain spot for T2 Touchdown.
-fn find_landable_pad(
+/// flat, unobstructed surface spot (`(bearing, up, center_r, max_foot_r)`).
+fn find_landable_surface(
     state: &SurfaceSortieState,
     planet_index: usize,
     bearing_hint: f32,
     mirror: f32,
-) -> Vec2 {
+) -> (f32, Vec2, f32, f32) {
     let frame = motion::SurfaceFrame::read(&state.world.physics, planet_index);
-    let mut best_pos =
-        frame.position + Vec2::Y.rotate_radians(bearing_hint) * (SURFACE_RADIUS + 2.5);
+    let mut best_bearing = bearing_hint;
+    let mut best_up = Vec2::Y.rotate_radians(bearing_hint);
+    let mut best_c_r = SURFACE_RADIUS;
+    let mut best_top_r = SURFACE_RADIUS;
     let mut best_slope = f32::INFINITY;
 
     for step in 0..12 {
@@ -1336,13 +1420,71 @@ fn find_landable_pad(
         let slope = (left_r - right_r).abs() / 6.0 + ((left_r + right_r) * 0.5 - c_r).abs();
         if slope < best_slope {
             best_slope = slope;
-            best_pos = frame.position + up * (c_r + 2.5);
+            best_bearing = bearing;
+            best_up = up;
+            best_c_r = c_r;
+            best_top_r = c_r.max(left_r).max(right_r);
             if slope < 0.15 {
                 break;
             }
         }
     }
-    best_pos
+    (best_bearing, best_up, best_c_r, best_top_r)
+}
+
+/// Picks a verified flat landing site near `bearing_hint` for T2 grounded pad
+/// takeoff, returning `(world_bearing, spawn_origin, surface_normal)`.
+fn find_grounded_site(
+    state: &SurfaceSortieState,
+    planet_index: usize,
+    bearing_hint: f32,
+    mirror: f32,
+) -> (f32, Vec2, Vec2) {
+    let frame = motion::SurfaceFrame::read(&state.world.physics, planet_index);
+    let count = pilot::LANDING_SITE_COUNT as i32;
+    let rel = (bearing_hint - frame.angle).rem_euclid(std::f32::consts::TAU);
+    let hint_idx = ((rel / std::f32::consts::TAU) * count as f32).round() as i32;
+    let step_dir = if mirror < 0.0 { -1 } else { 1 };
+    for offset in 0..count {
+        let delta = if offset % 2 == 0 {
+            (offset / 2) * step_dir
+        } else {
+            -((offset + 1) / 2) * step_dir
+        };
+        let bearing = (hint_idx + delta).rem_euclid(count) as u8;
+        if let Some(site) = state.pilot_landing_site(
+            0,
+            pilot::LandingSiteId {
+                planet: planet_index,
+                bearing,
+            },
+        ) {
+            let up = (site.vehicle_position - frame.position).normalized();
+            let world_bearing = libm::atan2f(-up.x, up.y);
+            return (
+                world_bearing,
+                site.vehicle_position + site.normal * 0.04,
+                site.normal,
+            );
+        }
+    }
+    let (bearing, up, _c_r, top_r) =
+        find_landable_surface(state, planet_index, bearing_hint, mirror);
+    (bearing, frame.position + up * (top_r + 5.55), up)
+}
+
+/// Raycasts candidate bearings on planet `planet_index` to pick a physically
+/// flat, unobstructed terrain spot for T2 Touchdown.
+fn find_landable_pad(
+    state: &SurfaceSortieState,
+    planet_index: usize,
+    bearing_hint: f32,
+    mirror: f32,
+) -> Vec2 {
+    let frame = motion::SurfaceFrame::read(&state.world.physics, planet_index);
+    let (_bearing, up, c_r, _top_r) =
+        find_landable_surface(state, planet_index, bearing_hint, mirror);
+    frame.position + up * (c_r + 2.5)
 }
 
 fn wrap_angle(mut a: f32) -> f32 {
@@ -1443,8 +1585,10 @@ fn scripted_nav_controller(
     } else {
         0.0
     };
-    let brake_frac: f32 = if brake_help > 0.6 {
-        (brake_help / flight.flight.limits.brake_acceleration.max(1.0)).clamp(0.0, 1.0)
+    let max_brake = (brake_speed * flight.flight.limits.brake_gain)
+        .min(flight.flight.limits.brake_acceleration);
+    let brake_frac: f32 = if brake_help > 0.6 && max_brake > 0.1 {
+        (brake_help / max_brake).clamp(0.0, 1.0)
     } else if dist < 5.0 && flight.ship.spin.abs() > 0.28 && target_frame_speed < 0.8 {
         0.35
     } else {
@@ -1454,7 +1598,7 @@ fn scripted_nav_controller(
     // Subtract braking's share before aiming the nose so the ship doesn't waste time
     // flipping around when the physical brake is already shedding that velocity.
     let brake_accel = if brake_speed > 0.15 {
-        (brake_dir / brake_speed) * (brake_frac * flight.flight.limits.brake_acceleration)
+        (brake_dir / brake_speed) * (brake_frac * max_brake)
     } else {
         Vec2::ZERO
     };
@@ -1914,6 +2058,104 @@ mod tests {
             "calm braking/non-spinning approach before dwell ({}) must strictly outscore spinning pinwheel ({})",
             calm_before_dwell.crossing_milli,
             pin_prog.crossing_milli
+        );
+    }
+
+    #[test]
+    fn t2_grounded_pad_takeoff_starts_settled_on_both_feet_and_scripted_clears() {
+        let mut cleared = 0usize;
+        for seed in [1u64, 5, 9, 13] {
+            for entrance_right in [false, true] {
+                let case = ShipCase::seeded(
+                    seed,
+                    SpacewarsShipCoursePattern::ShipLanding,
+                    entrance_right,
+                );
+                let mut ep = ShipTrainingEpisode::new(case, ShipDriver::Scripted).unwrap();
+                assert!(!ep.orders.want_land, "odd seed {seed} must be lift-off");
+                let start = ep
+                    .state
+                    .free_flight_observation(0)
+                    .expect("primary ship at tick 0");
+                assert_eq!(
+                    start.landing.phase,
+                    LandingPhase::Landed,
+                    "grounded takeoff seed={seed} right={entrance_right} must start Landed (got {:?})",
+                    start.landing
+                );
+                assert_eq!(
+                    start.landing.supported_feet, 2,
+                    "grounded takeoff seed={seed} right={entrance_right} must start with both feet supported (got {:?})",
+                    start.landing
+                );
+                // Live and training observations must agree on settle_progress=0.0
+                // when sitting physically Landed with an ascent order (want_land=false).
+                let sensor = ep.shared_sensor().unwrap();
+                let mut train_obs = CreatureObservation::default();
+                let mut live_obs = CreatureObservation::default();
+                ep.observation_into(&sensor, &mut train_obs).unwrap();
+                ep.state
+                    .ship_creature_observation_with_orders_into(
+                        0,
+                        &sensor,
+                        ep.orders,
+                        ShipControls::default(),
+                        0.0,
+                        &mut live_obs,
+                    )
+                    .unwrap();
+                assert_eq!(train_obs.ship_extras[4], 0.0);
+                assert_eq!(
+                    live_obs.ship_extras[4], 0.0,
+                    "live observation must report settle_progress=0 on a landed ship with want_land=false"
+                );
+                let mut land_orders = ep.orders;
+                land_orders.want_land = true;
+                ep.state
+                    .ship_creature_observation_with_orders_into(
+                        0,
+                        &sensor,
+                        land_orders,
+                        ShipControls::default(),
+                        0.0,
+                        &mut live_obs,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    live_obs.ship_extras[4], 1.0,
+                    "live observation must report settle_progress=1 when landed with want_land=true"
+                );
+                assert!(
+                    start.landing.angle_degrees < 10.0,
+                    "grounded takeoff must start upright (got {:.1} deg)",
+                    start.landing.angle_degrees
+                );
+                assert!(
+                    (start.health - ep.state.world.ships[0].life_max).abs() < 1e-3,
+                    "grounded spawn settle must take zero damage"
+                );
+                let mut progress = ep.progress();
+                while progress.outcome.is_none() {
+                    progress = ep.step(ShipControls::default());
+                }
+                assert_ne!(
+                    progress.outcome,
+                    Some(ClockDuckOutcome::Fell),
+                    "scripted pilot must not crash grounded takeoff seed={seed} right={entrance_right}"
+                );
+                assert!(
+                    progress.gap_reached,
+                    "scripted pilot must lift off and reach the ascent arrival zone on seed={seed} right={entrance_right} (got {:?})",
+                    progress
+                );
+                if progress.outcome == Some(ClockDuckOutcome::Exited) {
+                    cleared += 1;
+                }
+            }
+        }
+        assert!(
+            cleared >= 7,
+            "scripted pilot must clear at least 7/8 grounded pad takeoffs (got {cleared}/8)"
         );
     }
 }

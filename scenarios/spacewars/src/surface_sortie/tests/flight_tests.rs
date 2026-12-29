@@ -246,3 +246,43 @@ fn wing_hold_cannot_rearm_a_transferred_pilot_or_a_replacement_pod() {
     wing_tick(&mut s, false, SurfaceSortieAction::default());
     assert!(s.pilots[0].controls_armed);
 }
+
+#[test]
+fn swept_wings_in_orbit_do_not_hide_open_wing_landing_sites() {
+    let mut open = airborne();
+    let mut swept = open.clone();
+    // Sweep wings fully in flight while remaining clear of the planet surface.
+    for _ in 0..35 {
+        wing_tick(
+            &mut open,
+            false,
+            SurfaceSortieAction {
+                brake_held: true,
+                ..Default::default()
+            },
+        );
+        wing_tick(
+            &mut swept,
+            true,
+            SurfaceSortieAction {
+                brake_held: true,
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(open.flight_observation(0).sweep, 0.0);
+    assert!(swept.flight_observation(0).sweep > 0.99);
+
+    let open_sites = open.pilot_observation(0, None).sites;
+    let swept_sites = swept.pilot_observation(0, None).sites;
+    assert!(
+        !open_sites.is_empty(),
+        "open-wing survey must find valid landing sites on the material planet"
+    );
+    let open_ids: Vec<_> = open_sites.iter().map(|s| s.id).collect();
+    let swept_ids: Vec<_> = swept_sites.iter().map(|s| s.id).collect();
+    assert_eq!(
+        swept_ids, open_ids,
+        "swept-wing flight must evaluate landing sites with the open-wing landing silhouette"
+    );
+}

@@ -262,6 +262,9 @@ impl TacticalSortiePilot {
     pub(crate) fn clearing_ground(&self) -> bool {
         self.clearing_ground
     }
+    pub(crate) fn site_unavailable(&self) -> bool {
+        self.site_unavailable_since.is_some()
+    }
     pub fn telemetry(&self) -> &TacticalTelemetry {
         &self.telemetry
     }

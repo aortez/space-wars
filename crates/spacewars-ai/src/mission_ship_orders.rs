@@ -246,16 +246,19 @@ impl MaterialMissionPilot {
         }
 
         if let Some(site) = capture.selected_site() {
-            let site_up = (site.vehicle_position - p.planet.motion.position).normalized();
             let local_up = (p.ship.position - p.planet.motion.position).normalized();
+            if capture.site_unavailable() {
+                // Hold clear while the selected site is temporarily obstructed,
+                // matching `TacticalSortiePilot`'s clearance hold.
+                let goal = p.ship.position + local_up * 25.0;
+                return Some(nav_order(goal, p.planet.velocity_at(goal), false));
+            }
+            let site_up = (site.vehicle_position - p.planet.motion.position).normalized();
             let direct = matches!(t.goal, TacticalGoal::Approach | TacticalGoal::Surface)
                 && local_up.dot(site_up) >= DIRECT_LANDING_COS;
             if direct {
-                return Some(nav_order(
-                    site.vehicle_position,
-                    p.planet.velocity_at(site.vehicle_position),
-                    true,
-                ));
+                let pad_com = site.position + site.normal * PAD_COM_HEIGHT;
+                return Some(nav_order(pad_com, p.planet.velocity_at(pad_com), true));
             }
             let long_side = capture.long_approach().then(|| capture.approach_side());
             let (goal, vel) = orbital_waypoint_toward(
@@ -790,7 +793,9 @@ mod tests {
         }
         let planet = o.planets[0].clone();
         o.local.combat.recovery.flight.pilot.planet = planet.clone();
-        let site_pos = planet.motion.position + Vec2::Y * (planet.radius + 2.5);
+        let surface_pos = planet.motion.position + Vec2::Y * planet.radius;
+        let expected_pad_com = surface_pos + Vec2::Y * PAD_COM_HEIGHT;
+        let vehicle_pos = surface_pos + Vec2::Y * 5.45;
         o.local.combat.recovery.flight.pilot.sites = vec![PilotLandingSite {
             hatch_has_settling_margin: true,
             id: LandingSiteId {
@@ -799,12 +804,12 @@ mod tests {
             },
             revision: planet.revision,
             local_position: Vec2::Y * planet.radius,
-            position: planet.motion.position + Vec2::Y * planet.radius,
+            position: surface_pos,
             normal: Vec2::Y,
-            velocity: planet.velocity_at(site_pos),
-            vehicle_position: site_pos,
-            hatch_position: site_pos + Vec2::X * 2.0,
-            boarding_hatches: [Some(site_pos + Vec2::X * 2.0), None],
+            velocity: planet.velocity_at(vehicle_pos),
+            vehicle_position: vehicle_pos,
+            hatch_position: vehicle_pos + Vec2::X * 2.0,
+            boarding_hatches: [Some(vehicle_pos + Vec2::X * 2.0), None],
         }];
 
         // Ship on the opposite side of the planet: must emit an orbital arc, not want_land.
@@ -837,7 +842,8 @@ mod tests {
         );
 
         // Ship positioned directly above the selected site at calm speed:
-        // SeekCover transitions to Approach and emits want_land = true at site.vehicle_position.
+        // SeekCover transitions to Approach and emits want_land = true at the
+        // T2-matching pad height (`site.position + site.normal * PAD_COM_HEIGHT`).
         o.local.combat.recovery.flight.pilot.tick += 1;
         o.local.combat.recovery.flight.pilot.ship.position =
             planet.motion.position + Vec2::Y * (planet.radius + 50.0);
@@ -850,6 +856,30 @@ mod tests {
         assert!(approach_orders.has_nav_goal);
         assert!(approach_orders.want_land);
         assert!(!approach_orders.weapons_free);
-        assert!(approach_orders.nav_goal.distance_to(site_pos) < 1e-3);
+        assert!(approach_orders.nav_goal.distance_to(expected_pad_com) < 1e-3);
+
+        // Temporarily removing the selected site (same terrain revision) must
+        // withhold want_land and hold clear above the ship instead.
+        o.local.combat.recovery.flight.pilot.tick += 1;
+        o.local.combat.recovery.flight.pilot.sites.clear();
+        bot.intent(&o);
+        let hold_orders = bot
+            .ship_orders()
+            .expect("temporarily obstructed site must emit clearance hold order");
+        assert!(hold_orders.has_nav_goal);
+        assert!(!hold_orders.want_land);
+        assert!(!hold_orders.weapons_free);
+        assert!(
+            hold_orders.nav_goal.distance_to(planet.motion.position)
+                > o.local
+                    .combat
+                    .recovery
+                    .flight
+                    .pilot
+                    .ship
+                    .position
+                    .distance_to(planet.motion.position)
+                    + 15.0
+        );
     }
 }

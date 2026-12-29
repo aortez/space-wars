@@ -4403,6 +4403,40 @@ impl PhysicsWorld {
         )
     }
 
+    /// Check an explicit collider shape at a proposed world pose using the
+    /// entity exclusion and collision groups of an existing collider `id`.
+    pub fn collider_shape_fits_at(
+        &self,
+        id: ColliderId,
+        shape: &ColliderShape,
+        position: Vec2,
+        angle: f32,
+    ) -> Option<bool> {
+        if !finite_vec2(position) || !angle.is_finite() || !valid_shape(shape) {
+            return None;
+        }
+        let collider = self.raw.colliders.get(self.collider_handle(id)?)?;
+        let built = build_shape(shape)?;
+        let predicate = |_: ColliderHandle, other: &Collider| {
+            decode_collider(other.user_data).is_none_or(|other| other.entity != id.entity)
+        };
+        Some(
+            self.raw
+                .intersect_shape(
+                    Pose::new(to_rapier(position), angle),
+                    built.as_ref(),
+                    QueryFilter {
+                        flags: QueryFilterFlags::EXCLUDE_SENSORS,
+                        groups: Some(collider.collision_groups()),
+                        predicate: Some(&predicate),
+                        ..Default::default()
+                    },
+                )
+                .next()
+                .is_none(),
+        )
+    }
+
     /// Serialize authoritative Rapier state and all stable handle mappings.
     pub fn snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsWorldError> {
         let mut bytes = bincode::serialize(&PhysicsSnapshotRef {
@@ -5696,7 +5730,27 @@ fn valid_shape(shape: &ColliderShape) -> bool {
                 && *half_height > 0.0
         }
         ColliderShape::ConvexPolygon { vertices } => {
-            vertices.len() >= 3 && vertices.iter().copied().all(finite_vec2)
+            if vertices.len() < 3 || !vertices.iter().copied().all(finite_vec2) {
+                return false;
+            }
+            let a = vertices[0];
+            let mut basis: Option<(f64, f64)> = None;
+            for &p in &vertices[1..] {
+                let dx = f64::from(p.x) - f64::from(a.x);
+                let dy = f64::from(p.y) - f64::from(a.y);
+                if dx * dx + dy * dy <= 1e-12 {
+                    continue;
+                }
+                match basis {
+                    None => basis = Some((dx, dy)),
+                    Some((bx, by)) => {
+                        if (bx * dy - by * dx).abs() > 1e-12 {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
         }
         ColliderShape::Polyline { vertices } => {
             vertices.len() >= 2 && vertices.iter().copied().all(finite_vec2)

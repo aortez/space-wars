@@ -49,7 +49,7 @@ pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
-pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v3";
+pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v4";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v3";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
@@ -1898,6 +1898,58 @@ pub fn robust_cases(
     courses(task, seed, generation, sample * count, mix, count, ROBUST)
 }
 
+/// Balances parity-split `SpacewarsShip` sub-tasks (T0 stationary/moving,
+/// T2 touchdown/lift-off, T3 hover/weave) across every multi-slot batch, plus
+/// T2's grounded-pad vs. tilted lift-off subtype on bit 1, while preserving
+/// the upper domain bits (`62..63`) and SHA-256 entropy in bits `2..61`.
+///
+/// Singleton batches (`count <= 1`) use independent phase bits (`phase & 1`
+/// for parity, `(phase >> 1) & 1` for lift-off subtype) so 4 consecutive
+/// phases visit `[even, odd+grounded, even, odd+tilted]`.
+fn balance_ship_seed(seed: u64, slot: usize, count: usize, phase: u64) -> u64 {
+    let parity = if count <= 1 {
+        phase & 1
+    } else {
+        (slot as u64) & 1
+    };
+    if parity == 1 {
+        let subtype = if count <= 1 {
+            (phase >> 1) & 1
+        } else {
+            let odd_count = count / 2;
+            if odd_count <= 1 {
+                phase & 1
+            } else {
+                ((slot / 2) as u64) & 1
+            }
+        };
+        (seed & !3) | 1 | (subtype << 1)
+    } else {
+        (seed & !1) | parity
+    }
+}
+
+/// Balances `SpacewarsShip` parity and lift-off subtype independently within
+/// each chosen ship pattern in `entries`, preventing fixed review or mixed
+/// pattern slots from pinning any pattern to one parity.
+fn balance_ship_batch(entries: &mut [(u64, CoursePattern)], phase: u64) {
+    let mut counts = [0usize; SpacewarsShipCoursePattern::ALL.len()];
+    for &(_, pattern) in entries.iter() {
+        if let CoursePattern::SpacewarsShip(p) = pattern {
+            counts[usize::from(p.tier())] += 1;
+        }
+    }
+    let mut seen = [0usize; SpacewarsShipCoursePattern::ALL.len()];
+    for (seed, pattern) in entries.iter_mut() {
+        if let CoursePattern::SpacewarsShip(p) = *pattern {
+            let idx = usize::from(p.tier());
+            let slot = seen[idx];
+            seen[idx] += 1;
+            *seed = balance_ship_seed(*seed, slot, counts[idx], phase);
+        }
+    }
+}
+
 fn courses(
     task: CreatureTask,
     seed: u64,
@@ -1931,12 +1983,21 @@ fn courses(
             "Choose at least one training case and distinct course patterns for this task".into(),
         ));
     }
-    Ok((first..first + count)
-        .map(|i| {
-            let s = case_seed(task, seed, generation, i, set);
+    let batch_idx = (first / count) as u64;
+    let phase = generation.wrapping_add(batch_idx);
+    let mut entries: Vec<(u64, CoursePattern)> = (0..count)
+        .map(|slot| {
+            let s = case_seed(task, seed, generation, first + slot, set);
             let pattern = mix[(s % mix.len() as u64) as usize];
-            mirrored(build_case(s, pattern))
+            (s, pattern)
         })
+        .collect();
+    if task == CreatureTask::SpacewarsShip {
+        balance_ship_batch(&mut entries, phase);
+    }
+    Ok(entries
+        .into_iter()
+        .map(|(s, pattern)| mirrored(build_case(s, pattern)))
         .collect())
 }
 
@@ -1983,6 +2044,11 @@ pub fn curriculum_graduation_cases(
                 GRADUATION_CASE_OFFSET + slot,
                 ROBUST,
             );
+            let s = if task == CreatureTask::SpacewarsShip {
+                balance_ship_seed(s, slot, count, generation)
+            } else {
+                s
+            };
             mirrored(build_case(s, pattern))
         })
         .collect())
@@ -2141,14 +2207,25 @@ fn curriculum_courses(
     let max_tier = (task.tier_count() - 1) as u8;
     let tier = tier.min(max_tier);
     let eff_count = effective_curriculum_cases(task, tier, count);
-    Ok((0..eff_count)
+    let primary_slots = curriculum_primary_slots(tier, eff_count);
+    let batch_idx = (first / eff_count.max(1)) as u64;
+    let phase = generation.wrapping_add(batch_idx);
+    let mut entries: Vec<(u64, CoursePattern)> = (0..eff_count)
         .map(|slot| {
             let s = case_seed(task, seed, generation, first + slot, set);
             let chosen_tier = curriculum_slot_tier(tier, eff_count, slot, s);
             let pattern =
                 CoursePattern::from_task_tier(task, chosen_tier).expect("clamped curriculum tier");
-            mirrored(build_case(s, pattern))
+            (s, pattern)
         })
+        .collect();
+    if task == CreatureTask::SpacewarsShip {
+        balance_ship_batch(&mut entries[..primary_slots], phase);
+        balance_ship_batch(&mut entries[primary_slots..], phase);
+    }
+    Ok(entries
+        .into_iter()
+        .map(|(s, pattern)| mirrored(build_case(s, pattern)))
         .collect())
 }
 
@@ -2190,12 +2267,19 @@ pub fn qualification_cases(
             .map(|c| mirrored(CreatureCase::ClockDuck(c)))
             .collect()
     } else {
-        (0..count)
+        let mut entries: Vec<(u64, CoursePattern)> = (0..count)
             .map(|i| {
                 let s = case_seed(task, seed, 0, i, QUALIFICATION);
                 let pattern = patterns[(s % patterns.len() as u64) as usize];
-                mirrored(build_case(s, pattern))
+                (s, pattern)
             })
+            .collect();
+        if task == CreatureTask::SpacewarsShip {
+            balance_ship_batch(&mut entries, seed);
+        }
+        entries
+            .into_iter()
+            .map(|(s, pattern)| mirrored(build_case(s, pattern)))
             .collect()
     }
 }

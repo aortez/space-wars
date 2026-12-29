@@ -177,6 +177,9 @@ impl TacticalCapturePilot {
     pub(crate) fn clearing_ground(&self) -> bool {
         self.base.clearing_ground()
     }
+    pub(crate) fn site_unavailable(&self) -> bool {
+        self.base.site_unavailable()
+    }
     pub fn telemetry(&self) -> &CaptureTelemetry {
         &self.telemetry
     }

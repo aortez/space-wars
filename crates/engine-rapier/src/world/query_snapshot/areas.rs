@@ -68,6 +68,37 @@ impl PhysicsWorld {
             groups: CollisionGroups::ALL,
         })
     }
+
+    /// Bounds of the explicit shape used by `collider_shape_fits_at`, expressed
+    /// in a caller's anchor frame. Reads geometry without running a query.
+    pub fn collider_shape_query_area(
+        &self,
+        id: ColliderId,
+        shape: &ColliderShape,
+        position: Vec2,
+        angle: f32,
+        anchor_position: Vec2,
+        anchor_angle: f32,
+    ) -> Option<QueryArea> {
+        if !finite_vec2(position)
+            || !finite_vec2(anchor_position)
+            || !angle.is_finite()
+            || !anchor_angle.is_finite()
+            || !valid_shape(shape)
+        {
+            return None;
+        }
+        let _ = self.raw.colliders.get(self.collider_handle(id)?)?;
+        let built = build_shape(shape)?;
+        let anchor = Pose::new(to_rapier(anchor_position), anchor_angle);
+        let pose = anchor.inv_mul(&Pose::new(to_rapier(position), angle));
+        let bounds = built.compute_aabb(&pose);
+        Some(QueryArea {
+            minimum: from_rapier(bounds.mins),
+            maximum: from_rapier(bounds.maxs),
+            groups: CollisionGroups::ALL,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]

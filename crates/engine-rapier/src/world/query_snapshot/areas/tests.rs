@@ -37,6 +37,70 @@ fn proposed_hull_bounds_use_the_rotated_shape_and_shape_identity_ignores_only_po
     );
 }
 
+#[test]
+fn explicit_shape_queries_validate_shapes_and_match_collider_queries() {
+    let (mut world, body, id) = world(Vec2::ZERO);
+    let points = vec![
+        Vec2::new(-4.0, -2.0),
+        Vec2::new(4.0, -2.0),
+        Vec2::new(0.0, 5.0),
+    ];
+    let poly = ColliderShape::ConvexPolygon {
+        vertices: points.clone(),
+    };
+    let spec = ColliderSpec::convex_polygon(id, points);
+    assert!(world.replace_colliders(body, id.role, &[spec]));
+    world.step(1.0 / 60.0);
+
+    let pos = Vec2::new(3.0, 12.0);
+    let anchor = Vec2::new(-2.0, 4.0);
+    assert_eq!(
+        world.collider_shape_fits_at(id, &poly, pos, 0.5),
+        world.collider_fits_at(id, pos, 0.5)
+    );
+    assert_eq!(
+        world.collider_shape_query_area(id, &poly, pos, 0.5, anchor, -0.2),
+        world.collider_query_area(id, pos, 0.5, anchor, -0.2)
+    );
+
+    let invalid_shapes = [
+        ColliderShape::Compound { children: vec![] },
+        ColliderShape::Ball { radius: -1.0 },
+        ColliderShape::Ball { radius: f32::NAN },
+        ColliderShape::Polyline { vertices: vec![] },
+        ColliderShape::ConvexPolygon {
+            vertices: vec![Vec2::ZERO, Vec2::X],
+        },
+        ColliderShape::ConvexPolygon {
+            vertices: vec![Vec2::ZERO; 3],
+        },
+        ColliderShape::ConvexPolygon {
+            vertices: vec![Vec2::ZERO, Vec2::X, Vec2::new(2.0, 0.0)],
+        },
+        ColliderShape::Compound {
+            children: vec![CompoundChild {
+                position: Vec2::ZERO,
+                angle: 0.0,
+                shape: ColliderShape::ConvexPolygon {
+                    vertices: vec![Vec2::ZERO; 3],
+                },
+            }],
+        },
+    ];
+    for bad in &invalid_shapes {
+        assert_eq!(
+            world.collider_shape_fits_at(id, bad, pos, 0.0),
+            None,
+            "invalid shape {bad:?} must be rejected by collider_shape_fits_at"
+        );
+        assert_eq!(
+            world.collider_shape_query_area(id, bad, pos, 0.0, anchor, 0.0),
+            None,
+            "invalid shape {bad:?} must be rejected by collider_shape_query_area"
+        );
+    }
+}
+
 fn frame() -> QueryFrame<'static> {
     QueryFrame {
         previous_position: Vec2::ZERO,
