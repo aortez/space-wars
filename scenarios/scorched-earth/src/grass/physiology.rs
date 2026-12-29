@@ -383,7 +383,9 @@ impl Duel {
     pub(crate) fn advance_grass(&mut self, world: &mut PhysicsWorld) {
         self.chip_slice(world);
         let Some(g) = &mut self.grass else { return };
-        if let Some(bed) = &mut g.moss {
+        if self.config.grass == Preset::Moss
+            && let Some(bed) = &mut g.moss
+        {
             if let Some(hit) = self.impact_events.last() {
                 bed.impact = Some(ImpactSite {
                     point: hit.point,

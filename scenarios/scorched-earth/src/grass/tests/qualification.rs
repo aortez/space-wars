@@ -116,6 +116,14 @@ pub(super) struct Balance {
 impl Balance {
     pub(super) fn check(&mut self, g: &Trial, o: &plants::Observation) {
         let remaining = total(o);
+        let mut initial = [252; 3];
+        if let Some(bed) = &g.moss {
+            for patch in &bed.patches {
+                for (store, reserve) in initial.iter_mut().zip(patch.reserves) {
+                    *store += reserve;
+                }
+            }
+        }
         let damage = g.damage_stats().unwrap();
         // Each one-second ledger is new. Mechanical and transfer losses
         // between those boundaries have their own lifetime counters.
@@ -125,7 +133,7 @@ impl Balance {
             self.spent[i] += o.ledger.growth[i];
             self.lost[i] += o.ledger.loss[i];
             assert_eq!(
-                252 + self.intake[i],
+                initial[i] + self.intake[i],
                 remaining[i]
                     + self.upkeep[i]
                     + self.spent[i]

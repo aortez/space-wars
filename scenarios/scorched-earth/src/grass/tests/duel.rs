@@ -19,7 +19,9 @@ fn ordinary_seeds_start_sparse_and_leave_initial_tanks_and_dirt_alone() {
             let field = s.grass().unwrap();
             assert!(field.armed() && s.grass_experiment().is_none());
             assert_eq!(field.patches.len(), PATCHES, "{shape:?} {seed}");
-            assert_eq!(total(&observed(&s)), [252; 3]);
+            let bed = field.moss.as_ref().unwrap();
+            assert_eq!(bed.patches.len(), PATCHES, "{shape:?} {seed}");
+            assert_eq!(total(&observed(&s)), [324; 3]);
             assert_eq!(
                 s.duel.observe(s.world()).payload,
                 bare.duel.observe(bare.world()).payload

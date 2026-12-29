@@ -134,6 +134,10 @@ impl Rooting {
         self.points.clear();
         self.trace.0.clear();
         for clip in &c.clips {
+            // A detached mat can rest on the hill but never grows roots.
+            if c.mats.contains_key(&clip.members[0]) {
+                continue;
+            }
             let Some(rest) = clip.rest.filter(|r| r.continuous) else {
                 continue;
             };

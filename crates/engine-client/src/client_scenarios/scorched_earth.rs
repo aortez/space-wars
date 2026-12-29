@@ -57,6 +57,10 @@ fn create(
                 config.grass = Preset::Bare;
                 None
             }
+            "grass-only" => {
+                config.grass = Preset::GrassOnly;
+                None
+            }
             "rooting" => {
                 config.grass = Preset::Recovering;
                 None
@@ -293,6 +297,7 @@ mod tests {
             Preset::Bare,
             Preset::Sparse,
             Preset::Recovering,
+            Preset::GrassOnly,
             Preset::Living,
         ] {
             let mut client = ScorchedClient {
@@ -322,7 +327,11 @@ mod tests {
             if let Some(data) = plants {
                 let g: serde_json::Value = serde_json::from_str(data).unwrap();
                 assert_eq!(g["recovery"].is_object(), grass != Preset::Sparse);
-                assert_eq!(g["seeds"].is_object(), grass == Preset::Living);
+                assert_eq!(
+                    g["seeds"].is_object(),
+                    matches!(grass, Preset::Living | Preset::GrassOnly)
+                );
+                assert_eq!(g["moss"].is_object(), grass == Preset::Living);
             }
             let (_, json) = report.rsplit_once("scorched_profile=").unwrap();
             let profile: serde_json::Value = serde_json::from_str(json).unwrap();
