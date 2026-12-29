@@ -1380,9 +1380,10 @@ mod tests {
         }
         let mut ref_obs = CreatureObservation::default();
         let mut ref_prev = Smb3Controls::default();
+        let mut ref_dir = Smb3RoomDirection::default();
         for step in 0..4 {
             machine.bus_mut().ram_mut()[0x0090] = 48 + step * 6;
-            build_smb3_observation(&machine, ref_prev, &mut ref_obs).unwrap();
+            build_smb3_observation_tracked(&machine, ref_prev, &mut ref_dir, &mut ref_obs).unwrap();
             let expected = ref_driver.decide_smb3(&ref_obs);
             ref_prev = expected;
 
@@ -1408,7 +1409,7 @@ mod tests {
         // whose recurrent state was never reset across the door transition!
         machine.bus_mut().ram_mut()[0x03de] = 0;
         machine.bus_mut().ram_mut()[0x0090] = 96;
-        build_smb3_observation(&machine, ref_prev, &mut ref_obs).unwrap();
+        build_smb3_observation_tracked(&machine, ref_prev, &mut ref_dir, &mut ref_obs).unwrap();
         let expected_post_door = ref_driver.decide_smb3(&ref_obs);
         let mut post_ctrls = [ControllerButtons::NONE; 2];
         brain.apply_frame_for_machine(&machine, &mut post_ctrls);
