@@ -95,7 +95,21 @@ fn cutting_the_head_stops_release_but_cannot_recall_a_paid_seed() {
 
     steps(&mut s, FIXED_HZ);
     let seed = observed(&s).grass_seeds.pending.unwrap();
-    recovery::break_tissue(&mut s, head);
+    // Give the new tissue a physical pose, then break the entire parent
+    // in a single damage pass while the seed is in flight.
+    steps(&mut s, 1);
+    let o = observed(&s);
+    let damage = s.duel.grass.as_mut().unwrap().damage.as_mut().unwrap();
+    for t in o.tissues.iter().filter(|t| t.organism == seed.parent) {
+        assert!(damage.absorb(engine_rapier::grass::damage::TISSUE | t.id, 1.));
+    }
+    s.duel.finish_grass_damage(&s.physics, &[]);
+    assert!(
+        observed(&s)
+            .tissues
+            .iter()
+            .all(|t| t.organism != seed.parent || t.health == 0)
+    );
     s.set_two_player(true);
     for tank in &mut s.duel.tanks {
         tank.absorb(tank.armor.remaining());
@@ -105,6 +119,15 @@ fn cutting_the_head_stops_release_but_cannot_recall_a_paid_seed() {
     let o = observed(&s);
     assert_eq!(o.grass_seeds.sprouted, 1);
     assert_eq!(o.parents.values().next(), Some(&seed.parent));
+    steps(&mut s, 2 * FIXED_HZ);
+    assert!(
+        !s.grass()
+            .unwrap()
+            .patches
+            .iter()
+            .any(|(id, _)| *id == seed.parent)
+    );
+    assert_eq!(observed(&s).parents, o.parents);
 }
 
 #[test]
@@ -115,6 +138,15 @@ fn losing_the_landing_interrupts_soaking_and_eventually_costs_the_seed() {
     assert_eq!(seed.moist_ticks, 1);
     let [x, y] = seed.grass.origin;
     let site = CellCoord::new(x, y);
+    let mut covered = s.clone();
+    let at = foot(&ground(&s.duel, &s.physics).unwrap(), [x, y + 1]);
+    screen(&mut covered, at + Vec2::Y * 0.5);
+    steps(&mut covered, 2 * FIXED_HZ);
+    assert_eq!(
+        observed(&covered).grass_seeds.pending.unwrap().moist_ticks,
+        0
+    );
+
     paint(&mut s, &[site], MaterialId(7));
     steps(&mut s, FIXED_HZ);
     let blocked = observed(&s).grass_seeds.pending.unwrap();

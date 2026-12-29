@@ -549,8 +549,9 @@ limits still apply.
 A seed needs three consecutive ticks of moist dirt, space for the root and
 future blade, and a valid support. A dry spell resets that count. Clock
 checks its floor windows. Scorched checks the original hill or fragment,
-its orientation and clearance above the dirt. Spacewars also checks local up, actor clearance,
-submersion and the same climate and soil moisture limits as runners.
+its orientation and clearance above the dirt. Spacewars also checks local
+up, actor clearance, submersion and the same climate and soil moisture
+limits as runners.
 Only germination takes the match's shared growth opportunity. While a seed
 waits, rooted plants can continue to grow.
 

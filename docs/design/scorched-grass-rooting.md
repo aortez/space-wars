@@ -93,8 +93,8 @@ or evicting the occupant. Dead tissue retires after five seconds.
 This follows the [first grass qualification](scorched-grass-qualification.md)
 with a different question. Both sides start with the same 24 tissues.
 The control uses `SPACEWARS_SCORCHED_TRIAL=established`. The comparison uses
-`SPACEWARS_SCORCHED_TRIAL=rooting` for clipping recovery alone. The earlier seed 19 capture presets still request the
-original behavior explicitly.
+`SPACEWARS_SCORCHED_TRIAL=rooting` for clipping recovery alone. The earlier
+seed 19 capture presets still request the original behavior explicitly.
 A fresh seed 19 desktop pair reproduced the 55–0 result, 28 loose grains
 and 213 deposits with and without plants. The reader also accepted the
 18 archived Angular runs from #313.
@@ -222,8 +222,8 @@ cargo test --locked --profile ci -p scenario-scorched-earth --lib grass::tests::
 ```
 
 For live inspection, set `SPACEWARS_SCORCHED_TRIAL=rooting` and
-`SPACEWARS_SCORCHED_PROFILE=1` before launching
-seed 455. The `scorched_grass.recovery` object in `spacewars-cli status`
+`SPACEWARS_SCORCHED_PROFILE=1` before launching seed 455. The
+`scorched_grass.recovery` object in `spacewars-cli status`
 lists the live attempts, physical settling time, growth time, tissue ID,
 support and cell. Check `last` for the parent and root cell of the most recent
 purchase. The established control omits the object.
