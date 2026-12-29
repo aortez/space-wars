@@ -1,7 +1,13 @@
 //! Opt-in, thread-local wall timings for development runners. Spans are
 //! inclusive: for example, packing is part of settling, not additional work.
 //! Disabled spans do not read a clock. These diagnostics are never state inputs.
-use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    marker::PhantomData,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct Sample {
@@ -11,9 +17,38 @@ pub struct Sample {
 }
 
 #[derive(Default)]
-struct Profile {
+pub struct Profile {
     enabled: bool,
     samples: BTreeMap<&'static str, Sample>,
+}
+
+impl Profile {
+    /// Accumulate only this caller's work. A live client shares its thread
+    /// with unrelated scenes and may return to the launcher at any time.
+    pub fn measure<R>(&mut self, run: impl FnOnce() -> R) -> R {
+        struct Restore<'a>(&'a mut Profile);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                PROFILE.with_borrow_mut(|p| std::mem::swap(p, self.0));
+            }
+        }
+        self.enabled = true;
+        PROFILE.with_borrow_mut(|p| std::mem::swap(p, self));
+        let _restore = Restore(self);
+        run()
+    }
+
+    pub fn samples(&self) -> &BTreeMap<&'static str, Sample> {
+        &self.samples
+    }
+
+    pub fn record(&mut self, name: &'static str, duration: Duration) {
+        let elapsed = duration.as_secs_f64() * 1000.0;
+        let sample = self.samples.entry(name).or_default();
+        sample.calls += 1;
+        sample.total_ms += elapsed;
+        sample.max_ms = sample.max_ms.max(elapsed);
+    }
 }
 
 thread_local! {
@@ -35,14 +70,14 @@ pub fn take() -> BTreeMap<&'static str, Sample> {
 }
 
 #[must_use]
-pub(crate) struct Span {
+pub struct Span {
     name: &'static str,
     started: Option<Instant>,
     // A span must finish on the thread whose collector it started in.
     thread: PhantomData<Rc<()>>,
 }
 
-pub(crate) fn span(name: &'static str) -> Span {
+pub fn span(name: &'static str) -> Span {
     Span {
         name,
         started: PROFILE.with_borrow(|profile| profile.enabled.then(Instant::now)),
@@ -53,13 +88,27 @@ pub(crate) fn span(name: &'static str) -> Span {
 impl Drop for Span {
     fn drop(&mut self) {
         if let Some(started) = self.started {
-            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-            PROFILE.with_borrow_mut(|profile| {
-                let sample = profile.samples.entry(self.name).or_default();
-                sample.calls += 1;
-                sample.total_ms += elapsed;
-                sample.max_ms = sample.max_ms.max(elapsed);
-            });
+            PROFILE.with_borrow_mut(|profile| profile.record(self.name, started.elapsed()));
         }
     }
+}
+
+#[test]
+fn a_scoped_profile_accumulates_across_updates_and_restores_the_outer_collector() {
+    set_enabled(true);
+    let mut scene = Profile::default();
+    for _ in 0..2 {
+        scene.measure(|| drop(span("step")));
+        drop(span("outside"));
+    }
+    assert_eq!(scene.samples()["step"].calls, 2);
+    assert_eq!(scene.samples().len(), 1);
+    let outer = take();
+    assert_eq!(outer["outside"].calls, 2);
+    assert_eq!(outer.len(), 1);
+    set_enabled(false);
+    scene.measure(|| drop(span("step")));
+    drop(span("disabled"));
+    assert!(take().is_empty());
+    assert_eq!(scene.samples()["step"].calls, 3);
 }
