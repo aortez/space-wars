@@ -138,6 +138,11 @@ impl Trial {
     // one position per attached tissue, regardless of how often it splits.
     pub(super) fn bind(&mut self, land: Land<'_>) {
         let o = self.observe();
+        if self.flowering {
+            // A paid seed carries its own lineage even after its parent dies.
+            self.patches
+                .retain(|(id, _)| o.tissues.iter().any(|t| t.organism == *id));
+        }
         let c = &mut self.carriers;
         c.ground = land
             .field(GROUND.value())

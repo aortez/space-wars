@@ -507,7 +507,8 @@ measurements](design/spacewars-plant-qualification.md#clipping-recovery-352).
 
 ## Grass seeds (#218)
 
-Clock, Spacewars matches with plants, and the [Garden Lab seed trial](garden-lab.md#grass-seed-trial)
+Clock, [Scorched Earth duels](scorched-earth.md#grass-seeds-under-fire),
+Spacewars matches with plants and the [Garden Lab seed trial](garden-lab.md#grass-seed-trial)
 use the [same seed rules](../crates/engine-core/src/plants/grass/seeds.rs).
 A runner extends a connected patch. A seed can cross a gap and start an
 independent patch with its own growth origin. Both use the same fixed grass
@@ -547,7 +548,8 @@ limits still apply.
 
 A seed needs three consecutive ticks of moist dirt, space for the root and
 future blade, and a valid support. A dry spell resets that count. Clock
-checks its floor windows. Spacewars also checks local up, actor clearance,
+checks its floor windows. Scorched checks the original hill or fragment,
+its orientation and clearance above the dirt. Spacewars also checks local up, actor clearance,
 submersion and the same climate and soil moisture limits as runners.
 Only germination takes the match's shared growth opportunity. While a seed
 waits, rooted plants can continue to grow.

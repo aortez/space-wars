@@ -57,6 +57,10 @@ fn create(
                 config.grass = Preset::Bare;
                 None
             }
+            "rooting" => {
+                config.grass = Preset::Recovering;
+                None
+            }
             "established" => {
                 config.grass = Preset::Sparse;
                 None
@@ -283,7 +287,12 @@ mod tests {
 
     #[test]
     fn profiling_counts_the_actual_solves_and_light_batches_without_advancing_on_pause() {
-        for grass in [Preset::Bare, Preset::Sparse] {
+        for grass in [
+            Preset::Bare,
+            Preset::Sparse,
+            Preset::Recovering,
+            Preset::Living,
+        ] {
             let mut client = ScorchedClient {
                 state: ScorchedScenario::init(
                     ScorchedConfig {
@@ -304,6 +313,15 @@ mod tests {
             let report = client.runtime_diagnostics();
             client.step(&[], Duration::ZERO);
             assert_eq!(client.runtime_diagnostics(), report);
+            let plants = report
+                .lines()
+                .find_map(|line| line.strip_prefix("scorched_grass="));
+            assert_eq!(plants.is_some(), grass != Preset::Bare);
+            if let Some(data) = plants {
+                let g: serde_json::Value = serde_json::from_str(data).unwrap();
+                assert_eq!(g["recovery"].is_object(), grass != Preset::Sparse);
+                assert_eq!(g["seeds"].is_object(), grass == Preset::Living);
+            }
             let (_, json) = report.rsplit_once("scorched_profile=").unwrap();
             let profile: serde_json::Value = serde_json::from_str(json).unwrap();
             let spans = &profile["spans"];

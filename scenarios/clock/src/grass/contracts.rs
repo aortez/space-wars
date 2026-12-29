@@ -1065,3 +1065,62 @@ fn clock_grass_contract_seed_grows_as_a_new_resident_and_retires_its_policy() {
         s.plants.plants.observe().grass_seeds
     );
 }
+
+#[test]
+fn clock_grass_contract_a_seed_keeps_its_age_and_parent_during_a_hosted_duel() {
+    // The third release in this lit patch clears its edge. Hold the seed
+    // dry while the hills rise, then let it soak while the tanks fire.
+    let mut s = fixture_in(800. / 480., 140);
+    let soil = s.soil.as_ref().unwrap();
+    for _ in 0..420 {
+        s.plants
+            .advance(Duration::from_secs(1), soil, None, &[], vec![]);
+    }
+    let support = soil.material_support();
+    let before = s.plants.plants.observe();
+    let seed = before.grass_seeds.pending.as_ref().unwrap();
+    assert_eq!(seed.released, before.tick);
+    assert!(s.set_plant_conditions(1000, [0; 2]));
+    ClockScenario::step(
+        &mut s,
+        &[ClockAction::preview_event(ClockEventKind::Tanks)],
+        Duration::ZERO,
+    );
+    assert_eq!(s.event_kind(), Some(ClockEventKind::Tanks));
+    assert_eq!(s.plants.plants.observe(), before);
+    seconds(&mut s, 8);
+    let dry = s.plants.plants.observe();
+    assert_eq!(dry.tick, before.tick + 8);
+    assert_eq!(s.plants.optical_refusals, 0);
+    assert_eq!(dry.grass_seeds.pending.as_ref(), Some(seed));
+    assert!(s.tanks_state().unwrap().shots > 0);
+
+    assert!(s.set_plant_conditions(1000, [1000; 2]));
+    for elapsed in 1..=2 {
+        seconds(&mut s, 1);
+        let o = s.plants.plants.observe();
+        let waiting = o.grass_seeds.pending.as_ref().unwrap();
+        assert_eq!(
+            (waiting.parent, waiting.released),
+            (seed.parent, seed.released)
+        );
+        assert_eq!(waiting.moist_ticks, elapsed);
+    }
+    seconds(&mut s, 1);
+    assert!(s.tanks_state().unwrap().combat_ticks > 0);
+    let o = s.plants.plants.observe();
+    assert_eq!(o.tick, before.tick + 11);
+    let (&child, &parent) = o.parents.first_key_value().unwrap();
+    assert_eq!(parent, seed.parent);
+    let root = o.tissues.iter().find(|t| t.organism == child).unwrap();
+    assert_eq!(root.support, Some(support));
+    assert_eq!(root.stores, seed.grass.traits.starting_reserves);
+    assert_eq!(root.cell, seed.grass.origin);
+    ClockScenario::step(
+        &mut s,
+        &[ClockAction::preview_event(ClockEventKind::ColorCycle)],
+        Duration::ZERO,
+    );
+    assert!(s.tanks_state().is_none());
+    assert_eq!(s.plants.plants.observe(), o);
+}

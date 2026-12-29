@@ -52,8 +52,9 @@ Play either tank or turn on **Demo**. Three small patches start on the
 hills wherever the dirt can support them. Watch the wheels flatten grass
 or a shell tear it away. After a win or draw, loose dirt still falls,
 wrecks still press down on shoots and surviving roots keep feeding the
-plant. Each patch can spend nutrients, water and energy on one growth
-action per simulated second, at the same pace throughout the match.
+plant. The field shares three growth actions per simulated second. Each
+patch can use one. A clipping that takes root or a seed that germinates
+uses one of those actions.
 
 To see a damaged patch recover, start with Angular dirt and the default
 controls. Press **V** for **Demo**, then **R** to start both CPUs together.
@@ -83,13 +84,38 @@ and three more simulated minutes, while other grass survived. The field
 stayed within its 64-tissue limit. Only Reset brought that patch back.
 See the [combat, endurance and display checks](design/scorched-grass-qualification.md) for the fixtures, limits and Pi results.
 
+### Grass seeds under fire
+
+Start an ordinary duel on seed **12**, press **V** for **Demo**, then **R**.
+Watch the far right patch. Round and Angular dirt both work.
+
+```sh
+cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 12 --config-dir "$(mktemp -d)"
+```
+
+At six seconds a gold seed falls to the left. It lands at eight seconds.
+Three moist samples later, counting the landing, the seed has its own root
+at second ten. Look for fresh blades to the left as the flowering shoot
+bends and browns. That shoot retires at second 22. To follow the new plant,
+look under `scorched_grass` in `spacewars-cli status`. The `seeds` report
+tracks the head, the loose seed's age and stores, offspring and expirations.
+
+Clock and Scorched use the [same seed rules](plants.md#grass-seeds-218).
+In Clock, the resident soil stays alive through the Tanks event. The
+duel's temporary hills still start bare. In standalone Scorched, the hills
+themselves support the plants. A blast can destroy the flowering shoot
+before release. Once released, the seed carries its own reserves and takes
+no direct blast damage. Losing the dirt beneath it or blocking its blade
+resets the soak. It can wait up to 96 plant ticks on its original support.
+
 ### When a clipping takes root (#353)
 
 Try **Angular** dirt on seed **455**. Switch on **Demo** with **V**, then
 press **R**. Watch the patch just to the left of the orange tank.
 
 ```sh
-cargo run --locked -p engine-client -- \
+SPACEWARS_SCORCHED_TRIAL=rooting cargo run --locked -p engine-client -- \
   --scenario scorched-earth --seed 455 --config-dir "$(mktemp -d)"
 ```
 
@@ -104,7 +130,8 @@ In manual play and Demo, a live runner or root needs half a second of
 steady contact, room in the dirt and enough reserves to grow a root.
 A shoot alone cannot take root. A patch that stays in its own soil can
 keep growing while the soil moves. Growth continues after the last shot.
-For the original comparison with rooting disabled, set
+The walkthrough uses `SPACEWARS_SCORCHED_TRIAL=rooting` to isolate
+clipping recovery from seed dispersal. To disable both, set
 `SPACEWARS_SCORCHED_TRIAL=established` before launching the duel.
 
 ## Living hills trial (#309)

@@ -33,7 +33,9 @@ mod tests;
 /// Ordinary play and the inspection trial share the same sparse habitat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    /// Ordinary hills. A loose runner or root can buy a new foothold.
+    /// Ordinary hills. Grass can spread, flower and re-root.
+    Living,
+    /// The clipping recovery comparison, before seed dispersal.
     Recovering,
     /// The original three patches without clipping recovery, for comparisons.
     Sparse,
@@ -60,6 +62,7 @@ fn traits() -> Traits {
 #[derive(Clone)]
 pub struct Trial {
     plants: Plants,
+    flowering: bool,
     patches: Vec<(plants::OrganismId, Grass)>,
     placement: Placement,
     carriers: Carriers,
@@ -141,13 +144,42 @@ fn world_point(soil: &RootUptake<'_>, local: Vec2) -> Vec2 {
 // The hill surface runs between cell centers. Use the same actual foot
 // for clearance, the optical receiver and drawing, including on a slope.
 pub(super) fn foot(soil: &RootUptake<'_>, [x, y]: [i32; 2]) -> Vec2 {
-    let base = CellCoord::new(x, y - 1);
-    let top = soil.terrain.cell_center(base) + Vec2::Y * (0.5 * soil.terrain.cell_size());
+    surface(soil, [x, y - 1], Vec2::Y)
+}
+
+fn surface(soil: &RootUptake<'_>, [x, y]: [i32; 2], up: Vec2) -> Vec2 {
+    let base = CellCoord::new(x, y);
+    let top = soil.terrain.cell_center(base) + up * (0.5 * soil.terrain.cell_size());
     let local = soil
         .geometry
-        .project_source_surface(soil.terrain, base, top, Vec2::Y)
+        .project_source_surface(soil.terrain, base, top, up)
         .map_or(top, |(point, _)| point);
     world_point(soil, local)
+}
+
+/// Follow the two endpoints in the material frame, even if the parent
+/// was cut after shedding. Never draw a resting kernel on missing dirt.
+pub(super) fn seed_position(
+    state: &ScorchedState,
+    seed: &plants::grass::Seed,
+    tick: u64,
+    fraction: f32,
+) -> Option<Vec2> {
+    let g = &seed.grass;
+    let soil = Land::new(&state.duel, &state.physics).field(g.support.body)?;
+    if soil.assembly.plant_support() != g.support {
+        return None;
+    }
+    let up = transfer::vector(g.up);
+    let motion = state.physics.motion(soil.assembly.body())?;
+    let axis = up.rotate_radians(motion.angle) * CELL_SIZE;
+    let base = [seed.from[0] - g.up[0], seed.from[1] - g.up[1]];
+    let tip = surface(&soil, base, up) + axis * f32::from(seed.shoot_size);
+    let at = surface(&soil, g.origin, up) + axis * 0.15;
+    if seed.flight(tick, fraction) >= 1. && soil.soil(g.origin).is_none() {
+        return None;
+    }
+    Some(seed.position(tick, fraction, tip, at, axis))
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize)]
@@ -168,8 +200,14 @@ impl Trial {
     }
 
     fn new(duel: &Duel, world: &PhysicsWorld) -> Self {
+        let flowering = duel.config.grass == Preset::Living;
         let config = plants::Config {
-            max_organisms: PATCHES,
+            max_organisms: PATCHES
+                + if flowering {
+                    plants::grass::MAX_OFFSPRING
+                } else {
+                    0
+                },
             max_tissues: CAPACITY,
             max_intents: PATCHES,
             ..plants::grass::physiology()
@@ -179,7 +217,8 @@ impl Trial {
             patches: Vec::new(),
             placement: Placement::default(),
             carriers: Carriers::default(),
-            recovery: (duel.config.grass == Preset::Recovering).then(Default::default),
+            flowering,
+            recovery: (flowering || duel.config.grass == Preset::Recovering).then(Default::default),
             damage: None,
             hits: Default::default(),
             cut: None,
@@ -202,12 +241,7 @@ impl Trial {
         };
         let stock = plants::grass::established_patch(up);
         let support = soil.assembly.plant_support();
-        let env = Habitat {
-            land: Land::new(duel, soil.world),
-            light: None,
-            current: &[],
-            carriers: &self.carriers,
-        };
+        let env = Habitat::new(Land::new(duel, soil.world), &self.carriers);
         let mut rng = seeded_rng(duel.seed ^ GRASS_STREAM);
         let width = soil.terrain.width() as i32;
         let margin = i32::from(RADIUS) + 1;
