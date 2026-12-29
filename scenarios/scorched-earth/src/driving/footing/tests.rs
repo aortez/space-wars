@@ -8,6 +8,7 @@ fn step(state: &mut ScorchedState) {
 fn captured_crater() -> ScorchedState {
     let mut state = ScorchedState::new(
         ScorchedConfig {
+            grass: grass::Preset::Bare,
             shape: GrainShape::Round,
             demo: true,
             ..Default::default()

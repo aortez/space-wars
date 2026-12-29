@@ -502,12 +502,17 @@ pub(crate) fn resolve_rom_in_dir(roms_dir: Option<&Path>) -> Result<Arc<Cartridg
 pub enum SmbTileKind {
     Empty,
     Solid,
+    /// Solid sideways enterable pipe mouth (`$1F` underground/overworld/bonus,
+    /// `$6C` underwater): stays solid in collision terrain while also marking
+    /// the floor-level exit opening.
+    ExitPipe,
     Coin,
     Goal,
 }
 
 /// Classifies a collision ring metatile using SMB1's exact `$DF96` feet-solidity
-/// table and `$DEBD` veto (`0x5F`/`0x60`), plus coins (`0xC2`/`0xC3`) and exit
+/// table and `$DEBD` veto (`0x5F`/`0x60`), plus coins (`0xC2`/`0xC3`), sideways
+/// enterable pipe mouths (`0x1F`/`0x6C` from `$DDC6`/`$DDCA`), and exit
 /// objectives (flagpole `0x24`/`0x25` and castle axe `0xC5`).
 #[inline]
 pub fn classify_metatile(tile: u8) -> SmbTileKind {
@@ -518,6 +523,9 @@ pub fn classify_metatile(tile: u8) -> SmbTileKind {
         0xc2 | 0xc3 => SmbTileKind::Coin,
         // Level exit objectives: flagpole shaft/orb (`$24`/`$25`) and castle axe (`$C5`).
         0x24 | 0x25 | 0xc5 => SmbTileKind::Goal,
+        // Enterable sideways pipe mouths (`$DDCA: CMP #$1F`, `$DDC6: CMP #$6C`).
+        // Both stay solid in collision while exposing the enterable exit mouth.
+        0x1f | 0x6c => SmbTileKind::ExitPipe,
         // ROM `$DF96` feet-solidity rule: non-zero and strictly below band threshold.
         id if id < FEET_SOLID_BOUNDS[(id >> 6) as usize] => SmbTileKind::Solid,
         // Non-solid background/decorative metatiles.
@@ -733,6 +741,10 @@ pub struct SmbAdapter {
     was_gameplay_active: bool,
     last_active_x: i32,
     pending_new_level_start: bool,
+    /// True after entering an overworld flagpole exit room (`0x25`) from a main
+    /// underground/underwater area (`0x40`, `0x41`, `0x01`) until the first
+    /// active gameplay frame anchors `start_x` to the exit-pipe spawn X.
+    pending_subarea_start: bool,
     stage_offset_px: u32,
     max_progress_px: u32,
     /// Anchor for stall detection: only advances once Mario moves >= 8 px past
@@ -762,6 +774,7 @@ impl SmbAdapter {
             was_gameplay_active: false,
             last_active_x: 0,
             pending_new_level_start: false,
+            pending_subarea_start: false,
             stage_offset_px: 0,
             max_progress_px: 0,
             stage_stall_anchor_px: 0,
@@ -788,6 +801,7 @@ impl SmbAdapter {
         self.was_gameplay_active = Self::is_ram_gameplay_active(ram);
         self.last_active_x = x_i32;
         self.pending_new_level_start = false;
+        self.pending_subarea_start = false;
         self.stage_offset_px = 0;
         self.max_progress_px = 0;
         self.stage_stall_anchor_px = 0;
@@ -814,22 +828,29 @@ impl SmbAdapter {
         ((ram[ADDR_AREA_TYPE] & 0x03) << 5) | (ram[ADDR_AREA_INDEX] & 0x1f)
     }
 
-    /// For SMB1 areas containing an irreversible Warp Zone beyond the normal
-    /// exit (`1-2` underground `0x40`, `4-2` underground `0x41`, and the `4-2`
-    /// cloud Warp Zone `0x2F`), returns `(max_valid_x, warp_dead_end_x)` in
-    /// world pixels. Progress is clamped at `max_valid_x` so ceiling bypasses
-    /// earn zero extra distance, and crossing `warp_dead_end_x` fails the
-    /// episode immediately as `warped_out`.
-    const fn warp_zone_area_bounds(area_id: u8) -> Option<(i32, i32)> {
+    /// For SMB1 areas with a sideways exit pipe (where jumping onto or swimming
+    /// over the horizontal pipe reaches a higher X than entering it) and/or an
+    /// irreversible Warp Zone beyond the normal exit, returns
+    /// `(max_valid_x, warp_dead_end_x)` in world pixels.
+    ///
+    /// Both progress and stall-anchor updates clamp at `max_valid_x` so jumping
+    /// onto the horizontal pipe or running over the ceiling earns zero extra
+    /// distance or stall-timer extension over entering the exit pipe on the
+    /// floor. Crossing `warp_dead_end_x` fails the episode immediately as
+    /// `warped_out`.
+    const fn area_progress_bounds(area_id: u8) -> Option<(i32, Option<i32>)> {
         match area_id & 0x7f {
-            // World 1-2 underground: L-shaped exit pipe at page 10 col 6 (x=2656),
-            // floor-to-ceiling brick wall at col 9 (x=2704..2720), Warp Zone beyond.
-            0x40 => Some((2_688, 2_720)),
-            // World 4-2 underground: L-shaped exit pipe at page 11 col 11 (x=2992),
-            // floor-to-ceiling brick wall at col 14 (x=3040..3056), Warp Zone beyond.
-            0x41 => Some((3_024, 3_056)),
-            // World 4-2 cloud Warp Zone: solid warp-pipe platform starts at page 3 (x=768).
-            0x2f => Some((752, 768)),
+            // World 2-2 / 7-2 underwater: `$6C` exit pipe at page 11 col 13 (`x=3024`,
+            // active entry at `x=3010..3011`; open water above reaches `3026`), clamp at `3008`.
+            0x01 => Some((3_008, None)),
+            // World 1-2 underground: `$1F` exit pipe at page 10 col 6 (`x=2656`,
+            // sprint/walk entry at `x=2641..2643`; pipe top reaches `2674`), clamp at `2640`.
+            0x40 => Some((2_640, Some(2_720))),
+            // World 4-2 underground: `$1F` exit pipe at page 11 col 11 (`x=2992`,
+            // sprint/walk entry at `x=2977..2979`; pipe top reaches `3010`), clamp at `2976`.
+            0x41 => Some((2_976, Some(3_056))),
+            // World 4-2 cloud Warp Zone: solid warp-pipe platform starts at page 3 (`x=768`).
+            0x2f => Some((752, Some(768))),
             _ => None,
         }
     }
@@ -912,32 +933,11 @@ impl SmbAdapter {
         ram[ADDR_BLOCK_BUFFER + page * (SMB_GRID_COLS * SMB_GRID_ROWS) + row * SMB_GRID_COLS + col]
     }
 
-    /// Extracts static solid tiles, dynamic moving platforms/elevators, rotating
-    /// firebar arms, enemies (including Bullet Bills and Bowser), flying hammers,
-    /// underwater whirlpools, collectible coins, flagpole/axe goals, and
-    /// power-ups directly from SMB1's 2 KiB CPU RAM.
-    ///
-    /// Coordinates are projected into a camera-anchored local frame using signed
-    /// 16-bit wrap differences so castle maze rewinds across page 0 (`65,535 -> 0`)
-    /// never blind the polar sensor or split Mario from the visible tile grid.
-    pub fn encode_ram_into(
-        &self,
-        ram: &[u8],
-        _tick: u64,
-        prev_controls: CreatureControls,
-        out: &mut CreatureObservation,
-    ) -> Result<(), &'static str> {
-        let (_, player_vel) = Self::mario_pos_and_vel(ram);
-        let is_big = ram[ADDR_PLAYER_STATUS] > 0;
-        let top_screen_y = Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
-        let player_y = screen_to_world_y(top_screen_y + if is_big { 16.0 } else { 24.0 });
-
+    #[inline]
+    fn visible_tile_window(ram: &[u8]) -> (u16, u16, usize) {
         let cam_x_u16 = (u16::from(ram[ADDR_CAM_PAGE]) << 8) | u16::from(ram[ADDR_CAM_X]);
         let left_col_u16 = cam_x_u16 >> 4;
         let grid_origin_u16 = cam_x_u16 & !15_u16;
-        let rel_x = |world_x: u16| f32::from(world_x.wrapping_sub(grid_origin_u16) as i16);
-        let player_pos = Vec2::new(rel_x(Self::mario_world_x_u16(ram)) + 8.0, player_y);
-
         // Restrict extraction to the visible 256-px screen (`16` columns on
         // tile alignment, `17` while mid-scroll), further bounded by SMB1's
         // terrain loader head (`$0725:$0726`) using wrap-safe 12-bit column
@@ -957,6 +957,64 @@ impl SmbAdapter {
                 visible_cols = visible_cols.min(usize::from(head_delta)).max(1);
             }
         }
+        (left_col_u16, grid_origin_u16, visible_cols)
+    }
+
+    /// Computes Mario's local-frame goal position when a flagpole/axe (`Goal`)
+    /// or enterable sideways exit pipe (`ExitPipe`) is visible on screen, with
+    /// flagpole/axe taking priority.
+    fn visible_goal_local_pos(ram: &[u8], left_col_u16: u16, visible_cols: usize) -> Option<Vec2> {
+        let mut goal_pos: Option<Vec2> = None;
+        let mut exit_pipe_pos: Option<Vec2> = None;
+        for row in 0..SMB_GRID_ROWS {
+            let screen_top = SMB_GRID_TOP_Y + row as f32 * SMB_TILE_PX;
+            let mid_y = screen_to_world_y(screen_top + SMB_TILE_PX * 0.5);
+            for dc in 0..visible_cols {
+                let col = usize::from(left_col_u16.wrapping_add(dc as u16) & 0x0fff);
+                let tile = Self::block_buffer_tile(ram, col, row);
+                match classify_metatile(tile) {
+                    SmbTileKind::Goal => {
+                        let pos = Vec2::new((dc as f32 + 0.5) * SMB_TILE_PX, mid_y);
+                        if goal_pos.is_none_or(|p| pos.y > p.y) {
+                            goal_pos = Some(pos);
+                        }
+                    }
+                    SmbTileKind::ExitPipe => {
+                        let pos = Vec2::new((dc as f32 + 0.5) * SMB_TILE_PX, mid_y);
+                        if exit_pipe_pos.is_none_or(|p| pos.x > p.x) {
+                            exit_pipe_pos = Some(pos);
+                        }
+                    }
+                    SmbTileKind::Empty | SmbTileKind::Solid | SmbTileKind::Coin => {}
+                }
+            }
+        }
+        goal_pos.or(exit_pipe_pos)
+    }
+
+    /// Extracts static solid tiles, dynamic moving platforms/elevators, rotating
+    /// firebar arms, enemies (including Bullet Bills and Bowser), flying hammers,
+    /// underwater whirlpools, collectible coins, flagpole/axe/exit-pipe goals, and
+    /// power-ups directly from SMB1's 2 KiB CPU RAM.
+    ///
+    /// Coordinates are projected into a camera-anchored local frame using signed
+    /// 16-bit wrap differences so castle maze rewinds across page 0 (`65,535 -> 0`)
+    /// never blind the polar sensor or split Mario from the visible tile grid.
+    pub fn encode_ram_into(
+        &self,
+        ram: &[u8],
+        _tick: u64,
+        prev_controls: CreatureControls,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        let (_, player_vel) = Self::mario_pos_and_vel(ram);
+        let is_big = ram[ADDR_PLAYER_STATUS] > 0;
+        let top_screen_y = Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
+        let player_y = screen_to_world_y(top_screen_y + if is_big { 16.0 } else { 24.0 });
+
+        let (left_col_u16, grid_origin_u16, visible_cols) = Self::visible_tile_window(ram);
+        let rel_x = |world_x: u16| f32::from(world_x.wrapping_sub(grid_origin_u16) as i16);
+        let player_pos = Vec2::new(rel_x(Self::mario_world_x_u16(ram)) + 8.0, player_y);
 
         let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
         let mut dyn_solids = [SolidBox {
@@ -988,6 +1046,7 @@ impl SmbAdapter {
         let mut coin_buf = [Vec2::ZERO; 32];
         let mut coin_len = 0_usize;
         let mut goal_pos: Option<Vec2> = None;
+        let mut exit_pipe_pos: Option<Vec2> = None;
 
         // Pack the visible on-screen slice of SMB1's collision buffer into a
         // 52-byte bitmask grid (r = 0 is bottom row 12 at world Y 0..16;
@@ -1003,6 +1062,13 @@ impl SmbAdapter {
                 match classify_metatile(tile) {
                     SmbTileKind::Solid => {
                         row_bits |= 1_u64 << dc;
+                    }
+                    SmbTileKind::ExitPipe => {
+                        row_bits |= 1_u64 << dc;
+                        let pos = Vec2::new((dc as f32 + 0.5) * SMB_TILE_PX, mid_y);
+                        if exit_pipe_pos.is_none_or(|p| pos.x > p.x) {
+                            exit_pipe_pos = Some(pos);
+                        }
                     }
                     SmbTileKind::Empty => {}
                     SmbTileKind::Coin => {
@@ -1021,6 +1087,7 @@ impl SmbAdapter {
             }
             solid_rows[grid_row] = row_bits;
         }
+        let goal_pos = goal_pos.or(exit_pipe_pos);
         let grid = TileGrid {
             origin_x: 0.0,
             origin_y: 0.0,
@@ -1316,8 +1383,8 @@ impl SmbAdapter {
             });
         }
 
-        // Honest objective direction: flagpole or castle axe when in view,
-        // otherwise straight ahead to the right.
+        // Honest objective direction: flagpole, castle axe, or sideways exit
+        // pipe opening when in view, otherwise straight ahead to the right.
         let goal =
             goal_pos.unwrap_or_else(|| Vec2::new(player_pos.x + 12.0 * SMB_TILE_PX, player_pos.y));
         let grounded = ram[ADDR_FLOAT_STATE] == 0;
@@ -1401,11 +1468,13 @@ impl SmbAdapter {
                     }
                 }
                 self.current_level_finished = false;
-                self.stage_offset_px = self.max_progress_px.max(self.stage_offset_px + 3_200);
+                let next_level_floor = u32::from(self.levels_cleared).saturating_mul(3_200);
+                self.stage_offset_px = self.max_progress_px.max(next_level_floor);
                 self.prev_world_level = world_level;
                 self.prev_area = area;
                 self.prev_area_id = area_id;
                 self.pending_new_level_start = true;
+                self.pending_subarea_start = false;
                 self.stage_stall_anchor_px = self.stage_offset_px;
                 self.area_stall_anchor_x = 0;
                 self.active_stall_ticks = 0;
@@ -1416,7 +1485,11 @@ impl SmbAdapter {
             }
         } else if area != self.prev_area || area_id != self.prev_area_id {
             // Sub-area transition within the same level (e.g. 1-1 bonus pipe,
-            // 1-2/2-2 exit pipe -> flagpole room, or 8-4 pipe sections).
+            // 1-2/2-2/4-2/7-2 exit pipe -> flagpole room, or 8-4 pipe sections).
+            let entered_flagpole_exit_room = !self.warped_out
+                && !self.pending_new_level_start
+                && matches!(self.prev_area_id & 0x7f, 0x01 | 0x40 | 0x41)
+                && (area_id & 0x7f) == 0x25;
             self.prev_area = area;
             self.prev_area_id = area_id;
             self.unwrapped_x = i32::from(raw_x);
@@ -1425,14 +1498,26 @@ impl SmbAdapter {
             self.active_stall_ticks = 0;
             if self.pending_new_level_start {
                 self.start_x = self.unwrapped_x;
+            } else if entered_flagpole_exit_room {
+                // Entering the overworld flagpole room (`0x25`) from 1-2 (`0x40`),
+                // 4-2 (`0x41`), or 2-2/7-2 (`0x01`) is irreversible forward progress
+                // even though `0x25` spawns Mario at `x=2872` (behind 4-2's `2978`
+                // and 2-2/7-2's `3010`). Credit one sub-milestone (`+128 px`) and
+                // anchor `start_x` on the first active frame in `0x25` so every step
+                // toward the flagpole adds smooth progress.
+                self.stage_offset_px = self.max_progress_px.saturating_add(SMB_SUB_MILESTONE_PX);
+                self.max_progress_px = self.stage_offset_px;
+                self.stage_stall_anchor_px = self.max_progress_px;
+                self.pending_subarea_start = true;
             }
         }
 
-        let warp_bounds = Self::warp_zone_area_bounds(area_id);
+        let area_bounds = Self::area_progress_bounds(area_id);
         if gameplay_active
             && !self.warped_out
             && !self.pending_new_level_start
-            && let Some((_, dead_end_x)) = warp_bounds
+            && !self.pending_subarea_start
+            && let Some((_, Some(dead_end_x))) = area_bounds
             && self.unwrapped_x >= dead_end_x
         {
             // Running over the ceiling past the exit-pipe wall into the Warp
@@ -1442,13 +1527,14 @@ impl SmbAdapter {
         }
 
         if gameplay_active && !self.warped_out {
-            if self.pending_new_level_start {
+            if self.pending_new_level_start || self.pending_subarea_start {
                 self.unwrapped_x = i32::from(raw_x);
                 self.prev_raw_x = raw_x;
                 self.start_x = self.unwrapped_x;
                 self.stage_stall_anchor_px = self.max_progress_px;
                 self.area_stall_anchor_x = self.unwrapped_x;
                 self.pending_new_level_start = false;
+                self.pending_subarea_start = false;
                 self.active_stall_ticks = 0;
             } else if !self.was_gameplay_active
                 && (self.unwrapped_x.saturating_add(32) < self.area_stall_anchor_x
@@ -1462,7 +1548,7 @@ impl SmbAdapter {
                 self.area_stall_anchor_x = self.unwrapped_x;
                 self.active_stall_ticks = 0;
             }
-            let effective_x = match warp_bounds {
+            let effective_x = match area_bounds {
                 Some((max_valid_x, _)) => self.unwrapped_x.min(max_valid_x),
                 None => self.unwrapped_x,
             };
@@ -1476,8 +1562,8 @@ impl SmbAdapter {
                 self.stage_stall_anchor_px = total_progress;
                 made_progress = true;
             }
-            if self.unwrapped_x >= self.area_stall_anchor_x.saturating_add(8) {
-                self.area_stall_anchor_x = self.unwrapped_x;
+            if effective_x >= self.area_stall_anchor_x.saturating_add(8) {
+                self.area_stall_anchor_x = effective_x;
                 made_progress = true;
             }
             if made_progress {
@@ -1713,10 +1799,16 @@ impl NesGameAdapter for SmbAdapter {
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample> {
         let ram = machine.bus().ram();
         let (pos, vel) = Self::mario_pos_and_vel(ram);
+        let (left_col_u16, grid_origin_u16, visible_cols) = Self::visible_tile_window(ram);
+        let local_player_x =
+            f32::from(Self::mario_world_x_u16(ram).wrapping_sub(grid_origin_u16) as i16) + 8.0;
+        let goal = Self::visible_goal_local_pos(ram, left_col_u16, visible_cols)
+            .map(|gp| Vec2::new(pos.x + (gp.x - local_player_x), gp.y))
+            .unwrap_or_else(|| Vec2::new(pos.x + 12.0 * SMB_TILE_PX, pos.y));
         Some(CreatureTickSample {
             position: pos,
             velocity: vel,
-            goal: Vec2::new(pos.x + 12.0 * SMB_TILE_PX, pos.y),
+            goal,
             radius: SMB_BODY_LENGTH_PX * 0.5,
             grounded: ram[ADDR_FLOAT_STATE] == 0,
             ledge_attached: false,
@@ -1737,11 +1829,20 @@ impl NesGameAdapter for SmbAdapter {
         let col_far = col_ahead + 1;
         let body_row = ground_row.saturating_sub(1);
 
-        let wall_ahead = body_row < SMB_GRID_ROWS
-            && (classify_metatile(Self::block_buffer_tile(ram, col_ahead, body_row))
-                == SmbTileKind::Solid
-                || classify_metatile(Self::block_buffer_tile(ram, col_far, body_row))
-                    == SmbTileKind::Solid);
+        let tile_ahead = if body_row < SMB_GRID_ROWS {
+            classify_metatile(Self::block_buffer_tile(ram, col_ahead, body_row))
+        } else {
+            SmbTileKind::Empty
+        };
+        let tile_far = if body_row < SMB_GRID_ROWS {
+            classify_metatile(Self::block_buffer_tile(ram, col_far, body_row))
+        } else {
+            SmbTileKind::Empty
+        };
+        let exit_pipe_ahead = tile_ahead == SmbTileKind::ExitPipe
+            || (tile_far == SmbTileKind::ExitPipe && tile_ahead == SmbTileKind::Empty);
+        let wall_ahead = !exit_pipe_ahead
+            && (tile_ahead == SmbTileKind::Solid || tile_far == SmbTileKind::Solid);
         let pit_ahead = ground_row < SMB_GRID_ROWS
             && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 1))
                 == SmbTileKind::Empty

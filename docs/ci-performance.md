@@ -236,7 +236,10 @@ The usual native client dependencies and Xvfb/xauth are also required.
 export RUST_MIN_STACK=16777216
 mkdir -p target/ci-timings
 /usr/bin/time -f '%e' -o target/ci-timings/build.seconds \
-  cargo test --locked --workspace --all-targets --profile ci --no-run --timings
+  bash -euo pipefail -c '
+    cargo test --locked --workspace --bins --profile ci --no-run --timings
+    cargo test --locked --workspace --all-targets --profile ci --no-run --timings
+  '
 cargo test --locked --workspace --all-targets --profile ci --no-run --message-format=json | \
   python3 .github/ci/assert_fresh_build.py
 /usr/bin/time -f '%e' -o target/ci-timings/workspace.seconds \

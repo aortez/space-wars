@@ -1,4 +1,4 @@
-//! Opt-in standalone hill experiment. The current hill, fragment or grain
+//! Living grass on standalone hills. The current hill, fragment or grain
 //! owns each attachment. A loose clipping has no load-bearing collider.
 use super::*;
 use engine_core::{
@@ -19,6 +19,7 @@ use engine_terrain::CellCoord;
 use std::collections::BTreeMap;
 
 mod cuts;
+mod damage;
 mod inspection;
 mod physiology;
 mod transfer;
@@ -27,6 +28,17 @@ use transfer::Carriers;
 pub(super) use transfer::Land;
 #[cfg(test)]
 mod tests;
+
+/// Ordinary play and the inspection trial share the same sparse habitat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    /// Three established patches. Combat starts with the normal tank settings.
+    Sparse,
+    /// Bare hills for controlled physics and aiming comparisons.
+    Bare,
+    /// Begin with both guns parked and the enlarged plant views.
+    Trial,
+}
 
 const PATCHES: usize = 3;
 pub(super) const RADIUS: u16 = 4;
@@ -40,6 +52,8 @@ pub struct Trial {
     patches: Vec<(plants::OrganismId, Grass)>,
     placement: Placement,
     carriers: Carriers,
+    pub(super) damage: Option<engine_rapier::grass::damage::Damage>,
+    hits: damage::Hits,
     cut: Option<cuts::Cut>,
     cleanup: Cleanup,
     light: LightingPublisher,
@@ -52,22 +66,51 @@ impl ScorchedState {
     /// A normal seeded hill field, with both weapons held while the grass
     /// grows. Select and drive either tank to change the shade.
     pub fn grass_trial(shape: GrainShape, seed: u64) -> Self {
-        let mut state = Self::new(
+        Self::new(
             ScorchedConfig {
                 shape,
+                grass: Preset::Trial,
                 cpu_driving: false,
                 ..Default::default()
             },
             seed,
-        );
-        state.duel.firing = false;
-        state.duel.loose.track_release_origins(true);
-        state.duel.grass = Some(Box::new(Trial::new(&state.duel, &state.physics)));
-        state
+        )
+    }
+
+    /// Called once after the terrain and tank positions are final. Keep the
+    /// preset across lab visits so returning to the duel plants fresh hills.
+    pub(super) fn plant_hills(&mut self) {
+        let c = self.config;
+        if c.grass == Preset::Bare
+            || c.course.is_some()
+            || c.bombardment_seconds > 0
+            || c.undercut
+            || c.drop_height.is_some()
+            || c.hillside
+            || c.roof
+        {
+            return;
+        }
+        self.duel.loose.track_release_origins(true);
+        let mut grass = Trial::new(&self.duel, &self.physics);
+        if c.grass == Preset::Trial {
+            self.duel.firing = false;
+        } else {
+            grass.enable_damage();
+        }
+        self.duel.grass = Some(Box::new(grass));
     }
 
     pub fn grass(&self) -> Option<&Trial> {
         self.grass.as_deref()
+    }
+}
+
+impl Duel {
+    pub(crate) fn grass_experiment(&self) -> Option<&Trial> {
+        self.grass
+            .as_deref()
+            .filter(|_| self.config.grass == Preset::Trial)
     }
 }
 
@@ -116,6 +159,8 @@ impl Trial {
             patches: Vec::new(),
             placement: Placement::default(),
             carriers: Carriers::default(),
+            damage: None,
+            hits: Default::default(),
             cut: None,
             light: LightingPublisher::default(),
             last: None,

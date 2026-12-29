@@ -80,7 +80,7 @@ impl ClientScenario for ScorchedClient {
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
         let mut primary = controls(input);
-        if self.state.grass().is_some() {
+        if self.state.grass().is_some_and(|g| !g.armed()) {
             // The observation trial holds fire. Let the D-pad drive the
             // shading tank directly, including on a single-stick cabinet.
             if primary.drive == 0.0 {
@@ -116,6 +116,10 @@ impl ClientScenario for ScorchedClient {
     }
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::EqualHorizontal
+    }
+    fn reset_round(&mut self) -> bool {
+        self.state.command(scenario_scorched_earth::Command::Reset);
+        true
     }
     fn configure_remote_seats(
         &mut self,
@@ -305,6 +309,33 @@ mod tests {
     }
 
     #[test]
+    fn live_fire_returns_the_d_pad_to_aim_and_keeps_the_other_tank_parked() {
+        let mut client = ScorchedClient {
+            state: ScorchedState::grass_trial(engine_rapier::terrain::GrainShape::Round, 309),
+        };
+        let mut keys = ClientInput::default();
+        let mut step = |input: &mut ClientInput| {
+            let actions = client.map_input(input, false);
+            client.step(&actions, Duration::from_secs_f32(1. / 60.));
+            client.state.tank_summary(0)
+        };
+        keys.press(GameKey::P1Wing);
+        let start = step(&mut keys);
+        keys.clear();
+        keys.press(GameKey::NesLeft);
+        assert!(step(&mut keys).1 < start.1);
+        keys.clear();
+        keys.press(GameKey::P1Laser);
+        assert_eq!(step(&mut keys).3, 1);
+        keys.clear();
+        for _ in 0..320 {
+            step(&mut keys);
+        }
+        assert_eq!(client.state.tank_summary(1).3, 0);
+        assert!(client.state.grass().unwrap().armed());
+    }
+
+    #[test]
     fn drive_and_aim_are_independent_and_picade_chord_only_drives() {
         let mut keyboard = ClientInput::default();
         keyboard.press(GameKey::P1TurnRight);
@@ -376,6 +407,13 @@ mod tests {
                 RasterOptions::default(),
             );
             let pixels = image.to_rgb8().unwrap();
+            // Green blades share the ordinary tank view at either aspect ratio.
+            let green = pixels
+                .as_slice()
+                .iter()
+                .filter(|p| p.g > 200 && p.r < 165 && p.b < 130)
+                .count();
+            assert!(green > 15, "{green} grass pixels at {viewport:?}");
             for (r, g, b) in [(97_u8, 207_u8, 171_u8), (245, 135, 79)] {
                 assert!(
                     pixels

@@ -88,6 +88,7 @@ fn capture(args: &Args) -> Result<ScorchedState, String> {
         return Err("the course parks tank 2; choose --player 1".into());
     }
     let config = ScorchedConfig {
+        grass: scenario_scorched_earth::grass::Preset::Bare,
         shape: match args.shape {
             Shape::Round => GrainShape::Round,
             Shape::Angular => GrainShape::Hexagon,

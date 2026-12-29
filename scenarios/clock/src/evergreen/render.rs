@@ -117,7 +117,7 @@ impl Evergreen {
         inspect: bool,
         lights: f32,
         tick: u64,
-        cut: Option<(BodyId, Vec2, f32, Crosscut)>,
+        cut: Option<(BodyId, Vec2, f32, Option<Crosscut>)>,
     ) {
         if inspect {
             self.draw_roots(world, frame);
@@ -242,9 +242,9 @@ impl Evergreen {
         if let Some((id, hand, progress, choice)) = cut
             && let Some(b) = self.wood.values().find(|b| b.body == id)
         {
+            let frac = choice.map_or(0.0, Crosscut::fraction);
             let mut mark = Frame::of(world, id);
-            mark.at +=
-                Vec2::Y.rotate_radians(mark.angle) * (b.shape.length * (choice.fraction() - 0.5));
+            mark.at += Vec2::Y.rotate_radians(mark.angle) * (b.shape.length * (frac - 0.5));
             crosscut(frame, mark, b.shape.width, hand, progress);
         }
         if !bulbs.is_empty() {

@@ -252,8 +252,15 @@ jobs:
         id: build
         run: |
           mkdir -p "$RUNNER_TEMP/spacewars-ci-timings"
+          # Build workspace bin test harnesses before --all-targets so Cargo
+          # does not compile engine-client's Slint binary and its unit-test
+          # harness concurrently on the 16 GiB runner while keeping identical
+          # workspace feature unification.
           /usr/bin/time -f '%e' -o "$RUNNER_TEMP/spacewars-ci-timings/build.seconds" \
-            cargo test --locked --workspace --all-targets --profile ci --no-run --timings
+            bash -euo pipefail -c '
+              cargo test --locked --workspace --bins --profile ci --no-run --timings
+              cargo test --locked --workspace --all-targets --profile ci --no-run --timings
+            '
       - name: Verify unchanged builds reuse compiled artifacts
         run: |
           set -o pipefail

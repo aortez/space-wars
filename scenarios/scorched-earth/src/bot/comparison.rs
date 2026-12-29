@@ -219,6 +219,7 @@ mod tests {
 
     fn config(shape: GrainShape) -> ScorchedConfig {
         ScorchedConfig {
+            grass: grass::Preset::Bare,
             shape,
             demo: true,
             cpu_policy: [CpuPolicy::Reactive; 2],

@@ -357,7 +357,7 @@ impl Duel {
         }
     }
     pub(crate) fn is_cpu_controlled(&self, player: usize) -> bool {
-        if self.external_seats[player].is_some() {
+        if self.external_seats[player].is_some() || self.grass_experiment().is_some() {
             return false;
         }
         self.config.demo || (!self.config.two_player && player != self.selected)
@@ -875,6 +875,11 @@ impl Duel {
             let live_entities =
                 std::array::from_fn(|slot| self.retired[slot].is_none().then_some(entities[slot]));
             let scale = self.placement.scale;
+            let recipients: &mut dyn Recipients =
+                match self.grass.as_mut().and_then(|g| g.damage.as_mut()) {
+                    Some(grass) => grass,
+                    None => recipients,
+                };
             let mut duel_recipients = armor::DuelRecipients::new(
                 &mut self.tanks,
                 live_entities,
@@ -892,6 +897,7 @@ impl Duel {
                 .settle(prepared, physics, DT, &mut duel_recipients);
             let host_unmodeled = duel_recipients.into_host_unmodeled();
             let events = self.weapons.take_events();
+            self.finish_grass_damage(physics, &events);
             let mut summaries = armor::summarize_events(&events, scale, &host_unmodeled);
             let final_health = self.tanks.map(|tank| tank.health);
             let stopped_count = pre_shells
@@ -1021,6 +1027,12 @@ impl Duel {
                 }
             }
             self.shells = remaining;
+            if self.shells.is_empty() && self.grass.is_some() {
+                // Keys must stay stable only while a shot can still refer to them.
+                self.host_keys = Default::default();
+            }
+        } else {
+            self.finish_grass_damage(physics, &[]);
         }
         if let Some(armor::contacts::TerrainHit {
             target,
