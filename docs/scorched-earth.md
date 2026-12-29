@@ -158,9 +158,35 @@ away to see the light return. **Switch** selects the other tank, **Reset**
 repeats the seed and **Dirt shape** switches between Angular and Round.
 Use `SPACEWARS_SCORCHED_TRIAL=moss-round` to start on Round hills.
 
-This quiet trial keeps the guns parked. The [growth and shade checks](plants.md#moss-on-scorched-hills-316)
-use the same hills and tanks as the grass trial. Ordinary duels keep their
-grass, clippings and seeds.
+The guns stay parked until you choose **Live fire**. **Cut hills** lifts
+two planted slabs and breaks one apart in flight. The bottom views follow
+the plants. The field count includes moss on individual grains and moss
+buried under dirt. A loose cushion has lost its supporting material.
+Use **Reset** between experiments. Ordinary duels keep their grass,
+clippings and seeds.
+
+### Moss on the crater rim (#317)
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=moss-round cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 108 --config-dir "$(mktemp -d)"
+```
+
+Choose **Live fire** and press **Fire** once when the timer reads 1 or
+2 seconds. Leave Tank 1 at 22° and 36 m/s. The shell cuts the middle
+hill. In the enlarged view, dots mark dirt knocked loose by the impact.
+Look for two green cushions on the left rim. At 5 seconds a gold pointer
+marks the third cushion, just to their right. It grew into a space the
+shell cleared. Firing before the tank settles sends the shot much farther
+and leaves a bare crater.
+
+To see growth on a moving slab, use Round hills with seed 309. Choose
+**Cut hills** about half a second after the timer reaches 4 seconds.
+Watch the middle slab grow a third cushion as the right slab scatters
+into grains.
+
+The [surface and damage checks](plants.md#moss-under-fire-317) cover both
+dirt shapes and explain how a patch can survive a hit.
 
 ## Living hills trial (#309)
 

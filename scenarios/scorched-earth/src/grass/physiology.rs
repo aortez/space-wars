@@ -77,19 +77,32 @@ impl Environment for Habitat<'_, '_, '_> {
             }
         }
         if let Some(s) = t.support {
-            if let Some(r) = self.land.field(s.body) {
-                if t.role == Role::Moss {
-                    if !self
-                        .hill
-                        .is_some_and(|hill| hill.contact(&r, t.cell).is_some())
+            if t.role == Role::Moss {
+                let Some(face) = self.carriers.mats.get(&t.id) else {
+                    return exposure;
+                };
+                let base = face.source(t.cell);
+                if face.loose {
+                    if base == [0, 0]
+                        && self.land.grain_of(s.body, face.material) == Some(s)
+                        && t.health > 0
                     {
-                        return exposure;
+                        exposure.surface_contact = true;
+                        exposure.nutrients = 1000;
+                        exposure.water = 1000;
                     }
+                } else if !face.buried
+                    && let Some(r) = self.land.field(s.body)
+                    && moss::material(&r, base) == Some(face.material)
+                {
                     return Exposure {
                         light: exposure.light,
                         ..r.exposure(t)
                     };
                 }
+                return exposure;
+            }
+            if let Some(r) = self.land.field(s.body) {
                 return r.exposure(t);
             }
             // A grain is a single real cell, even when it is rolling.
@@ -106,6 +119,9 @@ impl Environment for Habitat<'_, '_, '_> {
     }
 
     fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
+        if role == Role::Moss {
+            return self.space_available_on(self.hill.map(|h| h.support), cell, role, size);
+        }
         let Some(root) = self.land.field(GROUND.value()) else {
             return false;
         };
@@ -124,7 +140,17 @@ impl Environment for Habitat<'_, '_, '_> {
         if role == Role::Moss {
             return size == plants::moss::TISSUE_SIZE
                 && self.hill.is_some_and(|hill| {
-                    hill.support == s && field.is_some_and(|r| hill.fits(&r, cell))
+                    // A cropped field is authorized only by a living mat
+                    // that followed an actual transfer to that support.
+                    let natural = if s.body == GROUND.value() {
+                        hill.support == s
+                    } else {
+                        self.current
+                            .iter()
+                            .any(|t| t.role == Role::Moss && t.health > 0 && t.support == support)
+                    };
+                    natural
+                        && field.is_some_and(|r| moss::Hill { support: s, ..hill }.fits(&r, cell))
                 });
         }
         if role != Role::Shoot {
@@ -357,6 +383,17 @@ impl Duel {
     pub(crate) fn advance_grass(&mut self, world: &mut PhysicsWorld) {
         self.chip_slice(world);
         let Some(g) = &mut self.grass else { return };
+        if let Some(bed) = &mut g.moss {
+            if let Some(hit) = self.impact_events.last() {
+                bed.impact = Some(ImpactSite {
+                    point: hit.point,
+                    last_tissue: g.carriers.poses.keys().next_back().copied().unwrap_or(0),
+                    displaced: std::mem::take(&mut bed.displaced),
+                });
+            } else {
+                bed.displaced.clear();
+            }
+        }
         let land = Land {
             world,
             fields: &self.terrain,

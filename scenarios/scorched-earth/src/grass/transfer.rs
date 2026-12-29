@@ -24,6 +24,7 @@ pub(super) struct Attachment {
 pub(super) struct Carriers {
     pub moves: Transfers,
     pub attached: BTreeMap<u64, Attachment>,
+    pub mats: BTreeMap<u64, engine_rapier::moss::Anchor>,
     pub poses: BTreeMap<u64, Pose>,
     pub clips: Vec<Clipping>,
     pub ground: Option<(Support, u64)>,
@@ -76,18 +77,22 @@ impl<'a> Land<'a> {
     }
 
     pub fn grain(self, id: u64) -> Option<Support> {
+        self.grain_of(id, DIRT)
+    }
+
+    pub fn grain_of(self, id: u64, material: MaterialId) -> Option<Support> {
         let grain = self.loose.iter().find(|g| g.id().value() == id)?;
-        if grain.cell().material != DIRT {
+        if grain.cell().material != material {
             return None;
         }
         body_support(self.world, grain.body())
     }
 
-    fn destination(self, sample: &Sample, offset: [i32; 2]) -> Destination {
+    fn destination(self, sample: &Sample, offset: [i32; 2], mat: bool) -> Destination {
         let id = sample.body.value();
         if sample.loose {
             return self
-                .grain(id)
+                .grain_of(id, sample.material)
                 .map_or(Destination::Free, |s| Destination::Attached(s, offset));
         }
         let Some(r) = self.field(id) else {
@@ -96,11 +101,17 @@ impl<'a> Land<'a> {
         let Some(base) = r.terrain.local_to_cell(sample.local) else {
             return Destination::Free;
         };
-        if r.soil([base.x, base.y]).is_none() {
+        let source = [base.x, base.y];
+        if mat {
+            if moss::material(&r, source) != Some(sample.material) {
+                return Destination::Free;
+            }
+        } else if r.soil(source).is_none() {
             return Destination::Free;
         }
         let at = CellCoord::new(base.x + offset[0], base.y + offset[1]);
-        if offset != [0, 0]
+        if !mat
+            && offset != [0, 0]
             && r.geometry
                 .source_cell(r.terrain, r.terrain.cell_center(at))
                 .is_some()
@@ -148,6 +159,7 @@ impl Trial {
             .field(GROUND.value())
             .map(|r| (r.assembly.plant_support(), r.terrain.revision()));
         let old = std::mem::take(&mut c.attached);
+        c.mats.retain(|id, _| o.tissues.iter().any(|t| t.id == *id));
         c.moves.0.clear();
         c.poses
             .retain(|id, _| o.tissues.iter().any(|t| t.id == *id));
@@ -170,25 +182,44 @@ impl Trial {
         for t in &o.tissues {
             let Some(s) = t.support else { continue };
             let field = land.field(s.body);
-            let contact = self
-                .moss
-                .as_ref()
-                .filter(|_| t.role == Role::Moss)
-                .and_then(|bed| bed.hill.contact(field.as_ref()?, t.cell));
-            let axis = old.get(&t.id).map_or_else(
-                || contact.map_or_else(|| offset(t, &o), |c| c.offset),
-                |a| a.offset,
-            );
+            // Pick a face once on admission. Rechecking all neighbors on
+            // every edit would let a buried mat climb onto its own cover.
+            let contact = if t.role == Role::Moss {
+                let face = c.mats.entry(t.id).or_insert_with(|| {
+                    let hill = moss::Hill {
+                        support: s,
+                        ..self.moss.as_ref().unwrap().hill
+                    };
+                    hill.contact(field.as_ref().unwrap(), t.cell)
+                        .expect("admitted natural surface")
+                });
+                face.loose = field.is_none();
+                face.buried = field.as_ref().is_some_and(|r| {
+                    let at = r.terrain.cell_center(CellCoord::new(t.cell[0], t.cell[1]));
+                    r.geometry.source_cell(r.terrain, at).is_some()
+                });
+                Some(*face)
+            } else {
+                None
+            };
+            let axis = contact
+                .map(|a| a.up)
+                .or_else(|| old.get(&t.id).map(|a| a.offset))
+                .unwrap_or_else(|| offset(t, &o));
             let base = CellCoord::new(t.cell[0] - axis[0], t.cell[1] - axis[1]);
             let origin = field
                 .as_ref()
                 .map_or(Vec2::ZERO, |r| r.terrain.cell_center(base));
             let mut up = vector(axis);
             let mut local = origin + up * CELL_SIZE;
-            if t.role == Role::Moss
-                && let Some(r) = &field
-            {
-                (local, up) = moss::pose(r, t.cell, axis);
+            if let Some(face) = contact {
+                if let Some(r) = &field
+                    && !face.buried
+                {
+                    (local, up) = moss::pose(r, t.cell, face);
+                } else {
+                    up = up.normalized();
+                }
             } else if t.role == Role::Shoot
                 && let Some(r) = &field
             {
@@ -251,6 +282,13 @@ impl Trial {
         change: &ReleaseCommit,
         loose: &LooseTerrain,
     ) {
+        if source == GROUND
+            && self.armed()
+            && let Some(bed) = &mut self.moss
+        {
+            bed.displaced
+                .extend(change.parent_offsets.iter().skip(change.fragments.len()));
+        }
         let grains = || loose.iter().skip(loose.len() - change.new_grains);
         self.carriers.moves.release(source, change, grains());
         if let Some(roots) = &mut self.recovery {
@@ -280,7 +318,18 @@ impl Trial {
             let Some(sample) = c.moves.0.iter().find(|m| m.tissue == t.id) else {
                 return Destination::Free;
             };
-            let dest = land.destination(sample, a.offset);
+            let mut offset = a.offset;
+            if let Some(face) = c.mats.get_mut(&t.id) {
+                if face.loose
+                    && !sample.loose
+                    && let Some(r) = land.field(sample.body.value())
+                    && let Some(m) = land.world.motion(r.assembly.body())
+                {
+                    face.pack(c.poses[&t.id].up.rotate_radians(-m.angle));
+                }
+                offset = face.up;
+            }
+            let dest = land.destination(sample, offset, t.role == Role::Moss);
             if let Destination::Attached(to, cell) = dest {
                 // A different lifetime with the same numeric ID cannot
                 // inherit an attachment without a committed material move.

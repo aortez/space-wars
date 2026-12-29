@@ -25,6 +25,7 @@ mod moss;
 mod physiology;
 mod recovery;
 mod transfer;
+pub(super) use moss::ImpactSite;
 use physiology::Habitat;
 use transfer::Carriers;
 pub(super) use transfer::Land;
@@ -44,7 +45,7 @@ pub enum Preset {
     Bare,
     /// Begin with both guns parked and the enlarged plant views.
     Trial,
-    /// Quiet mixed grass and moss habitat with enlarged views.
+    /// Mixed grass and moss habitat with enlarged views, cuts and live fire.
     Moss,
 }
 

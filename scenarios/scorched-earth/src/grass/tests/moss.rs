@@ -38,7 +38,7 @@ fn seeded_shelves_preserve_grass_physics_and_start_on_finite_reserves() {
             assert_eq!(total(&o), total(&base).map(|n| n + 24 * count as u64));
             for t in cushions(&o) {
                 let face = bed.hill.contact(&soil, t.cell).unwrap();
-                assert_eq!(face.offset, [0, 1]);
+                assert_eq!(face.up, [0, 1]);
                 assert_eq!(face.material, DIRT);
                 assert_eq!(t.stores, [12; 3]);
                 assert_eq!(t.support, Some(soil.assembly.plant_support()));
@@ -66,8 +66,6 @@ fn one_ledger_pays_for_surface_spread_without_overwriting_grass() {
         let mut s = ScorchedState::moss_trial(shape, 309);
         let initial = observed(&s);
         let mut repeat = ScorchedState::moss_trial(shape, 309);
-        s.command(Command::Collapse);
-        s.command(Command::Barrage);
         s.command(Command::Fire);
         steps(&mut s, FIXED_HZ - 1);
         assert_eq!(initial, observed(&s));
@@ -339,7 +337,9 @@ fn rock_requires_a_natural_hill_and_the_exact_live_support() {
     };
     env.hill = Some(hill);
     assert!(env.space_available(site, Role::Moss, 1));
-    assert!(env.exposure(&probe).surface_contact);
+    // Replacing the material cannot convert the old dirt attachment
+    // into a rock attachment. Admit a new pair on the authorized rock.
+    assert!(!env.exposure(&probe).surface_contact);
     assert!(!env.space_available([x, y + 6], Role::Moss, 1));
     assert!(!env.space_available([x, y - 1], Role::Moss, 1));
     let stale = Support {
@@ -354,9 +354,16 @@ fn rock_requires_a_natural_hill_and_the_exact_live_support() {
         })
         .surface_contact
     );
+    let mut carriers = Carriers::default();
     let mut plants = Plants::new(plants::grass::physiology(), 309).unwrap();
     let pair = plants::moss::established_pair([0, 1], [24; 3]);
     plants.admit(&pair, site, Some(hill.support), &env).unwrap();
+    for t in plants.observe().tissues {
+        carriers
+            .mats
+            .insert(t.id, hill.contact(&r, t.cell).unwrap());
+    }
+    env.carriers = &carriers;
     plants.tick(0, false, 1, &[], &env).unwrap();
     let o = plants.observe();
     assert_eq!(o.ledger.intake, [4, 4, 0]);
@@ -439,34 +446,40 @@ fn a_passing_blade_blocks_light_but_cannot_give_moss_a_foothold() {
     assert!(s.grass().unwrap().sunlight(moss.id).unwrap().intensity > 0.);
 }
 
+fn labels(s: &ScorchedState) -> Vec<String> {
+    use engine_common::RenderPrimitive;
+    ScorchedScenario::render_frame(s)
+        .layers
+        .into_iter()
+        .flat_map(|l| l.primitives)
+        .filter_map(|p| match p {
+            RenderPrimitive::Text(t) => Some(t.text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+}
+
 #[test]
 fn the_enlarged_view_follows_tank_selection_and_keeps_the_guns_parked() {
-    use engine_common::RenderPrimitive;
     let mut s = ScorchedState::moss_trial(GrainShape::Hexagon, 21);
     let initial = observed(&s);
+    assert!(labels(&s).iter().any(|l| l == "Sampling light and soil"));
     steps(&mut s, FIXED_HZ * 8);
     drive(&mut s, 1., FIXED_HZ * 2);
     steps(&mut s, FIXED_HZ * 3);
-    let labels = |s: &ScorchedState| {
-        ScorchedScenario::render_frame(s)
-            .layers
-            .into_iter()
-            .flat_map(|l| l.primitives)
-            .filter_map(|p| match p {
-                RenderPrimitive::Text(t) => Some(t.text),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
     let first = labels(&s);
     assert!(first.iter().any(|l| l == "0 in sun  ·  4 shaded"));
-    assert!(!first.iter().any(|l| l == "Cut hills" || l == "Live fire"));
+    assert!(first.iter().any(|l| l == "Cut hills"));
+    assert!(first.iter().any(|l| l == "Live fire"));
     let button = |s: &ScorchedState, x| {
         render::grass_button(Vec2::new(x, -28.), s.grass().unwrap()).unwrap()
     };
-    assert_eq!(button(&s, 0.), Command::Select);
-    s.command(button(&s, 0.));
+    assert_eq!(button(&s, -13.), Command::Select);
+    s.command(button(&s, -13.));
     assert!(labels(&s).iter().any(|l| l.ends_with("·  0 shaded")));
     s.command(button(&s, 36.));
     assert_eq!(observed(&s), initial);
 }
+
+mod craters;
+mod ground_changes;
