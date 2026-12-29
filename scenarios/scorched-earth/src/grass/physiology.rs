@@ -3,14 +3,33 @@
 use super::*;
 use transfer::{body, vector};
 
+#[derive(Clone, Copy)]
 pub(super) struct Habitat<'a, 'b, 'w> {
     pub land: Land<'w>,
-    pub light: Option<&'a PlantLight<'b, 'w>>,
-    pub current: &'a [Tissue],
+    landing_up: Option<[i32; 2]>,
+    light: Option<&'a PlantLight<'b, 'w>>,
+    current: &'a [Tissue],
     pub carriers: &'a Carriers,
 }
 
-impl Habitat<'_, '_, '_> {
+impl<'a, 'w> Habitat<'a, '_, 'w> {
+    pub(super) fn new(land: Land<'w>, carriers: &'a Carriers) -> Self {
+        Self {
+            land,
+            carriers,
+            light: None,
+            current: &[],
+            landing_up: None,
+        }
+    }
+
+    fn landing(self, grass: &Grass) -> Self {
+        Self {
+            landing_up: Some(grass.up),
+            ..self
+        }
+    }
+
     fn up(&self, s: Support) -> Option<[i32; 2]> {
         let gravity = self.land.world.gravity();
         if let Some(r) = self.land.field(s.body) {
@@ -28,6 +47,12 @@ impl Habitat<'_, '_, '_> {
 impl Environment for Habitat<'_, '_, '_> {
     fn support_valid(&self, support: Option<Support>, cell: [i32; 2]) -> bool {
         let Some(s) = support else { return false };
+        // The seed's blade cell must still be above its root in this frame.
+        if let Some(up) = self.landing_up
+            && self.up(s) != Some(up)
+        {
+            return false;
+        }
         if let Some(r) = self.land.field(s.body) {
             r.support_valid(support, cell)
         } else {
@@ -164,10 +189,9 @@ impl Trial {
         };
         drop(light_span);
         let env = Habitat {
-            land,
             light: Some(&light),
             current: &before.tissues,
-            carriers: &self.carriers,
+            ..Habitat::new(land, &self.carriers)
         };
         let mut intents = Vec::new();
         let mut plans = BTreeMap::new();
@@ -238,6 +262,19 @@ impl Trial {
                 }
             }
         }
+        // Keep three turns across the whole field, including offspring.
+        // A waiting kernel costs no turn until it can actually germinate.
+        if self.flowering {
+            let germinating = self
+                .plants
+                .grass_seed_ready_at(|g| env.landing(g), CAPACITY);
+            let slots = PATCHES - usize::from(ready.is_some()) - usize::from(germinating);
+            if intents.len() > slots {
+                let start = before.tick as usize % intents.len();
+                intents.rotate_left(start);
+                intents.truncate(slots);
+            }
+        }
         self.last = Some(inspection::Sample::new(&light, &before, plans));
         if let Some(r) = &mut self.recovery {
             let chosen = ready.map(|(parent, _)| parent);
@@ -245,6 +282,33 @@ impl Trial {
                 .policy
                 .tick_on(&mut self.plants, &traits, &intents, &env, &r.points, chosen)
                 .expect("one complete contact interval and light batch");
+            if self.flowering {
+                // A shoot can be on a cropped slab, far from the founder.
+                // Launch in its current material frame. Scorched has no wind.
+                let child = self.plants.reproduce_grass_at(
+                    |g| env.landing(g),
+                    CAPACITY,
+                    |t| {
+                        let support = t.support?;
+                        let up = env.up(support)?;
+                        if self.carriers.attached.get(&t.id)?.offset != up {
+                            return None;
+                        }
+                        let mut policy = self
+                            .patches
+                            .iter()
+                            .find(|(id, _)| *id == t.organism)?
+                            .1
+                            .clone();
+                        policy.support = support;
+                        policy.up = up;
+                        Some((policy, 0.))
+                    },
+                );
+                if let Some(patch) = child {
+                    self.patches.push(patch);
+                }
+            }
             for group in groups {
                 r.attach(
                     land,

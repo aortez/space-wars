@@ -1,6 +1,6 @@
 //! Shared vector/raster primitives derived from the physiological sunlight query.
 use super::*;
-use crate::grass::residents::OpticalScene;
+use crate::grass::residents::{OpticalScene, OpticalWorld};
 use engine_core::lighting::{LightId, LightingError, Receiver};
 use engine_rapier::world::{ColliderId, QuerySnapshot};
 
@@ -14,6 +14,7 @@ const PARCEL_LAYER: i32 = 6;
 /// polygons that physiology also treats as opaque.
 pub(crate) struct HostOptics {
     geometry: Option<QuerySnapshot>,
+    hills: bool,
     transparent: Vec<ColliderId>,
     polygons: Vec<(LightId, Vec<Vec2>)>,
 }
@@ -48,6 +49,7 @@ impl HostOptics {
         }
         Self {
             geometry: world.map(|w| w.query_snapshot()),
+            hills: state.event_kind() == Some(engine_common::ClockEventKind::Tanks),
             transparent: world
                 .into_iter()
                 .flat_map(|w| w.collider_ids())
@@ -60,7 +62,13 @@ impl HostOptics {
         OpticalScene {
             footprints: &[],
             polygons: &self.polygons,
-            geometry: self.geometry.as_ref(),
+            geometry: self.geometry.as_ref().map(|g| {
+                if self.hills {
+                    OpticalWorld::Hills(g)
+                } else {
+                    OpticalWorld::Room(g)
+                }
+            }),
             transparent: &self.transparent,
         }
     }

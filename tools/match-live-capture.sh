@@ -174,6 +174,8 @@ install -d -m 0755 "$dropin_dir"
     echo "Environment=SPACEWARS_SCORCHED_PROFILE=1"
     case "$preset" in
       scorched-bare) echo "Environment=SPACEWARS_SCORCHED_TRIAL=bare" ;;
+      scorched-recover|scorched-recover-round)
+        echo "Environment=SPACEWARS_SCORCHED_TRIAL=rooting" ;;
       scorched-established|scorched-grass|scorched-round)
         echo "Environment=SPACEWARS_SCORCHED_TRIAL=established" ;;
     esac
@@ -218,6 +220,8 @@ if [[ "$scenario" == scorched-earth ]]; then
     if grep -q '^scorched_grass=' "$out/manual.txt"; then exit 1; fi
   else
     grep -q '^scorched_grass=' "$out/manual.txt"
+    # Both historical comparisons isolate growth without seed dispersal.
+    if grep -q '^scorched_grass=.*"seeds":' "$out/manual.txt"; then exit 1; fi
     if [[ "$preset" == scorched-recover* ]]; then
       grep -q '^scorched_grass=.*"recovery":' "$out/manual.txt"
     elif grep -q '^scorched_grass=.*"recovery":' "$out/manual.txt"; then

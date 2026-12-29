@@ -1114,8 +1114,11 @@ impl ClockState {
                             .extend(tree.foliage(world).into_iter().map(|(_, p)| p));
                     }
                 }
-                self.plants
-                    .tick(soil, geometry.as_ref(), &transparent, Vec::new());
+                let optics = geometry.as_ref().map(|g| match self.active_event {
+                    Some(ActiveEvent::Tanks(_)) => grass::residents::OpticalWorld::Hills(g),
+                    _ => grass::residents::OpticalWorld::Room(g),
+                });
+                self.plants.tick(soil, optics, &transparent, Vec::new());
                 self.plants.host_polygons.truncate(host);
             }
             if !growing && !self.grove.is_empty() {

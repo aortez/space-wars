@@ -173,12 +173,7 @@ impl Rooting {
         let n = (tick - 1) % hz;
         let ns = |n| n * 1_000_000_000u64 / hz;
         let interval = Duration::from_nanos(ns(n + 1) - ns(n));
-        let env = Habitat {
-            land,
-            light: None,
-            current: &[],
-            carriers: c,
-        };
+        let env = Habitat::new(land, c);
         self.policy
             .advance_on(
                 plants,

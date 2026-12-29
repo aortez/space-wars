@@ -472,7 +472,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     }
     if let Some(grass) = state.grass() {
         let plants = grass.observe();
-        grass_trial::shoots(&mut frame, grass, &plants);
+        grass_trial::shoots(&mut frame, state, grass, &plants);
         if state.grass_experiment().is_some() {
             grass_trial::panels(&mut frame, state, grass, &plants);
             return frame;

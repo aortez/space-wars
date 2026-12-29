@@ -96,6 +96,20 @@ impl Trial {
         if let Some(roots) = &self.recovery {
             report["recovery"] = roots.inspect();
         }
+        if self.flowering {
+            let seeds = &o.grass_seeds;
+            report["seeds"] = json!({
+                "head": seeds.head.as_ref().map(|h| json!({
+                    "shoot": h.shoot, "stage": h.stage(o.tick), "age": o.tick - h.started,
+                })),
+                "pending": seeds.pending.as_ref().map(|s| json!({
+                    "parent": s.parent, "support": [s.grass.support.body, s.grass.support.generation],
+                    "from": s.from, "cell": s.grass.origin, "age": o.tick - s.released,
+                    "moist_ticks": s.moist_ticks, "stores": s.grass.traits.starting_reserves,
+                })),
+                "parents": o.parents, "sprouted": seeds.sprouted, "expired": seeds.expired,
+            });
+        }
         report
     }
 }
