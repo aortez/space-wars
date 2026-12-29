@@ -7567,7 +7567,9 @@ fn smb_real_rom_exit_pipes_sense_script_and_score_end_to_end() {
                 ram[0x009f] = 0;
                 ram[0x001d] = 0;
                 for s in 0..5 {
-                    ram[0x000f + s] = 0;
+                    if ram[0x0016 + s] != 0x32 {
+                        ram[0x000f + s] = 0;
+                    }
                 }
                 let next = cam_x.saturating_add(128);
                 ram[0x006d] = (next >> 8) as u8;
@@ -7906,31 +7908,52 @@ fn smb_flagpoles_bonus_rooms_8_4_springs_and_rom_signature_fixes() {
         ram[0x0500 + page * (16 * 13) + row * 16 + c] = tile;
     };
 
-    // 1. Flagpole over-jump clamp + immediate dead-end at `flagpole_x + 48`, while allowing
-    //    recoverable 1-2 tile overshoot (`+24 px`) and mid-shaft goal aiming (`world_y = 104`).
+    // 1. Flagpole over-jump clamp + camera-scroll irreversibility (`cam_x > flagpole_x + 16`),
+    //    preserving airborne recovery while the flagpole stays on screen (`x = 3248..3272`),
+    //    plus mid-shaft goal aiming (`world_y = 104`).
     {
         let mut ram = make_ram(1, 0, 0x28, 40); // 2-1 (`flagpole_x = 3200`)
         let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld2);
         adapter.reset_from_ram(&ram);
         set_x(&mut ram, 3200);
+        ram[0x071a] = (3088 >> 8) as u8;
+        ram[0x071c] = (3088 & 0xff) as u8;
         let p_shaft = adapter.update_from_ram(&ram, 100);
         assert_eq!(p_shaft.outcome, None);
-        // Landing 24 px behind shaft (`3224`) is still recoverable and earns 0 extra progress.
-        set_x(&mut ram, 3224);
+        // Airborne over-jump (`x = 3272`, `cam_x = 3160 <= 3216`) is still recoverable in SMB1
+        // and earns 0 extra progress!
+        set_x(&mut ram, 3272);
+        ram[0x071a] = (3160 >> 8) as u8;
+        ram[0x071c] = (3160 & 0xff) as u8;
         let p_behind = adapter.update_from_ram(&ram, 101);
-        assert_eq!(p_behind.outcome, None);
+        assert_eq!(
+            p_behind.outcome, None,
+            "recoverable airborne over-jump with flagpole still on screen must not fail early"
+        );
         assert_eq!(
             prog_val(p_behind),
             prog_val(p_shaft),
             "passing behind 2-1 flagpole must earn 0 extra progress"
         );
-        // Running >= 48 px past shaft (`3248`) into infinite flatland fails immediately!
-        set_x(&mut ram, 3248);
+        // Once SMB1's left-locked camera scrolls the flagpole off-screen (`cam_x = 3217 > 3216`),
+        // touching the flagpole is physically impossible -> fails immediately!
+        set_x(&mut ram, 3330);
+        ram[0x071a] = (3217 >> 8) as u8;
+        ram[0x071c] = (3217 & 0xff) as u8;
         let p_dead = adapter.update_from_ram(&ram, 102);
         assert_eq!(
             p_dead.outcome,
             Some(ClockDuckOutcome::Fell),
-            "jumping >= 48 px past 2-1 flagpole must fail immediately as warped_out"
+            "scrolling 2-1 flagpole off the left edge (`cam_x > 3216`) must fail immediately"
+        );
+        // Fallback without camera scroll (`x >= flagpole_x + 160`) also fails immediately.
+        let mut ram_fb = make_ram(1, 0, 0x28, 40);
+        let mut fb_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld2);
+        fb_adapter.reset_from_ram(&ram_fb);
+        set_x(&mut ram_fb, 3360);
+        assert_eq!(
+            fb_adapter.update_from_ram(&ram_fb, 50).outcome,
+            Some(ClockDuckOutcome::Fell)
         );
         // Normal flagpole grab + castle walk past `3248` while `$000E = 0x05` must NOT fail!
         let mut ram_win = make_ram(0, 0, 0x25, 40); // 1-1 (`flagpole_x = 3168`)
@@ -8028,20 +8051,38 @@ fn smb_flagpoles_bonus_rooms_8_4_springs_and_rom_signature_fixes() {
             prog_val(p_pre),
             "Cloud Bonus 0x2B must not feed fake progress into main-level max_progress_px"
         );
-        // Drop off bottom of cloud (`y_hi = 2..4`, `$0743 = 3`): must NOT die!
-        for (i, y_hi) in [2_u8, 3, 4].into_iter().enumerate() {
+        // Drop off bottom of cloud through the exact ROM transition sequence (Codex B1):
+        // frame 564: `$0772=0, $0743=3, $00B5=4`
+        // frame 565: `$0772=0, $0743=0, $00B5=4` (`$0743` clears 1 frame before `$00B5` resets!)
+        // frame 566: `$0772=1, $0743=0, $00B5=0` (parent area `0x28` loading)
+        // frame 618: `$0772=3, $0743=0, $00B5=1` (back in parent gameplay)
+        for (i, (area, task, cloud_ov, y_hi)) in [
+            (0x2b_u8, 3_u8, 3_u8, 2_u8),
+            (0x2b, 3, 3, 3),
+            (0x2b, 0, 3, 4),
+            (0x2b, 0, 0, 4),
+            (0x28, 1, 0, 0),
+            (0x28, 3, 0, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            set_area(&mut ram, area);
+            ram[0x0772] = task;
+            ram[0x0743] = cloud_ov;
             ram[0x00b5] = y_hi;
             assert!(
                 !SmbAdapter::is_ram_dying(&ram),
-                "Cloud Bonus drop with $0743=3 must not report is_ram_dying"
+                "Cloud Bonus return step {i} (area={area:#x} task={task} $0743={cloud_ov} y_hi={y_hi}) must not report is_ram_dying"
             );
             assert_eq!(
                 adapter.update_from_ram(&ram, 31 + i as u64).outcome,
                 None,
-                "Cloud Bonus drop with $0743=3 must not terminate as Fell"
+                "Cloud Bonus return step {i} must not terminate as Fell"
             );
         }
-        // Normal pit (`$0743 = 0, y_hi = 2`) still dies immediately!
+        // Normal pit (`$0772 = 3, $0743 = 0, y_hi = 2`) still dies immediately!
+        ram[0x0772] = 3;
         ram[0x0743] = 0;
         ram[0x00b5] = 2;
         assert!(SmbAdapter::is_ram_dying(&ram));
@@ -8106,40 +8147,70 @@ fn smb_flagpoles_bonus_rooms_8_4_springs_and_rom_signature_fixes() {
         );
     }
 
-    // 5. World 8-4 (`0x65 <-> 0x02`): Pipe #3 water room progress beats `pg16` dead-end loop,
-    //    `0x02` clamps at `1072`, one-time guard prevents re-entry farming, wrong pipes do NOT
-    //    reset stall anchor, and damage (`$000E=0x0A`) after rewind does NOT reset stall anchor!
+    // 5. World 8-4 (`0x65 <-> 0x02`, Codex N1): pre-water progress clamps at Pipe #3 (`3648`),
+    //    so direct Pipe #3 entry IMMEDIATELY beats skipping into the `pg16` dead-end loop on
+    //    water spawn AND detouring past Pipe #3 (`x=3759`) and turning back earns 0 extra px;
+    //    `0x02` clamps at `1072`, returning `0x02 -> 0x65` unlocks the `4816` Axe bound,
+    //    wrong pipes never reset stall, and damage (`$000E=0x0A`) after rewind never resets stall!
     {
-        // Compare running past Pipe #3 into `pg16` loop (`x=3970`) vs taking Pipe #3 -> `0x02`!
+        // Route A: Skip Pipe #3 and run into the `pg16` dead-end loop (`x=3970`).
         let mut loop_ram = make_ram(7, 3, 0x65, 40);
         let mut loop_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
         loop_adapter.reset_from_ram(&loop_ram);
         set_x(&mut loop_ram, 3970);
         let p_dead_loop = loop_adapter.update_from_ram(&loop_ram, 100);
 
+        // Route B: Detour past Pipe #3 to `x=3759`, turn back to `x=3656`, enter `0x02` at `x=56`.
+        let mut detour_ram = make_ram(7, 3, 0x65, 40);
+        let mut detour_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
+        detour_adapter.reset_from_ram(&detour_ram);
+        set_x(&mut detour_ram, 3759);
+        let _ = detour_adapter.update_from_ram(&detour_ram, 100);
+        set_x(&mut detour_ram, 3656);
+        let _ = detour_adapter.update_from_ram(&detour_ram, 105);
+        detour_ram[0x000e] = 0x03;
+        let _ = detour_adapter.update_from_ram(&detour_ram, 110);
+        set_area(&mut detour_ram, 0x02);
+        detour_ram[0x0704] = 1;
+        set_x(&mut detour_ram, 56);
+        let _ = detour_adapter.update_from_ram(&detour_ram, 120);
+        detour_ram[0x000e] = 0x08;
+        let p_detour_water = detour_adapter.update_from_ram(&detour_ram, 121);
+
+        // Route C: Direct Pipe #3 (`x=3656`) -> `0x02` spawn at `x=56`.
         let mut ram = make_ram(7, 3, 0x65, 40);
         let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
         adapter.reset_from_ram(&ram);
-        set_x(&mut ram, 3648); // Pipe #3 at pg14c4
+        set_x(&mut ram, 3656); // Pipe #3 at pg14c4
         let p_pipe3 = adapter.update_from_ram(&ram, 100);
+        assert_eq!(
+            prog_val(p_dead_loop),
+            prog_val(p_pipe3),
+            "Codex N1: running past Pipe #3 into pg16 loop must earn 0 extra px over Pipe #3"
+        );
         // Enter 0x02 underwater room!
         ram[0x000e] = 0x03;
         let _ = adapter.update_from_ram(&ram, 110);
         set_area(&mut ram, 0x02);
         ram[0x0704] = 1;
-        set_x(&mut ram, 40);
+        set_x(&mut ram, 56);
         let _ = adapter.update_from_ram(&ram, 120);
         ram[0x000e] = 0x08;
         let p_water_start = adapter.update_from_ram(&ram, 121);
-        assert!(prog_val(p_water_start) > prog_val(p_pipe3));
-        set_x(&mut ram, 1072);
-        let p_water_end = adapter.update_from_ram(&ram, 200);
         assert!(
-            prog_val(p_water_end) > prog_val(p_dead_loop),
-            "8-4 swimming 0x02 ({}) must strictly beat skipping Pipe #3 into pg16 loop ({})",
-            prog_val(p_water_end),
+            prog_val(p_water_start) > prog_val(p_dead_loop),
+            "Codex N1: direct 0x02 spawn ({}) must IMMEDIATELY outrank skipping Pipe #3 ({})",
+            prog_val(p_water_start),
             prog_val(p_dead_loop)
         );
+        assert_eq!(
+            prog_val(p_detour_water),
+            prog_val(p_water_start),
+            "Codex N1: detouring to x=3759 before Pipe #3 must earn 0 extra px over direct entry"
+        );
+        set_x(&mut ram, 1072);
+        let p_water_end = adapter.update_from_ram(&ram, 200);
+        assert!(prog_val(p_water_end) > prog_val(p_water_start));
         // Overshooting 0x02 `0x6C` pipe (`x=1090`) earns 0 extra px!
         set_x(&mut ram, 1090);
         assert_eq!(
@@ -8256,29 +8327,57 @@ fn smb_flagpoles_bonus_rooms_8_4_springs_and_rom_signature_fixes() {
             active_springs, 1,
             "2-tile jumpspring ($67/$68) must emit exactly 1 non-hazard ClockEntrance with active_frame=1"
         );
-        // Active compressed spring (`enemy_id == 0x32`) when tiles are blanked also emits it!
-        set_tile(&mut s_ram, 6, 9, 0x00);
-        set_tile(&mut s_ram, 6, 10, 0x00);
+        // Codex N2: While the ROM retains `$67`/`$68` tiles during full compression, active
+        // `enemy_id == 0x32` compressed 24 px down (`y=192 -> world_y=32` vs tile `world_y=56`)
+        // must STILL emit exactly 1 active `ClockEntrance` (never a duplicate phantom landmark!).
         s_ram[0x000f] = 1;
         s_ram[0x0016] = 0x32;
         s_ram[0x0087] = 96;
         s_ram[0x00b6] = 1;
+        for spring_y in [176_u8, 184, 192, 200] {
+            s_ram[0x00cf] = spring_y;
+            adapter
+                .encode_ram_into(&s_ram, 2, CreatureControls::default(), &mut obs)
+                .unwrap();
+            let count_both = obs
+                .objects
+                .iter()
+                .filter(|r| {
+                    r[0] > 0.5
+                        && r[ObjectKind::ClockEntrance as usize] > 0.5
+                        && r[ACTIVE_FRAME_COL] > 0.5
+                        && r[HAZARD_ENABLED_COL] < 0.5
+                })
+                .count();
+            assert_eq!(
+                count_both, 1,
+                "Codex N2: $67/$68 tiles + active 0x32 sprite (y={spring_y}) must emit exactly 1 spring landmark"
+            );
+        }
+        // Fallback when static `$67`/`$68` tiles are absent: `0x32` still emits 1 spring landmark.
+        set_tile(&mut s_ram, 6, 9, 0x00);
+        set_tile(&mut s_ram, 6, 10, 0x00);
         s_ram[0x00cf] = 176;
         adapter
-            .encode_ram_into(&s_ram, 2, CreatureControls::default(), &mut obs)
+            .encode_ram_into(&s_ram, 3, CreatureControls::default(), &mut obs)
             .unwrap();
-        assert!(
-            obs.objects.iter().any(|r| {
-                r[0] > 0.5
-                    && r[ObjectKind::ClockEntrance as usize] > 0.5
-                    && r[ACTIVE_FRAME_COL] > 0.5
-            }),
-            "active compressed jumpspring (enemy_id=0x32) must remain visible as ClockEntrance"
+        assert_eq!(
+            obs.objects
+                .iter()
+                .filter(|r| {
+                    r[0] > 0.5
+                        && r[ObjectKind::ClockEntrance as usize] > 0.5
+                        && r[ACTIVE_FRAME_COL] > 0.5
+                })
+                .count(),
+            1,
+            "active compressed jumpspring (enemy_id=0x32) must provide fallback ClockEntrance when tiles absent"
         );
     }
 
-    // 7. Authentic SMB1 ROM discovery rejects `Xevious.nes` (which has "NINTENDO" in PRG-ROM
-    //    instead of CHR-ROM) and selects `smb.nes` (CHR "NINTENDO" + PRG "MARIO"/"WORLD")!
+    // 7. Authentic SMB1 ROM discovery (Codex N3): rejects `Xevious.nes` (PRG "NINTENDO")
+    //    and selects `smb.nes` (CHR "NINTENDO" + PRG "MARIO"/"WORLD") via the directory
+    //    helper directly (independent of `SPACEWARS_NES_SMB_ROM` or global registration).
     {
         let dir = tempfile::tempdir().unwrap();
         // Fake `A_Xevious.nes` sorted alphabetically BEFORE `smb.nes` with "NINTENDO" in PRG-ROM.
@@ -8299,9 +8398,13 @@ fn smb_flagpoles_bonus_rooms_8_4_springs_and_rom_signature_fixes() {
         let smb_path = dir.path().join("smb.nes");
         std::fs::write(&smb_path, real_smb.build()).unwrap();
         let smb_img = smb::load_rom_path(&smb_path).unwrap();
+        assert!(
+            smb::is_smb1_cartridge(&smb_img, None),
+            "Codex N3: authentic synthetic SMB1 cartridge must match without a filename hint"
+        );
 
-        let discovered =
-            smb::resolve_rom_for_run_in_dir(None, None, None, Some(dir.path())).unwrap();
+        let discovered = smb::discover_smb_rom_in_dir_matching(dir.path(), None)
+            .expect("directory discovery must locate synthetic smb.nes");
         assert_eq!(
             smb::format_rom_identity(discovered.identity()),
             smb::format_rom_identity(smb_img.identity()),
@@ -8360,7 +8463,9 @@ fn smb_real_rom_flagpoles_bonus_rooms_and_8_4() {
                 ram[0x009f] = 0;
                 ram[0x001d] = 0;
                 for s in 0..5 {
-                    ram[0x000f + s] = 0;
+                    if ram[0x0016 + s] != 0x32 {
+                        ram[0x000f + s] = 0;
+                    }
                 }
                 let next = cam_x.saturating_add(128);
                 ram[0x006d] = (next >> 8) as u8;
@@ -8411,20 +8516,235 @@ fn smb_real_rom_flagpoles_bonus_rooms_and_8_4() {
             goal_dy < 110.0,
             "2-1 real ROM flagpole goal must aim at mid-shaft, not top orb; got dy={goal_dy}"
         );
-        // Jumping past 2-1 flagpole (`x=3250`) fails immediately as `Fell`!
+        // Codex N2: Land on the real 2-1 jumpspring and compress it through its full animation;
+        // verify `enemy_id == 0x32` activates and active spring landmarks NEVER duplicate (> 1)!
+        {
+            let mut m_spring = m.clone();
+            let mut seq_s = seq;
+            {
+                let ram = m_spring.bus_mut().ram_mut();
+                ram[0x006d] = (3008 >> 8) as u8;
+                ram[0x0086] = (3008 & 0xff) as u8;
+                ram[0x00b5] = 1;
+                ram[0x00ce] = 128; // right above spring at pg11c12r9
+                ram[0x0057] = 0;
+                ram[0x009f] = 1;
+                ram[0x001d] = 2;
+            }
+            let mut saw_0x32 = false;
+            for f in 1..=60_u64 {
+                step_btn(&mut m_spring, &mut seq_s, ControllerButtons::NONE);
+                let ram = m_spring.bus().ram();
+                if (0..5).any(|s| ram[0x000f + s] != 0 && ram[0x0016 + s] == 0x32) {
+                    saw_0x32 = true;
+                }
+                let mut sobs = CreatureObservation::default();
+                adapter
+                    .observe_into(&m_spring, f, CreatureAction::default(), &mut sobs)
+                    .unwrap();
+                let spring_count = sobs
+                    .objects
+                    .iter()
+                    .filter(|r| {
+                        r[0] > 0.5
+                            && r[ObjectKind::ClockEntrance as usize] > 0.5
+                            && r[ACTIVE_FRAME_COL] > 0.5
+                    })
+                    .count();
+                assert!(
+                    spring_count <= 1,
+                    "Codex N2: 2-1 real ROM spring compression frame {f} must never emit >1 spring landmark (got {spring_count})"
+                );
+            }
+            assert!(
+                saw_0x32,
+                "Codex N2: landing on 2-1 spring must trigger live enemy_id=0x32 animation"
+            );
+        }
+
+        // Codex Q1: Recoverable airborne overshoot (`x=3248`, `cam_x=3136 <= 3216`) stays alive
+        // with progress clamped at `3200`; scrolling flagpole off-screen (`cam_x > 3216`) fails!
         {
             let ram = m.bus_mut().ram_mut();
-            ram[0x006d] = (3250 >> 8) as u8;
-            ram[0x0086] = (3250 & 0xff) as u8;
+            ram[0x006d] = (3248 >> 8) as u8;
+            ram[0x0086] = (3248 & 0xff) as u8;
+            ram[0x071a] = (3136 >> 8) as u8;
+            ram[0x071c] = (3136 & 0xff) as u8;
             ram[0x00b5] = 1;
             ram[0x00ce] = 176;
+        }
+        assert_eq!(
+            adapter
+                .update_after_step(&m, 19, CreatureAction::default())
+                .outcome,
+            None,
+            "Codex Q1: 2-1 recoverable overshoot with flagpole on screen must not fail early"
+        );
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (3340 >> 8) as u8;
+            ram[0x0086] = (3340 & 0xff) as u8;
+            ram[0x071a] = (3220 >> 8) as u8;
+            ram[0x071c] = (3220 & 0xff) as u8;
         }
         assert_eq!(
             adapter
                 .update_after_step(&m, 20, CreatureAction::default())
                 .outcome,
             Some(ClockDuckOutcome::Fell),
-            "2-1 real ROM jumping past flagpole must fail immediately"
+            "Codex Q1: scrolling 2-1 flagpole off-screen must fail immediately"
+        );
+    }
+
+    // 2b. Codex B1 real-ROM: World 2-1 (`0x28 -> 0x2B -> 0x28`) & 3-1 (`0x24 -> 0x34 -> 0x24`)
+    //     Cloud Bonus drop-off exits! Verify EVERY frame through `$0772=0, $0743=0, $00B5=4`
+    //     all the way to the first controllable frame back in the parent level reports
+    //     `!is_ram_dying` and `outcome == None`!
+    for (label, pattern, target_lvl, parent_area, cloud_area, vine_x) in [
+        (
+            "2-1",
+            NesSmbCoursePattern::SmbWorld2,
+            (2_u8, 1_u8),
+            0x28_u8,
+            0x2b_u8,
+            1328_u16,
+        ),
+        (
+            "3-1",
+            NesSmbCoursePattern::SmbMidGame,
+            (3_u8, 1_u8),
+            0x24_u8,
+            0x34_u8,
+            2096_u16,
+        ),
+    ] {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(pattern);
+        let seed = (0..1000_u64)
+            .find(|&s| pattern.start_level(s) == target_lvl)
+            .unwrap();
+        adapter.boot_to_gameplay(&mut m, seed, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        scroll_to(&mut m, &mut seq, vine_x - 112);
+        // Bump the authentic vine brick at `(vine_x, row 3 -> y=80..96)` from below!
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = ((vine_x + 4) >> 8) as u8;
+            ram[0x0086] = ((vine_x + 4) & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 84;
+            ram[0x0057] = 0;
+            ram[0x009f] = (-4_i8) as u8;
+            ram[0x001d] = 1;
+        }
+        // Let vine sprout & grow to top of screen (~80 frames).
+        for _ in 0..80 {
+            step_btn(&mut m, &mut seq, ControllerButtons::NONE);
+        }
+        assert_eq!(
+            m.bus().ram()[0x001b],
+            0x2f,
+            "{label} bumping vine brick at x={vine_x} must spawn vine object 0x2F in slot 5 (slot5_flag={} id={:#x})",
+            m.bus().ram()[0x0014],
+            m.bus().ram()[0x001b]
+        );
+        // Move Mario right into the grown vine shaft from `vine_x - 12` while holding UP!
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = ((vine_x - 12) >> 8) as u8;
+            ram[0x0086] = ((vine_x - 12) & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 48;
+            ram[0x0057] = 0x10;
+            ram[0x009f] = 0;
+            ram[0x001d] = 1;
+        }
+        adapter.reset_episode_tracker(&m);
+        let mut tick = 10_u64;
+        let mut entered_cloud = false;
+        for f in 0..650_u64 {
+            let cur_area = ((m.bus().ram()[0x074e] & 3) << 5) | (m.bus().ram()[0x074f] & 0x1f);
+            let btn = if cur_area == cloud_area {
+                ControllerButtons::NONE
+            } else if m.bus().ram()[0x001d] == 3 {
+                ControllerButtons::UP
+            } else {
+                ControllerButtons::RIGHT | ControllerButtons::UP
+            };
+            step_btn(&mut m, &mut seq, btn);
+            let p = adapter.update_after_step(&m, tick, CreatureAction::default());
+            tick += 1;
+            assert_eq!(
+                p.outcome, None,
+                "{label} vine climb must stay alive (f={f})"
+            );
+            let ram = m.bus().ram();
+            let area_id = ((ram[0x074e] & 3) << 5) | (ram[0x074f] & 0x1f);
+            if area_id == cloud_area && ram[0x0772] == 3 && ram[0x000e] == 0x08 {
+                entered_cloud = true;
+                break;
+            }
+        }
+        assert!(
+            entered_cloud,
+            "{label} real ROM must climb vine into {cloud_area:#x} Cloud Bonus (area={:#x} sub={:#x} task={} float={})",
+            ((m.bus().ram()[0x074e] & 3) << 5) | (m.bus().ram()[0x074f] & 0x1f),
+            m.bus().ram()[0x000e],
+            m.bus().ram()[0x0772],
+            m.bus().ram()[0x001d]
+        );
+        assert_eq!(
+            m.bus().ram()[0x0743],
+            3,
+            "{label} Cloud Bonus {cloud_area:#x} must set $0743=3"
+        );
+        // Drop off the bottom of the cloud and run EVERY frame through `$0772=0, $0743=0, $00B5=4`
+        // all the way to the first controllable frame back in the parent level!
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x00ce] = 208;
+            ram[0x009f] = 4;
+            ram[0x001d] = 2;
+        }
+        let mut saw_cloud_clear_frame = false;
+        let mut returned_to_parent = false;
+        for _ in 0..240 {
+            step_btn(&mut m, &mut seq, ControllerButtons::NONE);
+            let ram = m.bus().ram();
+            if ram[0x0743] == 0 && ram[0x00b5] >= 2 {
+                saw_cloud_clear_frame = true;
+            }
+            assert!(
+                !SmbAdapter::is_ram_dying(ram),
+                "Codex B1 ({label}): Cloud Bonus exit must NEVER report is_ram_dying (task={} $0743={} y_hi={})",
+                ram[0x0772],
+                ram[0x0743],
+                ram[0x00b5]
+            );
+            let p = adapter.update_after_step(&m, tick, CreatureAction::default());
+            tick += 1;
+            assert_eq!(
+                p.outcome, None,
+                "Codex B1 ({label}): Cloud Bonus exit must NEVER terminate as Fell"
+            );
+            let cur_area = ((ram[0x074e] & 3) << 5) | (ram[0x074f] & 0x1f);
+            if cur_area == parent_area
+                && ram[0x0772] == 3
+                && ram[0x000e] == 0x08
+                && ram[0x00b5] == 1
+            {
+                returned_to_parent = true;
+                break;
+            }
+        }
+        assert!(
+            saw_cloud_clear_frame,
+            "Codex B1 ({label}): real ROM trace must cross the $0743=0 && y_hi>=2 transition frame"
+        );
+        assert!(
+            returned_to_parent,
+            "Codex B1 ({label}): Mario must reach active controllable gameplay back in {parent_area:#x}"
         );
     }
 

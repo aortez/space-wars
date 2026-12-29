@@ -364,7 +364,7 @@ pub(super) fn default_roms_dir() -> Option<PathBuf> {
     config_root.map(|root| root.join("roms"))
 }
 
-fn discover_smb_rom_in_dir_matching(
+pub(super) fn discover_smb_rom_in_dir_matching(
     dir: &Path,
     expected_identity: Option<&str>,
 ) -> Option<Arc<CartridgeImage>> {
@@ -755,6 +755,45 @@ fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: u8) 
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AreaProgressBounds {
+    max_valid_x: i32,
+    dead_end_x: Option<i32>,
+    flagpole_x: Option<i32>,
+}
+
+impl AreaProgressBounds {
+    #[inline]
+    const fn clamp_only(max_valid_x: i32) -> Self {
+        Self {
+            max_valid_x,
+            dead_end_x: None,
+            flagpole_x: None,
+        }
+    }
+
+    #[inline]
+    const fn warp_corridor(max_valid_x: i32, dead_end_x: i32) -> Self {
+        Self {
+            max_valid_x,
+            dead_end_x: Some(dead_end_x),
+            flagpole_x: None,
+        }
+    }
+
+    /// Flagpole area: clamp progress at `flagpole_x`; terminate once SMB1's
+    /// left-locked camera scrolls the flagpole off the left edge (`cam_x > flagpole_x + 16`),
+    /// with a fallback `flagpole_x + 160` guard for synthetic tests without camera scroll.
+    #[inline]
+    const fn flagpole(flagpole_x: i32) -> Self {
+        Self {
+            max_valid_x: flagpole_x,
+            dead_end_x: Some(flagpole_x + 160),
+            flagpole_x: Some(flagpole_x),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SmbAdapter {
     pattern: NesSmbCoursePattern,
@@ -887,54 +926,62 @@ impl SmbAdapter {
         }
     }
 
-    /// Returns `(max_valid_x, dead_end_x)` in world pixels from SMB1's ROM `AreaData`
+    /// Returns progress-clamp and irreversibility bounds from SMB1's ROM `AreaData`
     /// tables for every flagpole area (18), castle axe area (6), sideways exit pipe area,
     /// and irreversible Warp Zone (`0x2F`, `0x40`, `0x41`).
     ///
     /// Both progress and stall-anchor updates clamp at `max_valid_x` so overshooting a
-    /// flagpole, castle axe, or sideways exit pipe earns zero extra progress or stall
-    /// resets. Crossing `dead_end_x` fails the episode immediately as `warped_out`.
-    fn area_progress_bounds(ram: &[u8], area_id: u8) -> Option<(i32, Option<i32>)> {
+    /// flagpole, castle axe, sideways exit pipe, or 8-4's pre-water Pipe #3 earns zero
+    /// extra progress or stall resets.
+    fn area_progress_bounds(&self, ram: &[u8], area_id: u8) -> Option<AreaProgressBounds> {
         match area_id & 0x7f {
             // Underwater areas: `$6C` exit pipe (`0x00` 5-2/6-2 bonus when underwater,
             // `0x01` 2-2/7-2 at pg11c13 `x=3024`, `0x02` 8-4 required water at pg4c4 `x=1088`).
-            0x00 if ram[ADDR_SWIMMING_FLAG] != 0 => Some((976, None)),
-            0x01 => Some((3_008, None)),
-            0x02 => Some((1_072, None)),
-            // Overworld flagpole areas (`0x0D / 0x41` exact shaft X, dead-end at `+48 px`
-            // so jumping over the flagpole into infinite flatland fails immediately instead
-            // of farming +7,500..+27,000 px).
-            0x20 => Some((2_416, Some(2_464))), // 3-3
-            0x21 => Some((3_424, Some(3_472))), // 8-3
-            0x22 => Some((3_600, Some(3_648))), // 4-1
-            0x23 => Some((3_456, Some(3_504))), // 6-2
-            0x24 => Some((3_200, Some(3_248))), // 3-1
-            0x25 => Some((3_168, Some(3_216))), // 1-1 & 1-2/2-2/4-2/7-2 exit room
-            0x26 => Some((2_432, Some(2_480))), // 1-3 / 5-3
-            0x27 => Some((3_600, Some(3_648))), // 2-3 / 7-3
-            0x28 => Some((3_200, Some(3_248))), // 2-1
-            0x2a => Some((3_184, Some(3_232))), // 5-1
-            0x2c => Some((2_352, Some(2_400))), // 4-3
-            0x2d => Some((2_672, Some(2_720))), // 6-3
-            0x2e => Some((2_976, Some(3_024))), // 6-1
+            0x00 if ram[ADDR_SWIMMING_FLAG] != 0 => Some(AreaProgressBounds::clamp_only(976)),
+            0x01 => Some(AreaProgressBounds::clamp_only(3_008)),
+            0x02 => Some(AreaProgressBounds::clamp_only(1_072)),
+            // Overworld flagpole areas (`0x0D / 0x41` exact shaft X): clamp at `flagpole_x`
+            // and terminate once the left-locked camera scrolls the flagpole off-screen
+            // (`cam_x > flagpole_x + 16`, genuinely irreversible in SMB1).
+            0x20 => Some(AreaProgressBounds::flagpole(2_416)), // 3-3
+            0x21 => Some(AreaProgressBounds::flagpole(3_424)), // 8-3
+            0x22 => Some(AreaProgressBounds::flagpole(3_600)), // 4-1
+            0x23 => Some(AreaProgressBounds::flagpole(3_456)), // 6-2
+            0x24 => Some(AreaProgressBounds::flagpole(3_200)), // 3-1
+            0x25 => Some(AreaProgressBounds::flagpole(3_168)), // 1-1 & 1-2/2-2/4-2/7-2 exit room
+            0x26 => Some(AreaProgressBounds::flagpole(2_432)), // 1-3 / 5-3
+            0x27 => Some(AreaProgressBounds::flagpole(3_600)), // 2-3 / 7-3
+            0x28 => Some(AreaProgressBounds::flagpole(3_200)), // 2-1
+            0x2a => Some(AreaProgressBounds::flagpole(3_184)), // 5-1
+            0x2c => Some(AreaProgressBounds::flagpole(2_352)), // 4-3
+            0x2d => Some(AreaProgressBounds::flagpole(2_672)), // 6-3
+            0x2e => Some(AreaProgressBounds::flagpole(2_976)), // 6-1
             // World 4-2 Cloud Warp Zone: irreversible dead-end with no return pointer -> fail immediately.
-            0x2f => Some((0, Some(0))),
-            0x30 => Some((6_016, Some(6_064))), // 8-1
-            0x31 => Some((3_200, Some(3_248))), // 5-2
-            0x32 => Some((3_456, Some(3_504))), // 8-2
-            0x33 => Some((2_864, Some(2_912))), // 7-1
-            0x35 => Some((3_344, Some(3_392))), // 3-2
+            0x2f => Some(AreaProgressBounds::warp_corridor(0, 0)),
+            0x30 => Some(AreaProgressBounds::flagpole(6_016)), // 8-1
+            0x31 => Some(AreaProgressBounds::flagpole(3_200)), // 5-2
+            0x32 => Some(AreaProgressBounds::flagpole(3_456)), // 8-2
+            0x33 => Some(AreaProgressBounds::flagpole(2_864)), // 7-1
+            0x35 => Some(AreaProgressBounds::flagpole(3_344)), // 3-2
             // Underground main areas with sideways `$1F` exit pipe + ceiling Warp Zone.
-            0x40 => Some((2_640, Some(2_720))), // 1-2
-            0x41 => Some((2_976, Some(3_056))), // 4-2
+            0x40 => Some(AreaProgressBounds::warp_corridor(2_640, 2_720)), // 1-2
+            0x41 => Some(AreaProgressBounds::warp_corridor(2_976, 3_056)), // 4-2
             // Castle axe areas (`0x0D / 0x42`, axe `$C5` at col 13; overshoot into Toad/Peach
             // room earns 0 extra progress while remaining recoverable if Mario hops back).
-            0x60 => Some((2_256, None)), // 1-4 / 6-4
-            0x61 => Some((2_768, None)), // 4-4
-            0x62 => Some((2_256, None)), // 2-4 / 5-4
-            0x63 => Some((2_256, None)), // 3-4
-            0x64 => Some((3_280, None)), // 7-4
-            0x65 => Some((4_816, None)), // 8-4
+            0x60 => Some(AreaProgressBounds::clamp_only(2_256)), // 1-4 / 6-4
+            0x61 => Some(AreaProgressBounds::clamp_only(2_768)), // 4-4
+            0x62 => Some(AreaProgressBounds::clamp_only(2_256)), // 2-4 / 5-4
+            0x63 => Some(AreaProgressBounds::clamp_only(2_256)), // 3-4
+            0x64 => Some(AreaProgressBounds::clamp_only(3_280)), // 7-4
+            // World 8-4 (`0x65`): clamp pre-water progress at Required Pipe #3 (`pg14c4`,
+            // `x = 3648`) so running past Pipe #3 into the `pg16` dead-end loop or detouring
+            // and turning back earns 0 extra px; unlock the final Axe bound (`4816`) after
+            // returning from the required underwater room (`0x02`).
+            0x65 => Some(AreaProgressBounds::clamp_only(if self.exited_8_4_water {
+                4_816
+            } else {
+                3_648
+            })),
             _ => None,
         }
     }
@@ -973,11 +1020,16 @@ impl SmbAdapter {
 
     #[inline]
     pub fn is_ram_dying(ram: &[u8]) -> bool {
-        // Cloud Bonus rooms (`0x2B`, `0x34`) set `$0743 = 3` (`CloudTypeOverride`) so
-        // dropping off the bottom (`$00B5 >= 2`) runs `ChangeArea` back to the main
-        // level instead of killing Mario (`$B18F`).
+        // Pit fall (`$00B5 >= 2`) only kills Mario during active level execution
+        // (`$0770 == 1 && $0772 == 3`) when `CloudTypeOverride` (`$0743`) is clear.
+        // Cloud Bonus rooms (`0x2B`, `0x34`) set `$0743 = 3` and transition to
+        // `$0772 = 0` (`InitializeArea`), where the ROM clears `$0743` one frame
+        // before resetting `$00B5` to `0`.
+        let in_running_level = ram[ADDR_OPER_MODE] == 1 && ram[ADDR_OPER_TASK] == 3;
         matches!(ram[ADDR_ENGINE_SUB], 0x06 | 0x0b)
-            || (ram[ADDR_PLAYER_Y_HI] >= 2 && ram[ADDR_CLOUD_TYPE_OVERRIDE] == 0)
+            || (in_running_level
+                && ram[ADDR_PLAYER_Y_HI] >= 2
+                && ram[ADDR_CLOUD_TYPE_OVERRIDE] == 0)
     }
 
     #[inline]
@@ -1371,18 +1423,19 @@ impl SmbAdapter {
                 continue;
             }
 
-            // 2b. Active compressing jumpspring (`0x32`): SMB1 blanks the static `$67`/`$68`
-            // metatiles while animating a compressed spring, so keep it visible as a landmark.
+            // 2b. Active compressing jumpspring (`0x32`): SMB1 keeps the `$67`/`$68` tiles
+            // in `$0500` while animating `0x32` vertically downward by up to 24 px. Emit `0x32`
+            // only as a fallback when no static `$67` landmark already occupies that spring's
+            // column and vertical footprint so full compression never emits duplicate landmarks.
             if enemy_id == 0x32 {
                 if (active & 0x80) == 0
                     && ram[ADDR_ENEMY_Y_HI + slot] == 1
                     && spring_len < spring_buf.len()
                 {
                     let sp = Vec2::new(x_base + 8.0, screen_to_world_y(y_base_screen + 16.0));
-                    if !spring_buf[..spring_len]
-                        .iter()
-                        .any(|&existing| (existing - sp).length() < 20.0)
-                    {
+                    if !spring_buf[..spring_len].iter().any(|&existing| {
+                        (existing.x - sp.x).abs() < 12.0 && (existing.y - sp.y).abs() < 40.0
+                    }) {
                         spring_buf[spring_len] = sp;
                         spring_len += 1;
                     }
@@ -1692,20 +1745,27 @@ impl SmbAdapter {
             }
         }
 
-        let area_bounds = Self::area_progress_bounds(ram, area_id);
+        let area_bounds = self.area_progress_bounds(ram, area_id);
         let in_optional_bonus = Self::is_optional_bonus_area(ram, area_id);
         if gameplay_active
             && !self.warped_out
             && !self.pending_new_level_start
             && !self.pending_subarea_start
-            && let Some((_, Some(dead_end_x))) = area_bounds
-            && self.unwrapped_x >= dead_end_x
+            && let Some(bounds) = area_bounds
         {
-            // Running over the ceiling past the exit-pipe wall into the Warp Zone
-            // corridor (1-2 / 4-2), entering the 4-2 Cloud Warp Zone (`0x2F`), or
-            // jumping past a flagpole into infinite flatland (`flagpole_x + 48`) is
-            // irreversible and terminates immediately.
-            self.warped_out = true;
+            let cam_x =
+                i32::from((u16::from(ram[ADDR_CAM_PAGE]) << 8) | u16::from(ram[ADDR_CAM_X]));
+            let past_dead_end = bounds
+                .dead_end_x
+                .is_some_and(|dead_end_x| self.unwrapped_x >= dead_end_x);
+            let flagpole_scrolled_off = bounds.flagpole_x.is_some_and(|fx| cam_x > fx + 16);
+            if past_dead_end || flagpole_scrolled_off {
+                // Running over the ceiling past the exit-pipe wall into the Warp Zone
+                // corridor (1-2 / 4-2), entering the 4-2 Cloud Warp Zone (`0x2F`), or
+                // scrolling a flagpole completely off the left edge of SMB1's left-locked
+                // camera is irreversible and terminates immediately.
+                self.warped_out = true;
+            }
         }
 
         if !gameplay_active && matches!(ram[ADDR_ENGINE_SUB], 0x02 | 0x03 | 0x07) {
@@ -1738,7 +1798,7 @@ impl SmbAdapter {
             }
             self.saw_room_transition_sub = false;
             let effective_x = match area_bounds {
-                Some((max_valid_x, _)) => self.unwrapped_x.min(max_valid_x),
+                Some(bounds) => self.unwrapped_x.min(bounds.max_valid_x),
                 None => self.unwrapped_x,
             };
             let mut made_progress = false;
