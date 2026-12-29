@@ -407,14 +407,19 @@ impl ClockPlants {
         for (physical, bio, tick) in self.intervals(dt) {
             self.advance_clips(soil, physical, bio);
             if tick {
-                self.tick(soil, geometry, transparent, footprints.clone());
+                self.tick(
+                    soil,
+                    geometry.map(OpticalWorld::Room),
+                    transparent,
+                    footprints.clone(),
+                );
             }
         }
     }
     pub(crate) fn tick(
         &mut self,
         soil: &SoilHabitat,
-        geometry: Option<&QuerySnapshot>,
+        geometry: Option<OpticalWorld<'_>>,
         transparent: &[ColliderId],
         mut footprints: Vec<OpaqueFootprint>,
     ) {
@@ -701,13 +706,21 @@ pub(crate) fn tissue_polygons(
         .collect()
 }
 
+/// The Scorched hills use compound terrain chunks. Leave the ordinary
+/// room's smaller shape budget in force for every other event.
+#[derive(Clone, Copy)]
+pub(crate) enum OpticalWorld<'a> {
+    Room(&'a QuerySnapshot),
+    Hills(&'a QuerySnapshot),
+}
+
 /// Opaque geometry copied at one completed simulation boundary. Biology,
 /// presentation and telemetry all query light through this one adapter, so
 /// none of them can consume a cached render input.
 pub(crate) struct OpticalScene<'a> {
     pub(crate) footprints: &'a [OpaqueFootprint],
     pub(crate) polygons: &'a [(LightId, Vec<Vec2>)],
-    pub(crate) geometry: Option<&'a QuerySnapshot>,
+    pub(crate) geometry: Option<OpticalWorld<'a>>,
     pub(crate) transparent: &'a [ColliderId],
 }
 impl OpticalScene<'_> {
@@ -751,7 +764,12 @@ impl OpticalScene<'_> {
         let Some(geometry) = self.geometry else {
             return snapshot.query(tick, tick, receivers, &material);
         };
-        let canonical = geometry.lighting_visibility(self.footprints, self.transparent)?;
+        let canonical = match geometry {
+            OpticalWorld::Room(g) => g.lighting_visibility(self.footprints, self.transparent)?,
+            OpticalWorld::Hills(g) => {
+                g.terrain_lighting_visibility_excluding(self.footprints, self.transparent)?
+            }
+        };
         snapshot.query(
             tick,
             tick,

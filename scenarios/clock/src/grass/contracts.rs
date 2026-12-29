@@ -1091,7 +1091,27 @@ fn clock_grass_contract_a_seed_keeps_its_age_and_parent_during_a_hosted_duel() {
     seconds(&mut s, 8);
     let dry = s.plants.plants.observe();
     assert_eq!(dry.tick, before.tick + 8);
-    assert_eq!(s.plants.optical_refusals, 0);
+    // An over-budget light query also returns darkness. Check a real
+    // blade tip against the duel geometry and again after the hills leave.
+    let (id, blade) = residents::tissue_polygons(&s.plants, &dry, s.soil.as_ref().unwrap())
+        .into_iter()
+        .next()
+        .unwrap();
+    let tip = engine_core::lighting::Receiver {
+        position: blade[2],
+        surface: Some(id),
+    };
+    let light = |s: &ClockState| {
+        crate::render::ceiling::HostOptics::capture(s)
+            .scene()
+            .query_light(s.simulation_tick(), 1000, &[], std::slice::from_ref(&tip))
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let shaded = light(&s);
+    assert_eq!(shaded.intensity, 0.);
+    assert!(crate::arena::ids::canonical::TANKS.contains(&shaded.first_blocker.unwrap().0));
     assert_eq!(dry.grass_seeds.pending.as_ref(), Some(seed));
     assert!(s.tanks_state().unwrap().shots > 0);
 
@@ -1123,4 +1143,6 @@ fn clock_grass_contract_a_seed_keeps_its_age_and_parent_during_a_hosted_duel() {
     );
     assert!(s.tanks_state().is_none());
     assert_eq!(s.plants.plants.observe(), o);
+    assert_eq!(s.plants.optical_refusals, 0);
+    assert_eq!(light(&s).intensity, 1000.);
 }
