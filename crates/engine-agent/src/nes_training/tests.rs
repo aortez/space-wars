@@ -7864,10 +7864,13 @@ fn smb_real_rom_exit_pipes_sense_script_and_score_end_to_end() {
 fn smb3_endings_cutscenes_portals_bowser_and_detours() {
     use super::{
         NesGameAdapter,
-        smb3::{self, Smb3Adapter, is_smb3_gameplay_active},
+        smb3::{
+            self, Smb3Adapter, Smb3RoomDirection, build_smb3_observation,
+            build_smb3_observation_tracked, is_smb3_gameplay_active, is_smb3_victory_stall_paused,
+        },
     };
     use crate::creature_task::CreatureAction;
-    use engine_common::{ClockDuckOutcome, NesSmb3CoursePattern};
+    use engine_common::{ClockDuckOutcome, NesSmb3CoursePattern, brain_controls::Smb3Controls};
     use engine_nes::{MachineConfig, NesMachine};
     use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
 
@@ -7987,13 +7990,48 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
     //    (Goal Card 3-card match > 480f, Boom Boom + Orb > 480f, Airship Wand > 750f,
     //    Treasure Chest > 400f), plus guaranteed-clear cutscene at max_ticks() credits Exited.
     {
-        // 2a. Airship Koopaling fleeing ($07BD=1) + Wand grabbed ($07BD=3) for 850 frames (>600).
+        // 2a. Airship Koopaling fleeing ($07BD=1: still controllable, stall paused) + Wand grabbed
+        //     ($07BD=3: locked & stall paused) for 850 frames (>600).
+        //     Also verify B1: `$7CF1 != 0` with Airship generator `$0566 == 5` must NOT lock controls
+        //     or award a false clear at max_ticks()!
+        let mut m = make_machine();
+        m.bus_mut().ram_mut()[0x070a] = 0x0a; // Airship tileset
+        m.bus_mut().ram_mut()[0x0566] = 5; // Airship generator mode (NOT chest mode 7)
+        m.bus_mut().cartridge_mut().cpu_write(0x7cf1, 1);
+        let mut adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3World1Boss, 1);
+        adapter.reset_episode_tracker(&m);
+        assert!(
+            is_smb3_gameplay_active(&m),
+            "B1: Airship $0566==5 with $7CF1!=0 must stay active and controllable"
+        );
+        let not_cleared =
+            adapter.update_after_step(&m, adapter.max_ticks(), CreatureAction::default());
+        assert_eq!(
+            not_cleared.outcome,
+            Some(ClockDuckOutcome::TimedOut),
+            "B1: Airship $0566==5 with $7CF1!=0 must NEVER false-clear at max_ticks()"
+        );
+        // Chest mode $0566 == 7 with $7CF1 != 0 IS a guaranteed clear cutscene!
+        let mut m_chest = make_machine();
+        m_chest.bus_mut().ram_mut()[0x0566] = 7;
+        m_chest.bus_mut().cartridge_mut().cpu_write(0x7cf1, 0x40);
+        let mut a_chest = Smb3Adapter::new(NesSmb3CoursePattern::Smb3Worlds7To8, 1);
+        a_chest.reset_episode_tracker(&m_chest);
+        assert!(!is_smb3_gameplay_active(&m_chest));
+        assert_eq!(
+            a_chest
+                .update_after_step(&m_chest, a_chest.max_ticks(), CreatureAction::default())
+                .outcome,
+            Some(ClockDuckOutcome::Exited)
+        );
+
         let mut m = make_machine();
         m.bus_mut().ram_mut()[0x070a] = 0x0a; // Airship tileset
         let mut adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3World1Boss, 1);
         adapter.reset_episode_tracker(&m);
-        m.bus_mut().ram_mut()[0x07bd] = 1; // Koopaling fleeing
-        assert!(!is_smb3_gameplay_active(&m));
+        m.bus_mut().ram_mut()[0x07bd] = 1; // Koopaling fleeing: controllable, stall paused
+        assert!(is_smb3_gameplay_active(&m));
+        assert!(is_smb3_victory_stall_paused(&m));
         for t in 1..=120_u64 {
             let p = adapter.update_after_step(&m, t, CreatureAction::default());
             assert_eq!(
@@ -8002,6 +8040,7 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
             );
         }
         m.bus_mut().ram_mut()[0x07bd] = 3; // Wand grabbed celebration
+        assert!(!is_smb3_gameplay_active(&m));
         for t in 121..=970_u64 {
             let p = adapter.update_after_step(&m, t, CreatureAction::default());
             assert_eq!(
@@ -8014,7 +8053,8 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
         let cleared = adapter.update_after_step(&m, 971, CreatureAction::default());
         assert_eq!(cleared.outcome, Some(ClockDuckOutcome::Exited));
 
-        // 2b. Boom Boom explosion ($9A=5, 140f) + Orb grabbed ($4A $9A=1, 420f) > 480 stall ticks.
+        // 2b. Boom Boom explosion ($9A=5, 140f: still controllable per N1, stall paused)
+        //     + Orb grabbed ($4A $9A=1, 420f: locked & stall paused) > 480 stall ticks.
         let mut m = make_machine();
         m.bus_mut().ram_mut()[0x070a] = 0x02; // Fortress
         let mut adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3World1Boss, 1);
@@ -8025,7 +8065,11 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
             ram[0x0671] = 0x4b; // Boom Boom
             ram[0x009a] = 5; // exploding
         }
-        assert!(!is_smb3_gameplay_active(&m));
+        assert!(
+            is_smb3_gameplay_active(&m),
+            "N1: Boom Boom explosion must keep controls active"
+        );
+        assert!(is_smb3_victory_stall_paused(&m));
         for t in 1..=140_u64 {
             assert_eq!(
                 adapter
@@ -8039,6 +8083,7 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
             ram[0x0671] = 0x4a; // Orb
             ram[0x009a] = 1; // grabbed celebration
         }
+        assert!(!is_smb3_gameplay_active(&m));
         for t in 141..=560_u64 {
             assert_eq!(
                 adapter
@@ -8130,6 +8175,57 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
             "running past end-screen sideways pipe must earn 0 extra progress"
         );
 
+        // N5: 32 closer coins around Mario must NEVER evict a farther enterable pipe portal!
+        // Also verify solid pipe mouth blocks the +x depth ray while a non-enterable pipe ($80)
+        // stays solid without emitting a ClockExit portal, and Bank 8 vertical sideways pipe
+        // fallthrough ($9E / $B5 / flag-qualified $BF).
+        {
+            let mut m_crowd = make_machine();
+            m_crowd.bus_mut().ram_mut()[0x0560] = 0x08;
+            m_crowd.bus_mut().ram_mut()[0x0022] = 0; // N2: one-screen room ($0022 == 0)
+            for row in 21..25 {
+                for col in 1..9 {
+                    write_h_tile(&mut m_crowd, col, row, 0x40); // 32 coins around Mario
+                }
+            }
+            // Place enterable vertical pipe ($AD/$AE) at cols 11..12 row 24 (directly east of Mario)
+            // and a non-enterable solid control tile ($80) at col 13 row 24.
+            write_h_tile(&mut m_crowd, 11, 24, 0xad);
+            write_h_tile(&mut m_crowd, 12, 24, 0xae);
+            write_h_tile(&mut m_crowd, 13, 24, 0x80);
+            set_x(&mut m_crowd, 64);
+            m_crowd.bus_mut().ram_mut()[0x0087] = 1;
+            m_crowd.bus_mut().ram_mut()[0x00a2] = 0x70;
+            let mut obs_c = CreatureObservation::default();
+            build_smb3_observation(&m_crowd, Smb3Controls::default(), &mut obs_c).unwrap();
+            assert!(
+                obs_c.objects.iter().any(|r| {
+                    r[0] > 0.5
+                        && r[ObjectKind::ClockExit as usize] > 0.5
+                        && r[HAZARD_ENABLED_COL] < 0.5
+                }),
+                "N5: visible $AD/$AE pipe must survive 32 closer coins in final 32-slot objects"
+            );
+            assert!(
+                obs_c.geometry.rays[0][0] > 0.5,
+                "enterable pipe mouth $AD/$AE directly ahead must block +x depth ray"
+            );
+            assert!(
+                obs_c.self_goal[0] > 0.0,
+                "N2: one-screen room must target enterable pipe portal"
+            );
+            let prg_rom = m_crowd.bus().cartridge().image().prg_rom();
+            let mut vram = [0_u8; 2048];
+            vram[0x03ef] = 1; // vertical
+            vram[0x0560] = 0x08; // $BC35[8] = 0x40 ($BF enabled)
+            assert!(smb3::is_sideways_enterable_pipe(0x9e, &vram, prg_rom));
+            assert!(smb3::is_sideways_enterable_pipe(0xb5, &vram, prg_rom));
+            assert!(smb3::is_sideways_enterable_pipe(0xbf, &vram, prg_rom));
+            vram[0x0560] = 0x00; // $BF disabled in group 0
+            assert!(!smb3::is_sideways_enterable_pipe(0xbf, &vram, prg_rom));
+            assert!(!smb3::is_smb3_enterable_pipe(0x80, &vram, prg_rom));
+        }
+
         // Treasure Chest $52 must be exposed as active ClockExit (NOT Sun hazard!).
         {
             let ram = m.bus_mut().ram_mut();
@@ -8189,20 +8285,23 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
         let mut adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3Worlds7To8, 1);
         adapter.reset_episode_tracker(&m);
         let p0 = adapter.update_after_step(&m, 1, CreatureAction::default());
-        // Bowser smashes 4 floor bricks -> earns 1 boss hit step without changing $7CF6!
-        for col in 4..8 {
+        // B4: Bowser smashing just 2 floor bricks (one real slam!) must immediately award
+        // partial progress and reset stall_ticks even without changing $7CF6!
+        for col in 4..6 {
             write_h_tile(&mut m, col, 23, 0x00);
         }
         let p1 = adapter.update_after_step(&m, 2, CreatureAction::default());
         assert!(
             p1.crossings * 1000 + p1.crossing_milli > p0.crossings * 1000 + p0.crossing_milli,
-            "Bowser smashing 4 floor bricks must award boss progress (p0={p0:?}, p1={p1:?})"
+            "B4: Bowser smashing 2 floor bricks (one slam) must award partial boss progress (p0={p0:?}, p1={p1:?})"
         );
-        // Bowser falls into pit ($9A=2..4, $9A=5 with $0518>0): pauses stall & suppresses Sun hazard.
+        // Bowser falls into pit ($9A=2..4, $9A=5 with $0518>0): pauses stall & suppresses Sun hazard,
+        // while keeping controls active (N1) during fall phase.
         m.bus_mut().ram_mut()[0x009a] = 3;
         m.bus_mut().ram_mut()[0x0088] = 4; // down in pit (oy >= 1024)
         m.bus_mut().ram_mut()[0x0518] = 0xd0;
-        assert!(!is_smb3_gameplay_active(&m));
+        assert!(is_smb3_gameplay_active(&m));
+        assert!(is_smb3_victory_stall_paused(&m));
         let p_kill = adapter.update_after_step(&m, 3, CreatureAction::default());
         assert!(
             p_kill.crossings * 1000 + p_kill.crossing_milli
@@ -8210,6 +8309,8 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
             "Bowser pit-kill ($9A >= 2) must award full 5/5 boss hits"
         );
         // Phase 5 unlock ($9A=5, $0518=0): active again, dead Bowser NOT Sun, Princess Door is ClockExit + goal!
+        // Paint real Bowser arena floor at row 23 (Y=368) so door Y derives to 360 (Small Mario center).
+        write_h_tile(&mut m, 0xe8 / 16, 23, 0x80);
         m.bus_mut().ram_mut()[0x009a] = 5;
         m.bus_mut().ram_mut()[0x0518] = 0;
         assert!(is_smb3_gameplay_active(&m));
@@ -8230,19 +8331,24 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
             "unlocked Princess Door must emit active ClockExit"
         );
         let sample = adapter.tick_sample(&m).expect("tick sample");
+        let expected_door_y_yup = (27.0 * 16.0) - 360.0;
         assert!(
-            (sample.goal.x - (0xe8 as f32 + 8.0)).abs() < 1.0 && obs.self_goal[0] > 0.0,
-            "Princess Door must drive goal right toward $E8, got sample={:?}, self_goal={:?}",
+            (sample.goal.x - (0xe8 as f32 + 8.0)).abs() < 1.0
+                && (sample.goal.y - expected_door_y_yup).abs() < 1.0
+                && obs.self_goal[0] > 0.0,
+            "N4: Princess Door must drive goal to ($E8+8, world_h-360={expected_door_y_yup}), got sample={:?}, self_goal={:?}",
             sample.goal,
             &obs.self_goal[..2]
         );
     }
 
-    // 5. Descending vertical stage (5-2: Level_7Vertical=1, wy=64) earns downward progress & goal.
+    // 5. B2 & N3: Descending vertical stage (5-2: $0100 == $80, Level_7Vertical=1, wy=64) activates
+    //    gameplay, earns downward progress, and live Smb3RoomDirection matches training across Y=512!
     {
         let mut m = make_machine();
         {
             let ram = m.bus_mut().ram_mut();
+            ram[0x0100] = 0x80; // B2: real ROM vertical-room IRQ mode ($80, NOT $C0!)
             ram[0x03ef] = 1; // Level_7Vertical
             ram[0x0022] = 11; // 12 vertical screens
             ram[0x0075] = 0;
@@ -8250,80 +8356,119 @@ fn smb3_endings_cutscenes_portals_bowser_and_detours() {
             ram[0x0087] = 0;
             ram[0x00a2] = 64; // top of shaft -> descending!
         }
+        assert!(
+            is_smb3_gameplay_active(&m),
+            "B2: vertical room with $0100==$80 must be active gameplay"
+        );
         let mut adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3Worlds5To6, 1);
         adapter.reset_episode_tracker(&m);
-        let mut obs = CreatureObservation::default();
+        let mut live_dir = Smb3RoomDirection::default();
+        let mut obs_train = CreatureObservation::default();
+        let mut obs_live = CreatureObservation::default();
         adapter
-            .observe_into(&m, 1, CreatureAction::default(), &mut obs)
+            .observe_into(&m, 1, CreatureAction::default(), &mut obs_train)
+            .unwrap();
+        build_smb3_observation_tracked(&m, Smb3Controls::default(), &mut live_dir, &mut obs_live)
             .unwrap();
         assert!(
-            obs.self_goal[1] < -0.1,
-            "descending vertical shaft must point goal downward (-Y), got {:?}",
-            &obs.self_goal[..2]
+            obs_train.self_goal[1] < -0.1 && obs_live.self_goal[1] < -0.1,
+            "descending vertical shaft must point goal downward (-Y)"
         );
-        // Descend 600 px -> must earn > 1 full checkpoint!
+        // Descend past Y = 512 (wy = 664): training AND live tracked builder must STILL agree (-Y)!
         m.bus_mut().ram_mut()[0x0087] = (664 >> 8) as u8;
         m.bus_mut().ram_mut()[0x00a2] = (664 & 0xff) as u8;
         let p = adapter.update_after_step(&m, 2, CreatureAction::default());
         assert!(
             p.crossings >= 1,
-            "descending 600 px must earn monotonic progress, got {p:?}"
+            "B2: descending 600 px with $0100==$80 must earn monotonic progress, got {p:?}"
+        );
+        adapter
+            .observe_into(&m, 2, CreatureAction::default(), &mut obs_train)
+            .unwrap();
+        build_smb3_observation_tracked(&m, Smb3Controls::default(), &mut live_dir, &mut obs_live)
+            .unwrap();
+        assert!(
+            obs_train.self_goal[1] < -0.1
+                && (obs_train.self_goal[1] - obs_live.self_goal[1]).abs() < 1e-4,
+            "N3: live and training vertical goal must agree past Y=512 (train={}, live={})",
+            obs_train.self_goal[1],
+            obs_live.self_goal[1]
         );
     }
 
-    // 6. Round-trip bonus room detour cannot stack over main path, while 4-6 multi-door
-    //    progression (A -> B -> A -> B) still earns new ground in B without re-granting bonus.
+    // 6. B3: Round-trip bonus room detour cannot inflate score even immediately upon return OR if
+    //    stalling inside the bonus room, while 4-6 multi-door progression still earns new ground!
     {
         let mut m = make_machine();
         let mut adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3_1_1, 1);
         adapter.reset_episode_tracker(&m);
-        // Walk A: 40 -> 800 (delta 760)
-        set_x(&mut m, 800);
-        let _ = adapter.update_after_step(&m, 1, CreatureAction::default());
-        // Enter bonus room B (different $0061/$0062 layout ptr): walk 40 -> 440 (+256 + 400)
+        // Walk A: 40 -> 2000 (delta 1960), then enter mid-stage bonus room B and walk 40 -> 700.
+        set_x(&mut m, 2000);
+        let p_before_pipe = adapter.update_after_step(&m, 1, CreatureAction::default());
         m.bus_mut().ram_mut()[0x0061] = 0x93;
         m.bus_mut().ram_mut()[0x0062] = 0xbc;
         set_x(&mut m, 40);
         let _ = adapter.update_after_step(&m, 2, CreatureAction::default());
-        set_x(&mut m, 440);
-        let _ = adapter.update_after_step(&m, 3, CreatureAction::default());
-        // Return to A at x=1200 -> closes detour B (revokes +256 and B's 400), walk to x=2600.
-        m.bus_mut().ram_mut()[0x0061] = 0x10;
-        m.bus_mut().ram_mut()[0x0062] = 0xa0;
-        set_x(&mut m, 1200);
-        let _ = adapter.update_after_step(&m, 4, CreatureAction::default());
-        set_x(&mut m, 2600);
-        let p_detour = adapter.update_after_step(&m, 5, CreatureAction::default());
-
-        // Compare against a clean main-path run straight to x=2600 without entering B.
+        set_x(&mut m, 700);
+        let p_in_bonus = adapter.update_after_step(&m, 3, CreatureAction::default());
+        // Compare against reaching Goal Card clamp (x=2672 -> delta 2632) cleanly without bonus.
         let mut m_clean = make_machine();
         let mut a_clean = Smb3Adapter::new(NesSmb3CoursePattern::Smb3_1_1, 1);
         a_clean.reset_episode_tracker(&m_clean);
-        set_x(&mut m_clean, 2600);
+        set_x(&mut m_clean, 2672);
         let p_clean = a_clean.update_after_step(&m_clean, 1, CreatureAction::default());
-        assert_eq!(
-            (p_detour.crossings, p_detour.crossing_milli),
-            (p_clean.crossings, p_clean.crossing_milli),
-            "closed bonus room detour must not stack above main-path progress"
+        assert!(
+            p_in_bonus.crossings * 1000 + p_in_bonus.crossing_milli
+                < p_clean.crossings * 1000 + p_clean.crossing_milli,
+            "B3: stalling inside mid-stage bonus room must never outscore reaching Goal Card ({p_in_bonus:?} vs {p_clean:?})"
         );
-        // Re-entering B at x=40..440 must earn 0 new progress!
+        // Return to A at the SAME x=2000 -> provisional bonus credit rolls back immediately!
+        m.bus_mut().ram_mut()[0x0061] = 0x10;
+        m.bus_mut().ram_mut()[0x0062] = 0xa0;
+        set_x(&mut m, 2000);
+        let p_returned = adapter.update_after_step(&m, 4, CreatureAction::default());
+        assert_eq!(
+            (p_returned.crossings, p_returned.crossing_milli),
+            (p_before_pipe.crossings, p_before_pipe.crossing_milli),
+            "B3: returning from bonus room must immediately roll back provisional bonus credit"
+        );
+        // Walk forward in A to x=2672 -> EXACT equality with direct route!
+        set_x(&mut m, 2672);
+        let p_detour = adapter.update_after_step(&m, 5, CreatureAction::default());
+        assert_eq!(
+            (
+                p_detour.crossings,
+                p_detour.crossing_milli,
+                p_detour.cleared
+            ),
+            (p_clean.crossings, p_clean.crossing_milli, p_clean.cleared),
+            "B3: closed bonus room detour must match direct route exactly at Goal Card clamp"
+        );
+        // Re-entering B at x=40..700 must earn 0 new progress!
         m.bus_mut().ram_mut()[0x0061] = 0x93;
         m.bus_mut().ram_mut()[0x0062] = 0xbc;
         set_x(&mut m, 40);
         let _ = adapter.update_after_step(&m, 6, CreatureAction::default());
-        set_x(&mut m, 440);
+        set_x(&mut m, 700);
         let p_reenter = adapter.update_after_step(&m, 7, CreatureAction::default());
         assert_eq!(
             (p_reenter.crossings, p_reenter.crossing_milli),
             (p_clean.crossings, p_clean.crossing_milli),
             "re-entering closed bonus room must earn 0 extra progress"
         );
-        // Advancing past B's prior max_pos (e.g. 4-6 sibling room x=440 -> 960) still counts!
-        set_x(&mut m, 960);
+        // Advancing in a 4-6 sibling room past prior max_pos when a goal appears still counts!
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x0661] = 2;
+            ram[0x0671] = 0x41; // goal visible in sibling room lifts provisional cap
+            ram[0x0076] = (1400 >> 8) as u8;
+            ram[0x0091] = (1400 & 0xff) as u8;
+        }
+        set_x(&mut m, 1280);
         let p_sibling = adapter.update_after_step(&m, 8, CreatureAction::default());
         assert!(
             p_sibling.crossings > p_clean.crossings,
-            "genuinely advancing past prior max_pos in a sibling room (4-6) must still earn progress"
+            "genuinely advancing past prior max_pos in a 4-6 sibling room must still earn progress"
         );
     }
     let _ = smb3::is_smb3_enterable_door;
@@ -8609,27 +8754,160 @@ fn real_rom_smb3_endings_cutscenes_and_portals() {
         );
     }
 
-    // 3. Real 1-Airship (stage 7): verify rear-deck vertical enterable pipe is detected & solid.
+    // 3. B1: Real Airships (all 8 Worlds!) must stay active & controllable past frame 3
+    //    (despite $0566==5 incrementing $7CF1), must NEVER false-clear at max_ticks(), and
+    //    1-Airship final screen must contain an enterable pipe.
     {
-        let (m, _) = make_stage(7, NesSmb3CoursePattern::Smb3World1Boss);
-        let ram = m.bus().ram();
-        let prg_ram = m.bus().cartridge().prg_ram();
-        let prg_rom = m.bus().cartridge().image().prg_rom();
-        let end_col = i32::from(ram[0x0022]) * 16;
-        let has_end_pipe = (end_col..(end_col + 16)).any(|col| {
-            (0..27).any(|row| {
-                let t = smb3::read_smb3_tile(ram, prg_ram, col, row);
-                smb3::is_smb3_enterable_pipe(t, ram, prg_rom)
-            })
-        });
+        for (idx, stage) in SMB3_STAGES.iter().enumerate() {
+            if !stage.label.ends_with("Airship") {
+                continue;
+            }
+            let (mut m, mut a) = make_stage(idx, NesSmb3CoursePattern::Smb3World1Boss);
+            let seq0 = m.last_applied_input().sequence_id + 1;
+            let mut active_frames = 0_u32;
+            for tick in 1..=30_u64 {
+                m.run_frame_with_input(FrameInput::new(
+                    seq0 + tick - 1,
+                    [ControllerButtons::RIGHT, ControllerButtons::NONE],
+                ))
+                .unwrap();
+                if is_smb3_gameplay_active(&m) {
+                    active_frames += 1;
+                }
+                let p = a.update_after_step(&m, tick, a.default_action());
+                assert_eq!(
+                    p.outcome, None,
+                    "{} failed early at tick {tick}",
+                    stage.label
+                );
+            }
+            assert!(
+                active_frames >= 25,
+                "B1: {} must stay controllable past frame 3 (got only {active_frames}/30 active frames; $0566={}, $7CF1={})",
+                stage.label,
+                m.bus().ram()[0x0566],
+                m.bus().cartridge().prg_ram()[0x1cf1]
+            );
+            let at_cap = a.update_after_step(&m, a.max_ticks(), a.default_action());
+            assert_eq!(
+                at_cap.outcome,
+                Some(ClockDuckOutcome::TimedOut),
+                "B1: {} must NOT false-clear at visit limit ($0566={}, $7CF1={})",
+                stage.label,
+                m.bus().ram()[0x0566],
+                m.bus().cartridge().prg_ram()[0x1cf1]
+            );
+            if stage.label == "1-Airship" {
+                let ram = m.bus().ram();
+                let prg_ram = m.bus().cartridge().prg_ram();
+                let prg_rom = m.bus().cartridge().image().prg_rom();
+                let end_col = i32::from(ram[0x0022]) * 16;
+                let has_end_pipe = (end_col..(end_col + 16)).any(|col| {
+                    (0..27).any(|row| {
+                        let t = smb3::read_smb3_tile(ram, prg_ram, col, row);
+                        smb3::is_smb3_enterable_pipe(t, ram, prg_rom)
+                    })
+                });
+                assert!(
+                    has_end_pipe,
+                    "real 1-Airship final screen (col {end_col}..{}) must contain an enterable pipe",
+                    end_col + 16
+                );
+            }
+        }
+    }
+
+    // 4. B2 & N2: Real 5-3 one-screen room ($0022==0) enters its pipe via scripted_controls,
+    //    and real 7-1 enters its vertical room ($0100==$80) and stays active & controllable!
+    if let Some(idx_5_3) = SMB3_STAGES.iter().position(|s| s.label == "5-3") {
+        let (mut m, mut a) = make_stage(idx_5_3, NesSmb3CoursePattern::Smb3Worlds5To6);
+        assert_eq!(
+            m.bus().ram()[0x0022],
+            0,
+            "5-3 opening room has Horz_Scroll_Max == 0"
+        );
+        let start_lay = (m.bus().ram()[0x0061], m.bus().ram()[0x0062]);
+        let seq0 = m.last_applied_input().sequence_id + 1;
+        let mut entered_sub = false;
+        for tick in 1..=400_u64 {
+            let act = if is_smb3_gameplay_active(&m) {
+                a.scripted_controls(&m)
+            } else {
+                a.default_action()
+            };
+            let btn = a.controls_to_buttons(act);
+            m.run_frame_with_input(FrameInput::new(
+                seq0 + tick - 1,
+                [btn, ControllerButtons::NONE],
+            ))
+            .unwrap();
+            let _ = a.update_after_step(&m, tick, act);
+            if (m.bus().ram()[0x0061], m.bus().ram()[0x0062]) != start_lay
+                && is_smb3_gameplay_active(&m)
+            {
+                entered_sub = true;
+                break;
+            }
+        }
         assert!(
-            has_end_pipe,
-            "real 1-Airship final screen (col {end_col}..{}) must contain an enterable pipe",
-            end_col + 16
+            entered_sub,
+            "N2: scripted_controls must enter real 5-3 one-screen room pipe ($0022 == 0); \
+             wx={}, wy={}, col={}, feet_row={}, tile_feet=0x{:02x}, goal={:?}, lay={:02x}{:02x} vs {:02x}{:02x}, active={}",
+            (i32::from(m.bus().ram()[0x0075]) << 8) | i32::from(m.bus().ram()[0x0090]),
+            (i32::from(m.bus().ram()[0x0087] as i8) << 8) | i32::from(m.bus().ram()[0x00a2]),
+            (((i32::from(m.bus().ram()[0x0075]) << 8) | i32::from(m.bus().ram()[0x0090])) + 8)
+                .div_euclid(16),
+            (((i32::from(m.bus().ram()[0x0087] as i8) << 8) | i32::from(m.bus().ram()[0x00a2]))
+                + 32)
+                .div_euclid(16),
+            smb3::read_smb3_tile(
+                m.bus().ram(),
+                m.bus().cartridge().prg_ram(),
+                (((i32::from(m.bus().ram()[0x0075]) << 8) | i32::from(m.bus().ram()[0x0090])) + 8)
+                    .div_euclid(16),
+                (((i32::from(m.bus().ram()[0x0087] as i8) << 8)
+                    | i32::from(m.bus().ram()[0x00a2]))
+                    + 32)
+                    .div_euclid(16),
+            ),
+            a.tick_sample(&m).map(|s| s.goal),
+            m.bus().ram()[0x0062],
+            m.bus().ram()[0x0061],
+            start_lay.1,
+            start_lay.0,
+            is_smb3_gameplay_active(&m),
         );
     }
 
-    // 4. Real 7-Piranha1 (idx 71): check SMB3_STAGES contains it and Obj $52 Chest is ClockExit.
+    if let Some(idx_7_1) = SMB3_STAGES.iter().position(|s| s.label == "7-1") {
+        let (mut m, mut a) = make_stage(idx_7_1, NesSmb3CoursePattern::Smb3Worlds7To8);
+        let seq0 = m.last_applied_input().sequence_id + 1;
+        let mut saw_vertical_active = false;
+        for tick in 1..=350_u64 {
+            let act = if is_smb3_gameplay_active(&m) {
+                a.scripted_controls(&m)
+            } else {
+                a.default_action()
+            };
+            let btn = a.controls_to_buttons(act);
+            m.run_frame_with_input(FrameInput::new(
+                seq0 + tick - 1,
+                [btn, ControllerButtons::NONE],
+            ))
+            .unwrap();
+            let _ = a.update_after_step(&m, tick, act);
+            if m.bus().ram()[0x03ef] != 0 && is_smb3_gameplay_active(&m) {
+                saw_vertical_active = true;
+                break;
+            }
+        }
+        assert!(
+            saw_vertical_active,
+            "B2: real 7-1 vertical room ($0100==$80) must be active & controllable after entering door"
+        );
+    }
+
+    // 5. Real 7-Piranha1: check SMB3_STAGES contains it and Obj $52 Chest is ClockExit.
     if let Some(p_idx) = SMB3_STAGES.iter().position(|s| s.label == "7-Piranha1") {
         let (mut m, a) = make_stage(p_idx, NesSmb3CoursePattern::Smb3Worlds7To8);
         {

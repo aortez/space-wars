@@ -316,15 +316,23 @@ fn encode_self_and_objects(
     out.self_goal = self_goal;
 
     // Ego-centric object list: select the top 32 rows across the ENTIRE
-    // candidate slice (active hazards first, then non-OtherSolid landmarks,
+    // candidate slice (active hazards first, then exit/portal landmarks,
+    // then passive collectibles/entrances, then non-hazard OtherSolid,
     // then nearest clearance, then index) using a zero-allocation stack buffer.
+    let obj_tier = |obj: &NesObject| -> u8 {
+        if obj.hazard_enabled {
+            0
+        } else if obj.kind == ObjectKind::ClockExit {
+            1
+        } else if obj.kind != ObjectKind::OtherSolid {
+            2
+        } else {
+            3
+        }
+    };
     let cmp_obj = |ia: usize, ca: f32, ib: usize, cb: f32| {
-        (!objects[ia].hazard_enabled)
-            .cmp(&(!objects[ib].hazard_enabled))
-            .then_with(|| {
-                (objects[ia].kind == ObjectKind::OtherSolid)
-                    .cmp(&(objects[ib].kind == ObjectKind::OtherSolid))
-            })
+        obj_tier(&objects[ia])
+            .cmp(&obj_tier(&objects[ib]))
             .then_with(|| ca.total_cmp(&cb))
             .then_with(|| ia.cmp(&ib))
     };

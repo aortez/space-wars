@@ -22,8 +22,9 @@ use engine_agent::{
         smb::is_smb1_cartridge,
         smb2::is_smb2_cartridge,
         smb3::{
-            build_smb3_observation, controls_to_buttons as smb3_controls_to_nes_buttons,
-            is_smb3_cartridge, is_smb3_gameplay_active,
+            Smb3RoomDirection, build_smb3_observation_tracked,
+            controls_to_buttons as smb3_controls_to_nes_buttons, is_smb3_cartridge,
+            is_smb3_gameplay_active,
         },
     },
 };
@@ -644,6 +645,7 @@ impl LiveSmb2Brain {
 struct LiveSmb3Brain {
     driver: LiveCreatureDriver,
     observation: CreatureObservation,
+    room_direction: Smb3RoomDirection,
     prev_controls: Smb3Controls,
     in_stage: bool,
     prev_lives: u8,
@@ -655,6 +657,7 @@ impl LiveSmb3Brain {
         Self {
             driver,
             observation: CreatureObservation::default(),
+            room_direction: Smb3RoomDirection::default(),
             prev_controls: Smb3Controls::default(),
             in_stage: false,
             prev_lives: 4,
@@ -665,10 +668,12 @@ impl LiveSmb3Brain {
     fn yield_to_human(&mut self) {
         self.active = false;
         self.in_stage = false;
+        self.room_direction.reset();
     }
 
     fn reset_stage(&mut self) {
         self.driver.reset();
+        self.room_direction.reset();
         self.prev_controls = Smb3Controls::default();
         self.in_stage = false;
     }
@@ -701,7 +706,14 @@ impl LiveSmb3Brain {
         } else {
             self.prev_lives = self.prev_lives.max(ram[0x0736]);
         }
-        if build_smb3_observation(machine, self.prev_controls, &mut self.observation).is_ok() {
+        if build_smb3_observation_tracked(
+            machine,
+            self.prev_controls,
+            &mut self.room_direction,
+            &mut self.observation,
+        )
+        .is_ok()
+        {
             let controls = self.driver.decide_smb3(&self.observation);
             self.prev_controls = controls;
             return smb3_controls_to_nes_buttons(controls);

@@ -159,6 +159,7 @@ const ADDR_PLAYER_INVULN: usize = 0x0552;
 const ADDR_PLAYER_STAR: usize = 0x0553;
 const ADDR_TILE_GROUP: usize = 0x0560;
 const ADDR_PLAYER_SLIDE: usize = 0x0563;
+const ADDR_LEVEL_EVENT: usize = 0x0566;
 const ADDR_PSWITCH_CNT: usize = 0x0567;
 const ADDR_PLAYER_IN_VINE: usize = 0x056b;
 const ADDR_PLAYER_FLY_TIME: usize = 0x056e;
@@ -731,16 +732,30 @@ pub fn is_action_tileset(tileset: u8) -> bool {
     (1..=14).contains(&tileset) && tileset != 7
 }
 
+/// Matches Bank 30 `$CB01`/`$CCD0` and Bank 31 `$F480`: active gameplay rooms
+/// use `$0100` IRQ modes `$40`, `$60`, `$80` (vertical), `$A0` (moving ceiling /
+/// fortress split), or `$C0` (standard horizontal), while `$00` (boot/transition)
+/// and `$20` (bonus/ending/curtain) are non-playable.
+#[inline]
+pub(crate) fn is_smb3_active_stage_irq(stack100: u8) -> bool {
+    matches!(stack100, 0x40 | 0x60 | 0x80 | 0xa0 | 0xc0)
+}
+
 /// Returns true when SMB3 is inside a guaranteed post-objective victory
 /// celebration cutscene (Goal Card grabbed, Fortress Orb grabbed, Airship
-/// Magic Wand grabbed, or Treasure Chest opened) before `Level_ExitToMap`
-/// (`$0014`) fires.
+/// Magic Wand grabbed, or Treasure Chest opened under generator event `$0566 == 7`)
+/// where SMB3 locks out gameplay controls before `Level_ExitToMap` (`$0014`) fires.
 #[inline]
 pub(crate) fn is_smb3_guaranteed_clear_cutscene(ram: &[u8], prg_ram: &[u8]) -> bool {
     if ram[ADDR_LEVEL_TILESET] == 0x0a && ram[ADDR_AIRSHIP_END_STATE] >= 3 {
         return true;
     }
-    if prg_ram.get(WRAM_CHEST_END_TIMER_OFF).copied().unwrap_or(0) != 0 {
+    // Bank 5 `$BCA3–$BCB2` uses `$7CF1` as the Treasure Chest end-stage countdown
+    // only when `Level_Event ($0566) == 7`; Airship gameplay (`$0566 == 5`, Bank 5
+    // `$BC4A–$BC5D`) reuses `$7CF1` as an ordinary timer and must not trigger this.
+    if ram[ADDR_LEVEL_EVENT] == 7
+        && prg_ram.get(WRAM_CHEST_END_TIMER_OFF).copied().unwrap_or(0) != 0
+    {
         return true;
     }
     for slot in 0..OBJECT_SLOTS {
@@ -757,13 +772,13 @@ pub(crate) fn is_smb3_guaranteed_clear_cutscene(ram: &[u8], prg_ram: &[u8]) -> b
     false
 }
 
-/// Returns true during any SMB3 victory or boss-defeat cutscene where SMB3
-/// locks controls or plays death/fanfare timers without setting
-/// `Player_HaltTick` (`$0571`), so `stall_ticks` never falsely terminates a won
-/// stage (W1–W7 Airships ~757f, 1-F Boom Boom + Orb ~527f, 3-card match ~494f,
-/// Bowser pit-death & Princess Door unlock ~272f).
+/// Returns true during any SMB3 victory or boss-defeat sequence where
+/// `stall_ticks` should pause (including ROM-controllable Boom Boom explosion,
+/// Koopaling fleeing, and Bowser pit-fall/unlock phases, as well as locked
+/// post-objective celebrations) without suppressing live controller input during
+/// phases where the ROM still lets Mario move.
 #[inline]
-pub(crate) fn is_smb3_victory_cutscene(machine: &NesMachine) -> bool {
+pub(crate) fn is_smb3_victory_stall_paused(machine: &NesMachine) -> bool {
     let ram = machine.bus().ram();
     let prg_ram = machine.bus().cartridge().prg_ram();
     if is_smb3_guaranteed_clear_cutscene(ram, prg_ram) {
@@ -794,8 +809,9 @@ pub(crate) fn is_smb3_victory_cutscene(machine: &NesMachine) -> bool {
 #[inline]
 pub fn is_smb3_gameplay_active(machine: &NesMachine) -> bool {
     let ram = machine.bus().ram();
+    let prg_ram = machine.bus().cartridge().prg_ram();
     is_action_tileset(ram[ADDR_LEVEL_TILESET])
-        && ram[ADDR_STACK100] == STACK100_ACTIVE
+        && is_smb3_active_stage_irq(ram[ADDR_STACK100])
         && ram[ADDR_PLAYER_SPAWNED] != 0
         && ram[ADDR_PLAYER_DYING] == 0
         && ram[ADDR_EXIT_TO_MAP] == 0
@@ -803,7 +819,7 @@ pub fn is_smb3_gameplay_active(machine: &NesMachine) -> bool {
         && ram[ADDR_PLAYER_HALT_TICK] == 0
         && ram[ADDR_LEVEL_PAUSED] == 0
         && ram[ADDR_BOWSER_DEFEATED] == 0
-        && !is_smb3_victory_cutscene(machine)
+        && !is_smb3_guaranteed_clear_cutscene(ram, prg_ram)
 }
 
 #[inline]
@@ -965,30 +981,47 @@ pub(crate) fn is_smb3_enterable_door(tile: u8, ram: &[u8]) -> bool {
     tile == 0x43 || (tile == 0x42 && ram[ADDR_TILE_GROUP] == 1)
 }
 
+/// Matches Bank 8 `$BC69..$BC87`: returns true for sideways enterable pipe
+/// mouths (`$9E` in vertical rooms, falling through to `$B5` and flag-qualified
+/// `$BF` in both horizontal and vertical rooms).
+#[inline]
+pub(crate) fn is_sideways_enterable_pipe(tile: u8, ram: &[u8], prg_rom: &[u8]) -> bool {
+    if ram[ADDR_LEVEL_VERTICAL] != 0 && tile == 0x9e {
+        return true;
+    }
+    if tile == 0xb5 {
+        return true;
+    }
+    if tile == 0xbf {
+        let flags = prg_rom
+            .get(BANK8_PIPE_FLAGS_OFFSET + usize::from(ram[ADDR_TILE_GROUP]))
+            .copied()
+            .unwrap_or(0);
+        return (flags & 0x40) != 0;
+    }
+    false
+}
+
 /// Matches Bank 8 `$BC35..$BCF5`: returns true for enterable horizontal and
 /// vertical pipe mouth metatiles in the active tileset group (`$0560`) and
 /// orientation (`$03EF`).
 #[inline]
 pub(crate) fn is_smb3_enterable_pipe(tile: u8, ram: &[u8], prg_rom: &[u8]) -> bool {
+    if is_sideways_enterable_pipe(tile, ram, prg_rom) {
+        return true;
+    }
     let vertical = ram[ADDR_LEVEL_VERTICAL] != 0;
-    let group = usize::from(ram[ADDR_TILE_GROUP]);
     let flags = prg_rom
-        .get(BANK8_PIPE_FLAGS_OFFSET + group)
+        .get(BANK8_PIPE_FLAGS_OFFSET + usize::from(ram[ADDR_TILE_GROUP]))
         .copied()
         .unwrap_or(0);
-    let sideways = if vertical {
-        tile == 0x9e
-    } else {
-        tile == 0xb5 || (tile == 0xbf && (flags & 0x40) != 0)
-    };
-    let vert_pipe = (0xad..=0xb0).contains(&tile)
+    (0xad..=0xb0).contains(&tile)
         || ((0xbd..=0xbe).contains(&tile) && (flags & 0x80) != 0)
         || if vertical {
             (0x91..=0x92).contains(&tile)
         } else {
             (0xb3..=0xb4).contains(&tile)
-        };
-    sideways || vert_pipe
+        }
 }
 
 /// Returns true for the right-hand twin of a 2-tile-wide vertical enterable pipe
@@ -1002,25 +1035,6 @@ fn is_vertical_pipe_right_half(tile: u8) -> bool {
 #[inline]
 fn is_vertical_pipe_left_half(tile: u8) -> bool {
     matches!(tile, 0xad | 0xaf | 0xbd | 0xb3 | 0x91)
-}
-
-#[inline]
-fn is_sideways_enterable_pipe(tile: u8, ram: &[u8], prg_rom: &[u8]) -> bool {
-    let vertical = ram[ADDR_LEVEL_VERTICAL] != 0;
-    if vertical {
-        return tile == 0x9e;
-    }
-    if tile == 0xb5 {
-        return true;
-    }
-    if tile == 0xbf {
-        let flags = prg_rom
-            .get(BANK8_PIPE_FLAGS_OFFSET + usize::from(ram[ADDR_TILE_GROUP]))
-            .copied()
-            .unwrap_or(0);
-        return (flags & 0x40) != 0;
-    }
-    false
 }
 
 #[inline]
@@ -1038,9 +1052,11 @@ pub(crate) fn is_boss_defeated_or_dying(id: u8, slot: usize, ram: &[u8]) -> bool
 
 /// Returns the world Y-up position of the unlocked Princess Door in `8-Bowser`
 /// once Bowser (`Obj $18`) finishes its pit-death & unlock countdown (`$9A == 5`
-/// and `$0518 == 0`, matching Bank 1 `$BF78..$BF8F`: `$90 in $E4..$EB`, `$87 != 0`).
+/// and `$0518 == 0`, matching Bank 1 `$BF78..$BF8F`: `$90 in $E4..$EB`, `$87 != 0`),
+/// derived from the arena floor row at the doorway column (`row 23 -> Y = 360`
+/// Small Mario standing center on real `8-Bowser`).
 #[inline]
-fn bowser_princess_door_pos(ram: &[u8], world_h: f32) -> Option<Vec2> {
+fn bowser_princess_door_pos(ram: &[u8], prg_ram: &[u8], world_h: f32) -> Option<Vec2> {
     for slot in 0..OBJECT_SLOTS {
         if ram[ADDR_OBJ_STATE + slot] == 2
             && ram[ADDR_OBJ_ID + slot] == 0x18
@@ -1048,9 +1064,14 @@ fn bowser_princess_door_pos(ram: &[u8], world_h: f32) -> Option<Vec2> {
             && ram[ADDR_OBJ_TIMER + slot] == 0
         {
             let screen_base_x = i32::from(ram[ADDR_CAM_X_HI]) << 8;
+            let door_col = (screen_base_x + 0xe8) / 16;
             let door_x = (screen_base_x + 0xe8) as f32 + 8.0;
-            // Standing floor in Bowser's room is `wy = 0x170` (`368 px`), Small Mario center `392 px`.
-            return Some(Vec2::new(door_x, world_h - 392.0));
+            let floor_row = (20..27).find(|&row| {
+                let tile = read_smb3_tile(ram, prg_ram, door_col, row);
+                tile != 0 && tile_solidity(tile, prg_ram).0
+            });
+            let door_y_down = floor_row.map_or(360.0, |r| r as f32 * SMB3_TILE_PX - 8.0);
+            return Some(Vec2::new(door_x, world_h - door_y_down));
         }
     }
     None
@@ -1191,12 +1212,169 @@ fn stage_timer_seconds(ram: &[u8]) -> f32 {
 
 /// Standalone live observation builder shared by both training [`Smb3Adapter`]
 /// and live interactive NES play (`LiveSmb3Brain`).
+/// Tracks room-entry vertical progression direction (`descending` vs `ascending`)
+/// keyed by `(tileset, lay_ptr, obj_ptr)` so live client play and headless
+/// training always agree when descending past `Y = 512` (e.g. `5-2`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Smb3RoomDirection {
+    area_key: (u8, u16, u16),
+    initialized: bool,
+    descending: bool,
+}
+
+impl Smb3RoomDirection {
+    pub fn reset(&mut self) {
+        self.initialized = false;
+        self.descending = false;
+    }
+
+    pub fn observe(&mut self, machine: &NesMachine) -> bool {
+        let ram = machine.bus().ram();
+        let key = smb3_area_key(ram);
+        if !self.initialized || key != self.area_key {
+            let (_, wy) = player_world_xy(ram);
+            self.area_key = key;
+            self.initialized = true;
+            self.descending = ram[ADDR_LEVEL_VERTICAL] != 0 && wy < 512;
+        }
+        ram[ADDR_LEVEL_VERTICAL] != 0 && self.descending
+    }
+}
+
+#[inline]
+fn smb3_area_key(ram: &[u8]) -> (u8, u16, u16) {
+    let lay_ptr =
+        u16::from(ram[ADDR_REAL_LAY_PTR_LO]) | (u16::from(ram[ADDR_REAL_LAY_PTR_HI]) << 8);
+    let obj_ptr = u16::from(ram[ADDR_LAY_PTR_LO]) | (u16::from(ram[ADDR_LAY_PTR_HI]) << 8);
+    (ram[ADDR_LEVEL_TILESET], lay_ptr, obj_ptr)
+}
+
+/// Shared final-screen eligibility check for horizontal rooms, including
+/// legitimate one-screen rooms where `Horz_Scroll_Max ($0022) == 0` (e.g. `5-3`).
+#[inline]
+fn horz_end_screen_x(ram: &[u8]) -> Option<i32> {
+    if ram[ADDR_LEVEL_VERTICAL] != 0 {
+        return None;
+    }
+    let end_x = i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 256;
+    let (wx, _) = player_world_xy(ram);
+    (wx >= end_x - 64).then_some(end_x)
+}
+
+#[inline]
+fn vertical_bottom_end_row(ram: &[u8]) -> i32 {
+    if ram[ADDR_HORZ_SCROLL_MAX] > 0 {
+        (i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 15 - 5).max(15)
+    } else {
+        165
+    }
+}
+
+#[inline]
+fn smb3_viewport_bounds(ram: &[u8], vertical: bool) -> (i32, usize, i32) {
+    let (wx, wy) = player_world_xy(ram);
+    let center_col = wx.div_euclid(16);
+    let center_row = (wy + 16).div_euclid(16);
+    let cam_x = (i32::from(ram[ADDR_CAM_X_HI]) << 8) | i32::from(ram[ADDR_CAM_X_LO]);
+    let (min_col, grid_cols) = if vertical {
+        (0, 16)
+    } else if wx >= cam_x - 16 && wx <= cam_x + 272 {
+        ((cam_x.div_euclid(16) - 1).max(0), SMB3_GRID_COLS)
+    } else {
+        (center_col - (SMB3_GRID_COLS as i32) / 2, SMB3_GRID_COLS)
+    };
+    let max_row_down = center_row + (SMB3_GRID_ROWS as i32) / 2;
+    (min_col, grid_cols, max_row_down)
+}
+
+/// Evaluates whether a single `(col, row_down)` tile is the canonical portal
+/// landmark for an enterable door or enterable pipe mouth (deduplicating 2-tile
+/// vertical pipe mouths and 2-tile doors).
+#[inline]
+fn canonical_portal_pos(
+    ram: &[u8],
+    prg_ram: &[u8],
+    prg_rom: &[u8],
+    col: i32,
+    row_down: i32,
+    tile: u8,
+    world_h: f32,
+) -> Option<Vec2> {
+    let is_door = is_smb3_enterable_door(tile, ram);
+    let is_pipe = !is_door && is_smb3_enterable_pipe(tile, ram, prg_rom);
+    if !is_door && !is_pipe {
+        return None;
+    }
+    if is_pipe
+        && is_vertical_pipe_right_half(tile)
+        && is_vertical_pipe_left_half(read_smb3_tile(ram, prg_ram, col - 1, row_down))
+    {
+        return None;
+    }
+    if is_door && is_smb3_enterable_door(read_smb3_tile(ram, prg_ram, col, row_down + 1), ram) {
+        return None;
+    }
+    let center_x_off = if is_pipe
+        && is_vertical_pipe_left_half(tile)
+        && is_vertical_pipe_right_half(read_smb3_tile(ram, prg_ram, col + 1, row_down))
+    {
+        16.0
+    } else {
+        8.0
+    };
+    Some(Vec2::new(
+        col as f32 * SMB3_TILE_PX + center_x_off,
+        world_h - (row_down as f32 * SMB3_TILE_PX + 8.0),
+    ))
+}
+
+#[inline]
+fn update_end_portal_candidate(
+    ram: &[u8],
+    descending: bool,
+    origin: Vec2,
+    col: i32,
+    row_down: i32,
+    ppos: Vec2,
+    end_portal_pos: &mut Option<Vec2>,
+) {
+    if let Some(end_screen_x) = horz_end_screen_x(ram) {
+        if (col * 16) >= end_screen_x && end_portal_pos.is_none_or(|p| ppos.x > p.x) {
+            *end_portal_pos = Some(ppos);
+        }
+    } else if ram[ADDR_LEVEL_VERTICAL] != 0 {
+        let on_vert_end = if descending {
+            row_down >= vertical_bottom_end_row(ram)
+        } else {
+            row_down <= 20
+        };
+        if on_vert_end
+            && end_portal_pos
+                .is_none_or(|p| (ppos - origin).length_squared() < (p - origin).length_squared())
+        {
+            *end_portal_pos = Some(ppos);
+        }
+    }
+}
+
 pub fn build_smb3_observation(
     machine: &NesMachine,
     prev_controls: Smb3Controls,
     out: &mut CreatureObservation,
 ) -> Result<(), &'static str> {
     build_smb3_observation_with_direction(machine, prev_controls, None, out)
+}
+
+/// Builds an SMB3 observation using a persistent [`Smb3RoomDirection`] tracker
+/// so live client play matches training across vertical midpoints (e.g. `5-2`).
+pub fn build_smb3_observation_tracked(
+    machine: &NesMachine,
+    prev_controls: Smb3Controls,
+    room_direction: &mut Smb3RoomDirection,
+    out: &mut CreatureObservation,
+) -> Result<(), &'static str> {
+    let desc = room_direction.observe(machine);
+    build_smb3_observation_with_direction(machine, prev_controls, Some(desc), out)
 }
 
 fn build_smb3_observation_with_direction(
@@ -1232,20 +1410,10 @@ fn build_smb3_observation_with_direction(
     // 256 px screen with scroll margin, avoiding ego-centered lookahead clipping
     // during P-speed jumps), falling back to an ego-centered window on synthetic
     // RAM tests without camera state.
-    let (wx, wy) = player_world_xy(ram);
+    let (_, wy) = player_world_xy(ram);
     let descending = vertical && vertical_descending_hint.unwrap_or(wy < 512);
     let feet_row = (wy + 31).div_euclid(16);
-    let center_col = wx.div_euclid(16);
-    let center_row = (wy + 16).div_euclid(16);
-    let cam_x = (i32::from(ram[ADDR_CAM_X_HI]) << 8) | i32::from(ram[ADDR_CAM_X_LO]);
-    let (min_col, grid_cols) = if vertical {
-        (0, 16)
-    } else if wx >= cam_x - 16 && wx <= cam_x + 272 {
-        ((cam_x.div_euclid(16) - 1).max(0), SMB3_GRID_COLS)
-    } else {
-        (center_col - (SMB3_GRID_COLS as i32) / 2, SMB3_GRID_COLS)
-    };
-    let max_row_down = center_row + (SMB3_GRID_ROWS as i32) / 2;
+    let (min_col, grid_cols, max_row_down) = smb3_viewport_bounds(ram, vertical);
     let min_row_down = max_row_down - (SMB3_GRID_ROWS as i32) + 1;
 
     let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
@@ -1274,8 +1442,6 @@ fn build_smb3_observation_with_direction(
         }
     };
 
-    let end_screen_x = i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 256;
-    let near_horz_end = !vertical && end_screen_x > 0 && wx >= end_screen_x - 64;
     let mut end_portal_pos: Option<Vec2> = None;
 
     for (gr, solid_row) in solid_rows.iter_mut().enumerate().take(SMB3_GRID_ROWS) {
@@ -1296,32 +1462,12 @@ fn build_smb3_observation_with_direction(
             // Expose enterable doors and enterable pipe mouths as room portals
             // (`ObjectKind::ClockExit`, `active_frame: false`) while preserving
             // full solidity on enterable pipes in `solid_rows`.
-            let is_door = is_smb3_enterable_door(tile, ram);
-            let is_pipe = !is_door && is_smb3_enterable_pipe(tile, ram, prg_rom);
-            if is_door || is_pipe {
-                // Skip the right-hand twin of a 2-tile vertical pipe when its left twin is present.
-                let skip_dup_pipe = is_pipe
-                    && is_vertical_pipe_right_half(tile)
-                    && is_vertical_pipe_left_half(read_smb3_tile(ram, prg_ram, col - 1, row_down));
-                // Skip upper tile of a 2-tile-tall door when the tile below is also a door.
-                let skip_dup_door = is_door
-                    && is_smb3_enterable_door(read_smb3_tile(ram, prg_ram, col, row_down + 1), ram);
-                if !skip_dup_pipe && !skip_dup_door {
-                    let center_x_off = if is_pipe
-                        && is_vertical_pipe_left_half(tile)
-                        && is_vertical_pipe_right_half(read_smb3_tile(
-                            ram,
-                            prg_ram,
-                            col + 1,
-                            row_down,
-                        )) {
-                        16.0
-                    } else {
-                        8.0
-                    };
-                    let tx = col as f32 * SMB3_TILE_PX + center_x_off;
-                    let ty = world_h - (row_down as f32 * SMB3_TILE_PX + 8.0);
-                    let ppos = Vec2::new(tx, ty);
+            let is_portal_tile =
+                is_smb3_enterable_door(tile, ram) || is_smb3_enterable_pipe(tile, ram, prg_rom);
+            if is_portal_tile {
+                if let Some(ppos) =
+                    canonical_portal_pos(ram, prg_ram, prg_rom, col, row_down, tile, world_h)
+                {
                     if portal_len < portal_objects.len() {
                         portal_objects[portal_len] = NesObject {
                             kind: ObjectKind::ClockExit,
@@ -1334,29 +1480,15 @@ fn build_smb3_observation_with_direction(
                         };
                         portal_len += 1;
                     }
-                    if near_horz_end && (col * 16) >= end_screen_x {
-                        if end_portal_pos.is_none_or(|p| ppos.x > p.x) {
-                            end_portal_pos = Some(ppos);
-                        }
-                    } else if vertical {
-                        let vert_bottom_row = if ram[ADDR_HORZ_SCROLL_MAX] > 0 {
-                            (i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 15 - 5).max(15)
-                        } else {
-                            165
-                        };
-                        let on_vert_end = if descending {
-                            row_down >= vert_bottom_row
-                        } else {
-                            row_down <= 20
-                        };
-                        if on_vert_end
-                            && end_portal_pos.is_none_or(|p| {
-                                (ppos - origin).length_squared() < (p - origin).length_squared()
-                            })
-                        {
-                            end_portal_pos = Some(ppos);
-                        }
-                    }
+                    update_end_portal_candidate(
+                        ram,
+                        descending,
+                        origin,
+                        col,
+                        row_down,
+                        ppos,
+                        &mut end_portal_pos,
+                    );
                 }
             } else if tile == 0x40 || tile == 0x85 || tile == 0xf2 {
                 // Surface high-signal interactive tiles (coins, vines, P-switch blocks).
@@ -1403,7 +1535,7 @@ fn build_smb3_observation_with_direction(
 
     let mut boss_pos: Option<Vec2> = None;
     let mut boss_hp_fraction = 0.0_f32;
-    let mut goal_pos: Option<Vec2> = bowser_princess_door_pos(ram, world_h);
+    let mut goal_pos: Option<Vec2> = bowser_princess_door_pos(ram, prg_ram, world_h);
     if let Some(door_pos) = goal_pos {
         push_obj(NesObject {
             kind: ObjectKind::ClockExit,
@@ -1664,16 +1796,34 @@ struct AreaProgressRecord {
     key: (u8, u16, u16),
     max_pos: i32,
     best_delta: u32,
+    /// Caps scored credit while inside a mid-stage sub-area (e.g. `1-1` bonus
+    /// room or `1-3` Coin Heaven) so stalling or dying inside a bonus room can
+    /// never outscore reaching the parent room's exit; lifted as soon as the
+    /// sub-area reveals a goal/boss or advances past it.
+    provisional_cap: Option<u32>,
     descending: bool,
     counted_bonus: bool,
     detour_closed: bool,
 }
 
+impl AreaProgressRecord {
+    #[inline]
+    fn scored_delta(&self) -> u32 {
+        if self.detour_closed {
+            0
+        } else if let Some(cap) = self.provisional_cap {
+            self.best_delta.min(cap)
+        } else {
+            self.best_delta
+        }
+    }
+}
+
 /// Computes an honest horizontal progress clamp (`max_valid_x`) when a stage
 /// goal (`$41` Goal Card, `$4A` Orb, `$52` Chest, `$35` item, `$10` Magic Wand)
-/// or an end-of-room portal (exit pipe/door on the final scroll screen) is
-/// active, so running past/under the objective into the right wall earns zero
-/// extra distance or stall resets.
+/// or an end-of-room portal (exit pipe/door on the final scroll screen, including
+/// one-screen `$0022 == 0` rooms like `5-3`) is active, so running past/under
+/// the objective into the right wall earns zero extra distance or stall resets.
 fn horizontal_area_x_cap(ram: &[u8], prg_ram: &[u8], prg_rom: &[u8]) -> Option<i32> {
     if ram[ADDR_LEVEL_VERTICAL] != 0 {
         return None;
@@ -1710,11 +1860,8 @@ fn horizontal_area_x_cap(ram: &[u8], prg_ram: &[u8], prg_rom: &[u8]) -> Option<i
         return cap;
     }
 
-    let end_screen_x = i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 256;
-    let (wx, wy) = player_world_xy(ram);
-    if end_screen_x <= 0 || wx < end_screen_x - 64 {
-        return None;
-    }
+    let end_screen_x = horz_end_screen_x(ram)?;
+    let (_, wy) = player_world_xy(ram);
     let min_col = end_screen_x / 16;
     let max_col = ((end_screen_x + 256) / 16).min(240);
     let center_row = (wy + 16).div_euclid(16);
@@ -1761,10 +1908,10 @@ fn resolve_smb3_goal_yup(machine: &NesMachine, vertical_descending_hint: Option<
     let prg_ram = machine.bus().cartridge().prg_ram();
     let prg_rom = machine.bus().cartridge().image().prg_rom();
     let (origin, world_h, vertical) = player_center_yup(ram);
-    let (wx, wy) = player_world_xy(ram);
+    let (_, wy) = player_world_xy(ram);
     let descending = vertical && vertical_descending_hint.unwrap_or(wy < 512);
 
-    if let Some(door_pos) = bowser_princess_door_pos(ram, world_h) {
+    if let Some(door_pos) = bowser_princess_door_pos(ram, prg_ram, world_h) {
         return door_pos;
     }
 
@@ -1805,20 +1952,8 @@ fn resolve_smb3_goal_yup(machine: &NesMachine, vertical_descending_hint: Option<
         return bp;
     }
 
-    // Check end-screen portals (matching `build_smb3_observation_with_direction`).
-    let end_screen_x = i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 256;
-    let near_horz_end = !vertical && end_screen_x > 0 && wx >= end_screen_x - 64;
-    if near_horz_end || vertical {
-        let center_col = wx.div_euclid(16);
-        let center_row = (wy + 16).div_euclid(16);
-        let (min_col, grid_cols) = if vertical {
-            (0, 16)
-        } else if wx >= cam_x - 16 && wx <= cam_x + 272 {
-            ((cam_x.div_euclid(16) - 1).max(0), SMB3_GRID_COLS)
-        } else {
-            (center_col - (SMB3_GRID_COLS as i32) / 2, SMB3_GRID_COLS)
-        };
-        let max_row_down = center_row + (SMB3_GRID_ROWS as i32) / 2;
+    if horz_end_screen_x(ram).is_some() || vertical {
+        let (min_col, grid_cols, max_row_down) = smb3_viewport_bounds(ram, vertical);
         let mut end_portal_pos: Option<Vec2> = None;
         for gr in 0..SMB3_GRID_ROWS {
             let row_down = max_row_down - gr as i32;
@@ -1828,56 +1963,18 @@ fn resolve_smb3_goal_yup(machine: &NesMachine, vertical_descending_hint: Option<
                 if tile == 0 {
                     continue;
                 }
-                let is_door = is_smb3_enterable_door(tile, ram);
-                let is_pipe = !is_door && is_smb3_enterable_pipe(tile, ram, prg_rom);
-                if !is_door && !is_pipe {
-                    continue;
-                }
-                if is_pipe
-                    && is_vertical_pipe_right_half(tile)
-                    && is_vertical_pipe_left_half(read_smb3_tile(ram, prg_ram, col - 1, row_down))
+                if let Some(ppos) =
+                    canonical_portal_pos(ram, prg_ram, prg_rom, col, row_down, tile, world_h)
                 {
-                    continue;
-                }
-                if is_door
-                    && is_smb3_enterable_door(read_smb3_tile(ram, prg_ram, col, row_down + 1), ram)
-                {
-                    continue;
-                }
-                let center_x_off = if is_pipe
-                    && is_vertical_pipe_left_half(tile)
-                    && is_vertical_pipe_right_half(read_smb3_tile(ram, prg_ram, col + 1, row_down))
-                {
-                    16.0
-                } else {
-                    8.0
-                };
-                let ppos = Vec2::new(
-                    col as f32 * SMB3_TILE_PX + center_x_off,
-                    world_h - (row_down as f32 * SMB3_TILE_PX + 8.0),
-                );
-                if near_horz_end && (col * 16) >= end_screen_x {
-                    if end_portal_pos.is_none_or(|p| ppos.x > p.x) {
-                        end_portal_pos = Some(ppos);
-                    }
-                } else if vertical {
-                    let vert_bottom_row = if ram[ADDR_HORZ_SCROLL_MAX] > 0 {
-                        (i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 15 - 5).max(15)
-                    } else {
-                        165
-                    };
-                    let on_vert_end = if descending {
-                        row_down >= vert_bottom_row
-                    } else {
-                        row_down <= 20
-                    };
-                    if on_vert_end
-                        && end_portal_pos.is_none_or(|p| {
-                            (ppos - origin).length_squared() < (p - origin).length_squared()
-                        })
-                    {
-                        end_portal_pos = Some(ppos);
-                    }
+                    update_end_portal_candidate(
+                        ram,
+                        descending,
+                        origin,
+                        col,
+                        row_down,
+                        ppos,
+                        &mut end_portal_pos,
+                    );
                 }
             }
         }
@@ -1905,11 +2002,14 @@ pub struct Smb3Adapter {
     max_lives: u8,
     current_area_key: (u8, u16, u16),
     area_records: Vec<AreaProgressRecord>,
+    last_active_near_end: bool,
+    last_active_remaining_px: Option<u32>,
     stage_bonus_px: u32,
+    boss_progress_px: u32,
     completed_px: u32,
     best_total_px: u32,
-    boss_best_hits: u8,
     bowser_initial_floor_bricks: Option<u16>,
+    bowser_last_floor_bricks: Option<u16>,
     stage_clear_latched: bool,
     awaiting_next_stage: bool,
     prepared_next_stage: bool,
@@ -1929,11 +2029,14 @@ impl Smb3Adapter {
             max_lives: 4,
             current_area_key: (0, 0, 0),
             area_records: Vec::new(),
+            last_active_near_end: false,
+            last_active_remaining_px: None,
             stage_bonus_px: 0,
+            boss_progress_px: 0,
             completed_px: 0,
             best_total_px: 0,
-            boss_best_hits: 0,
             bowser_initial_floor_bricks: None,
+            bowser_last_floor_bricks: None,
             stage_clear_latched: false,
             awaiting_next_stage: false,
             prepared_next_stage: false,
@@ -1960,10 +2063,7 @@ impl Smb3Adapter {
     }
 
     fn current_area_key(ram: &[u8]) -> (u8, u16, u16) {
-        let lay_ptr =
-            u16::from(ram[ADDR_REAL_LAY_PTR_LO]) | (u16::from(ram[ADDR_REAL_LAY_PTR_HI]) << 8);
-        let obj_ptr = u16::from(ram[ADDR_LAY_PTR_LO]) | (u16::from(ram[ADDR_LAY_PTR_HI]) << 8);
-        (ram[ADDR_LEVEL_TILESET], lay_ptr, obj_ptr)
+        smb3_area_key(ram)
     }
 
     fn current_axis_pos(ram: &[u8], descending: bool) -> i32 {
@@ -1982,36 +2082,59 @@ impl Smb3Adapter {
             .map(|r| r.descending)
     }
 
-    fn active_boss_hits(&mut self, ram: &[u8], prg_ram: &[u8]) -> u8 {
-        let mut best = 0_u8;
+    /// Updates bounded, monotonic boss progress (Koopaling/Boom Boom/Bowser HP
+    /// hits plus per-brick floor destruction on `8-Bowser`) and returns true
+    /// whenever new boss damage or brick destruction occurred so `stall_ticks`
+    /// resets immediately even on a 2-tile Bowser slam.
+    fn update_boss_progress(&mut self, ram: &[u8], prg_ram: &[u8]) -> bool {
+        let mut target_px = self.boss_progress_px;
+        let mut newly_broken_bricks = false;
         for slot in 0..OBJECT_SLOTS {
-            if ram[ADDR_OBJ_STATE + slot] == 2 {
-                let id = ram[ADDR_OBJ_ID + slot];
-                if is_boss_object(id) {
-                    let (mut hits, _) = boss_damage_and_hp(id, slot, ram, prg_ram);
-                    if id == 0x18
-                        && ram[ADDR_OBJ_VAR4 + slot] <= 1
-                        && ram[ADDR_PLAYER_X_HI] == ram[ADDR_OBJ_X_HI + slot]
-                    {
-                        let solid_now =
-                            count_bowser_floor_bricks(ram, prg_ram, ram[ADDR_OBJ_X_HI + slot]);
-                        let init = *self.bowser_initial_floor_bricks.get_or_insert(solid_now);
-                        let broken = init.saturating_sub(solid_now);
-                        let brick_steps = ((broken / 4).min(4)) as u8;
-                        hits = hits.max(brick_steps);
-                    }
-                    best = best.max(hits);
+            if ram[ADDR_OBJ_STATE + slot] != 2 {
+                continue;
+            }
+            let id = ram[ADDR_OBJ_ID + slot];
+            if !is_boss_object(id) {
+                continue;
+            }
+            let (hits, _) = boss_damage_and_hp(id, slot, ram, prg_ram);
+            target_px = target_px.max(u32::from(hits) * SMB3_BOSS_HIT_PX);
+            if id == 0x18
+                && ram[ADDR_OBJ_VAR4 + slot] <= 1
+                && ram[ADDR_PLAYER_X_HI] == ram[ADDR_OBJ_X_HI + slot]
+            {
+                let solid_now = count_bowser_floor_bricks(ram, prg_ram, ram[ADDR_OBJ_X_HI + slot]);
+                let init = *self.bowser_initial_floor_bricks.get_or_insert(solid_now);
+                let last = *self.bowser_last_floor_bricks.get_or_insert(solid_now);
+                if solid_now < last {
+                    self.bowser_last_floor_bricks = Some(solid_now);
+                    newly_broken_bricks = true;
                 }
+                let broken = init.saturating_sub(solid_now);
+                // Bounded monotonic partial credit (16 px/brick, capped at 4 hits = 512 px),
+                // reserving the final 5th hit (+128 px) for verified pit-kill ($9A >= 2).
+                let brick_px = (u32::from(broken) * 16).min(4 * SMB3_BOSS_HIT_PX);
+                target_px = target_px.max(brick_px);
             }
         }
-        best
+        let gained = target_px > self.boss_progress_px;
+        if gained {
+            self.boss_progress_px = target_px;
+        }
+        gained || newly_broken_bricks
     }
 
     fn stage_area_px(&self) -> u32 {
         self.area_records
             .iter()
-            .filter(|r| !r.detour_closed)
-            .fold(0_u32, |acc, r| acc.saturating_add(r.best_delta))
+            .fold(0_u32, |acc, r| acc.saturating_add(r.scored_delta()))
+    }
+
+    fn current_total_px(&self) -> u32 {
+        self.completed_px
+            .saturating_add(self.stage_bonus_px)
+            .saturating_add(self.boss_progress_px)
+            .saturating_add(self.stage_area_px())
     }
 
     fn init_stage_area_record(&mut self, ram: &[u8]) {
@@ -2025,11 +2148,15 @@ impl Smb3Adapter {
             key,
             max_pos: pos,
             best_delta: 0,
+            provisional_cap: None,
             descending,
             counted_bonus: false,
             detour_closed: false,
         });
+        self.last_active_near_end = false;
+        self.last_active_remaining_px = None;
         self.bowser_initial_floor_bricks = None;
+        self.bowser_last_floor_bricks = None;
     }
 
     fn progress_snapshot(&self, tick: u64, outcome: Option<ClockDuckOutcome>) -> DuckProgress {
@@ -2239,9 +2366,9 @@ impl NesGameAdapter for Smb3Adapter {
         self.max_lives = ram[ADDR_PLAYER_LIVES];
         self.init_stage_area_record(ram);
         self.stage_bonus_px = 0;
+        self.boss_progress_px = 0;
         self.completed_px = 0;
         self.best_total_px = 0;
-        self.boss_best_hits = 0;
         self.stage_clear_latched = false;
         self.awaiting_next_stage = false;
         self.prepared_next_stage = false;
@@ -2261,6 +2388,7 @@ impl NesGameAdapter for Smb3Adapter {
         let prg_ram = machine.bus().cartridge().prg_ram();
         let prg_rom = machine.bus().cartridge().image().prg_rom();
         let active = is_smb3_gameplay_active(machine);
+        let stall_paused = is_smb3_victory_stall_paused(machine);
 
         // Strict 1-life rule: track peak lives so collecting a 1-Up never masks
         // a later life loss, and end immediately on dying animation or failed map return.
@@ -2273,22 +2401,13 @@ impl NesGameAdapter for Smb3Adapter {
         }
         self.max_lives = self.max_lives.max(lives);
 
-        // Award boss-defeat hits even on the transition frame into the boss
-        // explosion/fleeing/pit-death cutscene so stall_ticks resets cleanly
-        // before the Orb/Wand/Princess Door phase begins.
+        // Award boss hits and Bowser floor-brick breaks even during boss-defeat
+        // transitions so stall_ticks resets immediately (including 2-tile slams).
+        let mut boss_made_progress = false;
         if !self.awaiting_next_stage && !self.stage_clear_latched {
-            let hits = self.active_boss_hits(ram, prg_ram);
-            if hits > self.boss_best_hits {
-                let gained = u32::from(hits - self.boss_best_hits) * SMB3_BOSS_HIT_PX;
-                self.boss_best_hits = hits;
-                self.stage_bonus_px = self.stage_bonus_px.saturating_add(gained);
-                let total = self
-                    .completed_px
-                    .saturating_add(self.stage_bonus_px)
-                    .saturating_add(self.stage_area_px());
-                if total > self.best_total_px {
-                    self.best_total_px = total;
-                }
+            boss_made_progress = self.update_boss_progress(ram, prg_ram);
+            if boss_made_progress {
+                self.best_total_px = self.current_total_px();
                 self.stall_ticks = 0;
             }
         }
@@ -2309,15 +2428,14 @@ impl NesGameAdapter for Smb3Adapter {
             self.stage_clear_latched = true;
             self.stages_cleared = self.stages_cleared.saturating_add(1);
             self.completed_px = self
-                .completed_px
-                .saturating_add(self.stage_bonus_px)
-                .saturating_add(self.stage_area_px())
+                .current_total_px()
                 .saturating_add(SMB3_STAGE_CLEAR_BONUS_PX);
             self.area_records.clear();
             self.stage_bonus_px = 0;
-            self.boss_best_hits = 0;
+            self.boss_progress_px = 0;
             self.bowser_initial_floor_bricks = None;
-            self.best_total_px = self.best_total_px.max(self.completed_px);
+            self.bowser_last_floor_bricks = None;
+            self.best_total_px = self.completed_px;
             self.stall_ticks = 0;
 
             if self.stages_cleared >= target || ram[ADDR_BOWSER_DEFEATED] != 0 {
@@ -2343,7 +2461,8 @@ impl NesGameAdapter for Smb3Adapter {
                     self.stage_clear_latched = false;
                     self.init_stage_area_record(ram);
                     self.stage_bonus_px = 0;
-                    self.boss_best_hits = 0;
+                    self.boss_progress_px = 0;
+                    self.best_total_px = self.completed_px;
                     self.stall_ticks = 0;
                 } else {
                     if tick >= self.max_ticks() {
@@ -2354,11 +2473,11 @@ impl NesGameAdapter for Smb3Adapter {
             }
 
             self.active_ticks = self.active_ticks.saturating_add(1);
+            let mut local_progress = boss_made_progress;
 
             // Track per-sub-area high-water mark keyed by `(tileset, lay_ptr, obj_ptr)` so
             // revisiting a room through doors or pipes never re-earns distance, and returning
-            // from an optional round-trip bonus room closes that detour so it cannot stack on
-            // top of the main path.
+            // from an optional round-trip bonus room rolls back its provisional credit cleanly.
             let key = Self::current_area_key(ram);
             if key != self.current_area_key {
                 self.current_area_key = key;
@@ -2384,40 +2503,86 @@ impl NesGameAdapter for Smb3Adapter {
                         rec.detour_closed = true;
                     }
                 } else {
+                    // Promote any open provisional parent room once the player progresses
+                    // onward into a further unvisited room.
+                    for rec in &mut self.area_records {
+                        if !rec.detour_closed {
+                            rec.provisional_cap = None;
+                        }
+                    }
                     let (_, wy) = player_world_xy(ram);
                     let descending = ram[ADDR_LEVEL_VERTICAL] != 0 && wy < 512;
                     let start_pos = Self::current_axis_pos(ram, descending);
+                    let award_bonus = self.last_active_near_end;
+                    let provisional_cap = if award_bonus {
+                        None
+                    } else {
+                        self.last_active_remaining_px
+                    };
                     self.area_records.push(AreaProgressRecord {
                         key,
                         max_pos: start_pos,
                         best_delta: 0,
+                        provisional_cap,
                         descending,
-                        counted_bonus: true,
+                        counted_bonus: award_bonus,
                         detour_closed: false,
                     });
-                    self.stage_bonus_px = self.stage_bonus_px.saturating_add(SMB3_SUBAREA_BONUS_PX);
+                    if award_bonus {
+                        self.stage_bonus_px =
+                            self.stage_bonus_px.saturating_add(SMB3_SUBAREA_BONUS_PX);
+                    }
+                    local_progress = true;
                 }
             }
 
+            let has_goal_or_boss = (0..OBJECT_SLOTS).any(|s| {
+                ram[ADDR_OBJ_STATE + s] == 2
+                    && (is_goal_object(ram[ADDR_OBJ_ID + s])
+                        || is_boss_object(ram[ADDR_OBJ_ID + s]))
+            }) || (0..SPECIAL_SLOTS)
+                .any(|s| prg_ram[WRAM_SPECIAL_ID_OFF + s] == SPECIAL_ID_MAGIC_WAND);
+
             let cap_now = horizontal_area_x_cap(ram, prg_ram, prg_rom);
             if let Some(rec) = self.area_records.iter_mut().find(|r| r.key == key) {
+                if has_goal_or_boss {
+                    rec.provisional_cap = None;
+                }
                 let axis_pos = Self::current_axis_pos(ram, rec.descending);
                 let effective_pos = cap_now.map_or(axis_pos, |cap| axis_pos.min(cap));
                 if effective_pos > rec.max_pos {
                     let gained = (effective_pos - rec.max_pos) as u32;
                     rec.max_pos = effective_pos;
                     rec.best_delta = rec.best_delta.saturating_add(gained);
+                    local_progress = true;
+                }
+                let (wx, wy) = player_world_xy(ram);
+                if ram[ADDR_LEVEL_VERTICAL] != 0 {
+                    let row = (wy + 16).div_euclid(16);
+                    self.last_active_near_end = if rec.descending {
+                        row >= vertical_bottom_end_row(ram)
+                    } else {
+                        row <= 20
+                    };
+                    self.last_active_remaining_px = None;
+                } else {
+                    let end_x = i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 256;
+                    self.last_active_near_end = wx >= end_x - 64;
+                    let remaining = (end_x + 112)
+                        .saturating_sub(rec.max_pos)
+                        .saturating_sub(64)
+                        .max(0) as u32;
+                    self.last_active_remaining_px = Some(remaining);
                 }
             }
 
-            let total = self
-                .completed_px
-                .saturating_add(self.stage_bonus_px)
-                .saturating_add(self.stage_area_px());
-            if total > self.best_total_px {
-                self.best_total_px = total;
+            // Recompute committed progress from the active non-detour path so closing
+            // an optional bonus room never leaves excess detour credit frozen in score.
+            self.best_total_px = self.current_total_px();
+
+            if local_progress {
                 self.stall_ticks = 0;
-            } else {
+            } else if !stall_paused {
                 self.stall_ticks = self.stall_ticks.saturating_add(1);
             }
 
@@ -2528,10 +2693,8 @@ impl NesGameAdapter for Smb3Adapter {
                 action: false,
             });
         }
-        let end_screen_x = i32::from(ram[ADDR_HORZ_SCROLL_MAX]) * 256;
         if grounded
-            && end_screen_x > 0
-            && wx >= end_screen_x - 32
+            && horz_end_screen_x(ram).is_some_and(|end_x| wx >= end_x - 32)
             && is_smb3_enterable_pipe(tile_at_feet, ram, prg_rom)
             && !is_sideways_enterable_pipe(tile_at_feet, ram, prg_rom)
         {
@@ -2541,6 +2704,25 @@ impl NesGameAdapter for Smb3Adapter {
                 jump: false,
                 action: false,
             });
+        }
+
+        // If Mario jumped past an end-screen portal (e.g. 5-3 one-screen vertical pipe
+        // or Airship deck pipe), walk back left and hop onto it rather than running into
+        // the right wall.
+        if horz_end_screen_x(ram).is_some() {
+            let goal_x =
+                resolve_smb3_goal_yup(machine, self.current_vertical_descending()).x as i32;
+            let dx = goal_x - (wx + 8);
+            if dx < -12 {
+                let wall_left =
+                    tile_solidity(read_smb3_tile(ram, prg_ram, col - 1, feet_row - 1), prg_ram).1;
+                return CreatureAction::Smb3(Smb3Controls {
+                    move_x_milli: -1000,
+                    move_y_milli: 0,
+                    jump: if grounded { wall_left } else { rising },
+                    action: false,
+                });
+            }
         }
 
         let tile_ahead = read_smb3_tile(ram, prg_ram, col + 1, feet_row - 1);
