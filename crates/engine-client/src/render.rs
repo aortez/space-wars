@@ -468,13 +468,7 @@ fn rotated_triangle(center: RenderPoint, radius: f32, angle: f32) -> Vec<RenderP
 
 fn text_primitive(text: &RenderText, camera: Camera2, viewport: Viewport) -> ScenePrimitive {
     let projected = project_point(camera, viewport, text.position);
-    let (x, y) = match text.anchor {
-        TextAnchor::TopLeft => (projected.x, projected.y),
-        TextAnchor::Center => (
-            projected.x - text.text.len() as f32 * text.size * 0.25,
-            projected.y - text.size * 0.5,
-        ),
-    };
+    let text_centered = matches!(text.anchor, TextAnchor::Center);
 
     ScenePrimitive {
         x: viewport.x,
@@ -484,8 +478,9 @@ fn text_primitive(text: &RenderText, camera: Camera2, viewport: Viewport) -> Sce
         text: text.text.as_str().into(),
         color: brush(text.color),
         font_size: text.size,
-        text_x: x,
-        text_y: y,
+        text_x: projected.x,
+        text_y: projected.y,
+        text_centered,
     }
 }
 
@@ -542,7 +537,26 @@ mod tests {
         assert_eq!(overlay[0].x, 0.0);
         assert_eq!(overlay[1].x, 640.0);
         assert_eq!(overlay[0].text_x, overlay[1].text_x);
+        assert!(!overlay[0].text_centered);
         assert!(raster_text_overlay(&frames, viewport, FrameLayout::SpacewarsLocalPlay).is_empty());
+
+        let mut centered_frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 20.0));
+        centered_frame.push_primitive(
+            221,
+            RenderPrimitive::Text(RenderText {
+                position: RenderPoint::ZERO,
+                text: "Centered bubble".into(),
+                color: RenderColor::WHITE,
+                size: 15.0,
+                anchor: TextAnchor::Center,
+            }),
+        );
+        let centered =
+            raster_text_overlay(&[centered_frame], viewport, FrameLayout::EqualHorizontal);
+        assert_eq!(centered.len(), 1);
+        assert!(centered[0].text_centered);
+        assert_close(centered[0].text_x, 640.0);
+        assert_close(centered[0].text_y, 360.0);
     }
 
     fn assert_close(actual: f32, expected: f32) {

@@ -106,6 +106,35 @@ fn effective_spec<'a>(
     Some(trimmed)
 }
 
+thread_local! {
+    static IGNORE_AMBIENT_BRAIN_ENV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Thread-scoped guard suppressing ambient `SPACEWARS_*_BRAIN` env overrides
+/// during deterministic offline filming (`engine-client --film`).
+pub(crate) struct AmbientBrainEnvGuard(bool);
+
+impl AmbientBrainEnvGuard {
+    pub(crate) fn disable_for_film() -> Self {
+        let prev = IGNORE_AMBIENT_BRAIN_ENV.with(|flag| flag.replace(true));
+        Self(prev)
+    }
+}
+
+impl Drop for AmbientBrainEnvGuard {
+    fn drop(&mut self) {
+        IGNORE_AMBIENT_BRAIN_ENV.with(|flag| flag.set(self.0));
+    }
+}
+
+fn ambient_brain_env(env_var: &str) -> Option<String> {
+    if IGNORE_AMBIENT_BRAIN_ENV.with(|flag| flag.get()) {
+        None
+    } else {
+        std::env::var(env_var).ok()
+    }
+}
+
 /// Resolves an optional live C3 brain driver, giving precedence to `env_var`
 /// over `settings_spec` (`""`, `"none"`, `"off"`, or `"scripted"` explicitly
 /// disables the brain).
@@ -114,7 +143,7 @@ pub(crate) fn resolve_live_driver(
     env_var: &str,
     body: BodyProfile<'static>,
 ) -> Option<LiveCreatureDriver> {
-    let env_val = std::env::var(env_var).ok();
+    let env_val = ambient_brain_env(env_var);
     let trimmed = effective_spec(settings_spec, env_val.as_deref())?;
     if trimmed.starts_with(creature_brains::BUILTIN_PREFIX) {
         return match creature_brains::load_builtin(trimmed)
@@ -169,7 +198,7 @@ pub(crate) fn resolve_live_driver(
 ///    brain). Returns `None` when no ship brain is available so the match seat
 ///    falls back cleanly to scripted `MissionBot`.
 pub(crate) fn resolve_c3_ship_driver(settings_spec: Option<&str>) -> Option<LiveCreatureDriver> {
-    let env_val = std::env::var(ENV_SPACEWARS_SHIP_BRAIN).ok();
+    let env_val = ambient_brain_env(ENV_SPACEWARS_SHIP_BRAIN);
     let lib_dir = library_dir();
     resolve_c3_ship_driver_with_dir(lib_dir.as_deref(), settings_spec, env_val.as_deref())
 }
@@ -266,7 +295,7 @@ pub(crate) fn resolve_live_roster(
     task: CreatureTask,
     body: BodyProfile<'static>,
 ) -> Option<LiveBrainRoster> {
-    let env_val = std::env::var(env_var).ok();
+    let env_val = ambient_brain_env(env_var);
     let lib_dir = library_dir();
     resolve_live_roster_with_dir(
         lib_dir.as_deref(),

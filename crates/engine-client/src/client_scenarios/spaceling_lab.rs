@@ -392,6 +392,7 @@ impl ClientScenario for SpacelingLabClientScenario {
             self.leases.clear(None);
             self.state.brain_goal = None;
         } else {
+            self.leases.sync_completed_leases(self.state.tick);
             let expired = self.leases.tick_all();
             if expired.iter().any(|e| !e.human_overridden)
                 && self.brain.as_ref().is_none_or(|b| !b.active)
@@ -541,6 +542,7 @@ impl ClientScenario for SpacelingLabClientScenario {
                 current_goal,
                 lease: self.leases.status("spaceling_lab.spaceling"),
             }],
+            completed_leases: self.leases.completed_leases(),
         })
     }
 

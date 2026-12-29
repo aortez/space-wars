@@ -123,6 +123,20 @@ pub struct SceneLeaseStatus {
     pub remaining_ms: u32,
 }
 
+/// Bounded terminal lease record preserved on [`SceneState::completed_leases`]
+/// after an actor departs or transfers (e.g. `exit`, `exit_ship`, `board_ship`)
+/// so `scene wait --lease-id <id> --lease-status arrived` reliably observes
+/// completion even after the actor leaves [`SceneState::actors`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneCompletedLease {
+    pub lease_id: u64,
+    pub actor: String,
+    pub directive: String,
+    pub target: String,
+    pub status: String,
+    pub completed_tick: u64,
+}
+
 /// High-level tactical or dramatic directive issued over a bounded TTL lease.
 ///
 /// Translated into ordinary 60 Hz controls by either an evolved C3 brain or a
@@ -326,6 +340,11 @@ pub enum DirectorTarget {
     Point {
         pos: [f32; 2],
     },
+    /// Semantic stage floor coordinate resolved dynamically against the live
+    /// stage floor height and actor geometry (aspect-ratio independent).
+    Floor {
+        x: f32,
+    },
     Actor {
         id: String,
     },
@@ -364,6 +383,16 @@ impl DirectorTarget {
         if let Some(inner) = strip_func_or_colon(trimmed, "point") {
             let pos = parse_xy(inner)?;
             return Ok(Self::Point { pos });
+        }
+        if let Some(inner) = strip_func_or_colon(trimmed, "floor") {
+            let x: f32 = inner
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid floor x coordinate {inner:?} in target {raw:?}"))?;
+            if !x.is_finite() {
+                return Err(format!("floor x coordinate must be finite in {raw:?}"));
+            }
+            return Ok(Self::Floor { x });
         }
         if let Some(inner) = strip_func_or_colon(trimmed, "actor") {
             let id = inner.trim();
@@ -413,13 +442,14 @@ impl DirectorTarget {
             return Ok(Self::Point { pos });
         }
         Err(format!(
-            "unknown director target {raw:?}; expected point(x,y), actor(<id>), planet(<id>|nearest_unowned), digit(<0..3>), exit(left|right), or self"
+            "unknown director target {raw:?}; expected point(x,y), floor(x), actor(<id>), planet(<id>|nearest_unowned), digit(<0..3>), exit(left|right|auto), or self"
         ))
     }
 
     pub fn format_compact(&self) -> String {
         match self {
             Self::Point { pos } => format!("point({:.1},{:.1})", pos[0], pos[1]),
+            Self::Floor { x } => format!("floor({x:.1})"),
             Self::Actor { id } => format!("actor({id})"),
             Self::Planet { id } => format!("planet({id})"),
             Self::NearestUnownedPlanet => "planet(nearest_unowned)".into(),
@@ -435,6 +465,13 @@ impl DirectorTarget {
                 if !pos[0].is_finite() || !pos[1].is_finite() {
                     return Err(ProtocolError::InvalidInput(
                         "director target point coordinates must be finite".into(),
+                    ));
+                }
+            }
+            Self::Floor { x } => {
+                if !x.is_finite() {
+                    return Err(ProtocolError::InvalidInput(
+                        "director target floor x coordinate must be finite".into(),
                     ));
                 }
             }
@@ -729,6 +766,10 @@ pub struct SceneState {
     pub spacewars: Option<SceneSpacewarsSummary>,
     #[serde(default)]
     pub actors: Vec<SceneActor>,
+    /// Bounded recent terminal leases preserved after departing/transferring
+    /// actors leave `actors` so `scene wait --lease-id` observes completion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_leases: Vec<SceneCompletedLease>,
 }
 
 impl SceneState {
@@ -1161,7 +1202,7 @@ impl SceneStatePredicate {
             || self.lease_id.is_some()
             || self.lease_status.is_some();
         if needs_actor {
-            let actor_matches = state.actors.iter().any(|actor| {
+            let live_matches = state.actors.iter().any(|actor| {
                 self.actor
                     .as_deref()
                     .is_none_or(|pattern| actor_id_matches(&actor.id, pattern))
@@ -1189,7 +1230,22 @@ impl SceneStatePredicate {
                             .is_some_and(|lease| lease.status == status)
                     })
             });
-            if !actor_matches {
+            let completed_matches = !live_matches
+                && self.lease_id.is_some()
+                && self.posture.is_none()
+                && self.controller.is_none()
+                && self.brain.is_none()
+                && state.completed_leases.iter().any(|lease| {
+                    self.actor
+                        .as_deref()
+                        .is_none_or(|pattern| actor_id_matches(&lease.actor, pattern))
+                        && self.lease_id.is_none_or(|id| lease.lease_id == id)
+                        && self
+                            .lease_status
+                            .as_deref()
+                            .is_none_or(|status| lease.status == status)
+                });
+            if !live_matches && !completed_matches {
                 return false;
             }
         }
@@ -1246,7 +1302,7 @@ impl SceneStatePredicate {
     }
 }
 
-fn actor_id_matches(actor_id: &str, pattern: &str) -> bool {
+pub(crate) fn actor_id_matches(actor_id: &str, pattern: &str) -> bool {
     actor_id == pattern
         || actor_id
             .strip_prefix(pattern)
@@ -1586,6 +1642,7 @@ mod tests {
                     lease: None,
                 },
             ],
+            completed_leases: Vec::new(),
         }
     }
 
@@ -1650,6 +1707,7 @@ mod tests {
                 current_goal: None,
                 lease: None,
             }],
+            completed_leases: Vec::new(),
         }
     }
 
@@ -2112,6 +2170,68 @@ mod tests {
             DirectorTarget::Exit {
                 side: DirectorExitSide::Auto
             }
+        );
+        assert_eq!(
+            DirectorTarget::parse("floor(-14.5)").unwrap(),
+            DirectorTarget::Floor { x: -14.5 }
+        );
+        assert_eq!(
+            DirectorTarget::parse("floor:12").unwrap(),
+            DirectorTarget::Floor { x: 12.0 }
+        );
+        assert!(DirectorTarget::parse("floor(nan)").is_err());
+
+        // B2: SceneStatePredicate matches completed_leases after departing actor leaves `actors`.
+        let mut departed = sample_clock_scene();
+        departed.actors.clear();
+        departed.completed_leases.push(SceneCompletedLease {
+            lease_id: 7,
+            actor: "clock.duck".into(),
+            directive: "exit".into(),
+            target: "exit(auto)".into(),
+            status: "arrived".into(),
+            completed_tick: 500,
+        });
+        let exit_pred = SceneStatePredicate {
+            actor: Some("clock.duck".into()),
+            lease_id: Some(7),
+            lease_status: Some("arrived".into()),
+            ..Default::default()
+        };
+        assert!(exit_pred.matches(&departed));
+        let wrong_id = SceneStatePredicate {
+            actor: Some("clock.duck".into()),
+            lease_id: Some(8),
+            lease_status: Some("arrived".into()),
+            ..Default::default()
+        };
+        assert!(!wrong_id.matches(&departed));
+
+        // B4: Status-only waits without an explicit lease_id must NOT match historical completed leases.
+        let mut renewed = sample_clock_scene();
+        renewed.completed_leases.push(SceneCompletedLease {
+            lease_id: 7,
+            actor: "clock.duck".into(),
+            directive: "exit".into(),
+            target: "exit(auto)".into(),
+            status: "arrived".into(),
+            completed_tick: 500,
+        });
+        renewed.actors[0].lease = Some(SceneLeaseStatus {
+            lease_id: 8,
+            directive: "go_to".into(),
+            target: "floor(10.0)".into(),
+            status: "active".into(),
+            remaining_ms: 4000,
+        });
+        assert!(
+            !SceneStatePredicate {
+                actor: Some("clock.duck".into()),
+                lease_status: Some("arrived".into()),
+                ..Default::default()
+            }
+            .matches(&renewed),
+            "historical completed lease #7 must not satisfy status-only wait when lease #8 is active"
         );
     }
 }

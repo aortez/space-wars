@@ -34,6 +34,7 @@ mod terrain_lab;
 
 pub(crate) use chess::{ChessControls, ChessStatus};
 pub use clock::benchmark::{ClockBenchmarkCase, ClockBenchmarkConfig, ClockBenchmarkTheme};
+pub(crate) use clock::{TimeSource as ClockTimeSource, create_for_film as create_clock_for_film};
 pub use spacewars::SpacewarsBenchmarkCase;
 
 #[cfg(test)]
@@ -344,8 +345,12 @@ pub trait ClientScenario {
 
     fn trigger_clock_event(&mut self, _event: engine_common::ClockEventKind) {}
 
-    fn trigger_clock_event_staged(&mut self, request: &spacewars_control::ClockTriggerRequest) {
+    fn trigger_clock_event_staged(
+        &mut self,
+        request: &spacewars_control::ClockTriggerRequest,
+    ) -> bool {
         self.trigger_clock_event(request.event);
+        false
     }
 
     fn apply_clock_presents(&mut self, _action: engine_common::ClockPresentsAction) {}
