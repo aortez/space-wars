@@ -963,37 +963,371 @@ fn configure_isolated_process_group(cmd: &mut Command) {
     }
 }
 
-fn terminate_process_tree(child: &mut Child) {
-    #[cfg(unix)]
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxChildState {
+    Live,
+    ExitedZombie,
+    Lost,
+}
+
+#[cfg(target_os = "linux")]
+const PIDFD_SIGNAL_PROCESS_GROUP: u32 = 1 << 2;
+
+#[cfg(target_os = "linux")]
+fn check_sigchld_action(sa_sigaction: usize, sa_flags: nix::libc::c_int) -> Result<(), String> {
+    use nix::libc;
+    if sa_sigaction == libc::SIG_IGN {
+        return Err("SIGCHLD is ignored (SIG_IGN); cannot guarantee safe TTS child reaping".into());
+    }
+    if (sa_flags & libc::SA_NOCLDWAIT) != 0 {
+        return Err(
+            "SIGCHLD has SA_NOCLDWAIT set; automatic reaping breaks TTS child ownership".into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn preflight_linux_child_supervision() -> Result<(), String> {
+    use nix::libc;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let mut act: libc::sigaction = unsafe { std::mem::zeroed() };
+    let sa_ret = unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut act) };
+    if sa_ret != 0 {
+        return Err(format!(
+            "sigaction(SIGCHLD) query failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    check_sigchld_action(act.sa_sigaction, act.sa_flags)?;
+
+    let me = unsafe { libc::getpid() };
+    let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, me, 0u32) };
+    if raw_fd < 0 {
+        let err = io::Error::last_os_error();
+        return Err(format!("pidfd_open unsupported: {err}"));
+    }
+    let self_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw_fd as i32) };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let ret = unsafe {
+            libc::waitid(
+                libc::P_PIDFD,
+                self_fd.as_raw_fd() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if ret == 0 {
+            return Err("unexpected waitid(P_PIDFD) success on self".into());
+        }
+        let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if errno == libc::EINTR {
+            if Instant::now() >= deadline {
+                return Err("waitid(P_PIDFD) preflight repeatedly interrupted (EINTR)".into());
+            }
+            continue;
+        }
+        if errno == libc::ECHILD {
+            return Ok(());
+        }
+        return Err(format!(
+            "waitid(P_PIDFD) unsupported: {}",
+            io::Error::from_raw_os_error(errno)
+        ));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn query_linux_pidfd_state(fd: &std::os::fd::OwnedFd, deadline: Instant) -> LinuxChildState {
+    use nix::libc;
+    use std::os::fd::AsRawFd;
+
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let ret = unsafe {
+            libc::waitid(
+                libc::P_PIDFD,
+                fd.as_raw_fd() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if ret == 0 {
+            let si_pid = unsafe { info.si_pid() };
+            return if si_pid == 0 {
+                LinuxChildState::Live
+            } else {
+                LinuxChildState::ExitedZombie
+            };
+        }
+        let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if errno == libc::EINTR {
+            if Instant::now() >= deadline {
+                return LinuxChildState::Lost;
+            }
+            continue;
+        }
+        return LinuxChildState::Lost;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_verified_linux_pidfd(child: &Child) -> Result<std::os::fd::OwnedFd, String> {
+    use nix::libc;
+    use std::os::fd::FromRawFd;
+
+    let raw_pid = i32::try_from(child.id()).map_err(|_| "child PID out of i32 range".to_owned())?;
+    if raw_pid <= 0 {
+        return Err(format!("invalid child PID {raw_pid}"));
+    }
+    let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0u32) };
+    if raw_fd < 0 {
+        return Err(format!(
+            "pidfd_open({raw_pid}) failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw_fd as i32) };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    match query_linux_pidfd_state(&fd, deadline) {
+        LinuxChildState::Live | LinuxChildState::ExitedZombie => Ok(fd),
+        LinuxChildState::Lost => Err(format!(
+            "waitid(P_PIDFD) did not verify direct-child ownership for PID {raw_pid}"
+        )),
+    }
+}
+
+/// Sends `sig` to the child's isolated process group on Linux. Prefers kernel
+/// `pidfd_send_signal(..., PIDFD_SIGNAL_PROCESS_GROUP)` (Linux 6.9+, completely
+/// immune to numeric PGID races even for an unreaped zombie leader), falling
+/// back to verified `kill(-pid, sig)` only if the running kernel returns
+/// `ENOSYS`/`EINVAL` for `PIDFD_SIGNAL_PROCESS_GROUP`.
+#[cfg(target_os = "linux")]
+fn signal_linux_child_group(fd: &std::os::fd::OwnedFd, pid: i32, sig: i32) {
+    use nix::libc;
+    use std::os::fd::AsRawFd;
+
+    let ret = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            sig,
+            std::ptr::null::<libc::siginfo_t>(),
+            PIDFD_SIGNAL_PROCESS_GROUP,
+        )
+    };
+    if ret == 0 {
+        return;
+    }
+    let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if errno == libc::EINVAL || errno == libc::ENOSYS {
+        // Older Linux kernel (< 6.9): `query_linux_pidfd_state(fd)` just verified
+        // via `waitid(P_PIDFD, WNOWAIT)` that our direct child is STILL unreaped
+        // (and preflight verified `SIGCHLD` has neither `SIG_IGN` nor `SA_NOCLDWAIT`),
+        // so its PID/PGID is kernel-pinned.
+        unsafe {
+            libc::kill(-pid, sig);
+        }
+    }
+}
+
+/// Core signal-and-reap state machine shared by production Linux cleanup and
+/// deterministic unit tests. Guarantees:
+/// - Zero signals if child ownership is already lost (`Lost`).
+/// - Leader remains UNREAPED (`WNOWAIT`) across `SIGTERM` -> grace -> `SIGKILL`
+///   so PGID `-pid` stays kernel-pinned and cannot be reused before `SIGKILL`.
+/// - `reap()` runs ONCE strictly after all signaling is finished.
+#[cfg(target_os = "linux")]
+fn terminate_linux_tree_with_ops<Q, S, R>(
+    mut query_state: Q,
+    mut signal_group: S,
+    mut reap: R,
+    grace: Duration,
+    poll_interval: Duration,
+) where
+    Q: FnMut() -> LinuxChildState,
+    S: FnMut(i32),
+    R: FnMut(),
+{
+    use nix::libc;
+
+    match query_state() {
+        LinuxChildState::Live => {
+            signal_group(libc::SIGTERM);
+        }
+        LinuxChildState::ExitedZombie => {
+            // Leader already exited but remains our unreaped zombie, so its
+            // PGID is still pinned to any lingering group descendants.
+            signal_group(libc::SIGKILL);
+            reap();
+            return;
+        }
+        LinuxChildState::Lost => return,
+    }
+
+    let grace_deadline = Instant::now() + grace;
+    while Instant::now() < grace_deadline {
+        match query_state() {
+            LinuxChildState::Live => {
+                let rem = grace_deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                thread::sleep(poll_interval.min(rem));
+            }
+            LinuxChildState::ExitedZombie => break,
+            LinuxChildState::Lost => return,
+        }
+    }
+
+    // Re-verify ownership right before SIGKILL (still unreaped via WNOWAIT!).
+    match query_state() {
+        LinuxChildState::Live | LinuxChildState::ExitedZombie => {
+            signal_group(libc::SIGKILL);
+            reap();
+        }
+        LinuxChildState::Lost => {}
+    }
+}
+
+struct TtsChild {
+    child: Child,
+    #[cfg(target_os = "linux")]
+    pidfd: std::os::fd::OwnedFd,
+}
+
+impl TtsChild {
+    fn spawn(cmd: &mut Command, label: &str) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        preflight_linux_child_supervision()
+            .map_err(|e| format!("{label} process-supervision preflight failed: {e}"))?;
+        configure_isolated_process_group(cmd);
+        let mut child = cmd.spawn().map_err(|error| {
+            if label == "espeak-ng" && error.kind() == io::ErrorKind::NotFound {
+                "espeak-ng not found on PATH; install espeak-ng/piper or pass --film-no-narration"
+                    .into()
+            } else {
+                format!("failed to spawn {label}: {error}")
+            }
+        })?;
+        #[cfg(target_os = "linux")]
+        let pidfd = match open_verified_linux_pidfd(&child) {
+            Ok(fd) => fd,
+            Err(err) => {
+                // B3: Refuse to run unsupervised! Close stdin/stdout/stderr pipes so
+                // Piper/espeak-ng observes EOF cleanly without unchecked numeric signals,
+                // reap boundedly, and fail closed with the acquisition error.
+                drop(child.stdin.take());
+                drop(child.stdout.take());
+                drop(child.stderr.take());
+                reap_child_bounded(&mut child, Duration::from_millis(500));
+                return Err(format!(
+                    "{label} child supervision verification failed: {err}"
+                ));
+            }
+        };
+        Ok(Self {
+            child,
+            #[cfg(target_os = "linux")]
+            pidfd,
+        })
+    }
+}
+
+fn reap_child_bounded(child: &mut Child, max_wait: Duration) {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10).min(rem));
+            }
+            // N1: Enforce absolute deadline even across repeated EINTR interruptions.
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {
+                if Instant::now() >= deadline {
+                    return;
+                }
+                continue;
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+fn terminate_process_tree(tts: &mut TtsChild) {
+    #[cfg(target_os = "linux")]
+    {
+        let pid = tts.child.id();
+        if pid == 0 || pid > i32::MAX as u32 {
+            reap_child_bounded(&mut tts.child, Duration::from_millis(200));
+            return;
+        }
+        let raw_pid = pid as i32;
+        let query_deadline = Instant::now() + Duration::from_secs(1);
+        terminate_linux_tree_with_ops(
+            || query_linux_pidfd_state(&tts.pidfd, query_deadline),
+            |sig| signal_linux_child_group(&tts.pidfd, raw_pid, sig),
+            || reap_child_bounded(&mut tts.child, Duration::from_secs(2)),
+            Duration::from_millis(120),
+            Duration::from_millis(10),
+        );
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         const SIGTERM: i32 = 15;
         const SIGKILL: i32 = 9;
-        let pid = child.id();
+        // Verify child has not already been reaped or lost before signaling.
+        let check_deadline = Instant::now() + Duration::from_millis(200);
+        loop {
+            match tts.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => break,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {
+                    if Instant::now() >= check_deadline {
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => return,
+            }
+        }
+        let pid = tts.child.id();
         if pid > 0 && pid <= i32::MAX as u32 {
             let pgid = -(pid as i32);
-            // SAFETY: child was spawned with `process_group(0)`, so `pid` is its
-            // dedicated process group ID; signaling `-pid` stops the child and
-            // any descendants that inherited its pipes.
+            // B2: Keep the leader UNREAPED across SIGTERM -> grace -> SIGKILL so
+            // PGID `-pid` stays kernel-pinned and TERM-resistant grandchildren
+            // still receive SIGKILL before the single bounded reap below.
             unsafe {
                 kill(pgid, SIGTERM);
             }
-            let grace = Instant::now();
-            while grace.elapsed() < Duration::from_millis(120) {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
+            thread::sleep(Duration::from_millis(120));
             unsafe {
                 kill(pgid, SIGKILL);
             }
+            reap_child_bounded(&mut tts.child, Duration::from_secs(2));
+        } else {
+            let _ = tts.child.kill();
+            reap_child_bounded(&mut tts.child, Duration::from_secs(2));
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    #[cfg(not(unix))]
+    {
+        if matches!(tts.child.try_wait(), Ok(None)) {
+            let _ = tts.child.kill();
+            reap_child_bounded(&mut tts.child, Duration::from_secs(2));
+        }
+    }
 }
 
 fn spawn_draining_stderr(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<String> {
@@ -1013,27 +1347,40 @@ fn spawn_draining_stderr(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver
 }
 
 fn wait_child_with_timeout(
-    child: &mut Child,
+    tts: &mut TtsChild,
     timeout: Duration,
     label: &str,
     clip_index: usize,
 ) -> Result<ExitStatus, String> {
-    let started = Instant::now();
+    let deadline = Instant::now() + timeout;
     loop {
-        match child.try_wait() {
+        match tts.child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
-                if started.elapsed() >= timeout {
-                    terminate_process_tree(child);
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    terminate_process_tree(tts);
                     return Err(format!(
                         "{label} timed out after {:.1}s while synthesizing clip {clip_index}",
                         timeout.as_secs_f32()
                     ));
                 }
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(10).min(rem));
+            }
+            // N1: Enforce absolute timeout even across repeated EINTR interruptions.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if Instant::now() >= deadline {
+                    terminate_process_tree(tts);
+                    return Err(format!(
+                        "{label} timed out after {:.1}s while synthesizing clip {clip_index}",
+                        timeout.as_secs_f32()
+                    ));
+                }
+                continue;
             }
             Err(error) => {
-                terminate_process_tree(child);
+                // Non-retryable wait error (e.g. ECHILD): ownership is uncertain,
+                // so never signal a numeric PID/PGID.
                 return Err(format!("failed waiting on {label}: {error}"));
             }
         }
@@ -1108,14 +1455,10 @@ fn synthesize_piper_pcm16(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    configure_isolated_process_group(&mut cmd);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|error| format!("failed to spawn Piper ({}): {error}", piper_bin.display()))?;
+    let mut tts = TtsChild::spawn(&mut cmd, &format!("Piper ({})", piper_bin.display()))?;
 
     let payload = format!("{}\n", text.trim());
-    let stdin_rx = child.stdin.take().map(|mut pipe| {
+    let stdin_rx = tts.child.stdin.take().map(|mut pipe| {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let res = pipe
@@ -1126,9 +1469,9 @@ fn synthesize_piper_pcm16(
         });
         rx
     });
-    let stderr_rx = child.stderr.take().map(spawn_draining_stderr);
+    let stderr_rx = tts.child.stderr.take().map(spawn_draining_stderr);
 
-    let status = match wait_child_with_timeout(&mut child, timeout, "Piper", clip_index) {
+    let status = match wait_child_with_timeout(&mut tts, timeout, "Piper", clip_index) {
         Ok(status) => status,
         Err(message) => {
             let _ = fs::remove_file(&wav_path);
@@ -1195,20 +1538,11 @@ fn synthesize_espeak_pcm16(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    configure_isolated_process_group(&mut cmd);
+    let mut tts = TtsChild::spawn(&mut cmd, "espeak-ng")?;
 
-    let mut child = cmd.spawn().map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            "espeak-ng not found on PATH; install espeak-ng/piper or pass --film-no-narration"
-                .into()
-        } else {
-            format!("failed to spawn espeak-ng: {error}")
-        }
-    })?;
+    let stderr_rx = tts.child.stderr.take().map(spawn_draining_stderr);
 
-    let stderr_rx = child.stderr.take().map(spawn_draining_stderr);
-
-    let status = match wait_child_with_timeout(&mut child, timeout, "espeak-ng", clip_index) {
+    let status = match wait_child_with_timeout(&mut tts, timeout, "espeak-ng", clip_index) {
         Ok(status) => status,
         Err(message) => {
             let _ = fs::remove_file(&wav_path);
@@ -2033,5 +2367,188 @@ mod tests {
             "expected zero re-synthesis on cache hit"
         );
         assert_eq!(cached.backend_label().as_deref(), Some("piper"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn terminate_linux_tree_never_signals_after_lost_ownership_and_reaps_only_after_signaling() {
+        use nix::libc;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        // 1. SIGCHLD sigaction validator rejects BOTH SIG_IGN and SA_NOCLDWAIT (B1).
+        assert!(check_sigchld_action(libc::SIG_DFL, 0).is_ok());
+        assert!(check_sigchld_action(libc::SIG_IGN, 0).is_err());
+        assert!(check_sigchld_action(libc::SIG_DFL, libc::SA_NOCLDWAIT).is_err());
+
+        // 2. Lost ownership (e.g. already reaped / ECHILD): ZERO signals and ZERO reap.
+        let mut signals = Vec::new();
+        let mut reaped = 0usize;
+        terminate_linux_tree_with_ops(
+            || LinuxChildState::Lost,
+            |sig| signals.push(sig),
+            || reaped += 1,
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        );
+        assert!(
+            signals.is_empty(),
+            "must never signal after Lost: {signals:?}"
+        );
+        assert_eq!(reaped, 0);
+
+        // 3. Initially exited zombie: skips SIGTERM, sends SIGKILL while PGID pinned, then REAP (Q1).
+        let init_zombie: std::cell::RefCell<Vec<&'static str>> =
+            std::cell::RefCell::new(Vec::new());
+        terminate_linux_tree_with_ops(
+            || LinuxChildState::ExitedZombie,
+            |sig| {
+                init_zombie.borrow_mut().push(if sig == libc::SIGKILL {
+                    "SIGKILL"
+                } else {
+                    "OTHER"
+                });
+            },
+            || init_zombie.borrow_mut().push("REAP"),
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        );
+        assert_eq!(*init_zombie.borrow(), vec!["SIGKILL", "REAP"]);
+
+        // 4. Leader exits to zombie during SIGTERM grace: SIGTERM, then SIGKILL while
+        //    leader is STILL unreaped (WNOWAIT), then exactly ONE reap after SIGKILL!
+        let events: std::cell::RefCell<Vec<&'static str>> = std::cell::RefCell::new(Vec::new());
+        let mut polls = 0usize;
+        terminate_linux_tree_with_ops(
+            || {
+                polls += 1;
+                if polls == 1 {
+                    LinuxChildState::Live
+                } else {
+                    LinuxChildState::ExitedZombie
+                }
+            },
+            |sig| {
+                events.borrow_mut().push(if sig == libc::SIGTERM {
+                    "SIGTERM"
+                } else if sig == libc::SIGKILL {
+                    "SIGKILL"
+                } else {
+                    "OTHER"
+                });
+            },
+            || events.borrow_mut().push("REAP"),
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        );
+        assert_eq!(*events.borrow(), vec!["SIGTERM", "SIGKILL", "REAP"]);
+
+        // 5. Ownership lost immediately before SIGKILL escalation: stops with ZERO SIGKILL (Q1).
+        let events2: std::cell::RefCell<Vec<&'static str>> = std::cell::RefCell::new(Vec::new());
+        let mut polls2 = 0usize;
+        terminate_linux_tree_with_ops(
+            || {
+                polls2 += 1;
+                match polls2 {
+                    1 => LinuxChildState::Live,
+                    2 => LinuxChildState::ExitedZombie,
+                    _ => LinuxChildState::Lost,
+                }
+            },
+            |sig| {
+                events2.borrow_mut().push(if sig == libc::SIGTERM {
+                    "SIGTERM"
+                } else {
+                    "SIGKILL"
+                });
+            },
+            || events2.borrow_mut().push("REAP"),
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        );
+        assert_eq!(*events2.borrow(), vec!["SIGTERM"]);
+
+        // 6. Grace expiry with live leader throughout: SIGTERM -> SIGKILL -> REAP (Q1).
+        let live_all: std::cell::RefCell<Vec<&'static str>> = std::cell::RefCell::new(Vec::new());
+        terminate_linux_tree_with_ops(
+            || LinuxChildState::Live,
+            |sig| {
+                live_all.borrow_mut().push(if sig == libc::SIGTERM {
+                    "SIGTERM"
+                } else {
+                    "SIGKILL"
+                });
+            },
+            || live_all.borrow_mut().push("REAP"),
+            Duration::from_millis(25),
+            Duration::from_millis(5),
+        );
+        assert_eq!(*live_all.borrow(), vec!["SIGTERM", "SIGKILL", "REAP"]);
+
+        // 7. Real child whose leader exits quickly on SIGTERM while a grandchild in its
+        //    process group installs SIG_IGN FIRST and ONLY THEN publishes its PID (N2).
+        //    Observe grandchild termination via pidfd poll (immune to zombie-vs-reaped races!).
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("gc.pid");
+        let script = dir.path().join("term-leaving-gc.py");
+        let gc_code = r#"
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+tmp = __PID__ + ".tmp"
+with open(tmp, "w") as f:
+    f.write(f"{os.getpid()}\n")
+os.replace(tmp, __PID__)
+time.sleep(30)
+"#
+        .replace(
+            "__PID__",
+            &serde_json::to_string(&pid_file.to_string_lossy().as_ref()).unwrap(),
+        );
+        let script_src = r#"#!/usr/bin/env python3
+import signal, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", __GC_CODE__], stdin=subprocess.DEVNULL)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+time.sleep(30)
+"#
+        .replace("__GC_CODE__", &serde_json::to_string(&gc_code).unwrap());
+        fs::write(&script, script_src).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut cmd = Command::new(&script);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut tts = TtsChild::spawn(&mut cmd, "test-tts").unwrap();
+        let wait_pid = Instant::now() + Duration::from_secs(3);
+        while !pid_file.exists() && Instant::now() < wait_pid {
+            thread::sleep(Duration::from_millis(15));
+        }
+        let gc_pid: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let raw_gc_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, gc_pid, 0u32) };
+        assert!(
+            raw_gc_fd >= 0,
+            "failed opening pidfd for grandchild {gc_pid}"
+        );
+        let gc_fd = unsafe { OwnedFd::from_raw_fd(raw_gc_fd as i32) };
+
+        terminate_process_tree(&mut tts);
+
+        // `poll(gc_pidfd, POLLIN)` becomes readable the moment the grandchild exits,
+        // even before init/subreaper collects the zombie (N2).
+        let mut pfd = libc::pollfd {
+            fd: gc_fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let poll_ret = unsafe { libc::poll(&mut pfd, 1, 2000) };
+        assert!(
+            poll_ret > 0 && (pfd.revents & libc::POLLIN) != 0,
+            "grandchild {gc_pid} (with SIGTERM ignored before signal) survived terminate_process_tree"
+        );
     }
 }
