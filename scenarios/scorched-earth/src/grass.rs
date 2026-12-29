@@ -19,6 +19,7 @@ use engine_terrain::CellCoord;
 use std::collections::BTreeMap;
 
 mod cuts;
+mod damage;
 mod inspection;
 mod physiology;
 mod transfer;
@@ -40,6 +41,8 @@ pub struct Trial {
     patches: Vec<(plants::OrganismId, Grass)>,
     placement: Placement,
     carriers: Carriers,
+    pub(super) damage: Option<engine_rapier::grass::damage::Damage>,
+    hits: damage::Hits,
     cut: Option<cuts::Cut>,
     cleanup: Cleanup,
     light: LightingPublisher,
@@ -116,6 +119,8 @@ impl Trial {
             patches: Vec::new(),
             placement: Placement::default(),
             carriers: Carriers::default(),
+            damage: None,
+            hits: Default::default(),
             cut: None,
             light: LightingPublisher::default(),
             last: None,

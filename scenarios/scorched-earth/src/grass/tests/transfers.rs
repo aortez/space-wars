@@ -195,20 +195,6 @@ fn occupied_deposit_keeps_a_root_on_its_grain_until_the_slot_clears() {
     }
 }
 
-fn configured(config: ScorchedConfig) -> ScorchedState {
-    let mut s = ScorchedState::new(
-        ScorchedConfig {
-            cpu_driving: false,
-            ..config
-        },
-        309,
-    );
-    s.duel.firing = false;
-    s.duel.loose.track_release_origins(true);
-    s.duel.grass = Some(Box::new(Trial::new(&s.duel, &s.physics)));
-    s
-}
-
 #[test]
 fn refused_material_edits_have_no_biological_consequences() {
     let mut s = configured(ScorchedConfig {

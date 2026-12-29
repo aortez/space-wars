@@ -1131,18 +1131,26 @@ impl Plants {
     /// Cutting/crushing reduces health; a killed tissue loses its canonical share.
     /// Dead cells remain occupied until the host explicitly removes them.
     pub fn damage(&mut self, id: TissueId, amount: u16) -> Result<(), Rejection> {
-        if amount > 100 || !self.tissues.contains_key(&id) {
+        self.damage_many(&[id], amount)
+    }
+
+    /// One simultaneous event. Settle stores once before any tissue dies,
+    /// so rounding after an earlier loss cannot change a later victim's share.
+    pub fn damage_many(&mut self, ids: &[TissueId], amount: u16) -> Result<(), Rejection> {
+        if amount > 100 || ids.iter().any(|id| !self.tissues.contains_key(id)) {
             return Err(Rejection::Invalid);
         }
-        if amount == 0 {
+        if amount == 0 || ids.is_empty() {
             return Ok(());
         }
         self.normalize();
-        let t = self.tissues.get_mut(&id).unwrap();
-        t.health = t.health.saturating_sub(amount);
-        if t.health == 0 {
-            add(&mut self.ledger.loss, t.stores);
-            t.stores = [0; 3];
+        for id in ids.iter().collect::<BTreeSet<_>>() {
+            let t = self.tissues.get_mut(id).unwrap();
+            t.health = t.health.saturating_sub(amount);
+            if t.health == 0 {
+                add(&mut self.ledger.loss, t.stores);
+                t.stores = [0; 3];
+            }
         }
         self.normalize();
         Ok(())

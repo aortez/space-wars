@@ -314,5 +314,6 @@ impl Duel {
                 |_| world.gravity(),
             );
         }
+        g.prepare_damage(land);
     }
 }

@@ -409,21 +409,25 @@ impl ScorchedState {
         self.physics.collider_count()
     }
     pub fn command(&mut self, command: Command) {
-        if self.grass.is_some() && command == Command::Collapse {
-            self.duel.cut_hills(&mut self.physics);
-            return;
-        }
-        if self.grass.is_some()
-            && !matches!(
-                command,
+        if let Some(trial) = self.grass() {
+            match command {
+                Command::Barrage => return self.duel.arm_grass(),
+                Command::Collapse if !trial.armed() => {
+                    return self.duel.cut_hills(&mut self.physics);
+                }
+                Command::Fire
+                | Command::AimUp
+                | Command::AimDown
+                | Command::PowerUp
+                | Command::PowerDown
+                    if trial.armed() => {}
                 Command::Select
-                    | Command::Reset
-                    | Command::Shape
-                    | Command::DriveLeft
-                    | Command::DriveRight
-            )
-        {
-            return;
+                | Command::Reset
+                | Command::Shape
+                | Command::DriveLeft
+                | Command::DriveRight => {}
+                _ => return,
+            }
         }
         if self.response.is_some() && self.trial_command(command) {
             return;
@@ -683,8 +687,8 @@ impl Scenario for ScorchedScenario {
             }
             if let Action::Pointer(p) = action {
                 let at = Vec2::new(p.position.x, p.position.y);
-                let command = if state.grass.is_some() {
-                    render::grass_button(at)
+                let command = if let Some(trial) = state.grass() {
+                    render::grass_button(at, trial.armed())
                 } else if let Some(trial) = &state.response {
                     render::response_button(at, trial.scene)
                 } else {

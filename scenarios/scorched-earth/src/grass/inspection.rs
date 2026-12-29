@@ -81,6 +81,7 @@ impl Trial {
         }).collect();
         json!({
             "tick": o.tick, "placement": self.placement, "patches": patches, "tissues": cells,
+            "damage":self.damage_stats(), "hits":self.hits,
             "cut": self.cut_started(), "chipped": self.chipped(),
             "transfer": {"severed":self.carriers.severed, "crushed":self.carriers.crushed,
                 "lost":self.carriers.lost, "released": self.carriers.released,
