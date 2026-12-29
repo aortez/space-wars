@@ -14,6 +14,7 @@ pub mod install;
 pub mod network;
 mod play;
 mod scene;
+mod session;
 #[cfg(target_os = "linux")]
 pub mod update_check;
 pub use health::{
@@ -56,6 +57,14 @@ pub use scene::{
     SceneClockSummary, SceneCompletedLease, SceneDirectRequest, SceneDirectResult,
     SceneGoalSummary, SceneLeaseStatus, ScenePlanetSummary, SceneSayRequest, SceneSayResult,
     SceneSeatScore, SceneSpacewarsSummary, SceneState, SceneStatePredicate, SpeechBubbleStyle,
+    actor_id_matches,
+};
+pub use session::{
+    STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS, STAGE_SESSION_MAX_BOOKMARK_CHARS,
+    STAGE_SESSION_MAX_BOOKMARKS, STAGE_SESSION_MAX_CUES_PER_CALL, STAGE_SESSION_MAX_ENTRIES,
+    STAGE_SESSION_MAX_REQUEST_BYTES, STAGE_SESSION_MAX_STEP_TICKS, STAGE_SESSION_SCHEMA_VERSION,
+    StageSessionBookmark, StageSessionHistoryEntry, StageSessionLeaseSummary, StageSessionRequest,
+    StageSessionResponse, StageSessionStartConfig, validate_bookmark_name,
 };
 
 pub use client::{ControlClient, ControlClientError, UiStatePredicate};

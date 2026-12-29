@@ -1,10 +1,14 @@
 //! Deterministic 60 Hz stage-play runner and Slint `MinimalSoftwareWindow`
 //! (`RepaintBufferType::NewBuffer`) offscreen renderer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use engine_common::{ClockEventProfile, Settings, TickModel};
 use scenario_clock::{ClockDate, ClockReading};
@@ -14,8 +18,9 @@ use slint::{ComponentHandle, Image, PhysicalSize, Rgb8Pixel, SharedPixelBuffer, 
 use spacewars_control::{
     CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, FilmBeatFailure, FilmResolvedBrain,
     FilmResult, SCENE_STATE_SCHEMA_VERSION, STAGE_PLAY_SCHEMA_VERSION, SceneBrainRequest,
-    SceneClearRequest, SceneDirectRequest, SceneSayRequest, StageBeat, StageClockConfig,
-    StageClockDate, StageClockTime, StageLeaseBinding, StagePlayScript,
+    SceneClearRequest, SceneDirectRequest, SceneSayRequest, SceneState, StageBeat,
+    StageClockConfig, StageClockDate, StageClockTime, StageLeaseBinding, StagePlayScript,
+    StageSessionLeaseSummary, StageWaitCondition,
 };
 
 use crate::MainWindow;
@@ -82,11 +87,12 @@ pub(crate) trait StageFrameSink {
 
 thread_local! {
     static FILM_WINDOWS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
+    static PLATFORM_INSTALLED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Process-wide Slint software platform used by `engine-client --film`.
-/// Uses `RepaintBufferType::NewBuffer` so repeated renders into our output
-/// pixel buffer always paint every pixel cleanly.
+/// Thread-local Slint software platform used by `engine-client --film` and
+/// `--stage-session`. Uses `RepaintBufferType::NewBuffer` so repeated renders
+/// into our output pixel buffer always paint every pixel cleanly.
 struct ThreadLocalSoftwarePlatform;
 
 impl Platform for ThreadLocalSoftwarePlatform {
@@ -97,31 +103,31 @@ impl Platform for ThreadLocalSoftwarePlatform {
     }
 }
 
-static PLATFORM_INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
-
 fn ensure_software_platform() -> Result<(), String> {
-    PLATFORM_INSTALLED
-        .get_or_init(|| {
-            slint::platform::set_platform(Box::new(ThreadLocalSoftwarePlatform))
-                .map_err(|error| format!("failed to install Slint software platform: {error}"))
-        })
-        .clone()
+    PLATFORM_INSTALLED.with(|installed| {
+        if installed.get() {
+            return Ok(());
+        }
+        slint::platform::set_platform(Box::new(ThreadLocalSoftwarePlatform))
+            .map_err(|error| format!("failed to install Slint software platform: {error}"))?;
+        installed.set(true);
+        Ok(())
+    })
 }
 
-/// Offscreen Slint compositor rendering full-window title cards, scenario
-/// raster frames, scenario text overlays, center panels, and bottom narrator
-/// subtitles into packed RGB24 frames streamed straight into `VideoEncoder`.
-pub(crate) struct SlintFilmSink {
+/// Reusable offscreen Slint compositor rendering full-window title cards,
+/// scenario raster frames, scenario text overlays, center panels, and bottom
+/// narrator subtitles into packed RGB24 pixels.
+pub(crate) struct SlintOffscreenCanvas {
     ui: MainWindow,
     window: Rc<MinimalSoftwareWindow>,
     viewport: Viewport,
     raster: RasterRenderer,
     pixels: SharedPixelBuffer<Rgb8Pixel>,
-    encoder: Option<VideoEncoder>,
 }
 
-impl SlintFilmSink {
-    pub(crate) fn new(width: u32, height: u32, encoder: VideoEncoder) -> Result<Self, String> {
+impl SlintOffscreenCanvas {
+    pub(crate) fn new(width: u32, height: u32) -> Result<Self, String> {
         ensure_software_platform()?;
         let before = FILM_WINDOWS.with(|windows| windows.borrow().len());
         let ui = MainWindow::new()
@@ -142,32 +148,29 @@ impl SlintFilmSink {
             viewport: Viewport::new(width as f32, height as f32),
             raster: RasterRenderer::new(),
             pixels: SharedPixelBuffer::new(width, height),
-            encoder: Some(encoder),
         })
     }
 
-    pub(crate) fn take_encoder(mut self) -> VideoEncoder {
-        self.encoder
-            .take()
-            .expect("SlintFilmSink encoder already taken")
+    pub(crate) fn resize(&mut self, width: u32, height: u32) {
+        if self.pixels.width() != width || self.pixels.height() != height {
+            self.window.set_size(PhysicalSize::new(width, height));
+            self.viewport = Viewport::new(width as f32, height as f32);
+            self.pixels = SharedPixelBuffer::new(width, height);
+        }
+        reset_film_window(&self.ui);
     }
 
-    fn render_and_encode(&mut self) -> Result<(), String> {
+    fn redraw_pixels(&mut self) -> &[u8] {
         let width = self.pixels.width() as usize;
         let slice = self.pixels.make_mut_slice();
         self.window.request_redraw();
         self.window.draw_if_needed(|renderer| {
             renderer.render(slice, width);
         });
-        let Some(encoder) = self.encoder.as_mut() else {
-            return Err("video encoder missing".into());
-        };
-        encoder.write_frame(self.pixels.as_bytes())
+        self.pixels.as_bytes()
     }
-}
 
-impl StageFrameSink for SlintFilmSink {
-    fn emit_title_card(&mut self, title: &str, subtitle: Option<&str>) -> Result<(), String> {
+    pub(crate) fn render_title_card(&mut self, title: &str, subtitle: Option<&str>) -> &[u8] {
         self.ui.set_raster_visible(false);
         self.ui.set_compact_hud_visible(false);
         self.ui.set_spacewars_ui_visible(false);
@@ -177,14 +180,14 @@ impl StageFrameSink for SlintFilmSink {
         self.ui
             .set_film_subtitle(SharedString::from(subtitle.unwrap_or("")));
         self.ui.set_film_title_card_visible(true);
-        self.render_and_encode()
+        self.redraw_pixels()
     }
 
-    fn emit_stage_frame(
+    pub(crate) fn render_stage_frame(
         &mut self,
         scenario: &HostedScenario,
         caption: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> &[u8] {
         self.ui.set_film_title_card_visible(false);
         let frames = scenario.render_frames(self.viewport);
         let layout = scenario.frame_layout();
@@ -212,7 +215,124 @@ impl StageFrameSink for SlintFilmSink {
             self.ui.set_film_caption_visible(false);
             self.ui.set_film_caption_text(SharedString::default());
         }
-        self.render_and_encode()
+        self.redraw_pixels()
+    }
+
+    pub(crate) fn write_stage_png_to_file(
+        &mut self,
+        scenario: &HostedScenario,
+        caption: Option<&str>,
+        file: File,
+        path: &Path,
+    ) -> Result<(), String> {
+        let width = self.pixels.width();
+        let height = self.pixels.height();
+        let rgb = self.render_stage_frame(scenario, caption);
+        let mut buf = BufWriter::new(file);
+        {
+            let mut encoder = png::Encoder::new(&mut buf, width, height);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().map_err(|error| {
+                format!("failed writing PNG header {}: {error}", path.display())
+            })?;
+            writer.write_image_data(rgb).map_err(|error| {
+                format!("failed writing PNG pixels {}: {error}", path.display())
+            })?;
+            writer
+                .finish()
+                .map_err(|error| format!("failed finishing PNG {}: {error}", path.display()))?;
+        }
+        buf.flush()
+            .map_err(|error| format!("failed flushing PNG {}: {error}", path.display()))?;
+        Ok(())
+    }
+}
+
+/// Owned offscreen Slint sink streaming packed RGB24 frames into `VideoEncoder`.
+pub(crate) struct SlintFilmSink {
+    canvas: SlintOffscreenCanvas,
+    encoder: Option<VideoEncoder>,
+}
+
+impl SlintFilmSink {
+    pub(crate) fn new(width: u32, height: u32, encoder: VideoEncoder) -> Result<Self, String> {
+        Ok(Self {
+            canvas: SlintOffscreenCanvas::new(width, height)?,
+            encoder: Some(encoder),
+        })
+    }
+
+    pub(crate) fn take_encoder(mut self) -> VideoEncoder {
+        self.encoder
+            .take()
+            .expect("SlintFilmSink encoder already taken")
+    }
+}
+
+impl StageFrameSink for SlintFilmSink {
+    fn emit_title_card(&mut self, title: &str, subtitle: Option<&str>) -> Result<(), String> {
+        let bytes = self.canvas.render_title_card(title, subtitle);
+        let Some(encoder) = self.encoder.as_mut() else {
+            return Err("video encoder missing".into());
+        };
+        encoder.write_frame(bytes)
+    }
+
+    fn emit_stage_frame(
+        &mut self,
+        scenario: &HostedScenario,
+        caption: Option<&str>,
+    ) -> Result<(), String> {
+        let bytes = self.canvas.render_stage_frame(scenario, caption);
+        let Some(encoder) = self.encoder.as_mut() else {
+            return Err("video encoder missing".into());
+        };
+        encoder.write_frame(bytes)
+    }
+}
+
+/// Borrowed-canvas sink so interactive stage sessions reuse one offscreen
+/// `MainWindow` across snapshots and final MP4 renders.
+pub(crate) struct CanvasFilmSink<'a> {
+    canvas: &'a mut SlintOffscreenCanvas,
+    encoder: Option<VideoEncoder>,
+}
+
+impl<'a> CanvasFilmSink<'a> {
+    pub(crate) fn new(canvas: &'a mut SlintOffscreenCanvas, encoder: VideoEncoder) -> Self {
+        Self {
+            canvas,
+            encoder: Some(encoder),
+        }
+    }
+
+    pub(crate) fn take_encoder(mut self) -> VideoEncoder {
+        self.encoder
+            .take()
+            .expect("CanvasFilmSink encoder already taken")
+    }
+}
+
+impl StageFrameSink for CanvasFilmSink<'_> {
+    fn emit_title_card(&mut self, title: &str, subtitle: Option<&str>) -> Result<(), String> {
+        let bytes = self.canvas.render_title_card(title, subtitle);
+        let Some(encoder) = self.encoder.as_mut() else {
+            return Err("video encoder missing".into());
+        };
+        encoder.write_frame(bytes)
+    }
+
+    fn emit_stage_frame(
+        &mut self,
+        scenario: &HostedScenario,
+        caption: Option<&str>,
+    ) -> Result<(), String> {
+        let bytes = self.canvas.render_stage_frame(scenario, caption);
+        let Some(encoder) = self.encoder.as_mut() else {
+            return Err("video encoder missing".into());
+        };
+        encoder.write_frame(bytes)
     }
 }
 
@@ -327,198 +447,349 @@ fn apply_stage_clock_settings(settings: &mut Settings, cfg: &StageClockConfig) {
     }
 }
 
-/// Runs `script` deterministically at 60 Hz simulation ticks, streaming rendered
-/// frames to `sink` and scheduling narration clips via `narrator`.
-pub(crate) fn run_stage_script(
-    script: &StagePlayScript,
-    sink: &mut dyn StageFrameSink,
-    narrator: &mut dyn Narrator,
-) -> Result<FilmRunOutcome, String> {
-    script.validate().map_err(|error| error.to_string())?;
-    // Suppress ambient `SPACEWARS_*_BRAIN` env overrides so film outputs depend
-    // strictly on the cue sheet's own settings and `initial_brains`.
-    let _brain_env_guard = crate::creature_brain_host::AmbientBrainEnvGuard::disable_for_film();
+/// Stateful deterministic 60 Hz stage simulation engine shared by both
+/// one-shot cue-sheet filming (`--film`) and interactive time-travel directing
+/// (`--stage-session`).
+///
+/// Callers must hold [`crate::creature_brain_host::AmbientBrainEnvGuard`] for
+/// the lifetime of any film or session so ambient environment brain slugs
+/// never leak into deterministic simulations.
+pub(crate) struct StageWorld {
+    script: StagePlayScript,
+    scenario: HostedScenario,
+    clock_driver: Option<SimulatedClockDriver>,
+    step_dt: Duration,
+    initial_clock_time: Option<String>,
+    initial_clock_date: Option<String>,
+    resolved_brains: Vec<FilmResolvedBrain>,
+    frame_stride: u64,
+    max_video_ticks: u64,
+    title_card_frames: u64,
+    total_frames: u64,
+    stage_frames: u64,
+    sim_tick: u64,
+    video_tick: u64,
+    neutral_input: ClientInput,
+    leases: BTreeMap<String, StageLeaseBinding>,
+    timeline: CaptionTimeline,
+    bubbles: BubbleScheduler,
+    dirty_since_last_emit: bool,
+}
 
-    let viewport = Viewport::new(script.width as f32, script.height as f32);
-    let settings = build_film_settings(script);
+impl StageWorld {
+    pub(crate) fn new(
+        template: &StagePlayScript,
+        mut sink: Option<&mut dyn StageFrameSink>,
+    ) -> Result<Self, String> {
+        let viewport = Viewport::new(template.width as f32, template.height as f32);
+        let settings = build_film_settings(template);
 
-    let (mut scenario, mut clock_driver, initial_clock_time, initial_clock_date) =
-        if script.scenario == "clock" {
-            let cfg = script.clock.clone().unwrap_or_default();
-            let start_time = cfg.time.unwrap_or(DEFAULT_CLOCK_START_TIME);
-            let start_date = cfg.date.unwrap_or(DEFAULT_CLOCK_START_DATE);
-            let driver = SimulatedClockDriver::new(start_time, start_date)?;
-            let hosted = HostedScenario::new_clock_for_film(
-                script.seed,
-                &settings,
-                viewport,
-                driver.time_source(),
-            );
-            (
-                hosted,
-                Some(driver),
-                Some(start_time.to_string()),
-                Some(start_date.to_string()),
-            )
-        } else {
-            let hosted = HostedScenario::new(
-                &script.scenario,
-                script.seed,
-                &settings,
-                viewport,
-                ScenarioStartMode::Normal,
-            )
-            .map_err(|error| {
-                format!(
-                    "failed to construct scenario {:?}: {error}",
-                    script.scenario
+        let (mut scenario, clock_driver, initial_clock_time, initial_clock_date) =
+            if template.scenario == "clock" {
+                let cfg = template.clock.clone().unwrap_or_default();
+                let start_time = cfg.time.unwrap_or(DEFAULT_CLOCK_START_TIME);
+                let start_date = cfg.date.unwrap_or(DEFAULT_CLOCK_START_DATE);
+                let driver = SimulatedClockDriver::new(start_time, start_date)?;
+                let hosted = HostedScenario::new_clock_for_film(
+                    template.seed,
+                    &settings,
+                    viewport,
+                    driver.time_source(),
+                );
+                (
+                    hosted,
+                    Some(driver),
+                    Some(start_time.to_string()),
+                    Some(start_date.to_string()),
                 )
-            })?;
-            (hosted, None, None, None)
+            } else {
+                let hosted = HostedScenario::new(
+                    &template.scenario,
+                    template.seed,
+                    &settings,
+                    viewport,
+                    ScenarioStartMode::Normal,
+                )
+                .map_err(|error| {
+                    format!(
+                        "failed to construct scenario {:?}: {error}",
+                        template.scenario
+                    )
+                })?;
+                (hosted, None, None, None)
+            };
+
+        let step_dt = match scenario.tick_model() {
+            TickModel::FixedTimestep { hz: 60 } => host::fixed_step_duration(scenario.tick_model())
+                .ok_or_else(|| "scenario tick model has no fixed step duration".to_owned())?,
+            other => {
+                return Err(format!(
+                    "scenario {:?} uses unsupported tick model {other:?} for deterministic 60 Hz stage filming",
+                    template.scenario
+                ));
+            }
         };
 
-    let step_dt = match scenario.tick_model() {
-        TickModel::FixedTimestep { hz: 60 } => host::fixed_step_duration(scenario.tick_model())
-            .ok_or_else(|| "scenario tick model has no fixed step duration".to_owned())?,
-        other => {
-            return Err(format!(
-                "scenario {:?} uses unsupported tick model {other:?} for deterministic 60 Hz stage filming",
-                script.scenario
-            ));
+        let mut resolved_brains = Vec::new();
+        for binding in &template.initial_brains {
+            let req = SceneBrainRequest::new(binding.actor.clone(), binding.brain.clone());
+            let swapped = scenario
+                .apply_brain_swap(&req, 1, false, None)
+                .map_err(|error| {
+                    format!(
+                        "initial_brains swap for {:?} -> {:?} failed: {}",
+                        binding.actor, binding.brain, error.message
+                    )
+                })?;
+            record_resolved_brain(
+                &mut resolved_brains,
+                FilmResolvedBrain {
+                    actor: swapped.actor,
+                    controller: swapped.controller,
+                    brain: swapped.brain,
+                },
+            );
         }
-    };
+        record_effective_initial_brains(&scenario, &mut resolved_brains);
 
-    // Apply strict initial brain bindings at tick 0 before any frames or beats.
-    let mut resolved_brains = Vec::new();
-    for binding in &script.initial_brains {
-        let req = SceneBrainRequest::new(binding.actor.clone(), binding.brain.clone());
-        let swapped = scenario
-            .apply_brain_swap(&req, 1, false, None)
-            .map_err(|error| {
-                format!(
-                    "initial_brains swap for {:?} -> {:?} failed: {}",
-                    binding.actor, binding.brain, error.message
-                )
-            })?;
-        record_resolved_brain(
-            &mut resolved_brains,
-            FilmResolvedBrain {
-                actor: swapped.actor,
-                controller: swapped.controller,
-                brain: swapped.brain,
-            },
-        );
-    }
-    record_effective_initial_brains(&scenario, &mut resolved_brains);
-
-    let frame_stride = u64::from(SIM_HZ as u32 / script.fps);
-    let max_video_ticks = seconds_to_sim_ticks(script.max_duration_seconds);
-    let title_card_frames =
-        (f64::from(script.title_card_seconds) * f64::from(script.fps)).round() as u64;
-    let title_card_ticks = title_card_frames.saturating_mul(frame_stride);
-    if title_card_ticks > max_video_ticks {
-        return Err("title_card_seconds exceeds max_duration_seconds".into());
-    }
-
-    let mut total_frames = 0u64;
-    let mut stage_frames = 0u64;
-    for _ in 0..title_card_frames {
-        sink.emit_title_card(&script.title, script.subtitle.as_deref())?;
-        total_frames += 1;
-    }
-
-    let mut sim_tick = 0u64;
-    let mut video_tick = title_card_ticks;
-    let mut neutral_input = ClientInput::default();
-    let mut leases: BTreeMap<String, StageLeaseBinding> = BTreeMap::new();
-    let mut timeline = CaptionTimeline::default();
-    let mut bubbles = BubbleScheduler::default();
-    let mut beats_completed = 0usize;
-    let mut failure: Option<FilmBeatFailure> = None;
-
-    let mut step_one_tick = |scenario: &mut HostedScenario,
-                             clock_driver: &mut Option<SimulatedClockDriver>,
-                             sink: &mut dyn StageFrameSink,
-                             timeline: &CaptionTimeline,
-                             bubbles: &mut BubbleScheduler,
-                             sim_tick: &mut u64,
-                             video_tick: &mut u64,
-                             total_frames: &mut u64,
-                             stage_frames: &mut u64|
-     -> Result<(), String> {
-        if *video_tick >= max_video_ticks {
-            return Err(format!(
-                "script exceeded max_duration_seconds ({:.1}s)",
-                script.max_duration_seconds
-            ));
+        let frame_stride = u64::from(SIM_HZ as u32 / template.fps);
+        let max_video_ticks = seconds_to_sim_ticks(template.max_duration_seconds);
+        let title_card_frames =
+            (f64::from(template.title_card_seconds) * f64::from(template.fps)).round() as u64;
+        let title_card_ticks = title_card_frames.saturating_mul(frame_stride);
+        if title_card_ticks > max_video_ticks {
+            return Err("title_card_seconds exceeds max_duration_seconds".into());
         }
-        if let Some(driver) = clock_driver.as_mut() {
-            driver.sync_for_sim_tick(*sim_tick)?;
+
+        let mut total_frames = 0u64;
+        if let Some(sink_ref) = sink.as_deref_mut() {
+            for _ in 0..title_card_frames {
+                sink_ref.emit_title_card(&template.title, template.subtitle.as_deref())?;
+                total_frames += 1;
+            }
         }
-        let actions = scenario.actions(&mut neutral_input, false, &[]);
-        scenario.step(&actions, step_dt);
-        *sim_tick += 1;
-        *video_tick += 1;
-        let mut bubble_host = ScenarioBubbleHost {
+
+        Ok(Self {
+            script: template.clone(),
             scenario,
             clock_driver,
-            sim_tick: *sim_tick,
-        };
-        bubbles.sync(*video_tick, &mut bubble_host)?;
+            step_dt,
+            initial_clock_time,
+            initial_clock_date,
+            resolved_brains,
+            frame_stride,
+            max_video_ticks,
+            title_card_frames,
+            total_frames,
+            stage_frames: 0,
+            sim_tick: 0,
+            video_tick: title_card_ticks,
+            neutral_input: ClientInput::default(),
+            leases: BTreeMap::new(),
+            timeline: CaptionTimeline::default(),
+            bubbles: BubbleScheduler::default(),
+            dirty_since_last_emit: false,
+        })
+    }
 
-        if (*sim_tick).is_multiple_of(frame_stride) {
-            let caption = if script.narration.subtitle_bar {
-                timeline.active_subtitle(*video_tick)
+    pub(crate) fn sim_tick(&self) -> u64 {
+        self.sim_tick
+    }
+
+    pub(crate) fn video_tick(&self) -> u64 {
+        self.video_tick
+    }
+
+    pub(crate) fn remaining_video_ticks(&self) -> u64 {
+        self.max_video_ticks.saturating_sub(self.video_tick)
+    }
+
+    pub(crate) fn audio_drain_tick(&self) -> u64 {
+        self.timeline.drain_until_tick()
+    }
+
+    pub(crate) fn scenario(&self) -> &HostedScenario {
+        &self.scenario
+    }
+
+    pub(crate) fn resolved_brains(&self) -> &[FilmResolvedBrain] {
+        &self.resolved_brains
+    }
+
+    pub(crate) fn leases(&self) -> &BTreeMap<String, StageLeaseBinding> {
+        &self.leases
+    }
+
+    pub(crate) fn active_subtitle(&self) -> Option<&str> {
+        if self.script.narration.subtitle_bar {
+            self.timeline.active_subtitle(self.video_tick)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn scene_snapshot(&self) -> SceneState {
+        self.scenario.scene_state_snapshot(1, false)
+    }
+
+    pub(crate) fn lease_summaries(
+        &self,
+        state: &SceneState,
+    ) -> BTreeMap<String, StageSessionLeaseSummary> {
+        self.leases
+            .iter()
+            .map(|(alias, binding)| {
+                let live_statuses: Vec<&str> = state
+                    .actors
+                    .iter()
+                    .filter(|a| spacewars_control::actor_id_matches(&a.id, &binding.actor))
+                    .filter_map(|a| a.lease.as_ref())
+                    .filter(|l| l.lease_id == binding.lease_id)
+                    .map(|l| l.status.as_str())
+                    .collect();
+                let status = if !live_statuses.is_empty() {
+                    if live_statuses.contains(&"active") {
+                        Some("active".to_owned())
+                    } else {
+                        Some(live_statuses[0].to_owned())
+                    }
+                } else {
+                    state
+                        .completed_leases
+                        .iter()
+                        .rev()
+                        .find(|c| c.lease_id == binding.lease_id)
+                        .map(|c| format!("completed:{}", c.status))
+                };
+                (
+                    alias.clone(),
+                    StageSessionLeaseSummary {
+                        actor: binding.actor.clone(),
+                        lease_id: binding.lease_id,
+                        status,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn step_one_tick<'a>(
+        &mut self,
+        sink: Option<&mut (dyn StageFrameSink + 'a)>,
+    ) -> Result<(), String> {
+        if self.video_tick >= self.max_video_ticks {
+            return Err(format!(
+                "script exceeded max_duration_seconds ({:.1}s)",
+                self.script.max_duration_seconds
+            ));
+        }
+        if let Some(driver) = self.clock_driver.as_mut() {
+            driver.sync_for_sim_tick(self.sim_tick)?;
+        }
+        let actions = self.scenario.actions(&mut self.neutral_input, false, &[]);
+        self.scenario.step(&actions, self.step_dt);
+        self.sim_tick += 1;
+        self.video_tick += 1;
+        let mut bubble_host = ScenarioBubbleHost {
+            scenario: &mut self.scenario,
+            clock_driver: &mut self.clock_driver,
+            sim_tick: self.sim_tick,
+        };
+        self.bubbles.sync(self.video_tick, &mut bubble_host)?;
+
+        if self.sim_tick.is_multiple_of(self.frame_stride)
+            && let Some(sink_ref) = sink
+        {
+            let caption = if self.script.narration.subtitle_bar {
+                self.timeline.active_subtitle(self.video_tick)
             } else {
                 None
             };
-            sink.emit_stage_frame(scenario, caption)?;
-            *total_frames += 1;
-            *stage_frames += 1;
+            sink_ref.emit_stage_frame(&self.scenario, caption)?;
+            self.total_frames += 1;
+            self.stage_frames += 1;
+            self.dirty_since_last_emit = false;
         }
         Ok(())
-    };
+    }
 
-    'beats: for (beat_index, beat) in script.beats.iter().enumerate() {
-        let beat_outcome: Result<(), String> = match beat {
+    pub(crate) fn step_ticks<'a>(
+        &mut self,
+        ticks: u64,
+        mut sink: Option<&mut (dyn StageFrameSink + 'a)>,
+    ) -> Result<(), String> {
+        for _ in 0..ticks {
+            self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn step_until<'a>(
+        &mut self,
+        condition: &StageWaitCondition,
+        timeout_ticks: u64,
+        mut sink: Option<&mut (dyn StageFrameSink + 'a)>,
+    ) -> Result<(bool, u64), String> {
+        let mut matched =
+            condition.matches(&self.scenario.scene_state_snapshot(1, false), &self.leases);
+        let mut stepped = 0u64;
+        while !matched && stepped < timeout_ticks {
+            self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+            stepped += 1;
+            matched =
+                condition.matches(&self.scenario.scene_state_snapshot(1, false), &self.leases);
+        }
+        Ok((matched, stepped))
+    }
+
+    pub(crate) fn execute_beat<'a>(
+        &mut self,
+        beat: &StageBeat,
+        narrator: &mut dyn Narrator,
+        mut sink: Option<&mut (dyn StageFrameSink + 'a)>,
+    ) -> Result<(), String> {
+        match beat {
             StageBeat::Parallel { beats } => {
-                let mut err = None;
                 for sub in beats {
-                    if let Err(message) = execute_instant_beat(
+                    execute_instant_beat(
                         sub,
-                        script,
+                        &self.script,
                         narrator,
-                        &mut timeline,
-                        &mut bubbles,
-                        video_tick,
-                        &mut scenario,
-                        &mut clock_driver,
-                        sim_tick,
-                        &mut leases,
-                        &mut resolved_brains,
-                    ) {
-                        err = Some(message);
-                        break;
-                    }
+                        &mut self.timeline,
+                        &mut self.bubbles,
+                        self.video_tick,
+                        self.max_video_ticks,
+                        &mut self.scenario,
+                        &mut self.clock_driver,
+                        self.sim_tick,
+                        &mut self.leases,
+                        &mut self.resolved_brains,
+                    )?;
                 }
-                err.map_or(Ok(()), Err)
+                self.dirty_since_last_emit = true;
+                Ok(())
             }
             StageBeat::Trigger { .. }
             | StageBeat::Direct { .. }
             | StageBeat::Clear { .. }
-            | StageBeat::Brain { .. } => execute_instant_beat(
-                beat,
-                script,
-                narrator,
-                &mut timeline,
-                &mut bubbles,
-                video_tick,
-                &mut scenario,
-                &mut clock_driver,
-                sim_tick,
-                &mut leases,
-                &mut resolved_brains,
-            ),
+            | StageBeat::Brain { .. } => {
+                execute_instant_beat(
+                    beat,
+                    &self.script,
+                    narrator,
+                    &mut self.timeline,
+                    &mut self.bubbles,
+                    self.video_tick,
+                    self.max_video_ticks,
+                    &mut self.scenario,
+                    &mut self.clock_driver,
+                    self.sim_tick,
+                    &mut self.leases,
+                    &mut self.resolved_brains,
+                )?;
+                self.dirty_since_last_emit = true;
+                Ok(())
+            }
             StageBeat::Say {
                 actor,
                 text,
@@ -529,164 +800,115 @@ pub(crate) fn run_stage_script(
                 wait,
                 hold_seconds,
             } => {
-                // When a blocking voiced dialogue turn starts while a prior
-                // non-blocking narration/dialogue clip is still speaking, wait
-                // for the audio clock first so the bubble pops in sync with speech.
-                let mut err = None;
-                if *wait && voice.is_some() && script.narration.enabled {
-                    let ready_tick = timeline.drain_until_tick();
-                    while video_tick < ready_tick {
-                        if let Err(message) = step_one_tick(
-                            &mut scenario,
-                            &mut clock_driver,
-                            sink,
-                            &timeline,
-                            &mut bubbles,
-                            &mut sim_tick,
-                            &mut video_tick,
-                            &mut total_frames,
-                            &mut stage_frames,
-                        ) {
-                            err = Some(message);
-                            break;
-                        }
+                if *wait && voice.is_some() && self.script.narration.enabled {
+                    let ready_tick = self.timeline.drain_until_tick();
+                    while self.video_tick < ready_tick {
+                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
                     }
                 }
-                if let Some(message) = err {
-                    Err(message)
-                } else {
-                    let voice_interval = if let Some(voice_name) = voice
-                        && script.narration.enabled
-                    {
-                        let effective_rate = rate_wpm.unwrap_or(script.narration.rate_wpm);
-                        match narrator.synthesize(
-                            text,
-                            voice_name,
-                            effective_rate,
-                            timeline.clip_count(),
-                        ) {
-                            Ok(pcm) if !pcm.is_empty() => {
-                                let (start_tick, end_tick) = timeline.schedule_dialogue(
-                                    video_tick,
-                                    pcm,
-                                    script.narration.pad_seconds,
-                                    *hold_seconds,
-                                );
-                                Ok(Some((start_tick, end_tick)))
-                            }
-                            // Empty synthesis (e.g. punctuation-only text) falls
-                            // back cleanly to a silent readable bubble without
-                            // marking the film as narrated.
-                            Ok(_) => Ok(None),
-                            Err(message) => Err(message),
+                let voice_interval = if let Some(voice_name) = voice
+                    && self.script.narration.enabled
+                {
+                    let effective_rate = rate_wpm.unwrap_or(self.script.narration.rate_wpm);
+                    let pcm = narrator.synthesize_shared(
+                        text,
+                        voice_name,
+                        effective_rate,
+                        self.timeline.clip_count(),
+                    )?;
+                    if !pcm.is_empty() {
+                        let (_, projected_end) = self.timeline.project_dialogue_interval(
+                            self.video_tick,
+                            pcm.len(),
+                            self.script.narration.pad_seconds,
+                            *hold_seconds,
+                        );
+                        if projected_end > self.max_video_ticks {
+                            return Err(format!(
+                                "script exceeded max_duration_seconds ({:.1}s)",
+                                self.script.max_duration_seconds
+                            ));
                         }
+                        let (start_tick, end_tick) = self.timeline.schedule_dialogue_shared(
+                            self.video_tick,
+                            pcm,
+                            self.script.narration.pad_seconds,
+                            *hold_seconds,
+                        );
+                        Some((start_tick, end_tick))
                     } else {
-                        Ok(None)
-                    };
-                    match voice_interval {
-                        Ok(Some((start_tick, end_tick))) => {
-                            let mut bubble_host = ScenarioBubbleHost {
-                                scenario: &mut scenario,
-                                clock_driver: &mut clock_driver,
-                                sim_tick,
-                            };
-                            let sched_res = bubbles.schedule(
-                                actor,
-                                text,
-                                *style,
-                                start_tick,
-                                end_tick,
-                                video_tick,
-                                &mut bubble_host,
-                            );
-                            if let Err(message) = sched_res {
-                                Err(message)
-                            } else if *wait {
-                                let mut step_err = None;
-                                while video_tick < end_tick {
-                                    if let Err(message) = step_one_tick(
-                                        &mut scenario,
-                                        &mut clock_driver,
-                                        sink,
-                                        &timeline,
-                                        &mut bubbles,
-                                        &mut sim_tick,
-                                        &mut video_tick,
-                                        &mut total_frames,
-                                        &mut stage_frames,
-                                    ) {
-                                        step_err = Some(message);
-                                        break;
-                                    }
-                                }
-                                step_err.map_or(Ok(()), Err)
-                            } else {
-                                Ok(())
-                            }
-                        }
-                        Ok(None) => {
-                            if *wait {
-                                let wait_ticks = hold_seconds
-                                    .map(seconds_to_sim_ticks)
-                                    .unwrap_or_else(|| {
-                                        (u64::from(*ttl_ms) * SIM_HZ).div_ceil(1000).max(1)
-                                    })
-                                    .max(1);
-                                let target_end = video_tick.saturating_add(wait_ticks);
-                                let mut bubble_host = ScenarioBubbleHost {
-                                    scenario: &mut scenario,
-                                    clock_driver: &mut clock_driver,
-                                    sim_tick,
-                                };
-                                let sched_res = bubbles.schedule(
-                                    actor,
-                                    text,
-                                    *style,
-                                    video_tick,
-                                    target_end,
-                                    video_tick,
-                                    &mut bubble_host,
-                                );
-                                if let Err(message) = sched_res {
-                                    Err(message)
-                                } else {
-                                    let mut step_err = None;
-                                    while video_tick < target_end {
-                                        if let Err(message) = step_one_tick(
-                                            &mut scenario,
-                                            &mut clock_driver,
-                                            sink,
-                                            &timeline,
-                                            &mut bubbles,
-                                            &mut sim_tick,
-                                            &mut video_tick,
-                                            &mut total_frames,
-                                            &mut stage_frames,
-                                        ) {
-                                            step_err = Some(message);
-                                            break;
-                                        }
-                                    }
-                                    step_err.map_or(Ok(()), Err)
-                                }
-                            } else {
-                                let apply_res = apply_say_beat(
-                                    actor,
-                                    text,
-                                    *ttl_ms,
-                                    *style,
-                                    &mut scenario,
-                                    &mut clock_driver,
-                                    sim_tick,
-                                );
-                                if apply_res.is_ok() {
-                                    bubbles.note_external_say(actor);
-                                }
-                                apply_res
-                            }
-                        }
-                        Err(message) => Err(message),
+                        None
                     }
+                } else {
+                    None
+                };
+
+                if let Some((start_tick, end_tick)) = voice_interval {
+                    let mut bubble_host = ScenarioBubbleHost {
+                        scenario: &mut self.scenario,
+                        clock_driver: &mut self.clock_driver,
+                        sim_tick: self.sim_tick,
+                    };
+                    self.bubbles.schedule(
+                        actor,
+                        text,
+                        *style,
+                        start_tick,
+                        end_tick,
+                        self.video_tick,
+                        &mut bubble_host,
+                    )?;
+                    self.dirty_since_last_emit = true;
+                    if *wait {
+                        while self.video_tick < end_tick {
+                            self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                        }
+                    }
+                    Ok(())
+                } else if *wait {
+                    let wait_ticks = hold_seconds
+                        .map(seconds_to_sim_ticks)
+                        .unwrap_or_else(|| (u64::from(*ttl_ms) * SIM_HZ).div_ceil(1000).max(1))
+                        .max(1);
+                    let target_end = self.video_tick.saturating_add(wait_ticks);
+                    if target_end > self.max_video_ticks {
+                        return Err(format!(
+                            "script exceeded max_duration_seconds ({:.1}s)",
+                            self.script.max_duration_seconds
+                        ));
+                    }
+                    let mut bubble_host = ScenarioBubbleHost {
+                        scenario: &mut self.scenario,
+                        clock_driver: &mut self.clock_driver,
+                        sim_tick: self.sim_tick,
+                    };
+                    self.bubbles.schedule(
+                        actor,
+                        text,
+                        *style,
+                        self.video_tick,
+                        target_end,
+                        self.video_tick,
+                        &mut bubble_host,
+                    )?;
+                    self.dirty_since_last_emit = true;
+                    while self.video_tick < target_end {
+                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                    }
+                    Ok(())
+                } else {
+                    apply_say_beat(
+                        actor,
+                        text,
+                        *ttl_ms,
+                        *style,
+                        &mut self.scenario,
+                        &mut self.clock_driver,
+                        self.sim_tick,
+                    )?;
+                    self.bubbles.note_external_say(actor);
+                    self.dirty_since_last_emit = true;
+                    Ok(())
                 }
             }
             StageBeat::Caption {
@@ -696,70 +918,50 @@ pub(crate) fn run_stage_script(
                 wait,
                 hold_seconds,
             } => {
-                let effective_voice = voice.as_deref().unwrap_or(&script.narration.voice);
-                let effective_rate = rate_wpm.unwrap_or(script.narration.rate_wpm);
-                let pcm_result = if script.narration.enabled {
-                    narrator
-                        .synthesize(text, effective_voice, effective_rate, timeline.clip_count())
-                        .map(Some)
+                let effective_voice = voice.as_deref().unwrap_or(&self.script.narration.voice);
+                let effective_rate = rate_wpm.unwrap_or(self.script.narration.rate_wpm);
+                let pcm = if self.script.narration.enabled {
+                    Some(narrator.synthesize_shared(
+                        text,
+                        effective_voice,
+                        effective_rate,
+                        self.timeline.clip_count(),
+                    )?)
                 } else {
-                    Ok(None)
+                    None
                 };
-                match pcm_result {
-                    Ok(pcm) => {
-                        let end_tick = timeline.schedule(
-                            video_tick,
-                            text.trim().to_owned(),
-                            pcm,
-                            script.narration.pad_seconds,
-                            *hold_seconds,
-                        );
-                        if *wait {
-                            let mut err = None;
-                            while video_tick < end_tick {
-                                if let Err(message) = step_one_tick(
-                                    &mut scenario,
-                                    &mut clock_driver,
-                                    sink,
-                                    &timeline,
-                                    &mut bubbles,
-                                    &mut sim_tick,
-                                    &mut video_tick,
-                                    &mut total_frames,
-                                    &mut stage_frames,
-                                ) {
-                                    err = Some(message);
-                                    break;
-                                }
-                            }
-                            err.map_or(Ok(()), Err)
-                        } else {
-                            Ok(())
-                        }
-                    }
-                    Err(message) => Err(message),
+                let trimmed = text.trim();
+                let projected_end = self.timeline.project_caption_end(
+                    self.video_tick,
+                    trimmed,
+                    pcm.as_ref().map(|p| p.len()),
+                    self.script.narration.pad_seconds,
+                    *hold_seconds,
+                );
+                if projected_end > self.max_video_ticks {
+                    return Err(format!(
+                        "script exceeded max_duration_seconds ({:.1}s)",
+                        self.script.max_duration_seconds
+                    ));
                 }
+                let end_tick = self.timeline.schedule_shared(
+                    self.video_tick,
+                    trimmed.to_owned(),
+                    pcm,
+                    self.script.narration.pad_seconds,
+                    *hold_seconds,
+                );
+                self.dirty_since_last_emit = true;
+                if *wait {
+                    while self.video_tick < end_tick {
+                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                    }
+                }
+                Ok(())
             }
             StageBeat::Hold { seconds } => {
                 let ticks = seconds_to_sim_ticks(*seconds);
-                let mut err = None;
-                for _ in 0..ticks {
-                    if let Err(message) = step_one_tick(
-                        &mut scenario,
-                        &mut clock_driver,
-                        sink,
-                        &timeline,
-                        &mut bubbles,
-                        &mut sim_tick,
-                        &mut video_tick,
-                        &mut total_frames,
-                        &mut stage_frames,
-                    ) {
-                        err = Some(message);
-                        break;
-                    }
-                }
-                err.map_or(Ok(()), Err)
+                self.step_ticks(ticks, sink)
             }
             StageBeat::Wait {
                 condition,
@@ -767,44 +969,119 @@ pub(crate) fn run_stage_script(
                 label: _,
             } => {
                 let timeout_ticks = seconds_to_sim_ticks(*timeout_seconds);
-                let mut matched =
-                    condition.matches(&scenario.scene_state_snapshot(1, false), &leases);
-                let mut stepped = 0u64;
-                let mut err = None;
-                while !matched && stepped < timeout_ticks {
-                    if let Err(message) = step_one_tick(
-                        &mut scenario,
-                        &mut clock_driver,
-                        sink,
-                        &timeline,
-                        &mut bubbles,
-                        &mut sim_tick,
-                        &mut video_tick,
-                        &mut total_frames,
-                        &mut stage_frames,
-                    ) {
-                        err = Some(message);
-                        break;
-                    }
-                    stepped += 1;
-                    matched = condition.matches(&scenario.scene_state_snapshot(1, false), &leases);
-                }
-                if let Some(message) = err {
-                    Err(message)
-                } else if matched {
+                let (matched, _) = self.step_until(condition, timeout_ticks, sink)?;
+                if matched {
                     Ok(())
                 } else {
-                    let snapshot = scenario.scene_state_snapshot(1, false);
+                    let snapshot = self.scenario.scene_state_snapshot(1, false);
                     Err(format!(
                         "wait timed out after {timeout_seconds:.2}s for ({}); {}",
                         condition.description(),
-                        condition.timeout_diagnostics(&snapshot, &leases)
+                        condition.timeout_diagnostics(&snapshot, &self.leases)
                     ))
                 }
             }
-        };
+        }
+    }
 
-        if let Err(message) = beat_outcome {
+    /// Drains pending non-blocking narration/dialogue audio, emits a final
+    /// stage frame if needed for sub-stride alignment, and consumes the world
+    /// into a [`FilmRunOutcome`].
+    pub(crate) fn drain_and_finish(
+        mut self,
+        sink: &mut dyn StageFrameSink,
+        narrator: &dyn Narrator,
+        beats_completed: usize,
+        total_beats: usize,
+        mut failure: Option<FilmBeatFailure>,
+    ) -> Result<FilmRunOutcome, String> {
+        if failure.is_none() {
+            let drain_target = self.timeline.drain_until_tick();
+            while self.video_tick < drain_target {
+                if let Err(message) = self.step_one_tick(Some(sink)) {
+                    failure = Some(FilmBeatFailure {
+                        beat_index: total_beats.saturating_sub(1),
+                        beat_type: "drain".into(),
+                        label: Some("drain pending narration".into()),
+                        message,
+                        tick: self.sim_tick,
+                        elapsed_ms: (self.video_tick * 1000) / SIM_HZ,
+                    });
+                    break;
+                }
+            }
+        }
+
+        if failure.is_none()
+            && (self.stage_frames == 0
+                || !self.sim_tick.is_multiple_of(self.frame_stride)
+                || self.dirty_since_last_emit)
+        {
+            let caption = if self.script.narration.subtitle_bar {
+                self.timeline.active_subtitle(self.video_tick)
+            } else {
+                None
+            };
+            sink.emit_stage_frame(&self.scenario, caption)?;
+            self.total_frames += 1;
+            self.stage_frames += 1;
+            self.dirty_since_last_emit = false;
+        }
+
+        let duration_seconds = self.total_frames as f64 / f64::from(self.script.fps);
+        let ok = failure.is_none();
+        let has_audio = self.script.narration.enabled && self.timeline.has_audio();
+        let result = FilmResult {
+            schema_version: STAGE_PLAY_SCHEMA_VERSION,
+            ok,
+            title: self.script.title,
+            scenario: self.script.scenario,
+            seed: self.script.seed,
+            width: self.script.width,
+            height: self.script.height,
+            fps: self.script.fps,
+            narrated: has_audio,
+            narration_backend: has_audio.then(|| narrator.backend_label()).flatten(),
+            narration_voice: self
+                .script
+                .narration
+                .enabled
+                .then_some(self.script.narration.voice),
+            initial_clock_time: self.initial_clock_time,
+            initial_clock_date: self.initial_clock_date,
+            resolved_brains: self.resolved_brains,
+            title_card_frames: self.title_card_frames,
+            sim_ticks: self.sim_tick,
+            total_frames: self.total_frames,
+            duration_seconds,
+            beats_completed,
+            total_beats,
+            output_path: None,
+            partial_output_path: None,
+            failure,
+        };
+        Ok(FilmRunOutcome {
+            result,
+            timeline: self.timeline,
+        })
+    }
+}
+
+/// Runs `script` deterministically at 60 Hz simulation ticks, streaming rendered
+/// frames to `sink` and scheduling narration clips via `narrator`.
+pub(crate) fn run_stage_script(
+    script: &StagePlayScript,
+    sink: &mut dyn StageFrameSink,
+    narrator: &mut dyn Narrator,
+) -> Result<FilmRunOutcome, String> {
+    script.validate().map_err(|error| error.to_string())?;
+    let _brain_env_guard = crate::creature_brain_host::AmbientBrainEnvGuard::disable_for_film();
+    let mut world = StageWorld::new(script, Some(sink))?;
+    let mut beats_completed = 0usize;
+    let mut failure: Option<FilmBeatFailure> = None;
+
+    for (beat_index, beat) in script.beats.iter().enumerate() {
+        if let Err(message) = world.execute_beat(beat, narrator, Some(sink)) {
             let label = match beat {
                 StageBeat::Wait { label, .. } => label.clone(),
                 _ => None,
@@ -814,93 +1091,15 @@ pub(crate) fn run_stage_script(
                 beat_type: beat.kind_name().into(),
                 label,
                 message,
-                tick: sim_tick,
-                elapsed_ms: (video_tick * 1000) / SIM_HZ,
+                tick: world.sim_tick(),
+                elapsed_ms: (world.video_tick() * 1000) / SIM_HZ,
             });
-            break 'beats;
+            break;
         }
         beats_completed += 1;
     }
 
-    // Drain any non-blocking (`wait: false`) captions and audio so speech is
-    // never cut off prematurely at the end of a successful play.
-    if failure.is_none() {
-        let drain_target = timeline.drain_until_tick();
-        while video_tick < drain_target {
-            if let Err(message) = step_one_tick(
-                &mut scenario,
-                &mut clock_driver,
-                sink,
-                &timeline,
-                &mut bubbles,
-                &mut sim_tick,
-                &mut video_tick,
-                &mut total_frames,
-                &mut stage_frames,
-            ) {
-                failure = Some(FilmBeatFailure {
-                    beat_index: script.beats.len().saturating_sub(1),
-                    beat_type: "drain".into(),
-                    label: Some("drain pending narration".into()),
-                    message,
-                    tick: sim_tick,
-                    elapsed_ms: (video_tick * 1000) / SIM_HZ,
-                });
-                break;
-            }
-        }
-    }
-
-    // Ensure every successful play emits at least one stage frame (even after a
-    // title card with an instant-only or sub-stride hold) AND covers any
-    // residual simulation ticks not aligned to `frame_stride` so tail narration
-    // audio is never truncated by frame-rate rounding.
-    if failure.is_none() && (stage_frames == 0 || !sim_tick.is_multiple_of(frame_stride)) {
-        let caption = if script.narration.subtitle_bar {
-            timeline.active_subtitle(video_tick)
-        } else {
-            None
-        };
-        sink.emit_stage_frame(&scenario, caption)?;
-        total_frames += 1;
-        stage_frames += 1;
-    }
-    let _ = stage_frames;
-
-    let duration_seconds = total_frames as f64 / f64::from(script.fps);
-    let ok = failure.is_none();
-    let result = FilmResult {
-        schema_version: STAGE_PLAY_SCHEMA_VERSION,
-        ok,
-        title: script.title.clone(),
-        scenario: script.scenario.clone(),
-        seed: script.seed,
-        width: script.width,
-        height: script.height,
-        fps: script.fps,
-        narrated: script.narration.enabled && timeline.has_audio(),
-        narration_backend: (script.narration.enabled && timeline.has_audio())
-            .then(|| narrator.backend_label())
-            .flatten(),
-        narration_voice: script
-            .narration
-            .enabled
-            .then(|| script.narration.voice.clone()),
-        initial_clock_time,
-        initial_clock_date,
-        resolved_brains,
-        title_card_frames,
-        sim_ticks: sim_tick,
-        total_frames,
-        duration_seconds,
-        beats_completed,
-        total_beats: script.beats.len(),
-        output_path: None,
-        partial_output_path: None,
-        failure,
-    };
-
-    Ok(FilmRunOutcome { result, timeline })
+    world.drain_and_finish(sink, narrator, beats_completed, script.beats.len(), failure)
 }
 
 fn apply_say_beat(
@@ -939,6 +1138,7 @@ fn execute_instant_beat(
     timeline: &mut CaptionTimeline,
     bubbles: &mut BubbleScheduler,
     video_tick: u64,
+    max_video_ticks: u64,
     scenario: &mut HostedScenario,
     clock_driver: &mut Option<SimulatedClockDriver>,
     sim_tick: u64,
@@ -1007,10 +1207,26 @@ fn execute_instant_beat(
                 && script.narration.enabled
             {
                 let effective_rate = rate_wpm.unwrap_or(script.narration.rate_wpm);
-                let pcm =
-                    narrator.synthesize(text, voice_name, effective_rate, timeline.clip_count())?;
+                let pcm = narrator.synthesize_shared(
+                    text,
+                    voice_name,
+                    effective_rate,
+                    timeline.clip_count(),
+                )?;
                 if !pcm.is_empty() {
-                    let (start_tick, end_tick) = timeline.schedule_dialogue(
+                    let (_, projected_end) = timeline.project_dialogue_interval(
+                        video_tick,
+                        pcm.len(),
+                        script.narration.pad_seconds,
+                        None,
+                    );
+                    if projected_end > max_video_ticks {
+                        return Err(format!(
+                            "script exceeded max_duration_seconds ({:.1}s)",
+                            script.max_duration_seconds
+                        ));
+                    }
+                    let (start_tick, end_tick) = timeline.schedule_dialogue_shared(
                         video_tick,
                         pcm,
                         script.narration.pad_seconds,

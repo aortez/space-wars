@@ -8,6 +8,8 @@
 
 use engine_agent::creature_brains::{self, CreatureBrainEntry, LiveCreatureDriver};
 use engine_common::{CreatureTask, brain_controls::BodyProfile};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) const ENV_CLOCK_DUCK_BRAIN: &str = "SPACEWARS_CLOCK_DUCK_BRAIN";
@@ -54,6 +56,17 @@ impl LiveBrainRoster {
 
     pub(crate) fn drivers_mut(&mut self) -> &mut [LiveCreatureDriver] {
         &mut self.drivers
+    }
+
+    pub(crate) fn clone_fresh(&self) -> Self {
+        Self {
+            drivers: self
+                .drivers
+                .iter()
+                .map(LiveCreatureDriver::clone_fresh)
+                .collect(),
+            include_scripted: self.include_scripted,
+        }
     }
 
     /// Deterministically selects which neural driver (or `None` for a scripted
@@ -106,8 +119,80 @@ fn effective_spec<'a>(
     Some(trimmed)
 }
 
+type DriverPinKey = (Option<PathBuf>, String, Option<CreatureTask>, &'static str);
+type RosterPinKey = (Option<PathBuf>, String, CreatureTask, &'static str);
+
+#[derive(Default)]
+struct SessionBrainPinCache {
+    drivers: HashMap<DriverPinKey, Option<LiveCreatureDriver>>,
+    rosters: HashMap<RosterPinKey, Option<LiveBrainRoster>>,
+}
+
 thread_local! {
     static IGNORE_AMBIENT_BRAIN_ENV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SESSION_BRAIN_PIN: RefCell<Option<SessionBrainPinCache>> = const { RefCell::new(None) };
+}
+
+/// Thread-scoped guard that pins resolved C3 creature brains and rosters in
+/// memory for the lifetime of an interactive stage session so deterministic
+/// rewinds, atomic rollbacks, and final renders never re-read mutable files
+/// from disk.
+pub(crate) struct SessionBrainPinGuard {
+    prev: Option<SessionBrainPinCache>,
+}
+
+impl SessionBrainPinGuard {
+    pub(crate) fn install() -> Self {
+        let prev = SESSION_BRAIN_PIN
+            .with(|cell| cell.borrow_mut().replace(SessionBrainPinCache::default()));
+        Self { prev }
+    }
+}
+
+impl Drop for SessionBrainPinGuard {
+    fn drop(&mut self) {
+        SESSION_BRAIN_PIN.with(|cell| {
+            *cell.borrow_mut() = self.prev.take();
+        });
+    }
+}
+
+fn lookup_pinned_driver(key: &DriverPinKey) -> Option<Option<LiveCreatureDriver>> {
+    SESSION_BRAIN_PIN.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|cache| cache.drivers.get(key))
+            .map(|opt| opt.as_ref().map(LiveCreatureDriver::clone_fresh))
+    })
+}
+
+fn store_pinned_driver(key: DriverPinKey, driver: Option<&LiveCreatureDriver>) {
+    SESSION_BRAIN_PIN.with(|cell| {
+        if let Some(cache) = cell.borrow_mut().as_mut() {
+            cache
+                .drivers
+                .insert(key, driver.map(LiveCreatureDriver::clone_fresh));
+        }
+    });
+}
+
+fn lookup_pinned_roster(key: &RosterPinKey) -> Option<Option<LiveBrainRoster>> {
+    SESSION_BRAIN_PIN.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|cache| cache.rosters.get(key))
+            .map(|opt| opt.as_ref().map(LiveBrainRoster::clone_fresh))
+    })
+}
+
+fn store_pinned_roster(key: RosterPinKey, roster: Option<&LiveBrainRoster>) {
+    SESSION_BRAIN_PIN.with(|cell| {
+        if let Some(cache) = cell.borrow_mut().as_mut() {
+            cache
+                .rosters
+                .insert(key, roster.map(LiveBrainRoster::clone_fresh));
+        }
+    });
 }
 
 /// Thread-scoped guard suppressing ambient `SPACEWARS_*_BRAIN` env overrides
@@ -145,8 +230,18 @@ pub(crate) fn resolve_live_driver(
 ) -> Option<LiveCreatureDriver> {
     let env_val = ambient_brain_env(env_var);
     let trimmed = effective_spec(settings_spec, env_val.as_deref())?;
+    let lib_dir = library_dir();
+    let pin_key = (
+        lib_dir.clone(),
+        format!("live:{trimmed}"),
+        None,
+        body.profile,
+    );
+    if let Some(pinned) = lookup_pinned_driver(&pin_key) {
+        return pinned;
+    }
     if trimmed.starts_with(creature_brains::BUILTIN_PREFIX) {
-        return match creature_brains::load_builtin(trimmed)
+        let resolved = match creature_brains::load_builtin(trimmed)
             .and_then(|entry| LiveCreatureDriver::from_entry(&entry, body))
         {
             Ok(driver) => {
@@ -164,15 +259,18 @@ pub(crate) fn resolve_live_driver(
                 None
             }
         };
+        store_pinned_driver(pin_key, resolved.as_ref());
+        return resolved;
     }
-    let Some(lib_dir) = library_dir() else {
+    let Some(lib_dir) = lib_dir else {
         tracing::warn!(
             spec = trimmed,
             "cannot resolve creature brain library directory"
         );
+        store_pinned_driver(pin_key, None);
         return None;
     };
-    match load_driver_from_dir(&lib_dir, trimmed, body) {
+    let resolved = match load_driver_from_dir(&lib_dir, trimmed, body) {
         Ok(driver) => {
             tracing::info!(
                 slug = driver.slug(),
@@ -187,7 +285,9 @@ pub(crate) fn resolve_live_driver(
             tracing::warn!(spec = trimmed, %error, "failed to load live C3 creature brain");
             None
         }
-    }
+    };
+    store_pinned_driver(pin_key, resolved.as_ref());
+    resolved
 }
 
 /// Resolves the live C3 ship brain for a `"c3 ship"` match seat:
@@ -212,6 +312,24 @@ pub(crate) fn resolve_c3_ship_driver_with_dir(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| settings_spec.map(str::trim).filter(|s| !s.is_empty()));
+    let pin_key = (
+        lib_dir.map(Path::to_path_buf),
+        format!("c3ship:{}", raw.unwrap_or("")),
+        Some(CreatureTask::SpacewarsShip),
+        BodyProfile::ship().profile,
+    );
+    if let Some(pinned) = lookup_pinned_driver(&pin_key) {
+        return pinned;
+    }
+    let resolved = resolve_c3_ship_driver_uncached(lib_dir, raw);
+    store_pinned_driver(pin_key, resolved.as_ref());
+    resolved
+}
+
+fn resolve_c3_ship_driver_uncached(
+    lib_dir: Option<&Path>,
+    raw: Option<&str>,
+) -> Option<LiveCreatureDriver> {
     if let Some(spec) = raw {
         if is_scripted_spec(spec) {
             return None;
@@ -314,6 +432,26 @@ pub(crate) fn resolve_live_roster_with_dir(
     body: BodyProfile<'static>,
 ) -> Option<LiveBrainRoster> {
     let trimmed = effective_spec(settings_spec, env_override)?;
+    let pin_key = (
+        lib_dir.map(Path::to_path_buf),
+        format!("live_roster:{trimmed}"),
+        task,
+        body.profile,
+    );
+    if let Some(pinned) = lookup_pinned_roster(&pin_key) {
+        return pinned;
+    }
+    let resolved = resolve_live_roster_uncached(lib_dir, trimmed, task, body);
+    store_pinned_roster(pin_key, resolved.as_ref());
+    resolved
+}
+
+fn resolve_live_roster_uncached(
+    lib_dir: Option<&Path>,
+    trimmed: &str,
+    task: CreatureTask,
+    body: BodyProfile<'static>,
+) -> Option<LiveBrainRoster> {
     if trimmed.eq_ignore_ascii_case("mix") {
         let drivers = creature_brains::load_roster(lib_dir, Some(task), body);
         if drivers.is_empty() {
@@ -410,6 +548,26 @@ pub(crate) fn resolve_explicit_driver_with_dir(
     if is_scripted_spec(trimmed) {
         return Ok(None);
     }
+    let pin_key = (
+        lib_dir.map(Path::to_path_buf),
+        format!("explicit_driver:{trimmed}"),
+        task,
+        body.profile,
+    );
+    if let Some(pinned) = lookup_pinned_driver(&pin_key) {
+        return Ok(pinned);
+    }
+    let resolved = resolve_explicit_driver_uncached(lib_dir, trimmed, task, body)?;
+    store_pinned_driver(pin_key, resolved.as_ref());
+    Ok(resolved)
+}
+
+fn resolve_explicit_driver_uncached(
+    lib_dir: Option<&Path>,
+    trimmed: &str,
+    task: Option<CreatureTask>,
+    body: BodyProfile<'static>,
+) -> Result<Option<LiveCreatureDriver>, String> {
     if trimmed.eq_ignore_ascii_case("builtin") {
         let drivers = creature_brains::load_builtin_roster(task, body);
         return drivers.into_iter().next().map(Some).ok_or_else(|| {
@@ -467,6 +625,26 @@ pub(crate) fn resolve_explicit_roster_with_dir(
     if is_scripted_spec(trimmed) {
         return Ok(None);
     }
+    let pin_key = (
+        lib_dir.map(Path::to_path_buf),
+        format!("explicit_roster:{trimmed}"),
+        task,
+        body.profile,
+    );
+    if let Some(pinned) = lookup_pinned_roster(&pin_key) {
+        return Ok(pinned);
+    }
+    let resolved = resolve_explicit_roster_uncached(lib_dir, trimmed, task, body)?;
+    store_pinned_roster(pin_key, resolved.as_ref());
+    Ok(resolved)
+}
+
+fn resolve_explicit_roster_uncached(
+    lib_dir: Option<&Path>,
+    trimmed: &str,
+    task: CreatureTask,
+    body: BodyProfile<'static>,
+) -> Result<Option<LiveBrainRoster>, String> {
     if trimmed.eq_ignore_ascii_case("mix") {
         let drivers = creature_brains::load_roster(lib_dir, Some(task), body);
         return LiveBrainRoster::from_drivers(drivers, true)

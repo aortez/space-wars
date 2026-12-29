@@ -945,6 +945,30 @@ impl LiveCreatureDriver {
         &self.label
     }
 
+    /// Creates a fresh driver sharing the immutable [`Arc<C3Genome>`] with
+    /// zeroed recurrent state and control history (used by stage-session brain
+    /// pinning so deterministic rewinds never re-read mutable files from disk).
+    pub fn clone_fresh(&self) -> Self {
+        Self {
+            slug: self.slug.clone(),
+            label: self.label.clone(),
+            genome: Arc::clone(&self.genome),
+            body: self.body,
+            state: C3State::default(),
+            last_controls: CreatureControls::default(),
+            last_crow_controls: CrowControls::default(),
+            last_tank_controls: TankControls::default(),
+            last_spaceling_controls: SpacelingControls::default(),
+            last_ship_controls: ShipControls::default(),
+            last_contra_controls: ContraControls::default(),
+            last_smb2_controls: Smb2Controls::default(),
+            last_bb_controls: BubbleBobbleControls::default(),
+            last_smb3_controls: Smb3Controls::default(),
+            last_lf_controls: LifeForceControls::default(),
+            invalid_decisions: 0,
+        }
+    }
+
     pub fn genome_id(&self) -> &str {
         self.genome.id()
     }

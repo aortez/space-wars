@@ -3319,7 +3319,9 @@ impl ClockClientScenario {
             let active_members = self.state.crow_visit_members();
             for m in 0..engine_common::CLOCK_MAX_CROWS {
                 if !active_members.contains(&m) {
-                    if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                    let key = format!("clock.crow:{m}");
+                    let mut record_member_blocked = false;
+                    if let Some(live) = self.leases.get_mut(&key)
                         && live.is_executing()
                         && live.goal.directive == DirectorDirective::Exit
                         && live.saw_actor_active
@@ -3330,8 +3332,16 @@ impl ClockClientScenario {
                         live.status = if exited {
                             LeaseEvalStatus::Arrived
                         } else {
+                            record_member_blocked = true;
                             LeaseEvalStatus::Blocked
                         };
+                    }
+                    if record_member_blocked {
+                        self.leases.record_completed_lease(
+                            &key,
+                            LeaseEvalStatus::Blocked,
+                            sim_tick,
+                        );
                     }
                     self.scripted_crow_lease_claimed[m] = false;
                 }

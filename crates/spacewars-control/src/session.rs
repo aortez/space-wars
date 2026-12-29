@@ -1,0 +1,643 @@
+//! Versioned JSON-lines interactive stage-directing session protocol
+//! (`engine-client --stage-session`).
+//!
+//! Enables freeze-think-step directing with exact tick-level time travel
+//! (`rewind` / `undo` / `bookmark`), optional on-demand PNG frame snapshots for
+//! multimodal vision models, and deterministic final MP4 printing.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::play::{
+    FilmResolvedBrain, FilmResult, STAGE_DEFAULT_FPS, STAGE_DEFAULT_HEIGHT,
+    STAGE_DEFAULT_MAX_DURATION_SECONDS, STAGE_DEFAULT_TITLE_CARD_SECONDS, STAGE_DEFAULT_WIDTH,
+    STAGE_PLAY_SCHEMA_VERSION, StageBeat, StageBrainBinding, StageClockConfig,
+    StageNarrationConfig, StagePlayScript, StageScenarioCapabilities, StageWaitCondition,
+};
+use crate::{ProtocolError, SceneState};
+
+pub const STAGE_SESSION_SCHEMA_VERSION: u32 = 1;
+pub const STAGE_SESSION_MAX_REQUEST_BYTES: usize = 256 * 1024;
+pub const STAGE_SESSION_MAX_ENTRIES: usize = 1024;
+pub const STAGE_SESSION_MAX_BOOKMARKS: usize = 64;
+pub const STAGE_SESSION_MAX_BOOKMARK_CHARS: usize = 64;
+pub const STAGE_SESSION_MAX_CUES_PER_CALL: usize = 32;
+pub const STAGE_SESSION_MAX_STEP_TICKS: u64 = 10_800; // 180 s at 60 Hz
+pub const STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS: f32 = 15.0;
+
+fn default_scenario() -> String {
+    "clock".into()
+}
+
+fn default_seed() -> u64 {
+    42
+}
+
+fn default_width() -> u32 {
+    STAGE_DEFAULT_WIDTH
+}
+
+fn default_height() -> u32 {
+    STAGE_DEFAULT_HEIGHT
+}
+
+fn default_fps() -> u32 {
+    STAGE_DEFAULT_FPS
+}
+
+fn default_max_duration_seconds() -> f32 {
+    STAGE_DEFAULT_MAX_DURATION_SECONDS
+}
+
+fn default_title_card_seconds() -> f32 {
+    STAGE_DEFAULT_TITLE_CARD_SECONDS
+}
+
+/// Configuration payload for starting a deterministic interactive stage session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageSessionStartConfig {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default = "default_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_seed")]
+    pub seed: u64,
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    #[serde(default = "default_max_duration_seconds")]
+    pub max_duration_seconds: f32,
+    #[serde(default = "default_title_card_seconds")]
+    pub title_card_seconds: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<StageClockConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_brains: Vec<StageBrainBinding>,
+    #[serde(default)]
+    pub narration: StageNarrationConfig,
+    /// Optional directory (must be outside any Git repository) where requested
+    /// PNG frame snapshots are saved. Defaults to a private session temp dir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_dir: Option<String>,
+    /// Render and return a PNG snapshot of tick 0 immediately after startup.
+    #[serde(default)]
+    pub snapshot: bool,
+}
+
+impl StageSessionStartConfig {
+    /// Converts this session setup into a valid zero-beat [`StagePlayScript`]
+    /// for shared validation and scenario construction.
+    pub fn to_script_template(&self) -> StagePlayScript {
+        StagePlayScript {
+            schema_version: STAGE_PLAY_SCHEMA_VERSION,
+            title: self.title.clone(),
+            subtitle: self.subtitle.clone(),
+            scenario: self.scenario.clone(),
+            seed: self.seed,
+            width: self.width,
+            height: self.height,
+            fps: self.fps,
+            max_duration_seconds: self.max_duration_seconds,
+            title_card_seconds: self.title_card_seconds,
+            clock: self.clock.clone(),
+            initial_brains: self.initial_brains.clone(),
+            narration: self.narration.clone(),
+            beats: Vec::new(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<StageScenarioCapabilities, ProtocolError> {
+        let mut template = self.to_script_template();
+        // StagePlayScript::validate requires at least one beat; use a minimal
+        // synthetic hold to validate all top-level config, clock, brain, and
+        // narration constraints consistently with `--film`.
+        template.beats.push(StageBeat::Hold { seconds: 0.1 });
+        template.validate()?;
+        let caps = StageScenarioCapabilities::for_scenario(&self.scenario).ok_or_else(|| {
+            ProtocolError::InvalidInput(format!("unsupported stage scenario {:?}", self.scenario))
+        })?;
+        if let Some(dir) = &self.snapshot_dir
+            && (dir.trim().is_empty() || dir.contains('\0'))
+        {
+            return Err(ProtocolError::InvalidInput(
+                "snapshot_dir must be a non-empty path without NUL bytes".into(),
+            ));
+        }
+        Ok(caps)
+    }
+}
+
+/// Request sent over stdin (one JSON object per line) to `engine-client --stage-session`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StageSessionRequest {
+    /// Initialize a fresh deterministic 60 Hz stage session at tick 0.
+    Start(Box<StageSessionStartConfig>),
+    /// Apply one or more stage cues (`trigger`, `direct`, `say`, `caption`,
+    /// `clear`, `brain`, `parallel`, `hold`, `wait`) at the current tick.
+    Cue {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        beat: Option<StageBeat>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        beats: Vec<StageBeat>,
+        #[serde(default)]
+        snapshot: bool,
+    },
+    /// Advance the frozen simulation forward by an exact tick count, seconds,
+    /// or until a [`StageWaitCondition`] matches (with timeout).
+    Step {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticks: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<Box<StageWaitCondition>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_seconds: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default)]
+        snapshot: bool,
+    },
+    /// Render the current frozen stage frame to a PNG without advancing time.
+    Snapshot {},
+    /// Inspect current tick, `SceneState`, active lease aliases, bookmarks, and
+    /// recorded history without advancing time.
+    State {},
+    /// Save (or update) a named bookmark at the exact current tick and history position.
+    Bookmark { name: String },
+    /// Rewind time deterministically via replay from tick 0 (using cached TTS).
+    /// Exactly one rewind target must be set.
+    Rewind {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back_ticks: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back_seconds: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_tick: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_seconds: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_bookmark: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo_entries: Option<usize>,
+        #[serde(default)]
+        snapshot: bool,
+    },
+    /// Render the surviving edited timeline in one clean pass into an atomic
+    /// H.264/AAC MP4 (outside Git repos), reusing cached TTS audio. Keeps the
+    /// session open so further rewinds/retakes remain possible until `close`.
+    Finish {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        film_dir: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        save_script: Option<String>,
+    },
+    /// Shut down the session cleanly and remove temporary files.
+    Close {},
+}
+
+impl StageSessionRequest {
+    pub fn from_json_line(raw: &str) -> Result<Self, ProtocolError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(ProtocolError::InvalidInput("empty request line".into()));
+        }
+        let req: Self = serde_json::from_str(trimmed)
+            .map_err(|error| ProtocolError::InvalidInput(error.to_string()))?;
+        req.validate_shape()?;
+        Ok(req)
+    }
+
+    pub fn validate_shape(&self) -> Result<(), ProtocolError> {
+        match self {
+            Self::Start(cfg) => {
+                cfg.validate()?;
+            }
+            Self::Cue { beat, beats, .. } => {
+                let count = usize::from(beat.is_some()) + beats.len();
+                if count == 0 {
+                    return Err(ProtocolError::InvalidInput(
+                        "cue requires either `beat` or non-empty `beats`".into(),
+                    ));
+                }
+                if beat.is_some() && !beats.is_empty() {
+                    return Err(ProtocolError::InvalidInput(
+                        "cue cannot set both `beat` and `beats`".into(),
+                    ));
+                }
+                if count > STAGE_SESSION_MAX_CUES_PER_CALL {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "cue exceeds maximum {STAGE_SESSION_MAX_CUES_PER_CALL} beats per call"
+                    )));
+                }
+            }
+            Self::Step {
+                ticks,
+                seconds,
+                until,
+                timeout_seconds,
+                ..
+            } => {
+                let modes = usize::from(ticks.is_some())
+                    + usize::from(seconds.is_some())
+                    + usize::from(until.is_some());
+                if modes != 1 {
+                    return Err(ProtocolError::InvalidInput(
+                        "step requires exactly one of `ticks`, `seconds`, or `until`".into(),
+                    ));
+                }
+                if let Some(t) = ticks
+                    && (*t == 0 || *t > STAGE_SESSION_MAX_STEP_TICKS)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "step ticks {t} out of range (1..={STAGE_SESSION_MAX_STEP_TICKS})"
+                    )));
+                }
+                if let Some(s) = seconds
+                    && (!s.is_finite() || *s <= 0.0 || *s > 180.0)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "step seconds {s} out of range (0.0 < seconds <= 180.0)"
+                    )));
+                }
+                if timeout_seconds.is_some() && until.is_none() {
+                    return Err(ProtocolError::InvalidInput(
+                        "step `timeout_seconds` is only valid with `until`".into(),
+                    ));
+                }
+                if let Some(timeout) = timeout_seconds
+                    && (!timeout.is_finite() || !(0.05..=180.0).contains(timeout))
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "step timeout_seconds {timeout} out of range (0.05..=180.0)"
+                    )));
+                }
+            }
+            Self::Bookmark { name } => validate_bookmark_name(name)?,
+            Self::Rewind {
+                back_ticks,
+                back_seconds,
+                to_tick,
+                to_seconds,
+                to_bookmark,
+                undo_entries,
+                ..
+            } => {
+                let modes = usize::from(back_ticks.is_some())
+                    + usize::from(back_seconds.is_some())
+                    + usize::from(to_tick.is_some())
+                    + usize::from(to_seconds.is_some())
+                    + usize::from(to_bookmark.is_some())
+                    + usize::from(undo_entries.is_some());
+                if modes != 1 {
+                    return Err(ProtocolError::InvalidInput(
+                        "rewind requires exactly one of `back_ticks`, `back_seconds`, `to_tick`, `to_seconds`, `to_bookmark`, or `undo_entries`".into(),
+                    ));
+                }
+                if let Some(t) = back_ticks
+                    && *t == 0
+                {
+                    return Err(ProtocolError::InvalidInput(
+                        "rewind back_ticks must be >= 1".into(),
+                    ));
+                }
+                if let Some(s) = back_seconds
+                    && (!s.is_finite() || *s <= 0.0)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "rewind back_seconds {s} must be finite and > 0"
+                    )));
+                }
+                if let Some(s) = to_seconds
+                    && (!s.is_finite() || *s < 0.0)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "rewind to_seconds {s} must be finite and >= 0"
+                    )));
+                }
+                if let Some(name) = to_bookmark {
+                    validate_bookmark_name(name)?;
+                }
+                if let Some(k) = undo_entries
+                    && *k == 0
+                {
+                    return Err(ProtocolError::InvalidInput(
+                        "rewind undo_entries must be >= 1".into(),
+                    ));
+                }
+            }
+            Self::Finish {
+                output,
+                film_dir,
+                save_script,
+                ..
+            } => {
+                if output.is_some() && film_dir.is_some() {
+                    return Err(ProtocolError::InvalidInput(
+                        "finish cannot set both `output` and `film_dir`".into(),
+                    ));
+                }
+                for (label, opt) in [
+                    ("output", output),
+                    ("film_dir", film_dir),
+                    ("save_script", save_script),
+                ] {
+                    if let Some(path) = opt
+                        && (path.trim().is_empty() || path.contains('\0'))
+                    {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "finish `{label}` must be a non-empty path without NUL bytes"
+                        )));
+                    }
+                }
+            }
+            Self::Snapshot {} | Self::State {} | Self::Close {} => {}
+        }
+        Ok(())
+    }
+
+    pub fn schema_guide() -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": STAGE_SESSION_SCHEMA_VERSION,
+            "transport": "JSON-lines over stdin/stdout via `engine-client --stage-session` (one JSON request per line -> one JSON response per line).",
+            "ops": [
+                "start: { op: 'start', title, subtitle?, scenario?='clock', seed?=42, width?=1280, height?=720, fps?=30, max_duration_seconds?=180, title_card_seconds?=2.5, clock?, initial_brains?, narration?, snapshot_dir?, snapshot?=false }",
+                "cue: { op: 'cue', beat? | beats?, snapshot?=false } — applies StageBeat(s) atomically at the current frozen tick (rolls back cleanly if any beat fails).",
+                "step: { op: 'step', ticks? | seconds? | until? (+ timeout_seconds?=15, label?), snapshot?=false } — advances the simulation and freezes again; `until` timeouts return ok=true with condition_matched=false so you can inspect and adapt or rewind.",
+                "snapshot: { op: 'snapshot' } — renders the current frozen frame (including bubbles, spotlights, and subtitle bar) to PNG without advancing ticks.",
+                "state: { op: 'state' } — inspects current tick, SceneState, saved lease aliases, bookmarks, and recorded history without advancing ticks.",
+                "bookmark: { op: 'bookmark', name } — saves a named time-travel checkpoint at the exact current tick and history entry count.",
+                "rewind: { op: 'rewind', back_ticks? | back_seconds? | to_tick? | to_seconds? | to_bookmark? | undo_entries?, snapshot?=false } — time-travels deterministically via fast silent replay from tick 0 using cached TTS audio.",
+                "finish: { op: 'finish', output?, film_dir?, overwrite?=false, save_script? } — renders the surviving timeline in one clean pass into an atomic H.264/AAC MP4 outside Git repos (keeps the session open for further retakes until `close`).",
+                "close: { op: 'close' } — exits the session cleanly and removes temporary files."
+            ],
+            "workflow_tips": [
+                "World time is completely frozen between calls — think as long as needed without simulation drift.",
+                "Save a bookmark before risky physics, C3 brain swaps, or comedic timing experiments so you can rewind and try Take 2 in <1s.",
+                "Pass snapshot=true on key beats/steps (or call op='snapshot') to visually inspect the rendered PNG before deciding your next cue or step length."
+            ]
+        })
+    }
+}
+
+pub fn validate_bookmark_name(name: &str) -> Result<(), ProtocolError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > STAGE_SESSION_MAX_BOOKMARK_CHARS {
+        return Err(ProtocolError::InvalidInput(format!(
+            "bookmark name must be 1..={STAGE_SESSION_MAX_BOOKMARK_CHARS} ASCII characters"
+        )));
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err(ProtocolError::InvalidInput(format!(
+            "bookmark name {name:?} may only contain ASCII letters, digits, '_', '-', and '.'"
+        )));
+    }
+    Ok(())
+}
+
+/// Compact summary of one recorded timeline entry inside an active stage session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageSessionHistoryEntry {
+    pub index: usize,
+    pub start_tick: u64,
+    pub end_tick: u64,
+    pub kind: String,
+    pub summary: String,
+}
+
+/// Saved time-travel checkpoint inside an active stage session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageSessionBookmark {
+    pub name: String,
+    pub sim_tick: u64,
+    pub entry_count: usize,
+}
+
+/// Live summary of a saved `save_lease_as` alias inside an active stage session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageSessionLeaseSummary {
+    pub actor: String,
+    pub lease_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// Structured JSON response emitted on stdout (one JSON line per request).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageSessionResponse {
+    pub schema_version: u32,
+    pub ok: bool,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_drain_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps_taken: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_matched: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewound_from_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapped_from_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries_removed: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<SceneState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_brains: Vec<FilmResolvedBrain>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub leases: BTreeMap<String, StageSessionLeaseSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<StageSessionBookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<StageSessionHistoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_tts: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film_result: Option<FilmResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_script_path: Option<String>,
+}
+
+impl StageSessionResponse {
+    pub fn err(op: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            schema_version: STAGE_SESSION_SCHEMA_VERSION,
+            ok: false,
+            op: op.into(),
+            error: Some(message.into()),
+            note: None,
+            sim_tick: None,
+            sim_seconds: None,
+            video_seconds: None,
+            audio_drain_seconds: None,
+            steps_taken: None,
+            condition_matched: None,
+            diagnostic: None,
+            rewound_from_tick: None,
+            snapped_from_tick: None,
+            entries_removed: None,
+            history_len: None,
+            snapshot_path: None,
+            snapshot_error: None,
+            scene: None,
+            resolved_brains: Vec::new(),
+            leases: BTreeMap::new(),
+            bookmarks: Vec::new(),
+            history: Vec::new(),
+            available_tts: None,
+            film_result: None,
+            saved_script_path: None,
+        }
+    }
+
+    pub fn ok(op: impl Into<String>) -> Self {
+        Self {
+            schema_version: STAGE_SESSION_SCHEMA_VERSION,
+            ok: true,
+            op: op.into(),
+            error: None,
+            note: None,
+            sim_tick: None,
+            sim_seconds: None,
+            video_seconds: None,
+            audio_drain_seconds: None,
+            steps_taken: None,
+            condition_matched: None,
+            diagnostic: None,
+            rewound_from_tick: None,
+            snapped_from_tick: None,
+            entries_removed: None,
+            history_len: None,
+            snapshot_path: None,
+            snapshot_error: None,
+            scene: None,
+            resolved_brains: Vec::new(),
+            leases: BTreeMap::new(),
+            bookmarks: Vec::new(),
+            history: Vec::new(),
+            available_tts: None,
+            film_result: None,
+            saved_script_path: None,
+        }
+    }
+
+    pub fn to_json_line(&self) -> Result<String, ProtocolError> {
+        serde_json::to_string(self).map_err(|error| ProtocolError::InvalidInput(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_step_rewind_and_bookmark_validation_enforce_exclusive_modes() {
+        let start = StageSessionRequest::from_json_line(
+            r#"{"op":"start","title":"Time Travel Demo","scenario":"clock","seed":7}"#,
+        )
+        .unwrap();
+        assert!(matches!(start, StageSessionRequest::Start(_)));
+
+        // Step requires exactly one mode.
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"step"}"#).is_err());
+        assert!(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":60,"seconds":1.0}"#)
+                .is_err()
+        );
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"step","ticks":0}"#).is_err());
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","ticks":60,"timeout_seconds":5.0}"#
+            )
+            .is_err()
+        );
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"step","seconds":1.5}"#).is_ok());
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor_present":"clock.duck"},"timeout_seconds":6.0,"snapshot":true}"#
+            )
+            .is_ok()
+        );
+
+        // Rewind requires exactly one target.
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"rewind"}"#).is_err());
+        assert!(
+            StageSessionRequest::from_json_line(r#"{"op":"rewind","back_ticks":30,"to_tick":60}"#)
+                .is_err()
+        );
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"rewind","back_ticks":0}"#).is_err());
+        assert!(
+            StageSessionRequest::from_json_line(r#"{"op":"rewind","to_bookmark":"bad name!"}"#)
+                .is_err()
+        );
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"rewind","to_bookmark":"before_dance","snapshot":true}"#
+            )
+            .is_ok()
+        );
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"rewind","to_tick":0}"#).is_ok());
+
+        // Cue validation.
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"cue"}"#).is_err());
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"hold","seconds":0.5}}"#
+            )
+            .is_ok()
+        );
+
+        // Unknown fields rejected.
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"state","extra":123}"#).is_err());
+
+        // Bookmark names validated.
+        assert!(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"act2-start_1.0"}"#)
+                .is_ok()
+        );
+        assert!(StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":""}"#).is_err());
+        assert!(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"../escape"}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn schema_guide_lists_all_session_ops() {
+        let guide = StageSessionRequest::schema_guide();
+        assert_eq!(guide["schema_version"], STAGE_SESSION_SCHEMA_VERSION);
+        let ops = guide["ops"].as_array().unwrap();
+        assert!(ops.len() >= 9);
+    }
+}
