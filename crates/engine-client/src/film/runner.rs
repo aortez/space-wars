@@ -13,10 +13,9 @@ use slint::platform::{Platform, PlatformError, WindowAdapter};
 use slint::{ComponentHandle, Image, PhysicalSize, Rgb8Pixel, SharedPixelBuffer, SharedString};
 use spacewars_control::{
     CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, FilmBeatFailure, FilmResolvedBrain,
-    FilmResult, SCENE_STATE_SCHEMA_VERSION, SPEECH_MAX_TTL_MS, SPEECH_MIN_TTL_MS,
-    STAGE_PLAY_SCHEMA_VERSION, SceneBrainRequest, SceneClearRequest, SceneDirectRequest,
-    SceneSayRequest, StageBeat, StageClockConfig, StageClockDate, StageClockTime,
-    StageLeaseBinding, StagePlayScript,
+    FilmResult, SCENE_STATE_SCHEMA_VERSION, STAGE_PLAY_SCHEMA_VERSION, SceneBrainRequest,
+    SceneClearRequest, SceneDirectRequest, SceneSayRequest, StageBeat, StageClockConfig,
+    StageClockDate, StageClockTime, StageLeaseBinding, StagePlayScript,
 };
 
 use crate::MainWindow;
@@ -26,6 +25,7 @@ use crate::input::ClientInput;
 use crate::raster::{RasterOptions, RasterRenderer};
 use crate::render::{self, Viewport};
 use engine_client::film_media::audio::{CaptionTimeline, Narrator, SIM_HZ, seconds_to_sim_ticks};
+use engine_client::film_media::bubbles::{BubbleHost, BubbleScheduler};
 use engine_client::film_media::encode::VideoEncoder;
 
 const DEFAULT_CLOCK_START_TIME: StageClockTime = StageClockTime {
@@ -38,227 +38,36 @@ const DEFAULT_CLOCK_START_DATE: StageClockDate = StageClockDate {
     month: 1,
     day: 1,
 };
-const BUBBLE_REFRESH_INTERVAL_TICKS: u64 = 900;
 
-struct ScheduledBubble {
-    id: u64,
-    actor: String,
-    text: String,
-    style: spacewars_control::SpeechBubbleStyle,
-    start_tick: u64,
-    end_tick: u64,
-    shown: bool,
-    next_refresh_tick: u64,
+struct ScenarioBubbleHost<'a> {
+    scenario: &'a mut HostedScenario,
+    clock_driver: &'a mut Option<SimulatedClockDriver>,
+    sim_tick: u64,
 }
 
-/// Synchronizes in-world speech bubble visibility with scheduled audio/turn
-/// intervals during deterministic filming:
-/// - Defers queued voiced dialogue bubbles until their audio actually starts.
-/// - Refreshes long-running utterances (>30s) before `SpeechBubbleTable`'s TTL
-///   cap expires.
-/// - Clears finished voiced and blocking turns promptly so sequential dialogue
-///   never visually overlaps.
-#[derive(Default)]
-struct BubbleScheduler {
-    next_id: u64,
-    pending: Vec<ScheduledBubble>,
-    active_by_actor: BTreeMap<String, u64>,
-}
-
-impl BubbleScheduler {
-    fn next_bubble_id(&mut self) -> u64 {
-        self.next_id = self.next_id.wrapping_add(1);
-        self.next_id
-    }
-
-    fn note_external_say(&mut self, actor: &str) {
-        let trimmed = actor.trim();
-        let id = self.next_bubble_id();
-        self.active_by_actor.insert(trimmed.to_owned(), id);
-        self.pending.retain(|b| !(b.shown && b.actor == trimmed));
-    }
-
-    fn note_clear(&mut self, actor: Option<&str>) {
-        match actor.map(str::trim) {
-            Some(id) => {
-                let prefix = format!("{id}:");
-                self.active_by_actor
-                    .retain(|k, _| k != id && !k.starts_with(&prefix));
-                self.pending
-                    .retain(|b| !(b.shown && (b.actor == id || b.actor.starts_with(&prefix))));
-            }
-            None => {
-                self.active_by_actor.clear();
-                self.pending.retain(|b| !b.shown);
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn schedule(
-        &mut self,
-        actor: &str,
-        text: &str,
-        style: spacewars_control::SpeechBubbleStyle,
-        start_tick: u64,
-        end_tick: u64,
-        now_video_tick: u64,
-        scenario: &mut HostedScenario,
-        clock_driver: &mut Option<SimulatedClockDriver>,
-        sim_tick: u64,
-    ) -> Result<(), String> {
-        let actor_key = actor.trim().to_owned();
-        let id = self.next_bubble_id();
-        if start_tick <= now_video_tick {
-            let ttl_ms = bubble_ttl_ms_for_remaining(end_tick.saturating_sub(now_video_tick));
-            apply_say_beat(
-                &actor_key,
-                text,
-                ttl_ms,
-                style,
-                scenario,
-                clock_driver,
-                sim_tick,
-            )?;
-            self.active_by_actor.insert(actor_key.clone(), id);
-            self.pending.retain(|b| !(b.shown && b.actor == actor_key));
-            self.pending.push(ScheduledBubble {
-                id,
-                actor: actor_key,
-                text: text.to_owned(),
-                style,
-                start_tick,
-                end_tick,
-                shown: true,
-                next_refresh_tick: now_video_tick.saturating_add(BUBBLE_REFRESH_INTERVAL_TICKS),
-            });
-            Ok(())
-        } else {
-            validate_say_actor_present(&actor_key, text, style, scenario)?;
-            self.pending.push(ScheduledBubble {
-                id,
-                actor: actor_key,
-                text: text.to_owned(),
-                style,
-                start_tick,
-                end_tick,
-                shown: false,
-                next_refresh_tick: start_tick.saturating_add(BUBBLE_REFRESH_INTERVAL_TICKS),
-            });
-            Ok(())
-        }
-    }
-
-    fn sync(
-        &mut self,
-        video_tick: u64,
-        scenario: &mut HostedScenario,
-        clock_driver: &mut Option<SimulatedClockDriver>,
-        sim_tick: u64,
-    ) -> Result<(), String> {
-        // 1. Expire completed turns first so consecutive lines on the same or
-        //    different actors switch cleanly with zero overlap.
-        let mut i = 0;
-        while i < self.pending.len() {
-            if video_tick >= self.pending[i].end_tick {
-                let expired = self.pending.remove(i);
-                if expired.shown && self.active_by_actor.get(&expired.actor) == Some(&expired.id) {
-                    scenario.clear_speech(Some(&expired.actor));
-                    self.active_by_actor.remove(&expired.actor);
-                }
-            } else {
-                i += 1;
-            }
-        }
-
-        // 2. Activate due deferred bubbles and refresh active bubbles that span
-        //    beyond `SPEECH_MAX_TTL_MS`.
-        let mut i = 0;
-        while i < self.pending.len() {
-            let needs_activate = !self.pending[i].shown && video_tick >= self.pending[i].start_tick;
-            let needs_refresh = self.pending[i].shown
-                && video_tick >= self.pending[i].next_refresh_tick
-                && self.active_by_actor.get(&self.pending[i].actor) == Some(&self.pending[i].id);
-            if needs_activate || needs_refresh {
-                if let Some(driver) = clock_driver.as_mut() {
-                    driver.sync_for_sim_tick(sim_tick)?;
-                }
-                let remaining = self.pending[i].end_tick.saturating_sub(video_tick);
-                let ttl_ms = bubble_ttl_ms_for_remaining(remaining);
-                let req = SceneSayRequest {
-                    schema_version: SCENE_STATE_SCHEMA_VERSION,
-                    actor: self.pending[i].actor.clone(),
-                    text: self.pending[i].text.clone(),
-                    ttl_ms,
-                    style: self.pending[i].style,
-                    expected_scenario_revision: None,
-                    timeout_ms: None,
-                };
-                if scenario.apply_say(&req, 1, false).is_ok() {
-                    let id = self.pending[i].id;
-                    let actor = self.pending[i].actor.clone();
-                    self.pending[i].shown = true;
-                    self.pending[i].next_refresh_tick =
-                        video_tick.saturating_add(BUBBLE_REFRESH_INTERVAL_TICKS);
-                    self.active_by_actor.insert(actor.clone(), id);
-                    let mut j = 0;
-                    while j < self.pending.len() {
-                        if j != i && self.pending[j].shown && self.pending[j].actor == actor {
-                            self.pending.remove(j);
-                            if j < i {
-                                i -= 1;
-                            }
-                        } else {
-                            j += 1;
-                        }
-                    }
-                    i += 1;
-                } else {
-                    // Actor left the stage before deferred speech began or ended.
-                    let dropped = self.pending.remove(i);
-                    if self.active_by_actor.get(&dropped.actor) == Some(&dropped.id) {
-                        self.active_by_actor.remove(&dropped.actor);
-                    }
-                }
-            } else {
-                i += 1;
-            }
+impl BubbleHost for ScenarioBubbleHost<'_> {
+    fn sync_clock(&mut self) -> Result<(), String> {
+        if let Some(driver) = self.clock_driver.as_mut() {
+            driver.sync_for_sim_tick(self.sim_tick)?;
         }
         Ok(())
     }
-}
 
-fn bubble_ttl_ms_for_remaining(remaining_ticks: u64) -> u32 {
-    remaining_ticks
-        .saturating_mul(1000)
-        .div_ceil(SIM_HZ)
-        .clamp(u64::from(SPEECH_MIN_TTL_MS), u64::from(SPEECH_MAX_TTL_MS)) as u32
-}
-
-fn validate_say_actor_present(
-    actor: &str,
-    text: &str,
-    style: spacewars_control::SpeechBubbleStyle,
-    scenario: &HostedScenario,
-) -> Result<(), String> {
-    let req = SceneSayRequest {
-        schema_version: SCENE_STATE_SCHEMA_VERSION,
-        actor: actor.to_owned(),
-        text: text.to_owned(),
-        ttl_ms: SPEECH_MIN_TTL_MS,
-        style,
-        expected_scenario_revision: None,
-        timeout_ms: None,
-    };
-    req.validate().map_err(|error| error.to_string())?;
-    let trimmed = actor.trim();
-    let state = scenario.scene_state_snapshot(1, false);
-    if !state.actors.iter().any(|a| a.id == trimmed) {
-        return Err(format!(
-            "say on {actor:?} failed: actor {trimmed:?} is not currently present in scene"
-        ));
+    fn has_actor(&self, actor: &str) -> bool {
+        let state = self.scenario.scene_state_snapshot(1, false);
+        state.actors.iter().any(|a| a.id == actor)
     }
-    Ok(())
+
+    fn apply_say(&mut self, request: &SceneSayRequest) -> Result<(), String> {
+        self.scenario
+            .apply_say(request, 1, false)
+            .map_err(|error| format!("say on {:?} failed: {}", request.actor, error.message))?;
+        Ok(())
+    }
+
+    fn clear_speech(&mut self, actor: &str) {
+        self.scenario.clear_speech(Some(actor));
+    }
 }
 
 /// Consumer of rendered frames from [`run_stage_script`].
@@ -520,10 +329,10 @@ fn apply_stage_clock_settings(settings: &mut Settings, cfg: &StageClockConfig) {
 
 /// Runs `script` deterministically at 60 Hz simulation ticks, streaming rendered
 /// frames to `sink` and scheduling narration clips via `narrator`.
-pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
+pub(crate) fn run_stage_script(
     script: &StagePlayScript,
-    sink: &mut S,
-    narrator: &mut N,
+    sink: &mut dyn StageFrameSink,
+    narrator: &mut dyn Narrator,
 ) -> Result<FilmRunOutcome, String> {
     script.validate().map_err(|error| error.to_string())?;
     // Suppress ambient `SPACEWARS_*_BRAIN` env overrides so film outputs depend
@@ -629,7 +438,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
 
     let mut step_one_tick = |scenario: &mut HostedScenario,
                              clock_driver: &mut Option<SimulatedClockDriver>,
-                             sink: &mut S,
+                             sink: &mut dyn StageFrameSink,
                              timeline: &CaptionTimeline,
                              bubbles: &mut BubbleScheduler,
                              sim_tick: &mut u64,
@@ -650,7 +459,12 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
         scenario.step(&actions, step_dt);
         *sim_tick += 1;
         *video_tick += 1;
-        bubbles.sync(*video_tick, scenario, clock_driver, *sim_tick)?;
+        let mut bubble_host = ScenarioBubbleHost {
+            scenario,
+            clock_driver,
+            sim_tick: *sim_tick,
+        };
+        bubbles.sync(*video_tick, &mut bubble_host)?;
 
         if (*sim_tick).is_multiple_of(frame_stride) {
             let caption = if script.narration.subtitle_bar {
@@ -771,6 +585,11 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                     };
                     match voice_interval {
                         Ok(Some((start_tick, end_tick))) => {
+                            let mut bubble_host = ScenarioBubbleHost {
+                                scenario: &mut scenario,
+                                clock_driver: &mut clock_driver,
+                                sim_tick,
+                            };
                             let sched_res = bubbles.schedule(
                                 actor,
                                 text,
@@ -778,9 +597,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                                 start_tick,
                                 end_tick,
                                 video_tick,
-                                &mut scenario,
-                                &mut clock_driver,
-                                sim_tick,
+                                &mut bubble_host,
                             );
                             if let Err(message) = sched_res {
                                 Err(message)
@@ -816,6 +633,11 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                                     })
                                     .max(1);
                                 let target_end = video_tick.saturating_add(wait_ticks);
+                                let mut bubble_host = ScenarioBubbleHost {
+                                    scenario: &mut scenario,
+                                    clock_driver: &mut clock_driver,
+                                    sim_tick,
+                                };
                                 let sched_res = bubbles.schedule(
                                     actor,
                                     text,
@@ -823,9 +645,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                                     video_tick,
                                     target_end,
                                     video_tick,
-                                    &mut scenario,
-                                    &mut clock_driver,
-                                    sim_tick,
+                                    &mut bubble_host,
                                 );
                                 if let Err(message) = sched_res {
                                     Err(message)
@@ -1112,10 +932,10 @@ fn apply_say_beat(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn execute_instant_beat<N: Narrator>(
+fn execute_instant_beat(
     beat: &StageBeat,
     script: &StagePlayScript,
-    narrator: &mut N,
+    narrator: &mut dyn Narrator,
     timeline: &mut CaptionTimeline,
     bubbles: &mut BubbleScheduler,
     video_tick: u64,
@@ -1196,6 +1016,11 @@ fn execute_instant_beat<N: Narrator>(
                         script.narration.pad_seconds,
                         None,
                     );
+                    let mut bubble_host = ScenarioBubbleHost {
+                        scenario,
+                        clock_driver,
+                        sim_tick,
+                    };
                     return bubbles.schedule(
                         actor,
                         text,
@@ -1203,9 +1028,7 @@ fn execute_instant_beat<N: Narrator>(
                         start_tick,
                         end_tick,
                         video_tick,
-                        scenario,
-                        clock_driver,
-                        sim_tick,
+                        &mut bubble_host,
                     );
                 }
             }
