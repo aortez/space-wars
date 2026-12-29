@@ -1,7 +1,15 @@
 //! One swept, non-load-bearing point per connected clipping. All displacements
 //! come from the same point motion, including the spin inherited at release.
-use super::*;
-use engine_rapier::world::RayCastOptions;
+use crate::{
+    root_uptake::RootUptake,
+    world::{PhysicsWorld, RayCastOptions},
+};
+use engine_core::{
+    Vec2,
+    plants::{self, Environment, Support},
+};
+use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Pose {
@@ -12,27 +20,27 @@ pub struct Pose {
 }
 
 #[derive(Clone)]
-pub(super) struct Clipping {
+pub struct Clipping {
     pub members: Vec<u64>,
-    pub(super) rest: Option<Rest>,
+    pub rest: Option<Rest>,
     // Last position in the departing body's frame, for the next sweep.
     frame: Option<(Support, Vec2)>,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Rest {
-    pub(super) support: Support,
-    pub(super) local: Vec2,
+pub struct Rest {
+    pub support: Support,
+    pub local: Vec2,
     up: Vec2,
-    pub(super) contact: Vec2,
-    pub(super) continuous: bool,
+    pub contact: Vec2,
+    pub continuous: bool,
 }
 
 impl Rest {
     // A resting point follows the moving surface only while it is still
     // there. Only a separate, paid growth decision can make it a support.
-    fn pose(self, world: &SpacewarsState) -> Option<Pose> {
-        let r = field(world, self.support.body, [0; 2])?;
+    fn pose<'a>(self, field: &impl Fn(u64) -> Option<RootUptake<'a>>) -> Option<Pose> {
+        let r = field(self.support.body)?;
         if !r.support_valid(Some(self.support), [0, 0]) {
             return None;
         }
@@ -68,9 +76,11 @@ impl Clipping {
         self.rest.is_some()
     }
 
-    pub fn advance(
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance<'a>(
         &mut self,
-        world: &SpacewarsState,
+        physics: &PhysicsWorld,
+        field: impl Fn(u64) -> Option<RootUptake<'a>>,
         poses: &mut BTreeMap<u64, Pose>,
         dt: f32,
         reach: f32,
@@ -78,7 +88,7 @@ impl Clipping {
         gravity: impl FnOnce(Vec2) -> Vec2,
     ) {
         let old = poses[&self.members[0]];
-        let next = if let Some(p) = self.rest.and_then(|r| r.pose(world)) {
+        let next = if let Some(p) = self.rest.and_then(|r| r.pose(&field)) {
             self.rest.as_mut().unwrap().continuous = true;
             p
         } else {
@@ -91,7 +101,6 @@ impl Clipping {
                 spin: old.spin,
                 up: old.up.rotate_radians(old.spin * dt).normalized(),
             };
-            let physics = &world.physics.world;
             // A cushion's sample is above its foot. Sweep the foot, so a
             // landed clipping remains visible and vulnerable on the ground.
             let start = old.position - old.up * reach;
@@ -99,7 +108,7 @@ impl Clipping {
             // rapidly orbiting rim can travel farther than the entire
             // fall in one step. Other bodies retain their world sweep.
             let departure = self.frame.and_then(|(s, local)| {
-                let r = field(world, s.body, [0; 2])?;
+                let r = field(s.body)?;
                 if r.assembly.plant_support() != s {
                     return None;
                 }
@@ -121,7 +130,7 @@ impl Clipping {
                         ..Default::default()
                     },
                     |id| {
-                        world.terrain.field(id.entity).is_some()
+                        field(id.entity.value()).is_some()
                             && departure.is_some_and(|(s, _)| s.body == id.entity.value()) == own
                     },
                 )?;
@@ -132,7 +141,7 @@ impl Clipping {
                 .chain(departure.and_then(|(_, from)| cast(from, true)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, hit, path)) = first
-                && let Some(r) = field(world, hit.collider.entity.value(), [0; 2])
+                && let Some(r) = field(hit.collider.entity.value())
                 && let Some(m) = physics.motion(r.assembly.body())
             {
                 let normal = if hit.normal.length_squared() > 0.5 {
@@ -148,7 +157,7 @@ impl Clipping {
                     contact: (hit.point - normal * 0.02 - m.position).rotate_radians(-m.angle),
                     up: p.up.rotate_radians(-m.angle),
                 };
-                if let Some(settled) = rest.pose(world) {
+                if let Some(settled) = rest.pose(&field) {
                     // Friction from a glancing hit cannot instantly arrest a
                     // fast pass along the surface. Sweep again next step.
                     let relative = velocity - settled.velocity;
@@ -168,7 +177,7 @@ impl Clipping {
                 }
             }
             self.frame = departure.and_then(|(s, _)| {
-                let body = physics::primary_body(PhysicsId::new(s.body));
+                let body = field(s.body)?.assembly.body();
                 Some((s, physics.world_point_to_body(body, p.position)?))
             });
             p

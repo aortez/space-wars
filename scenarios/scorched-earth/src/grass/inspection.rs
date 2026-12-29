@@ -55,7 +55,9 @@ impl Trial {
             let mut cell = json!({
                 "id": t.id, "organism": t.organism, "cell": t.cell, "role": t.role,
                 "size": t.size, "health": t.health, "stores": t.stores,
-                "shade_ticks": t.shade_ticks, "development": t.development,
+                "shade_ticks": t.shade_ticks, "development": t.development, "shortage_ticks": t.shortage_ticks,
+                "support": t.support.map(|s|[s.body,s.generation]), "landed": self.landed(t.id),
+                "pose": self.pose(t.id),
             });
             if let Some(sun) = self.sunlight(t.id) {
                 cell["sun"] = json!({
@@ -79,6 +81,11 @@ impl Trial {
         }).collect();
         json!({
             "tick": o.tick, "placement": self.placement, "patches": patches, "tissues": cells,
+            "cut": self.cut_started(), "chipped": self.chipped(),
+            "transfer": {"severed":self.carriers.severed, "crushed":self.carriers.crushed,
+                "lost":self.carriers.lost, "released": self.carriers.released,
+                "deposited": self.carriers.deposited, "clippings": self.carriers.clips.len(),
+                "landed":self.carriers.clips.iter().filter(|c|c.landed()).count()},
             "connections": o.connections, "retired": self.retired, "source": [0,1],
             "sample_tick": self.last.as_ref().map(|s| s.tick),
             "rays": self.last.as_ref().map_or(0,|s| s.rays), "refused": self.refused,

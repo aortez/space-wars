@@ -77,8 +77,8 @@ spread, and a center at least 4 m horizontally from either hull center and
   two runners on the existing 0.5 m grid. It brings 84 units each of
   nutrients, water and energy once. The maximum spread is four cells from
   the origin on each axis, with 64 tissues across the field.
-- After each physics step and terrain commit, a changed hill retires tissues
-  that lost their support. Every 60 steps (one simulated second), roots in
+- Grass follows the dirt that supports it through cuts and landings. Every
+  60 steps (one simulated second), roots in
   registered Scorched dirt offer up to 16 nutrients and 16 water each.
   World-up sunlight supplies up to eight energy per unit of shoot size.
   Each living shoot receives one fresh visibility query against the hill,
@@ -101,9 +101,40 @@ second 16. In the single-shoot cover test, lifting the cover after
 61 seconds restored full health at second 62. Keeping it in place killed
 that shoot at second 160 while its lit neighbors survived.
 
-Terrain cuts currently discard unsupported tissue. Keeping grass on detached
-fragments belongs to #310, followed by weapon damage (#311), duel options
-(#312), qualification (#313) and rooting loose clippings (#353).
+### Grass in flight (#310)
+
+Start the trial above with seed 309, leave both tanks parked for 16 seconds,
+then choose **Cut hills** (**K** or the right face button). The left patch
+stays on the hill. The middle patch rides a rotating slab. Half a second
+after launch the right slab breaks into grains. Some roots travel with
+individual grains. The last close-up follows the loose shoots as they land,
+lose color and disappear over the next three minutes. **Reset** repeats the
+experiment.
+
+The cuts use the same terrain edits and deposition as a duel. A rejected cut
+leaves the plants untouched. A committed cut maps the dirt at each root,
+runner and shoot foot into the new body. Each tissue keeps its identity,
+health and stores. Connections across separate pieces break, so one piece
+cannot feed another. A root can still draw water and nutrients from a moving
+piece of dirt. The whole field shares one sunlight sample per second, and
+each original patch still gets at most one growth action per second.
+
+A loose clipping inherits the speed and spin of the point it left.
+The [shared clipping code](../crates/engine-rapier/src/grass/clipping.rs)
+tracks one point per connected group under gravity. Landing lets it rest on
+a surface. It cannot support a tank, draw from the soil or grow new roots.
+After 60 seconds of shortage it loses one health per second. Dead tissue
+remains visible for five seconds before cleanup.
+
+In the fixed-step test, cutting at second 16 on either dirt shape preserved
+all 64 tissues through both cuts. Fourteen connections broke. Ten seconds
+after launch, all seven loose groups had landed and nine attachments had
+returned to the hill with deposited dirt. The `transfer` section of
+`scorched_grass` reports these changes, including any tissue crushed by
+burial and resources lost.
+
+Weapon damage (#311), duel options (#312), qualification (#313) and rooting
+loose clippings (#353) are separate follow-ups.
 
 ## Controls
 

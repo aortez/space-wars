@@ -16,7 +16,7 @@ use terrain::{ORE, ROCK, SOIL};
 
 mod climate;
 pub use climate::HabitatSample;
-mod clipping;
+use engine_rapier::grass::clipping;
 mod damage;
 pub(crate) use damage::Damage;
 pub use damage::GrassDamage;

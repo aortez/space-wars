@@ -222,7 +222,7 @@ impl Grass {
                         Limit::Occupied
                     } else if !env.support_valid(Some(self.support), cell) {
                         Limit::Support
-                    } else if !env.space_available(cell, role, size) {
+                    } else if !env.space_available_on(Some(self.support), cell, role, size) {
                         Limit::Space
                     } else {
                         if (0..3).any(|i| pool[i] < cost[i]) {
@@ -281,7 +281,7 @@ impl Grass {
                 Limit::Work
             } else if !env.support_valid(t.support, t.cell) {
                 Limit::Support
-            } else if !env.space_available(t.cell, t.role, t.size + 1) {
+            } else if !env.space_available_on(t.support, t.cell, t.role, t.size + 1) {
                 Limit::Space
             } else if (0..3).any(|i| pool[i] < cost[i]) {
                 Limit::Resource

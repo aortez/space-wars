@@ -211,6 +211,7 @@ impl PlanetTrial {
     fn materials(&mut self) -> (Ground<'_>, &mut PhysicsWorld, &mut dust::Dust) {
         (
             Ground {
+                grass: None,
                 terrain: &mut self.terrain,
                 loose: &mut self.loose,
                 next_id: &mut self.next_id,

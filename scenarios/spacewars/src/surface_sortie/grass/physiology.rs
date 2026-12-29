@@ -149,7 +149,8 @@ impl Bed {
                     .and_then(|m| m.anchors.get(&clip.members[0]))
                     .map_or(0., |a| a.reach());
                 clip.advance(
-                    world,
+                    &world.physics.world,
+                    |id| field(world, id, [0; 2]),
                     &mut self.poses,
                     dt,
                     reach,

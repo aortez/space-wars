@@ -292,6 +292,7 @@ impl Duel {
         });
         Self {
             tick: 0,
+            grass: None,
             response: landscape.map(|scene| Box::new(response::Trial::new(scene))),
             config,
             impacts: 0,
