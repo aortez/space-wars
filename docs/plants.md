@@ -1039,8 +1039,9 @@ accounting. Clock moss on digits (#223), succession on the retained Clock floor
 
 ## Moss on Scorched hills (#316)
 
-In the [mixed trial](scorched-earth.md#grass-and-moss-trial-316), grass
-gets exactly its usual starting sites. A separate seeded stream picks which
+In [ordinary duels](scorched-earth.md#the-last-patch-of-moss-318) and
+the [mixed trial](scorched-earth.md#grass-and-moss-trial-316), grass gets
+exactly its usual starting sites. A separate seeded stream picks which
 side of each patch to try first. The search checks at most 50 shelves per
 patch, two to six cells to either side and up to two rows above or below.
 Each pair needs two exposed faces clear of actors and plant tissue. The
@@ -1072,14 +1073,17 @@ costs 20 of each resource. The first turn alternates between species at
 each opportunity. The field checks occupancy again before payment, so
 a root can share soil with moss above it but a shoot and a cushion cannot
 both buy the same opening. The limits are 24 moss tissues and 64 total,
-including dead tissue until cleanup. On seed 309 six cushions became nine
-by 9 s and the whole field reached its limit at 11 s.
+including dead tissue until cleanup. In the quiet trial on seed 309,
+six cushions became nine by 9 s and the whole field reached its limit at
+11 s. In a duel, grass seedlings and clippings also share the three grass
+turns. A mat can occupy a future blade's space while a seed is soaking.
+[Seed 12](scorched-earth.md#grass-seeds-under-fire) shows this interaction.
 
 Inspect `scorched_grass` in `spacewars-cli status`. The `moss` entry gives
-placement counts, patch origins, rates, candidate checks and competing
-claims. Each moss tissue records its source cell, material, light blocker,
-surface supply, stores and local shortage or shade. Inspection only reads
-the latest sampling interval.
+the placement target, skipped patches, origins, rates, candidate checks
+and competing claims. Each moss tissue records its source cell, material,
+light blocker, surface supply, stores and local shortage or shade. Inspection
+only reads the latest sampling interval.
 
 ### Moss under fire (#317)
 
