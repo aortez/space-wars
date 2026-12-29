@@ -425,6 +425,7 @@ struct View {
     inspect_active: Arc<AtomicBool>,
     brain_lesion: C3Lesion,
     brain_save_notice: Option<String>,
+    shown_drivers_key: Option<(u64, C3Lesion, usize)>,
     best_lens: inspector::BestLens,
     best_source: BestSource,
     best_showcase: BestShowcaseCache,
@@ -1996,6 +1997,7 @@ impl View {
             inspect_active: Arc::new(AtomicBool::new(false)),
             brain_lesion: C3Lesion::None,
             brain_save_notice: None,
+            shown_drivers_key: None,
             best_lens: inspector::BestLens::Best,
             best_source: BestSource::FollowSelected,
             best_showcase: BestShowcaseCache::default(),
@@ -2155,6 +2157,7 @@ impl View {
         self.inspect_active.store(false, Ordering::Relaxed);
         self.brain_lesion = C3Lesion::None;
         self.brain_save_notice = None;
+        self.shown_drivers_key = None;
         self.last_follow = true;
         self.insights.reset();
         self.insights.publish(w);
@@ -6643,5 +6646,81 @@ mod tests {
             );
         }
         assert!(resolve_viewer_run_query("missing-run", &runs, &queue).is_err());
+    }
+
+    #[test]
+    fn switching_between_identical_replay_instances_does_not_retain_other_pane_drivers() {
+        let (w, _view) = make_test_view();
+        w.set_duck_action(1);
+        let case = CreatureCase::ClockDuck(scenario_clock::duck_training::DuckCase {
+            pattern: engine_common::ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..scenario_clock::duck_training::DuckCase::seeded(7)
+        });
+        let genome = Arc::new(spacewars_ai::c3::C3Genome::random(42, 0));
+
+        // Two distinct playback instances of the exact same visit, paused at
+        // different ticks: pane A already has attribution, pane B does not yet.
+        let mut pane_a = Playback::new_live(
+            "Same".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+        let mut pane_b = Playback::new_live(
+            "Same".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while pane_a.decision().is_none() || pane_b.decision().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            if pane_a.available_steps() > 0 && pane_a.decision().is_none() {
+                pane_a.step();
+            }
+            if pane_b.available_steps() > 0 && pane_b.decision().is_none() {
+                pane_b.step();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Advance pane B to a later tick without attribution so its pending
+        // attribution job takes non-zero time and its tick differs from pane A.
+        for _ in 0..25 {
+            while pane_b.available_steps() == 0 {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            pane_b.step();
+        }
+        assert!(pane_a.decision().unwrap().attribution.is_some());
+        assert!(pane_b.decision().unwrap().attribution.is_none());
+        assert_ne!(
+            pane_a.drivers_identity(1),
+            pane_b.drivers_identity(1),
+            "distinct playback instances of the same visit must have distinct driver identities"
+        );
+
+        let mut shown_drivers_key = None;
+        inspector::publish_decision(&w, &mut pane_a, None, &mut shown_drivers_key);
+        assert_eq!(w.get_duck_drivers().row_count(), 8);
+        assert_eq!(shown_drivers_key, Some(pane_a.drivers_identity(1)));
+
+        // Switching to pane B while its attribution is pending must clear pane A's
+        // bars rather than displaying pane A's drivers under pane B's tick.
+        inspector::publish_decision(&w, &mut pane_b, None, &mut shown_drivers_key);
+        assert_eq!(
+            w.get_duck_drivers().row_count(),
+            0,
+            "switching to another playback instance with pending attribution must not retain the previous pane's bars"
+        );
+        assert_eq!(shown_drivers_key, None);
     }
 }

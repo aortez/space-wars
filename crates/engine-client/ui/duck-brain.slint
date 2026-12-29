@@ -141,6 +141,8 @@ component SensoryDriversCard inherits Rectangle {
 export component DuckBrainPanel inherits Rectangle {
     in property <string> identity;
     in property <string> footer-legend: "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub";
+    in property <string> polar-marker-label: "Haz";
+    in property <color> polar-marker-color: #ff5252;
     in property <string> action;
     in property <string> status;
     in property <image> polar;
@@ -194,9 +196,9 @@ export component DuckBrainPanel inherits Rectangle {
         x: 7px; y: root.body-top; width: root.map-width; height: root.map-height; background: #0c1723; border-radius: 4px; clip: true;
         Text { x: 7px; y: 2px; width: parent.width - 14px; height: 16px; text: "Polar senses"; font-size: 11.5px; font-weight: 600; color: #dee8ef; }
         Image { x: 3px; y: 18px; width: parent.width - 6px; height: max(8px, parent.height - 34px); source: root.polar; image-fit: contain; }
-        for label[index] in ["Cells", "Rays", "Haz", "Goal", "Vel"]: Text {
+        for label[index] in ["Cells", "Rays", root.polar-marker-label, "Goal", "Vel"]: Text {
             x: index * parent.width / 5; y: parent.height - 14px; width: parent.width / 5; height: 13px;
-            text: label; color: [#7ddbe2, #8aecfc, #ff5252, #ffc159, #f284a8][index]; font-size: 9px;
+            text: label; color: [#7ddbe2, #8aecfc, root.polar-marker-color, #ffc159, #f284a8][index]; font-size: 9px;
             horizontal-alignment: center;
         }
     }

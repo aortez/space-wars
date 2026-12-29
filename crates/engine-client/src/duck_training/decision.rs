@@ -644,6 +644,15 @@ pub(super) fn placeholder_outputs(task: CreatureTask) -> Vec<crate::DuckOutput> 
         .collect()
 }
 
+pub(super) fn polar_marker_legend(task: CreatureTask) -> (&'static str, slint::Color) {
+    match task {
+        CreatureTask::ClockDuck => ("Door", slint::Color::from_rgb_u8(56, 235, 184)),
+        CreatureTask::ClockCrow => ("Exit", slint::Color::from_rgb_u8(56, 235, 184)),
+        CreatureTask::Spaceling => ("Target", slint::Color::from_rgb_u8(56, 235, 184)),
+        _ => ("Haz", slint::Color::from_rgb_u8(255, 82, 82)),
+    }
+}
+
 pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
     match task {
         CreatureTask::SpacewarsShip => {
@@ -747,10 +756,11 @@ impl Decision {
             plot_dot(pixels, px, py, 0, ray_color);
         }
 
-        // Overlay non-hazard landmarks & pickups (entrance/coin = green diamond,
-        // power-up/planet = violet diamond, exit/flagpole = bright gold cross).
+        // Overlay non-exit, non-hazard landmarks & pickups (entrance/coin = green
+        // diamond, power-up/planet = violet diamond). Exit doors are drawn above
+        // the goal arrow below so they remain distinct even right at the arrow tip.
         for obj in &self.objects {
-            if matches!(obj.kind, RadarObjectKind::Hazard) {
+            if matches!(obj.kind, RadarObjectKind::Hazard | RadarObjectKind::Exit) {
                 continue;
             }
             let dir = Vec2::new(obj.local_pos.x, -obj.local_pos.y);
@@ -765,10 +775,7 @@ impl Decision {
                 RadarObjectKind::Powerup => {
                     plot_diamond(pixels, px, py, Rgb8Pixel::new(212, 130, 255));
                 }
-                RadarObjectKind::Exit => {
-                    plot_cross(pixels, px, py, Rgb8Pixel::new(255, 238, 128));
-                }
-                RadarObjectKind::Hazard => {}
+                RadarObjectKind::Exit | RadarObjectKind::Hazard => {}
             }
         }
 
@@ -793,6 +800,23 @@ impl Decision {
             line_colored(pixels, center, tip, gold);
             line_colored(pixels, tip, base + wing, gold);
             line_colored(pixels, tip, base - wing, gold);
+        }
+
+        // Overlay exit doors / flagpoles on top of the goal arrow in bright teal
+        // matching Clock's open exit portal so close-range doors never hide behind
+        // the gold goal vector.
+        let exit_color = Rgb8Pixel::new(56, 235, 184);
+        let exit_core = Rgb8Pixel::new(212, 255, 244);
+        for obj in &self.objects {
+            if !matches!(obj.kind, RadarObjectKind::Exit) {
+                continue;
+            }
+            let dir = Vec2::new(obj.local_pos.x, -obj.local_pos.y);
+            let len = dir.length();
+            let clamped = if len > 1.0 { dir / len } else { dir };
+            let px = (CENTER + clamped.x * RADIUS).round() as i32;
+            let py = (CENTER + clamped.y * RADIUS).round() as i32;
+            plot_exit_marker(pixels, px, py, exit_color, exit_core);
         }
 
         // Overlay active hazards / enemies on top of the goal vector so threats
@@ -1000,11 +1024,17 @@ fn plot_diamond(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, color: Rgb8Pixel) {
     }
 }
 
-fn plot_cross(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, color: Rgb8Pixel) {
-    for d in -3..=3_i32 {
-        set_pixel(pixels, cx + d, cy, color);
-        set_pixel(pixels, cx, cy + d, color);
+/// Bold 3 px-wide Swiss-cross marker across 7×7 px so the teal exit/door
+/// indicator survives Slint's software downscaling even at 800×480.
+fn plot_exit_marker(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, color: Rgb8Pixel, core: Rgb8Pixel) {
+    for dy in -3..=3_i32 {
+        for dx in -3..=3_i32 {
+            if dx.abs() <= 1 || dy.abs() <= 1 {
+                set_pixel(pixels, cx + dx, cy + dy, color);
+            }
+        }
     }
+    set_pixel(pixels, cx, cy, core);
 }
 
 fn line_colored(pixels: &mut [Rgb8Pixel], from: Vec2, to: Vec2, color: Rgb8Pixel) {
@@ -1487,5 +1517,84 @@ mod tests {
             p_haz.r > p_clean.r.saturating_add(120),
             "spatial hazard cell must strongly tint radar red even with zero object markers: clean={p_clean:?} haz={p_haz:?}"
         );
+    }
+
+    #[test]
+    fn polar_image_draws_teal_exit_door_above_overlapping_goal_arrow() {
+        assert_eq!(polar_marker_legend(CreatureTask::ClockDuck).0, "Door");
+        assert_eq!(polar_marker_legend(CreatureTask::ClockCrow).0, "Exit");
+        assert_eq!(polar_marker_legend(CreatureTask::Spaceling).0, "Target");
+        assert_eq!(polar_marker_legend(CreatureTask::ClockTank).0, "Haz");
+        assert_eq!(polar_marker_legend(CreatureTask::SpacewarsShip).0, "Haz");
+        assert_eq!(polar_marker_legend(CreatureTask::NesSmb).0, "Haz");
+
+        let make_decision = |pos: Vec2, with_exit: bool| Decision {
+            task: CreatureTask::ClockDuck,
+            tick: 0,
+            action_count: 4,
+            outputs: [0.0; MAX_ACTIONS],
+            prev_state: C3State::default(),
+            hidden: [0.0; RECURRENT_UNITS],
+            gate: [0.0; RECURRENT_UNITS],
+            action: CreatureAction::Creature(CreatureControls::default()),
+            applied: CreatureControls::default(),
+            jump_rising: false,
+            fire_rising: false,
+            grounded: true,
+            ledge_attached: false,
+            waypoints: 1,
+            velocity: Vec2::ZERO,
+            contributions: [[0.0; RECURRENT_UNITS]; MAX_ACTIONS],
+            biases: [0.0; MAX_ACTIONS],
+            attribution: None,
+            cells: vec![0_u8; 1472].into_boxed_slice(),
+            ray_hits: [0; RAY_COUNT],
+            objects: if with_exit {
+                vec![RadarObject {
+                    kind: RadarObjectKind::Exit,
+                    local_pos: pos,
+                    local_vel: Vec2::ZERO,
+                }]
+            } else {
+                Vec::new()
+            },
+            goal: pos,
+        };
+        let teal = Rgb8Pixel::new(56, 235, 184);
+        let core = Rgb8Pixel::new(212, 255, 244);
+
+        // Verify both full-resolution visibility AND survival under nearest-neighbor
+        // downscaling across 800×480 (~76 px radar) and 1280×720 (~134 px radar)
+        // for neighboring close-range exit positions.
+        for dx_px in 0..4_i32 {
+            for dy_px in 0..4_i32 {
+                let pos = Vec2::new(0.08 + dx_px as f32 / RADIUS, 0.06 + dy_px as f32 / RADIUS);
+                let with_exit = make_decision(pos, true).polar_image().to_rgb8().unwrap();
+                let without_exit = make_decision(pos, false).polar_image().to_rgb8().unwrap();
+                let teal_count = with_exit.as_slice().iter().filter(|&&p| p == teal).count();
+                assert!(
+                    teal_count >= 24 && with_exit.as_slice().contains(&core),
+                    "source marker missing at offset ({dx_px},{dy_px}): teal_count={teal_count}"
+                );
+                for dst_side in [76_usize, 112_usize, 134_usize] {
+                    let mut visible_teal = 0usize;
+                    for sy in 0..dst_side {
+                        let src_y = (sy * SIDE) / dst_side;
+                        for sx in 0..dst_side {
+                            let src_x = (sx * SIDE) / dst_side;
+                            let idx = src_y * SIDE + src_x;
+                            let p = with_exit.as_slice()[idx];
+                            if (p == teal || p == core) && without_exit.as_slice()[idx] != p {
+                                visible_teal += 1;
+                            }
+                        }
+                    }
+                    assert!(
+                        visible_teal >= 1,
+                        "teal exit marker vanished at {dst_side}px downscale for offset ({dx_px},{dy_px})"
+                    );
+                }
+            }
+        }
     }
 }

@@ -17,7 +17,7 @@ use scenario_spacewars::surface_sortie::ship_training::ShipOpponentDriver;
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, MAX_ACTIONS};
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
@@ -34,6 +34,7 @@ const SIGNAL_WINDOW_DECISIONS: usize = 180;
 /// Maximum ticks advanced per UI poll while completing an asynchronous seek or
 /// forward event search so the UI thread stays responsive.
 pub(super) const SEEK_TICKS_PER_POLL: usize = 120;
+static NEXT_PLAYBACK_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Event markers placed along the Brain Inspector timeline scrubber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +380,7 @@ struct AttributionJob {
 }
 
 pub(super) struct Playback {
+    instance_id: u64,
     pub source: Option<Arc<Replay>>,
     target: PlaybackTarget,
     case: CreatureCase,
@@ -391,6 +393,7 @@ pub(super) struct Playback {
     last_frame: Option<(u64, u32, u32)>,
     framebuffer_stale: bool,
     receiver: Option<Receiver<Result<TraceSlot, String>>>,
+    inspect: Arc<AtomicBool>,
     trace_cancel: Arc<AtomicBool>,
     seek_hint: Arc<AtomicU64>,
     decisions: Vec<Option<Decision>>,
@@ -414,6 +417,7 @@ pub(super) struct Playback {
     pub terminal_time: Duration,
     pub shown_inspection: Option<InspectionKey>,
     loaded_genome: Option<Arc<C3Genome>>,
+    shared_genome: Arc<OnceLock<Arc<C3Genome>>>,
 }
 
 impl Drop for Playback {
@@ -464,6 +468,13 @@ impl Playback {
         )?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let replay_bg = Arc::clone(&replay);
+        let initial_genome = replay.live_genome();
+        let shared_genome = Arc::new(OnceLock::new());
+        if let Some(model) = &initial_genome {
+            let _ = shared_genome.set(Arc::clone(model));
+        }
+        let trace_genome_slot = Arc::clone(&shared_genome);
+        let trace_inspect = Arc::clone(&inspect);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
@@ -473,13 +484,14 @@ impl Playback {
             .name("duck-replay-brain".into())
             .spawn(move || {
                 let res = load_model(&replay_bg, &source).and_then(|model| {
+                    let _ = trace_genome_slot.set(Arc::clone(&model));
                     trace_genome(
                         model,
                         Some(replay_bg),
                         case,
                         trace_rom,
                         lesion,
-                        inspect,
+                        trace_inspect,
                         hint,
                         cancel,
                         &tx,
@@ -499,9 +511,11 @@ impl Playback {
             EpisodeDriver::External,
             episode,
             Some(receiver),
+            inspect,
             trace_cancel,
             seek_hint,
-            None,
+            initial_genome,
+            shared_genome,
         ))
     }
 
@@ -539,6 +553,9 @@ impl Playback {
         )?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let model = Arc::clone(&genome);
+        let shared_genome = Arc::new(OnceLock::new());
+        let _ = shared_genome.set(Arc::clone(&genome));
+        let trace_inspect = Arc::clone(&inspect);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
@@ -548,7 +565,15 @@ impl Playback {
             .name("duck-live-replay".into())
             .spawn(move || {
                 if let Err(e) = trace_genome(
-                    model, None, case, trace_rom, lesion, inspect, hint, cancel, &tx,
+                    model,
+                    None,
+                    case,
+                    trace_rom,
+                    lesion,
+                    trace_inspect,
+                    hint,
+                    cancel,
+                    &tx,
                 ) {
                     let _ = tx.send(Err(e));
                 }
@@ -563,9 +588,11 @@ impl Playback {
             EpisodeDriver::External,
             episode,
             Some(receiver),
+            inspect,
             trace_cancel,
             seek_hint,
             Some(genome),
+            shared_genome,
         ))
     }
 
@@ -593,6 +620,9 @@ impl Playback {
             smb_rom.clone(),
         )?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
+        let shared_genome = Arc::new(OnceLock::new());
+        let trace_genome_slot = Arc::clone(&shared_genome);
+        let trace_inspect = Arc::clone(&inspect);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
@@ -602,8 +632,17 @@ impl Playback {
             .name("duck-archive-replay".into())
             .spawn(move || {
                 let res = source.read_genome(&genome_id).and_then(|model| {
+                    let _ = trace_genome_slot.set(Arc::clone(&model));
                     trace_genome(
-                        model, None, case, trace_rom, lesion, inspect, hint, cancel, &tx,
+                        model,
+                        None,
+                        case,
+                        trace_rom,
+                        lesion,
+                        trace_inspect,
+                        hint,
+                        cancel,
+                        &tx,
                     )
                 });
                 if let Err(e) = res {
@@ -620,9 +659,11 @@ impl Playback {
             EpisodeDriver::External,
             episode,
             Some(receiver),
+            inspect,
             trace_cancel,
             seek_hint,
             None,
+            shared_genome,
         ))
     }
 
@@ -651,8 +692,10 @@ impl Playback {
             episode,
             None,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU64::new(0)),
             None,
+            Arc::new(OnceLock::new()),
         ))
     }
 
@@ -677,8 +720,10 @@ impl Playback {
             episode,
             Some(receiver),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU64::new(0)),
             None,
+            Arc::new(OnceLock::new()),
         )
     }
 
@@ -692,11 +737,14 @@ impl Playback {
         driver: EpisodeDriver,
         episode: CreatureEpisode,
         receiver: Option<Receiver<Result<TraceSlot, String>>>,
+        inspect: Arc<AtomicBool>,
         trace_cancel: Arc<AtomicBool>,
         seek_hint: Arc<AtomicU64>,
         loaded_genome: Option<Arc<C3Genome>>,
+        shared_genome: Arc<OnceLock<Arc<C3Genome>>>,
     ) -> Self {
         Self {
+            instance_id: NEXT_PLAYBACK_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             source,
             target,
             case,
@@ -709,6 +757,7 @@ impl Playback {
             last_frame: None,
             framebuffer_stale: false,
             receiver,
+            inspect,
             trace_cancel,
             seek_hint,
             decisions: vec![],
@@ -729,6 +778,7 @@ impl Playback {
             terminal_time: Duration::ZERO,
             shown_inspection: None,
             loaded_genome,
+            shared_genome,
         }
     }
 
@@ -754,6 +804,20 @@ impl Playback {
                 && s.genome_id == source.genome_id
                 && s.case == source.case
         })
+    }
+
+    pub fn drivers_identity(&self, action: usize) -> (u64, C3Lesion, usize) {
+        (self.instance_id, self.lesion, action)
+    }
+
+    pub fn has_pending_attribution(&self) -> bool {
+        self.attr_job.is_some()
+    }
+
+    fn cached_genome(&self) -> Option<Arc<C3Genome>> {
+        self.loaded_genome
+            .clone()
+            .or_else(|| self.shared_genome.get().cloned())
     }
 
     pub fn lesion(&self) -> C3Lesion {
@@ -1008,17 +1072,24 @@ impl Playback {
     }
 
     pub fn step(&mut self) {
-        self.step_inner(false);
+        self.step_inner(false, false);
+    }
+
+    /// Advances one rendered tick and, when the Brain Inspector is active,
+    /// fills any missing causal attribution for the stepped decision in place
+    /// so playback does not re-simulate from tick 0 on a background thread.
+    pub fn step_with_attribution(&mut self) {
+        self.step_inner(false, true);
     }
 
     /// Advances one tick while skipping NES PPU pixel rendering on intermediate
     /// fast-forward or scrub ticks. Follow with [`Self::step`] on the displayed
     /// tick so the framebuffer reflects the current state.
     pub fn step_headless(&mut self) {
-        self.step_inner(true);
+        self.step_inner(true, false);
     }
 
-    fn step_inner(&mut self, headless: bool) {
+    fn step_inner(&mut self, headless: bool, compute_inline_attr: bool) {
         if self.terminal() {
             return;
         }
@@ -1049,6 +1120,37 @@ impl Playback {
                 .copied()
                 .flatten()
         };
+        if compute_inline_attr
+            && !headless
+            && self.driver != EpisodeDriver::Scripted
+            && self.inspect.load(Ordering::Relaxed)
+            && tick.is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            let idx = (tick / u64::from(DECISION_TICKS)) as usize;
+            if let Some(Some(decision)) = self.decisions.get(idx)
+                && decision.tick == tick
+                && decision.attribution.is_none()
+                && let Some(model) = self.cached_genome()
+                && let Ok(sensor) = self.episode.shared_sensor()
+                && let Ok(obs) = self.episode.observation(&sensor)
+            {
+                let prev_state = decision.prev_state;
+                let raw_outputs = decision.outputs;
+                let action_count = decision.action_count;
+                if let Ok(attr) = compute_single_tick_attribution(
+                    &model,
+                    &obs,
+                    &prev_state,
+                    self.lesion,
+                    raw_outputs,
+                    action_count,
+                ) && let Some(Some(decision)) = self.decisions.get_mut(idx)
+                {
+                    decision.attribution = Some(attr);
+                    self.cancel_attribution_job();
+                }
+            }
+        }
         let progress = step_playback_episode(&mut self.episode, action, enemy_ctrl, headless);
         self.framebuffer_stale = headless && self.episode.task().is_nes();
         if let Some(outcome) = progress.outcome
@@ -1221,7 +1323,11 @@ impl Playback {
                 break;
             }
             let render_this_tick = stepped + 1 >= budget || self.known_remaining_ticks() == Some(1);
-            if render_this_tick {
+            let at_destination = self.episode.progress().tick + 1 >= target
+                || self.known_remaining_ticks() == Some(1);
+            if render_this_tick && at_destination {
+                self.step_with_attribution();
+            } else if render_this_tick {
                 self.step();
             } else {
                 self.step_headless();
@@ -1376,6 +1482,9 @@ impl Playback {
             return;
         };
         if decision.attribution.is_some() {
+            if self.attr_job.is_some() {
+                self.cancel_attribution_job();
+            }
             return;
         }
         if self.attr_job.as_ref().is_some_and(|job| job.idx == idx) {
@@ -1387,7 +1496,7 @@ impl Playback {
         let prev_state = decision.prev_state;
         let case = self.case;
         let lesion = self.lesion;
-        let cached_model = self.loaded_genome.clone();
+        let cached_model = self.cached_genome();
         let target = self.target.clone();
         let recorded = (lesion == C3Lesion::None)
             .then(|| {
@@ -2572,8 +2681,10 @@ mod tests {
             ep,
             Some(rx),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU64::new(0)),
             None,
+            Arc::new(OnceLock::new()),
         );
         // Queue only 1 decision (tick 0 -> DECISION_TICKS executable ticks) plus one inactive None.
         tx.send(Ok((Some(d0), None))).unwrap();
@@ -2774,5 +2885,181 @@ mod tests {
                 "Life Force 2P ({lesion:?}): deferred attribution diverged from paired observation by {max_diff}"
             );
         }
+    }
+
+    #[test]
+    fn inline_attribution_fills_previously_buffered_decisions_on_reset_without_background_replay() {
+        let case = CreatureCase::ClockDuck(DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(7)
+        });
+        let genome = Arc::new(C3Genome::random(42, 0));
+        let inspect = Arc::new(AtomicBool::new(false));
+        let mut looped = Playback::new_live(
+            "duck-loop".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::None,
+            Arc::clone(&inspect),
+        )
+        .unwrap();
+        let mut eager = Playback::new_live(
+            "duck-eager".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while looped.decision().is_none() || eager.decision().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            if looped.available_steps() > 0 && looped.decision().is_none() {
+                looped.step();
+            }
+            if eager.available_steps() > 0 && eager.decision().is_none() {
+                eager.step();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Step a few active ticks while Brain Inspector is closed so decisions are cached without attribution.
+        for _ in 0..4 {
+            while looped.available_steps() == 0 {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            looped.step();
+        }
+        let target_tick = looped.current_tick();
+        assert!(
+            looped.decision().unwrap().attribution.is_none(),
+            "buffered decision with inspector closed should start without attribution"
+        );
+        while eager.current_tick() < target_tick {
+            if eager.available_steps() > 0 {
+                eager.step();
+            } else {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let expected_attr = eager
+            .decision()
+            .and_then(|d| d.attribution)
+            .expect("eager attribution");
+
+        // Open Brain Inspector and replay from tick 0 (as when a replay loops or scrubs back).
+        inspect.store(true, Ordering::Relaxed);
+        looped.reset();
+        while looped.current_tick() < target_tick {
+            let final_step = looped.current_tick() + 1 == target_tick;
+            if final_step {
+                looped.step_with_attribution();
+            } else {
+                looped.step_headless();
+            }
+        }
+        assert!(
+            !looped.has_pending_attribution(),
+            "inline attribution during rendered playback should not spawn a background replay thread"
+        );
+        let inline_attr = looped.decision().and_then(|d| d.attribution).expect(
+            "inline attribution must populate immediately on rendered step_with_attribution()",
+        );
+        let mut max_diff = 0.0_f32;
+        for p in 0..8 {
+            for a in 0..4 {
+                max_diff = max_diff.max((inline_attr[p][a] - expected_attr[p][a]).abs());
+            }
+        }
+        assert!(
+            max_diff < 1e-6,
+            "inline attribution must match eager attribution exactly (max_diff={max_diff})"
+        );
+    }
+
+    #[test]
+    fn shared_genome_handoff_powers_inline_attribution_for_archive_playback() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-archive-inline");
+        let cfg = engine_agent::trainer::TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 1,
+            cases_per_generation: 1,
+            workers: 1,
+            ..engine_agent::trainer::TrainerConfig::curriculum_2d()
+        };
+        let mut trainer = engine_agent::trainer::Trainer::new(cfg, dir.clone()).unwrap();
+        let gen1 = trainer.run_generation().unwrap();
+        drop(trainer);
+        let case = gen1.best.case;
+        let genome_id = gen1.champion.genome.clone();
+
+        let inspect = Arc::new(AtomicBool::new(false));
+        let mut archive = Playback::new_archive_with_rom(
+            "Arch".into(),
+            1,
+            RunSource::Local(dir),
+            genome_id,
+            case,
+            C3Lesion::None,
+            Arc::clone(&inspect),
+            None,
+        )
+        .unwrap();
+        assert!(
+            archive.loaded_genome.is_none(),
+            "archive playback starts without an inline loaded_genome"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while archive.decision().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            if archive.available_steps() > 0 {
+                archive.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let target_tick = archive.current_tick();
+        assert!(
+            archive.decision().unwrap().attribution.is_none(),
+            "buffered archive decision starts without attribution while inspector is closed"
+        );
+        assert!(
+            archive.shared_genome.get().is_some(),
+            "trace worker must publish the loaded genome via shared_genome"
+        );
+
+        // Plain `step()` on an unfocused pane must NOT compute inline attribution,
+        // while `step_with_attribution()` on the focused pane must fill it immediately.
+        inspect.store(true, Ordering::Relaxed);
+        archive.reset();
+        while archive.current_tick() < target_tick {
+            archive.step();
+        }
+        assert!(
+            archive.decision().unwrap().attribution.is_none(),
+            "plain step() must not compute inline attribution for unfocused panes"
+        );
+
+        archive.reset();
+        while archive.current_tick() < target_tick {
+            if archive.current_tick() + 1 == target_tick {
+                archive.step_with_attribution();
+            } else {
+                archive.step_headless();
+            }
+        }
+        assert!(
+            archive.decision().unwrap().attribution.is_some(),
+            "step_with_attribution() must use shared_genome to fill attribution inline"
+        );
+        assert!(!archive.has_pending_attribution());
     }
 }

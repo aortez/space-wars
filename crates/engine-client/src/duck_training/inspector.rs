@@ -628,6 +628,13 @@ impl View {
         if w.get_duck_brain_footer_legend().as_str() != legend {
             w.set_duck_brain_footer_legend(legend.into());
         }
+        let (marker_label, marker_color) = super::decision::polar_marker_legend(inspect_task);
+        if w.get_duck_brain_polar_marker_label().as_str() != marker_label {
+            w.set_duck_brain_polar_marker_label(marker_label.into());
+        }
+        if w.get_duck_brain_polar_marker_color() != marker_color {
+            w.set_duck_brain_polar_marker_color(marker_color);
+        }
         if w.get_duck_action() >= names.len() as i32 {
             w.set_duck_action(1.min(names.len().saturating_sub(1) as i32));
         }
@@ -658,6 +665,7 @@ impl View {
         }
         self.inspect_active.store(false, Ordering::Relaxed);
         self.brain_lesion = C3Lesion::None;
+        self.shown_drivers_key = None;
         if let Some(compare) = self.compare.take() {
             self.restore_comparison(w, compare);
         }
@@ -1265,6 +1273,9 @@ impl View {
                     w.set_training_preview_follow(false);
                 }
                 self.inspect_active.store(true, Ordering::Relaxed);
+                if w.get_duck_inspect() != index {
+                    self.shown_drivers_key = None;
+                }
                 w.set_duck_inspect(index);
                 w.set_training_preview_mode(index + 1);
                 self.sync_pane_tasks(w);
@@ -1924,6 +1935,7 @@ impl View {
             w.set_duck_signal(Default::default());
             w.set_duck_polar(Default::default());
             w.set_duck_drivers(Default::default());
+            self.shown_drivers_key = None;
             w.set_duck_timeline_fraction(0.0);
             w.set_duck_timeline_label("".into());
             w.set_duck_timeline_pins(Default::default());
@@ -2155,9 +2167,17 @@ impl View {
                     .min(step_count);
                 for step_idx in 0..executable {
                     let can_skip_video = !manual && step_idx + 1 < executable;
-                    for p in self.playing.iter_mut().flatten() {
+                    for (pane_idx, p) in self.playing.iter_mut().enumerate() {
+                        let Some(p) = p else {
+                            continue;
+                        };
+                        let is_focused = focused == Some(pane_idx);
+                        let at_final =
+                            step_idx + 1 == executable || p.known_remaining_ticks() == Some(1);
                         if can_skip_video && p.known_remaining_ticks() != Some(1) {
                             p.step_headless();
+                        } else if is_focused && (at_final || manual) {
+                            p.step_with_attribution();
                         } else {
                             p.step();
                         }
@@ -2181,11 +2201,16 @@ impl View {
                     let Some(p) = p else {
                         continue;
                     };
+                    let is_focused = focused == Some(i);
                     let executable = p.available_steps().min(step_count);
                     for step_idx in 0..executable {
                         let can_skip_video = !manual && step_idx + 1 < executable;
+                        let at_final =
+                            step_idx + 1 == executable || p.known_remaining_ticks() == Some(1);
                         if can_skip_video && p.known_remaining_ticks() != Some(1) {
                             p.step_headless();
+                        } else if is_focused && (at_final || manual) {
+                            p.step_with_attribution();
                         } else {
                             p.step();
                         }
@@ -2243,7 +2268,12 @@ impl View {
                 }
             }
             if focused == Some(i) {
-                publish_decision(w, player, self.brain_save_notice.as_deref());
+                publish_decision(
+                    w,
+                    player,
+                    self.brain_save_notice.as_deref(),
+                    &mut self.shown_drivers_key,
+                );
             }
         }
         self.sync_pane_tasks(w);
@@ -2333,7 +2363,12 @@ fn brain_action_focus(action: i32) -> i32 {
     }
 }
 
-fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&str>) {
+pub(super) fn publish_decision(
+    w: &MainWindow,
+    player: &mut Playback,
+    save_notice: Option<&str>,
+    shown_drivers_key: &mut Option<(u64, C3Lesion, usize)>,
+) {
     let max_action = player.decision().map_or(
         w.get_duck_action_labels().row_count().saturating_sub(1) as i32,
         |d| d.action_count.saturating_sub(1) as i32,
@@ -2406,6 +2441,7 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
         w.set_duck_signal(ModelRc::new(VecModel::from(player.signal(action))));
         w.set_duck_signal_scale(1.);
         w.set_duck_polar(d.polar_image());
+        let drivers_key = player.drivers_identity(action);
         if let Some(attr) = d.attribution_for_action(action) {
             let max_attr = attr.iter().map(|v| v.abs()).fold(0.05_f32, f32::max);
             let rows: Vec<DuckSenseDriver> = SENSORY_LABELS
@@ -2418,8 +2454,10 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
                 .collect();
             w.set_duck_drivers(ModelRc::new(VecModel::from(rows)));
             w.set_duck_driver_scale(max_attr);
-        } else {
+            *shown_drivers_key = Some(drivers_key);
+        } else if !player.has_pending_attribution() || *shown_drivers_key != Some(drivers_key) {
             w.set_duck_drivers(Default::default());
+            *shown_drivers_key = None;
         }
     } else {
         w.set_duck_inspect_status(
@@ -2435,5 +2473,6 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
         w.set_duck_signal(Default::default());
         w.set_duck_polar(Default::default());
         w.set_duck_drivers(Default::default());
+        *shown_drivers_key = None;
     }
 }
