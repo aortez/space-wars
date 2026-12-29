@@ -2222,19 +2222,23 @@ impl Scene {
             .monument
             .as_ref()
             .is_some_and(|monument| monument.repairable_trestles(world));
-        let holding_monument_tank = self.monument.as_ref().is_some_and(|monument| {
+        let holding_monument_salvage = self.monument.as_ref().is_some_and(|monument| {
             spaceling.spaceling.grip(world).is_some_and(|g| {
                 monument
                     .tank
                     .as_ref()
                     .is_some_and(|t| g.collider == t.collider())
+                    || monument
+                        .salvaged_ingot
+                        .is_some_and(|ingot| g.collider.entity == ingot.body.entity)
             })
         });
         let monument_salvaging = self.monument.as_ref().is_some_and(|monument| {
             monument.intact(world)
                 && (monument.stage_returning(world, spaceling.layout)
                     || monument.tank_salvageable(world)
-                    || holding_monument_tank)
+                    || monument.booster_salvageable(world)
+                    || holding_monument_salvage)
         });
         let monument_waiting = spaceling.heavy_launch.is_none()
             && spaceling.launch.is_none()
@@ -2318,6 +2322,7 @@ impl Scene {
                         && monument.intact(world)
                         && !monument.stage_returning(world, spaceling.layout)
                         && !monument.tank_salvageable(world)
+                        && !monument.booster_salvageable(world)
                         && spaceling.spaceling.grip(world).is_none()
                     {
                         self.recovery_drop = launch::RecoveryDrop::insert_resupply(

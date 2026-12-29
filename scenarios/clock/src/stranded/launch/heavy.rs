@@ -82,6 +82,14 @@ pub(crate) const HEAVY_FEEDSTOCK: [PhysicsId; 2] = [
 ];
 pub(crate) const RECOVERY_POD: PhysicsId =
     PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 9);
+/// `75.0 kg` alloy ingot torch-cut out of Spaceling #1's returned `135.0 kg`
+/// spent Stage-1 `HeavyBooster` on the Clock floor.
+pub(crate) const SALVAGED_INGOT: PhysicsId =
+    PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 16);
+/// `60.0 kg` charred nozzle/casing remnant left on the Clock floor after
+/// stripping `75.0 kg` of reusable alloy (`75 + 60 = 135 kg` conserved).
+pub(crate) const BOOSTER_SCRAP: PhysicsId =
+    PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start + 17);
 
 /// Height of the heavy rail sills above `layout.floor_y`
 /// (`2.20 m > ThrusterSpec::HEAVY.exhaust_length = 2.00 m`).
@@ -133,13 +141,24 @@ const TRESTLE_REPAIR_SECONDS: f32 = 1.0;
 /// Hold duration (seconds) to physically unbolt a spent Stage-1 `HeavyTank`
 /// from its returned booster before airlifting it back to the spaceport.
 const UNCLAMP_SECONDS: f32 = 1.0;
-/// Maximum quiet ticks spent attempting Stage-1 tank salvage before honestly
-/// giving up and calling a normal multi-ingot resupply.
+/// Hold duration (seconds) to torch-cut a reusable `75.0 kg` alloy ingot out
+/// of the returned `135.0 kg` spent Stage-1 `HeavyBooster` hull.
+const BOOSTER_CUT_SECONDS: f32 = 1.5;
+/// Real suit energy drain rate (`1/s`) while torch-cutting a spent booster
+/// hull (matches `ClockFoundry`'s induction smelting draw).
+const BOOSTER_CUT_DRAIN_PER_SEC: f32 = foundry::FOUNDRY_INDUCTION_DRAIN_PER_SEC;
+/// Half-extents of the leftover `60.0 kg` charred Stage-1 nozzle remnant.
+const BOOSTER_SCRAP_HALF: Vec2 = Vec2::new(0.24, 0.20);
+/// Exact remaining mass (`135 kg - 75 kg = 60 kg`) of the cut booster remnant.
+const BOOSTER_SCRAP_MASS: f32 = ThrusterSpec::HEAVY.mass - 0.075;
+/// Maximum quiet ticks spent attempting each Stage-1 salvage leg before
+/// honestly giving up and letting orbital resupply cover the missing hardware.
 const SALVAGE_TIMEOUT_TICKS: u64 = 95 * SECOND;
 
 #[derive(Default)]
 pub(crate) struct MonumentSalvage {
     pub(crate) unclamp_elapsed: f32,
+    pub(crate) cut_elapsed: f32,
     pub(crate) hand: Option<Vec2>,
     pub(crate) carry: Option<Carry>,
     pub(crate) carry_target: Option<Vec2>,
@@ -150,11 +169,14 @@ pub(crate) struct MonumentSalvage {
     pub(crate) grip_cooldown: u8,
     pub(crate) elapsed_ticks: u64,
     pub(crate) abandoned: bool,
+    pub(crate) booster_elapsed_ticks: u64,
+    pub(crate) booster_abandoned: bool,
 }
 
 impl MonumentSalvage {
     pub(crate) fn reset_transient(&mut self) {
         self.unclamp_elapsed = 0.0;
+        self.cut_elapsed = 0.0;
         self.hand = None;
         self.carry = None;
         self.carry_target = None;
@@ -163,8 +185,16 @@ impl MonumentSalvage {
         self.carry_airborne_ticks = 0;
     }
 
-    pub(crate) fn unclamp_progress(&self) -> f32 {
-        (self.unclamp_elapsed / UNCLAMP_SECONDS).clamp(0.0, 1.0)
+    pub(crate) fn cutting(&self) -> bool {
+        self.cut_elapsed > 0.0
+    }
+
+    pub(crate) fn progress(&self) -> f32 {
+        if self.cut_elapsed > 0.0 {
+            (self.cut_elapsed / BOOSTER_CUT_SECONDS).clamp(0.0, 1.0)
+        } else {
+            (self.unclamp_elapsed / UNCLAMP_SECONDS).clamp(0.0, 1.0)
+        }
     }
 }
 
@@ -319,6 +349,9 @@ pub(crate) struct HeavyPadLaunch {
     /// Forged on `CLOCK_FOUNDRY` from the 2nd `75 kg` alloy ingot (`None` until cast).
     pub(crate) starship_core: Option<LooseWood>,
     pub(crate) feedstock: Vec<LooseWood>,
+    /// Leftover `60.0 kg` charred nozzle remnant from a prior flight's spent
+    /// Stage-1 booster kept visibly live on the Clock floor.
+    pub(crate) booster_scrap: Option<LooseWood>,
     pub(crate) flight: Option<CrewedFlight>,
     pub(crate) foundry_driver: ClockFoundryDriver,
     pub(crate) launcher: CrewLauncher,
@@ -364,6 +397,10 @@ pub(crate) struct HeavyMonument {
     pub(crate) booster: Thruster,
     pub(crate) tank: Option<PropellantTank>,
     pub(crate) feedstock: Vec<LooseWood>,
+    /// `75.0 kg` alloy ingot cut out of the returned `135.0 kg` Stage-1 booster.
+    pub(crate) salvaged_ingot: Option<LooseWood>,
+    /// `60.0 kg` spent nozzle scrap left behind on `ARENA_FLOOR` after cutting.
+    pub(crate) booster_scrap: Option<LooseWood>,
     pub(crate) stage_removed: bool,
     pub(crate) launches_completed: u32,
     /// Active floor-anchor field repair progress (`0.0..TRESTLE_REPAIR_SECONDS`).
@@ -422,7 +459,7 @@ impl HeavyMonument {
         };
         let loc = pose.position - Vec2::new(self.pad_x, self.deck_y);
         let gantry_local_y = SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
-        let in_gantry_bay = loc.x >= -1.85
+        let in_gantry_bay = loc.x >= -1.80
             && loc.x <= -0.80
             && loc.y >= gantry_local_y + 0.14
             && loc.y <= gantry_local_y + 0.32;
@@ -435,21 +472,221 @@ impl HeavyMonument {
     /// True while the prior flight's spent Stage-1 hull is still descending
     /// back down toward the Clock floor after Stage-1 separation.
     pub(crate) fn stage_returning(&self, world: &PhysicsWorld, layout: Layout) -> bool {
-        if self.stage_removed || self.salvage.abandoned || self.tank_salvaged(world) {
+        if self.stage_removed {
             return false;
         }
-        let Some(tank) = &self.tank else {
+        let tank_falling = !self.salvage.abandoned
+            && !self.tank_salvaged(world)
+            && self.tank.as_ref().is_some_and(|tank| {
+                world.contains_body(tank.body())
+                    && tank.fuel() <= 1e-4
+                    && world.motion(tank.body()).is_some_and(|pose| {
+                        pose.position.y <= layout.bounds_max.y + DEPARTURE_MARGIN
+                            && (pose.position.y > self.gantry_top() + 1.50
+                                || (self.tank_clamped(world)
+                                    && pose.linear_velocity.length() > 0.35))
+                    })
+            });
+        let booster_falling = !self.salvage.booster_abandoned
+            && self.salvaged_ingot.is_none()
+            && world.contains_body(self.booster.body())
+            && world.motion(self.booster.body()).is_some_and(|pose| {
+                pose.position.y <= layout.bounds_max.y + DEPARTURE_MARGIN
+                    && (pose.position.y > self.gantry_top() + 1.50
+                        || pose.linear_velocity.length() > 0.35)
+            });
+        tank_falling || booster_falling
+    }
+
+    /// True once a `75.0 kg` alloy ingot cut from Spaceling #1's spent Stage-1
+    /// `HeavyBooster` has been carried onto the left foundry apron and settled
+    /// ready for `ClockFoundryDriver`.
+    pub(crate) fn ingot_salvaged(&self, world: &PhysicsWorld) -> bool {
+        let Some(ingot) = self.salvaged_ingot else {
             return false;
         };
-        if !world.contains_body(tank.body()) || tank.fuel() > 1e-4 {
+        if !world.contains_body(ingot.body)
+            || world.joints_on(ingot.body).next().is_some()
+            || !world.body_mass(ingot.body).is_some_and(|m| m >= 0.0749)
+        {
             return false;
         }
-        let Some(pose) = world.motion(tank.body()) else {
+        let Some(pose) = world.motion(ingot.body) else {
             return false;
         };
-        pose.position.y <= layout.bounds_max.y + DEPARTURE_MARGIN
-            && (pose.position.y > self.gantry_top() + 1.50
-                || (self.tank_clamped(world) && pose.linear_velocity.length() > 0.35))
+        let loc = pose.position - Vec2::new(self.pad_x, self.deck_y);
+        loc.x >= -8.95
+            && loc.x <= -7.75
+            && loc.y >= 0.10
+            && loc.y <= 0.45
+            && pose.linear_velocity.length() <= 0.18
+            && pose.angular_velocity.abs() <= 0.35
+    }
+
+    /// True when Spaceling #1's returned spent Stage-1 `HeavyBooster` (or its
+    /// freshly cut `75.0 kg` alloy ingot en route to the foundry apron) is
+    /// physically intact inside usable Clock floor bounds and ready to recycle.
+    pub(crate) fn booster_salvageable(&self, world: &PhysicsWorld) -> bool {
+        if self.stage_removed
+            || self.salvage.booster_abandoned
+            || !self.intact(world)
+            || self.ingot_salvaged(world)
+        {
+            return false;
+        }
+        let min_x = self.floor_span[0] + 0.40;
+        let max_x = self.floor_span[1] - 0.40;
+        let floor_y = self.floor_y();
+        if let Some(ingot) = self.salvaged_ingot {
+            if !world.contains_body(ingot.body)
+                || !world.body_mass(ingot.body).is_some_and(|m| m >= 0.0749)
+            {
+                return false;
+            }
+            let Some(pose) = world.motion(ingot.body) else {
+                return false;
+            };
+            return pose.position.x >= min_x
+                && pose.position.x <= max_x
+                && pose.position.y >= floor_y - 0.20
+                && pose.position.y <= self.gantry_top() + 5.5;
+        }
+        if !world.contains_body(self.booster.body())
+            || !world
+                .body_mass(self.booster.body())
+                .is_some_and(|m| m >= 0.075)
+        {
+            return false;
+        }
+        let Some(pose) = world.motion(self.booster.body()) else {
+            return false;
+        };
+        pose.position.x >= min_x
+            && pose.position.x <= max_x
+            && pose.position.y >= floor_y - 0.20
+            && pose.position.y <= self.gantry_top() + 1.50
+            && pose.linear_velocity.length() <= 0.35
+    }
+
+    /// Advance physical `1.5 s` torch-cutting of Spaceling #1's spent `135 kg`
+    /// `HeavyBooster` into a real `75.0 kg` alloy ingot (`SALVAGED_INGOT`) plus
+    /// a `60.0 kg` charred nozzle remnant (`BOOSTER_SCRAP`), draining real suit
+    /// energy at `BOOSTER_CUT_DRAIN_PER_SEC`. Returns `true` once cut.
+    pub(crate) fn step_cut_booster(
+        &mut self,
+        world: &mut PhysicsWorld,
+        pilot: &mut SpacelingAssembly,
+        suit: SpacelingSnapshot,
+        half_h: f32,
+        holding: bool,
+        dt: f32,
+    ) -> bool {
+        if self.salvaged_ingot.is_some() {
+            self.salvage.cut_elapsed = 0.0;
+            self.salvage.hand = None;
+            return true;
+        }
+        if self.tank_clamped(world)
+            || !world.contains_body(self.booster.body())
+            || !world
+                .body_mass(self.booster.body())
+                .is_some_and(|m| m >= 0.075)
+            || !suit.grounded()
+            || suit.needs_get_up()
+            || suit.relative_speed.abs() > 0.20
+            || holding
+            || pilot.energy() < foundry::FOUNDRY_MIN_SUIT_ENERGY
+        {
+            self.salvage.cut_elapsed = 0.0;
+            self.salvage.hand = None;
+            return false;
+        }
+        let Some(booster_pose) = world.motion(self.booster.body()) else {
+            self.salvage.cut_elapsed = 0.0;
+            self.salvage.hand = None;
+            return false;
+        };
+        let feet_y = suit.motion.position.y - half_h;
+        if (suit.motion.position.x - booster_pose.position.x).abs() > 1.25
+            || (feet_y - self.floor_y()).abs() > 4.2
+        {
+            self.salvage.cut_elapsed = 0.0;
+            self.salvage.hand = None;
+            return false;
+        }
+        self.salvage.unclamp_elapsed = 0.0;
+        self.salvage.cut_elapsed += dt;
+        let next_energy = (pilot.energy() - BOOSTER_CUT_DRAIN_PER_SEC * dt).max(0.0);
+        let _ = pilot.equip_jetpack(next_energy);
+        self.salvage.hand = Some(booster_pose.position + Vec2::Y * 0.08);
+        if self.salvage.cut_elapsed >= BOOSTER_CUT_SECONDS {
+            let min_x = self.floor_span[0] + 0.45;
+            let max_x = self.floor_span[1] - 0.45;
+            let base_y = (booster_pose.position.y - ThrusterSpec::HEAVY.half.x).max(self.floor_y());
+            let pilot_side = if suit.motion.position.x >= booster_pose.position.x {
+                1.0_f32
+            } else {
+                -1.0_f32
+            };
+            let mut ingot_x = (booster_pose.position.x + pilot_side * 0.16).clamp(min_x, max_x);
+            let mut scrap_x = (booster_pose.position.x - pilot_side * 0.44).clamp(min_x, max_x);
+            if (ingot_x - scrap_x).abs() < 0.56 {
+                ingot_x = (booster_pose.position.x - pilot_side * 0.16).clamp(min_x, max_x);
+                scrap_x = (booster_pose.position.x + pilot_side * 0.44).clamp(min_x, max_x);
+            }
+
+            // Remove the spent 135 kg booster and materialize exact conserved
+            // mass: 75.0 kg reusable alloy ingot + 60.0 kg charred nozzle scrap.
+            world.remove_connection(self.clamp);
+            world.remove_entity(self.booster.body().entity);
+            world.remove_entity(SALVAGED_INGOT);
+            world.remove_entity(BOOSTER_SCRAP);
+
+            let scrap_body = body_of(BOOSTER_SCRAP);
+            let scrap_col_id = ColliderId::new(BOOSTER_SCRAP, ColliderRole::PRIMARY, 0);
+            let mut scrap_col =
+                ColliderSpec::cuboid(scrap_col_id, BOOSTER_SCRAP_HALF.x, BOOSTER_SCRAP_HALF.y);
+            let shx = BOOSTER_SCRAP_HALF.x;
+            let shy = BOOSTER_SCRAP_HALF.y;
+            scrap_col.mass_properties = Some(ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass: BOOSTER_SCRAP_MASS,
+                inertia: BOOSTER_SCRAP_MASS * (shx * shx + shy * shy) / 3.0,
+            });
+            scrap_col.friction = 0.75;
+            scrap_col.restitution = 0.0;
+            let scrap_spec = BodySpec {
+                position: Vec2::new(scrap_x, base_y + BOOSTER_SCRAP_HALF.y),
+                angle: 0.0,
+                linear_damping: DRAG,
+                angular_damping: DRAG,
+                ccd_enabled: true,
+                additional_solver_iterations: 8,
+                ..Default::default()
+            };
+            if world.insert_body(scrap_body, scrap_spec, &[scrap_col]) {
+                self.booster_scrap = Some(LooseWood {
+                    body: scrap_body,
+                    half: BOOSTER_SCRAP_HALF,
+                    rounded: false,
+                });
+            }
+            if let Some(ingot) = insert_timber(
+                world,
+                SALVAGED_INGOT,
+                CLOCK_ORE_HALF,
+                Vec2::new(ingot_x, base_y + CLOCK_ORE_HALF.y),
+                0.0,
+                8,
+            ) {
+                world.set_damping(ingot.body, DRAG, DRAG);
+                self.salvaged_ingot = Some(ingot);
+            }
+            self.salvage.cut_elapsed = 0.0;
+            self.salvage.hand = None;
+            return self.salvaged_ingot.is_some();
+        }
+        false
     }
 
     /// True when the prior flight's returned empty `HeavyTank` is physically
@@ -782,6 +1019,8 @@ impl HeavyMonument {
             sled_locked: self.sled_locked(world),
             tank_salvageable: self.tank_salvageable(world),
             tank_salvaged: self.tank_salvaged(world),
+            booster_salvageable: self.booster_salvageable(world),
+            ingot_salvaged: self.ingot_salvaged(world),
         }
     }
 
@@ -1176,6 +1415,7 @@ impl HeavyPadLaunch {
             tank: None,
             starship_core: None,
             feedstock,
+            booster_scrap: None,
             flight: None,
             foundry_driver: ClockFoundryDriver::default(),
             launcher: CrewLauncher::default(),
@@ -1215,6 +1455,7 @@ impl HeavyPadLaunch {
         }
         let was_anchored = monument.foundry_anchored(world);
         let tank_was_salvaged = monument.tank_salvaged(world);
+        let ingot_was_salvaged = monument.ingot_salvaged(world);
         let canopy = if monument.canopy_intact(world) {
             monument.canopy
         } else {
@@ -1229,9 +1470,10 @@ impl HeavyPadLaunch {
         let deck_y = monument.deck_y;
         let gantry_top_y = deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
 
-        // Clear spent Stage-1 booster and leftover consumables; preserve every
-        // surviving structural body/joint AND Spaceling #1's salvaged `HeavyTank`
-        // when the next engineer physically carried it back onto the spaceport.
+        // Clear spent Stage-1 booster (if uncut) and leftover consumables;
+        // preserve every surviving structural body/joint, Spaceling #1's
+        // salvaged `HeavyTank`, any booster-stripped `75 kg` alloy ingot staged
+        // on the left foundry apron, and the `60 kg` charred nozzle scrap.
         world.remove_connection(monument.clamp);
         world.remove_entity(monument.booster.body().entity);
         let salvaged_tank = if tank_was_salvaged {
@@ -1246,6 +1488,21 @@ impl HeavyPadLaunch {
             }
             None
         };
+        let salvaged_ingot = if ingot_was_salvaged {
+            if let Some(ingot) = monument.salvaged_ingot {
+                world.set_damping(ingot.body, DRAG, DRAG);
+                world.clear_body_forces(ingot.body);
+            }
+            monument.salvaged_ingot
+        } else {
+            if let Some(old_ingot) = monument.salvaged_ingot {
+                world.remove_entity(old_ingot.body.entity);
+            }
+            None
+        };
+        let booster_scrap = monument
+            .booster_scrap
+            .filter(|scrap| world.contains_body(scrap.body));
         world.remove_entity(CLOCK_STARSHIP_CORE);
         for old_ingot in &monument.ore_ingots {
             world.remove_entity(old_ingot.body.entity);
@@ -1268,15 +1525,50 @@ impl HeavyPadLaunch {
             0.0,
         )?;
 
-        // Pack only the alloy ingots actually needed: 1 for StarshipCore, plus
-        // 1 if the blast canopy broke, plus 1 if no salvaged HeavyTank was staged.
-        let ingot_count = usize::from(canopy.is_none()) + usize::from(salvaged_tank.is_none()) + 1;
-        let mut ore_ingots = Vec::with_capacity(ingot_count);
-        for (&id, &offset_x) in CLOCK_ORE_INGOTS
-            .iter()
-            .zip(CLOCK_ORE_XS.iter())
-            .take(ingot_count)
-        {
+        // Pack only the orbital alloy ingots actually still needed: 1 for
+        // StarshipCore, plus 1 if the blast canopy broke, plus 1 if no salvaged
+        // HeavyTank was staged, minus 1 if a `75 kg` alloy ingot was already
+        // torch-cut from Spaceling #1's spent booster and staged on the apron!
+        let total_needed = usize::from(canopy.is_none()) + usize::from(salvaged_tank.is_none()) + 1;
+        let mut ore_ingots = Vec::with_capacity(total_needed);
+        let mut occupied_xs = Vec::with_capacity(total_needed + 1);
+        if let Some(ingot) = salvaged_ingot {
+            if let Some(pose) = world.motion(ingot.body) {
+                occupied_xs.push(pose.position.x - pad_x);
+            }
+            ore_ingots.push(ingot);
+        }
+        if let Some(pilot_pose) = world.motion(body_of(pilot_entity)) {
+            let px = pilot_pose.position.x - pad_x;
+            let py = pilot_pose.position.y - deck_y;
+            if (-9.10..=-6.80).contains(&px) && (-0.20..=1.20).contains(&py) {
+                occupied_xs.push(px);
+            }
+        }
+        let extra_ingots = total_needed.saturating_sub(ore_ingots.len());
+        let mut next_id = CLOCK_ORE_INGOTS.iter();
+        for _ in 0..extra_ingots {
+            let Some(&id) = next_id.next() else {
+                break;
+            };
+            let offset_x = CLOCK_ORE_XS
+                .iter()
+                .copied()
+                .find(|&x| occupied_xs.iter().all(|&occ| (x - occ).abs() >= 0.58))
+                .or_else(|| {
+                    CLOCK_ORE_XS.iter().copied().max_by(|&a, &b| {
+                        let da = occupied_xs
+                            .iter()
+                            .map(|&occ| (a - occ).abs())
+                            .fold(f32::INFINITY, f32::min);
+                        let db = occupied_xs
+                            .iter()
+                            .map(|&occ| (b - occ).abs())
+                            .fold(f32::INFINITY, f32::min);
+                        da.total_cmp(&db)
+                    })
+                })
+                .unwrap_or(CLOCK_ORE_XS[0]);
             let ingot = insert_timber(
                 world,
                 id,
@@ -1286,6 +1578,7 @@ impl HeavyPadLaunch {
                 8,
             )?;
             world.set_damping(ingot.body, DRAG, DRAG);
+            occupied_xs.push(offset_x);
             ore_ingots.push(ingot);
         }
 
@@ -1331,6 +1624,7 @@ impl HeavyPadLaunch {
             tank: salvaged_tank,
             starship_core: None,
             feedstock,
+            booster_scrap,
             flight: None,
             foundry_driver: ClockFoundryDriver::default(),
             launcher: CrewLauncher::default(),
@@ -1508,11 +1802,11 @@ impl HeavyPadLaunch {
         if !tank_mounted && tank_on_gantry {
             let tx = world
                 .motion(tank.body())
-                .map_or(self.pad_x - 1.65, |m| m.position.x);
-            let land_x = if tx > self.pad_x - 1.50 {
-                (tx - 0.72).clamp(self.pad_x - 2.40, self.pad_x - 1.00)
+                .map_or(self.pad_x - 1.60, |m| m.position.x);
+            let land_x = if tx >= self.pad_x - 1.90 {
+                (tx - 0.56).clamp(self.pad_x - 2.30, self.pad_x - 1.10)
             } else {
-                (tx + 0.72).clamp(self.pad_x - 2.40, self.pad_x - 0.90)
+                (tx + 0.72).clamp(self.pad_x - 2.30, self.pad_x - 0.90)
             };
             return Vec2::new(land_x, gantry_top);
         }
@@ -1763,6 +2057,8 @@ impl HeavyPadLaunch {
             booster: self.booster,
             tank: self.tank,
             feedstock: self.feedstock,
+            salvaged_ingot: None,
+            booster_scrap: self.booster_scrap,
             stage_removed: self.departed_stage,
             launches_completed: self.launches_completed.saturating_add(1),
             repair_elapsed: 0.0,
@@ -2035,11 +2331,12 @@ impl Stranded {
         false
     }
 
-    /// Walk or fly to Spaceling #1's returned spent Stage-1 booster on the
-    /// Clock floor, physically unbolt `monument.clamp` (`1.0 s`), grip the
-    /// empty `45 kg` `HeavyTank`, and jetpack-carry it upright back onto the
-    /// clear right loading bay of `gantry_deck` before `SpaceportResupply` is
-    /// dispatched.
+    /// Walk or fly to Spaceling #1's returned spent Stage-1 wreckage on the
+    /// Clock floor, physically unbolt `monument.clamp` (`1.0 s`) and carry the
+    /// empty `45 kg` `HeavyTank` upright onto `gantry_deck`, then return to
+    /// torch-cut a `75 kg` alloy ingot (`SALVAGED_INGOT`) from the spent
+    /// `135 kg` `HeavyBooster` and carry it onto the left foundry apron before
+    /// `SpaceportResupply` is dispatched.
     pub(in crate::stranded) fn tend_monument_salvage(
         &mut self,
         world: &mut PhysicsWorld,
@@ -2055,52 +2352,89 @@ impl Stranded {
             monument.reset_salvage();
             return false;
         }
-        let Some(tank) = monument.tank.as_ref() else {
+        let tank_info = monument.tank.as_ref().map(|t| (t.body(), t.collider()));
+        let holding_tank = tank_info.is_some_and(|(_, col)| {
+            self.spaceling
+                .grip(world)
+                .is_some_and(|g| g.collider == col)
+        });
+        let holding_ingot = monument.salvaged_ingot.is_some_and(|ingot| {
+            self.spaceling
+                .grip(world)
+                .is_some_and(|g| g.collider.entity == ingot.body.entity)
+        });
+        if !holding_tank && !holding_ingot && monument.stage_returning(world, self.layout) {
+            monument.reset_salvage();
+            return false;
+        }
+        if !holding_tank && (holding_ingot || !monument.tank_salvageable(world)) {
+            if holding_ingot || monument.booster_salvageable(world) {
+                return self.tend_monument_booster_salvage(world, suit, monument, holding_ingot);
+            }
+            monument.reset_salvage();
+            // If standing inside the orbital ingot drop slots (`[-8.10, -6.85]`)
+            // to the right of any staged `SALVAGED_INGOT`, step right onto
+            // `ClockFoundry` (`-6.05`) so orbital ingots never spawn on the suit
+            // (never walking right INTO a `SALVAGED_INGOT` sitting ahead of us!).
+            let ingot_to_right = monument.salvaged_ingot.is_some_and(|ingot| {
+                world
+                    .motion(ingot.body)
+                    .is_some_and(|m| m.position.x > self.feet.x - 0.15)
+            });
+            let in_ingot_drop_zone = suit.grounded()
+                && !suit.needs_get_up()
+                && !ingot_to_right
+                && suit
+                    .support
+                    .is_some_and(|s| s.collider.entity == HEAVY_LEFT_TRESTLE)
+                && self.feet.x >= monument.pad_x - 8.15
+                && self.feet.x <= monument.pad_x - 6.85;
+            if in_ingot_drop_zone {
+                let step_up = self.feet.x >= monument.pad_x - 7.35
+                    && self.feet.y < monument.deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y - 0.02;
+                self.facing = 1.0;
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk: 0.48,
+                    jump_held: step_up,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            // Wait calmly on the spaceport or clear outer floor while
+            // SpaceportResupply descends so idle wandering never drops
+            // into the sealed exhaust pit underneath the trestle.
+            let on_spaceport = suit.grounded()
+                && !suit.needs_get_up()
+                && suit.support.is_some_and(|s| {
+                    let e = s.collider.entity;
+                    e == HEAVY_GANTRY_DECK
+                        || e == HEAVY_LEFT_TRESTLE
+                        || e == CLOCK_FOUNDRY
+                        || e == HEAVY_RIGHT_TRESTLE
+                        || e == HEAVY_SLED
+                });
+            let on_clear_outer_floor = suit.grounded()
+                && !suit.needs_get_up()
+                && (self.feet.y - monument.floor_y()).abs() <= 0.45
+                && (self.feet.x <= monument.pad_x - HEAVY_LEFT_OUTER - 0.40
+                    || self.feet.x >= monument.pad_x + HEAVY_RIGHT_OUTER + 0.40);
+            if on_spaceport || on_clear_outer_floor {
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            return false;
+        }
+        let Some((tank_body, tank_collider)) = tank_info else {
             monument.reset_salvage();
             return false;
         };
-        let tank_body = tank.body();
-        let tank_collider = tank.collider();
-        let holding_tank = self
-            .spaceling
-            .grip(world)
-            .is_some_and(|g| g.collider == tank_collider);
-        if !holding_tank {
-            if monument.stage_returning(world, self.layout) {
-                monument.reset_salvage();
-                return false;
-            }
-            if monument.tank_salvaged(world) || !monument.tank_salvageable(world) {
-                monument.reset_salvage();
-                // Wait calmly on the spaceport or clear outer floor while
-                // SpaceportResupply descends so idle wandering never drops
-                // into the sealed exhaust pit underneath the trestle.
-                let on_spaceport = suit.grounded()
-                    && !suit.needs_get_up()
-                    && suit.support.is_some_and(|s| {
-                        let e = s.collider.entity;
-                        e == HEAVY_GANTRY_DECK
-                            || e == HEAVY_LEFT_TRESTLE
-                            || e == CLOCK_FOUNDRY
-                            || e == HEAVY_RIGHT_TRESTLE
-                            || e == HEAVY_SLED
-                    });
-                let on_clear_outer_floor = suit.grounded()
-                    && !suit.needs_get_up()
-                    && (self.feet.y - monument.floor_y()).abs() <= 0.45
-                    && (self.feet.x <= monument.pad_x - HEAVY_LEFT_OUTER - 0.40
-                        || self.feet.x >= monument.pad_x + HEAVY_RIGHT_OUTER + 0.40);
-                if on_spaceport || on_clear_outer_floor {
-                    if self.phase != Phase::Standing {
-                        self.enter(Phase::Standing);
-                    }
-                    self.control = SpacelingControl::default();
-                    self.place = Place::Floor(self.feet);
-                    return true;
-                }
-                return false;
-            }
-        }
         let Some(tank_pose) = world.motion(tank_body) else {
             monument.reset_salvage();
             return false;
@@ -2165,12 +2499,17 @@ impl Stranded {
                             walk: -0.28,
                             jump_held: false,
                         };
-                    } else if on_deck && loc.x < -1.72 {
+                    } else if on_deck && loc.x < -1.60 && self.feet.x < monument.pad_x - 0.95 {
+                        let walk = if tank_pose.linear_velocity.x < 0.40 {
+                            0.24
+                        } else {
+                            0.0
+                        };
                         if self.phase != Phase::Walking {
                             self.enter(Phase::Walking);
                         }
                         self.control = SpacelingControl {
-                            walk: 0.35,
+                            walk,
                             jump_held: false,
                         };
                     } else {
@@ -2220,14 +2559,20 @@ impl Stranded {
                         self.enter(Phase::Standing);
                     }
                     self.control = SpacelingControl::default();
-                } else if on_deck && loc.x < -1.50 {
-                    // Push the sideways tank rightward to `-1.45` first so an
-                    // inland leftward tip-pull has ample safe deck to the left.
+                } else if on_deck && loc.x < -1.62 {
+                    // Gently push the sideways tank rightward to `-1.60` (capped
+                    // by velocity so it never slides past the `-0.284` right lip!)
+                    // so an inland leftward tip-pull has ample safe deck to the left.
+                    let walk = if tank_pose.linear_velocity.x < 0.45 {
+                        0.24
+                    } else {
+                        0.0
+                    };
                     if self.phase != Phase::Walking {
                         self.enter(Phase::Walking);
                     }
                     self.control = SpacelingControl {
-                        walk: 0.38,
+                        walk,
                         jump_held: false,
                     };
                 } else {
@@ -2543,7 +2888,7 @@ impl Stranded {
             && tank_loc.x <= -0.80
             && tank_loc.y >= gantry_local_y - 0.15
             && tank_loc.y <= gantry_local_y + 0.95
-            && ((tank_loc.x >= -1.85 && tank_sin >= 0.85)
+            && ((tank_loc.x >= -1.80 && tank_sin >= 0.85)
                 || (tank_sin >= 0.82
                     && (tank_pose.linear_velocity.length() > 0.12
                         || tank_pose.angular_velocity.abs() > 0.25)));
@@ -2819,6 +3164,849 @@ impl Stranded {
         false
     }
 
+    /// Phase B of Stage-1 monument salvage: once `HeavyTank` is staged (or lost),
+    /// return to Spaceling #1's spent `135 kg` `HeavyBooster`, torch-cut a real
+    /// `75 kg` alloy ingot (`SALVAGED_INGOT`, leaving `60 kg` `BOOSTER_SCRAP`),
+    /// and carry the ingot onto the left foundry apron (`[-8.85, -7.05]`).
+    fn tend_monument_booster_salvage(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        monument: &mut HeavyMonument,
+        holding_ingot: bool,
+    ) -> bool {
+        monument.salvage.unclamp_elapsed = 0.0;
+        monument.salvage.booster_elapsed_ticks += 1;
+        if monument.salvage.booster_elapsed_ticks > SALVAGE_TIMEOUT_TICKS {
+            if holding_ingot {
+                self.spaceling.release_grip(world);
+            }
+            monument.reset_salvage();
+            monument.salvage.booster_abandoned = true;
+            return false;
+        }
+
+        let floor_y = monument.floor_y();
+        let deck_y = monument.deck_y;
+        let gantry_top = monument.gantry_top();
+        let half_h = self.spaceling.spec().half_height();
+        let pad_left = monument.pad_x - HEAVY_LEFT_OUTER;
+        let pad_right = monument.pad_x + HEAVY_RIGHT_OUTER;
+
+        // 1. Holding the 75 kg `SALVAGED_INGOT`: carry it onto the left foundry
+        //    apron (`loc.x in [-8.85, -7.05]`, `y = deck_y`) and release cleanly.
+        if holding_ingot {
+            monument.salvage.cut_elapsed = 0.0;
+            monument.salvage.hand = None;
+            let Some(ingot) = monument.salvaged_ingot else {
+                self.spaceling.release_grip(world);
+                monument.reset_salvage();
+                return false;
+            };
+            let Some(ingot_pose) = world.motion(ingot.body) else {
+                self.spaceling.release_grip(world);
+                monument.reset_salvage();
+                return false;
+            };
+            let loc = ingot_pose.position - Vec2::new(monument.pad_x, deck_y);
+            let on_left_trestle = suit
+                .support
+                .is_some_and(|s| s.collider.entity == HEAVY_LEFT_TRESTLE);
+            let on_foundry = suit
+                .support
+                .is_some_and(|s| s.collider.entity == CLOCK_FOUNDRY);
+            let on_deck = suit
+                .support
+                .is_some_and(|s| s.collider.entity == HEAVY_GANTRY_DECK);
+            let on_right_trestle = suit.support.is_some_and(|s| {
+                s.collider.entity == HEAVY_RIGHT_TRESTLE || s.collider.entity == HEAVY_SLED
+            });
+
+            // Reached the left foundry apron: stage in the far-left slot
+            // `[-8.85, -8.25]` so `-7.30` and `-7.95` stay wide open for any
+            // orbital ingots needed if the blast canopy or tank was lost.
+            if on_left_trestle && loc.x >= -8.85 && loc.x <= -8.25 && loc.y <= 0.55 {
+                monument.salvage.carry = None;
+                monument.salvage.carry_target = None;
+                monument.salvage.carry_airborne_ticks = 0;
+                if monument.salvage.grip_cooldown == 0
+                    && suit.relative_speed.abs() <= 0.20
+                    && ingot_pose.linear_velocity.length() <= 0.30
+                {
+                    self.spaceling.release_grip(world);
+                    monument.salvage.grip_cooldown = 36;
+                }
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Continue any active Carry hop until landed cleanly.
+            if let (Some(carry), Some(target)) = (
+                monument.salvage.carry.as_mut(),
+                monument.salvage.carry_target,
+            ) {
+                let standing_on_ingot = suit
+                    .support
+                    .is_some_and(|s| s.collider.entity == SALVAGED_INGOT);
+                let grounded_real = suit.grounded() && !standing_on_ingot;
+                if carry.launched() {
+                    monument.salvage.carry_airborne_ticks += 1;
+                    let moving_left = target.x < monument.salvage.carry_lip_x;
+                    let past_lip = if moving_left {
+                        self.feet.x <= monument.salvage.carry_lip_x
+                    } else {
+                        self.feet.x >= monument.salvage.carry_lip_x
+                    };
+                    if past_lip && suit.motion.position.y >= target.y + 0.15 {
+                        monument.salvage.carry_cleared = true;
+                    }
+                }
+                let landed_after_flight = monument.salvage.carry_airborne_ticks >= 25
+                    && grounded_real
+                    && ((suit.motion.position.x - target.x).abs() <= 0.95
+                        || monument.salvage.carry_airborne_ticks >= 140);
+                if landed_after_flight || monument.salvage.carry_airborne_ticks >= 260 {
+                    monument.salvage.carry = None;
+                    monument.salvage.carry_target = None;
+                    monument.salvage.carry_lip_boost = 0.0;
+                    monument.salvage.carry_cleared = false;
+                    monument.salvage.carry_airborne_ticks = 0;
+                    self.control = SpacelingControl::default();
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let goal_y = if monument.salvage.carry_cleared {
+                    target.y
+                } else {
+                    target.y + monument.salvage.carry_lip_boost
+                };
+                if let Some(pack) = self.spaceling.jetpack() {
+                    let mut carry_suit = suit;
+                    if carry.launched() && standing_on_ingot {
+                        carry_suit.support = None;
+                    }
+                    let mut ctrl = carry.control(
+                        &carry_suit,
+                        pack,
+                        NavigationGoal {
+                            id: 0,
+                            position: Vec2::new(target.x, goal_y),
+                            velocity: Vec2::ZERO,
+                            arrival: None,
+                            deadline_ticks: None,
+                        },
+                        DT,
+                    );
+                    if carry.launched() {
+                        // 1. Crane-lift clearance: during the first 0.25 s of
+                        //    a 75 kg ingot lift, avoid accelerating sideways
+                        //    over the trailing block before it leaves the floor.
+                        if monument.salvage.carry_airborne_ticks <= 16 {
+                            let toward_ingot =
+                                (ingot_pose.position.x - suit.motion.position.x).signum();
+                            if ctrl.walk * toward_ingot > 0.0 {
+                                ctrl.walk = 0.0;
+                            }
+                        }
+                        // 2. Smooth vertical hysteresis: prevent 60 Hz
+                        //    `jump_held` chatter from generating a mid-air
+                        //    rising edge if the swinging ingot grazes the boots.
+                        if monument.salvage.carry_airborne_ticks >= 6 {
+                            let across = (target.x - suit.motion.position.x).abs();
+                            let desired_y = if monument.salvage.carry_cleared {
+                                target.y + across.min(0.55)
+                            } else if monument.salvage.carry_lip_boost > 0.0 {
+                                goal_y + 0.85
+                            } else {
+                                target.y + across.min(1.05)
+                            };
+                            let climb = suit.motion.linear_velocity.y;
+                            let target_vy =
+                                ((desired_y - suit.motion.position.y) * 2.2).clamp(-1.6, 2.8);
+                            ctrl.jump_held = if self.control.jump_held {
+                                climb < target_vy + 0.55
+                            } else {
+                                climb < target_vy - 0.35
+                            };
+                        }
+                        // 3. Inverted-pendulum lean trim: when carrying a 75 kg
+                        //    ingot on one side, leaning past 45 deg triggers
+                        //    `needs_get_up()` and aborts flight; steering gently
+                        //    in the direction of tilt keeps the suit upright.
+                        ctrl.walk = (ctrl.walk - suit.motion.angle * 0.65).clamp(-1.0, 1.0);
+                        // 4. Never fire a fresh `jump_pressed` edge while the
+                        //    swinging 75 kg ingot is touching the boots — keep
+                        //    the prior `jump_held` state and slip laterally clear.
+                        if standing_on_ingot {
+                            ctrl.jump_held = self.control.jump_held;
+                            ctrl.walk = if suit.motion.position.x >= ingot_pose.position.x {
+                                0.20
+                            } else {
+                                -0.20
+                            };
+                        }
+                    }
+                    let next_phase = if carry.launched() || ctrl.walk != 0.0 || ctrl.jump_held {
+                        Phase::Walking
+                    } else {
+                        Phase::Standing
+                    };
+                    if self.phase != next_phase {
+                        self.enter(next_phase);
+                    }
+                    self.control = ctrl;
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+            }
+
+            if !suit.grounded() || suit.needs_get_up() {
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            // Wait for a full jetpack charge before launching any new 75 kg
+            // `Carry::over_ledge` lift so heavy hops never run dry mid-arc.
+            let needs_carry_charge = !on_foundry
+                && (!on_deck
+                    || monument.tank.as_ref().is_some_and(|t| {
+                        world.motion(t.body()).is_some_and(|m| {
+                            let tloc = m.position - Vec2::new(monument.pad_x, deck_y);
+                            tloc.y >= SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.15
+                                && loc.x > tloc.x - 0.25
+                        })
+                    }))
+                && !(on_left_trestle && (loc.x < -8.80 || (loc.x <= -7.00 && loc.x > -8.25)));
+            if needs_carry_charge && self.spaceling.energy() < 0.95 {
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Grounded on ClockFoundry hearth: walk smoothly LEFT onto the left apron.
+            if on_foundry {
+                if ingot_pose.position.x > suit.motion.position.x + 0.08
+                    && monument.salvage.grip_cooldown == 0
+                {
+                    self.spaceling.release_grip(world);
+                    monument.salvage.grip_cooldown = 16;
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk: -0.35,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Grounded on HEAVY_LEFT_TRESTLE: either walk further left onto the
+            // open `[-8.85, -7.85]` apron bay, nudge right off the far-left edge,
+            // or hop up the 0.20 m step onto ClockFoundry from the right bay.
+            if on_left_trestle {
+                if loc.x < -8.80 {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.28,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if loc.x <= -7.00 && loc.x > -8.25 {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: -0.32,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if ingot_pose.position.x > suit.motion.position.x + 0.08
+                    && monument.salvage.grip_cooldown == 0
+                {
+                    self.spaceling.release_grip(world);
+                    monument.salvage.grip_cooldown = 16;
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let target = Vec2::new(
+                    monument.pad_x - 6.15,
+                    deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y + half_h,
+                );
+                let approach = (self.feet.x - target.x).max(0.95);
+                monument.salvage.carry = Some(Carry::over_ledge(approach));
+                monument.salvage.carry_target = Some(target);
+                monument.salvage.carry_lip_x = monument.pad_x - 5.20;
+                monument.salvage.carry_lip_boost = 0.20;
+                monument.salvage.carry_cleared = false;
+                monument.salvage.carry_airborne_ticks = 0;
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Grounded on HEAVY_GANTRY_DECK: walk LEFT off the `-3.984` lip
+            // straight down onto HEAVY_LEFT_TRESTLE (`-4.55`) — pulling or
+            // pushing from either side without disturbing any staged HeavyTank.
+            if on_deck {
+                let tank_blocking_left = monument.tank.as_ref().is_some_and(|t| {
+                    world.motion(t.body()).is_some_and(|m| {
+                        let tloc = m.position - Vec2::new(monument.pad_x, deck_y);
+                        tloc.y >= SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.15
+                            && loc.x > tloc.x - 0.25
+                    })
+                });
+                if tank_blocking_left {
+                    if ingot_pose.position.x > suit.motion.position.x + 0.08
+                        && monument.salvage.grip_cooldown == 0
+                    {
+                        self.spaceling.release_grip(world);
+                        monument.salvage.grip_cooldown = 16;
+                        self.control = SpacelingControl::default();
+                        self.place = Place::Floor(self.feet);
+                        return true;
+                    }
+                    let target = Vec2::new(monument.pad_x - 3.35, gantry_top + half_h);
+                    let approach = (self.feet.x - target.x).max(1.2);
+                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = monument.pad_x - 2.40;
+                    monument.salvage.carry_lip_boost = 0.75;
+                    monument.salvage.carry_cleared = false;
+                    monument.salvage.carry_airborne_ticks = 0;
+                } else {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: -0.40,
+                        jump_held: false,
+                    };
+                }
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Grounded on HEAVY_RIGHT_TRESTLE / HEAVY_SLED: fly cleanly OVER
+            // any staged HeavyTank onto the empty left half of `gantry_deck`.
+            if on_right_trestle {
+                if ingot_pose.position.x > suit.motion.position.x + 0.08 {
+                    if ingot_pose.position.x > pad_right - 1.15
+                        && self.feet.x > monument.pad_x + 0.65
+                    {
+                        if self.phase != Phase::Walking {
+                            self.enter(Phase::Walking);
+                        }
+                        self.control = SpacelingControl {
+                            walk: -0.32,
+                            jump_held: false,
+                        };
+                        self.place = Place::Floor(self.feet);
+                        return true;
+                    }
+                    if monument.salvage.grip_cooldown == 0 {
+                        self.spaceling.release_grip(world);
+                        monument.salvage.grip_cooldown = 16;
+                    }
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                if self.feet.x < monument.pad_x + 0.90 {
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.35,
+                        jump_held: false,
+                    };
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let tank_on_bay = monument.tank_salvaged(world);
+                let target = Vec2::new(
+                    monument.pad_x - if tank_on_bay { 3.30 } else { 2.40 },
+                    gantry_top + half_h,
+                );
+                let climb_x = self.feet.x.max(monument.pad_x + 0.90);
+                let approach = (climb_x - target.x).max(3.2);
+                monument.salvage.carry = Some(Carry::over_ledge(approach));
+                monument.salvage.carry_target = Some(target);
+                monument.salvage.carry_lip_x =
+                    monument.pad_x - if tank_on_bay { 2.40 } else { 1.05 };
+                monument.salvage.carry_lip_boost = if tank_on_bay { 0.85 } else { 0.55 };
+                monument.salvage.carry_cleared = false;
+                monument.salvage.carry_airborne_ticks = 0;
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+
+            // Carrying 75 kg SALVAGED_INGOT on ARENA_FLOOR: relay toward the
+            // nearer elevated trestle wing and lift cleanly up onto its deck.
+            let on_right_floor = self.feet.x >= monument.pad_x;
+            let wrong_hand = if on_right_floor {
+                ingot_pose.position.x > suit.motion.position.x + 0.08
+            } else {
+                ingot_pose.position.x < suit.motion.position.x - 0.08
+            };
+            if wrong_hand && monument.salvage.grip_cooldown == 0 {
+                self.spaceling.release_grip(world);
+                monument.salvage.grip_cooldown = 16;
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            let drain = self.layout.drain_half_width() + 1.2;
+            if on_right_floor {
+                if self.feet.x < pad_right + 1.65 {
+                    let target = Vec2::new(pad_right + 2.05, floor_y + half_h);
+                    monument.salvage.carry = Some(Carry::default());
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = target.x;
+                    monument.salvage.carry_lip_boost = 0.0;
+                    monument.salvage.carry_cleared = false;
+                    monument.salvage.carry_airborne_ticks = 0;
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let trestle_target = Vec2::new(monument.pad_x + 1.45, deck_y + half_h);
+                if self.feet.x <= pad_right + 2.55 {
+                    let climb_x = self.feet.x.max(pad_right + 1.95);
+                    let approach = (climb_x - trestle_target.x).max(2.6);
+                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                    monument.salvage.carry_target = Some(trestle_target);
+                    monument.salvage.carry_lip_x = pad_right - 0.55;
+                    monument.salvage.carry_lip_boost = 0.70;
+                } else {
+                    let mut hop_x = (self.feet.x - 3.6).max(pad_right + 1.95);
+                    if hop_x.abs() < drain {
+                        hop_x = (-drain).max(pad_right + 1.95);
+                    }
+                    let target = Vec2::new(hop_x, floor_y + half_h);
+                    monument.salvage.carry = Some(Carry::default());
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = hop_x;
+                    monument.salvage.carry_lip_boost = 0.0;
+                }
+            } else {
+                if self.feet.x > pad_left - 1.65 {
+                    let target = Vec2::new(pad_left - 2.05, floor_y + half_h);
+                    monument.salvage.carry = Some(Carry::default());
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = target.x;
+                    monument.salvage.carry_lip_boost = 0.0;
+                    monument.salvage.carry_cleared = false;
+                    monument.salvage.carry_airborne_ticks = 0;
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                let apron_target = Vec2::new(monument.pad_x - 8.45, deck_y + half_h);
+                if self.feet.x >= pad_left - 2.55 {
+                    let climb_x = self.feet.x.min(pad_left - 2.05);
+                    let approach = (climb_x - apron_target.x).min(-2.6);
+                    monument.salvage.carry = Some(Carry::over_ledge(approach));
+                    monument.salvage.carry_target = Some(apron_target);
+                    monument.salvage.carry_lip_x = pad_left + 0.55;
+                    monument.salvage.carry_lip_boost = 0.70;
+                } else {
+                    let mut hop_x = (self.feet.x + 3.6).min(pad_left - 1.95);
+                    if hop_x.abs() < drain {
+                        hop_x = drain.min(pad_left - 1.95);
+                    }
+                    let target = Vec2::new(hop_x, floor_y + half_h);
+                    monument.salvage.carry = Some(Carry::default());
+                    monument.salvage.carry_target = Some(target);
+                    monument.salvage.carry_lip_x = hop_x;
+                    monument.salvage.carry_lip_boost = 0.0;
+                }
+            }
+            monument.salvage.carry_cleared = false;
+            monument.salvage.carry_airborne_ticks = 0;
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // 2. Not holding SALVAGED_INGOT: either cut the spent 135 kg HeavyBooster
+        //    into `SALVAGED_INGOT + BOOSTER_SCRAP` or approach & grip `SALVAGED_INGOT`.
+        monument.salvage.carry = None;
+        monument.salvage.carry_target = None;
+        let cutting_phase = monument.salvaged_ingot.is_none();
+        let target_pose = if cutting_phase {
+            let Some(pose) = world.motion(monument.booster.body()) else {
+                monument.reset_salvage();
+                return false;
+            };
+            pose
+        } else {
+            let ingot = monument.salvaged_ingot.expect("checked ingot");
+            let Some(pose) = world.motion(ingot.body) else {
+                monument.reset_salvage();
+                return false;
+            };
+            let loc = pose.position - Vec2::new(monument.pad_x, deck_y);
+            if loc.x >= -8.95 && loc.x <= -7.80 && loc.y >= 0.05 && loc.y <= 0.55 {
+                // Already resting cleanly on the left foundry apron — let it settle.
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            pose
+        };
+
+        let stand_y = if target_pose.position.y >= gantry_top - 0.15 {
+            gantry_top
+        } else if target_pose.position.y >= deck_y + SLED_DECK_HEIGHT - 0.12
+            && (target_pose.position.x - monument.pad_x).abs() <= SLED_OUTER_HALF + 0.25
+        {
+            deck_y + SLED_DECK_HEIGHT
+        } else if target_pose.position.y >= deck_y - 0.15 {
+            let loc_x = target_pose.position.x - monument.pad_x;
+            if (loc_x - CLOCK_FOUNDRY_X).abs() <= CLOCK_FOUNDRY_HALF.x + 0.15 {
+                deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y
+            } else {
+                deck_y
+            }
+        } else {
+            floor_y
+        };
+        let on_trestle_or_deck = stand_y >= deck_y - 0.05;
+        let deck_tank_x = (stand_y >= gantry_top - 0.05)
+            .then(|| {
+                monument.tank.as_ref().and_then(|t| {
+                    let m = world.motion(t.body())?;
+                    (m.position.y >= gantry_top - 0.15).then_some(m.position.x)
+                })
+            })
+            .flatten();
+        let outward = if on_trestle_or_deck {
+            // On gantry_deck, ClockFoundry, or right trestle: prefer the RIGHT
+            // side of the ingot to push it LEFT toward the apron, UNLESS a
+            // staged HeavyTank occupies the right side — then pull from LEFT!
+            let loc_x = target_pose.position.x - monument.pad_x;
+            let right_blocked_by_tank =
+                deck_tank_x.is_some_and(|tx| (target_pose.position.x + 0.58 - tx).abs() < 0.78);
+            if loc_x < -8.80 || right_blocked_by_tank {
+                -1.0_f32
+            } else {
+                1.0_f32
+            }
+        } else if target_pose.position.x >= monument.pad_x {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
+        let (min_x, max_x) = if stand_y >= gantry_top - 0.05 {
+            (monument.pad_x - 3.90, monument.pad_x - 0.80)
+        } else if stand_y >= deck_y - 0.05 {
+            if target_pose.position.x >= monument.pad_x - 2.0 {
+                (monument.pad_x - 0.35, pad_right - 0.35)
+            } else {
+                (pad_left + 0.35, monument.pad_x - 4.15)
+            }
+        } else {
+            (monument.floor_span[0] + 0.45, monument.floor_span[1] - 0.45)
+        };
+        let stand_offset = if cutting_phase { 0.74 } else { 0.58 };
+        let prefer_x = target_pose.position.x + outward * stand_offset;
+        let (stand_x, want_facing) = if prefer_x >= min_x && prefer_x <= max_x {
+            (prefer_x, -outward)
+        } else {
+            (
+                (target_pose.position.x - outward * stand_offset).clamp(min_x, max_x),
+                outward,
+            )
+        };
+        let spot = Vec2::new(stand_x, stand_y);
+        let dx = spot.x - self.feet.x;
+        let dy = (self.feet.y - spot.y).abs();
+        let ingot_collider = monument
+            .salvaged_ingot
+            .map(|i| ColliderId::new(i.body.entity, ColliderRole::PRIMARY, 0));
+
+        if dx.abs() <= 0.65 && dy <= 0.45 && suit.grounded() && !suit.needs_get_up() {
+            if self.spaceling.grip(world).is_some() {
+                self.spaceling.release_grip(world);
+                monument.salvage.cut_elapsed = 0.0;
+                monument.salvage.hand = None;
+                return true;
+            }
+            let close_enough = dx.abs() <= 0.18
+                || (!cutting_phase
+                    && ingot_collider.is_some_and(|col| {
+                        self.spaceling
+                            .grip_target(world, want_facing, |id| id == col)
+                            .is_some()
+                    }));
+            if !close_enough {
+                monument.salvage.cut_elapsed = 0.0;
+                monument.salvage.hand = None;
+                let walk = (dx * 2.2).clamp(-0.45, 0.45);
+                self.facing = walk.signum();
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if self.facing * want_facing < 0.0 {
+                monument.salvage.cut_elapsed = 0.0;
+                monument.salvage.hand = None;
+                self.facing = want_facing;
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk: 0.12 * want_facing,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if suit.relative_speed.abs() > 0.16 {
+                monument.salvage.cut_elapsed = 0.0;
+                monument.salvage.hand = None;
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if cutting_phase {
+                // Wait for sufficient battery before starting a fresh 1.5 s cut
+                // so the induction torch finishes in one continuous burn.
+                if monument.salvage.cut_elapsed == 0.0 && self.spaceling.energy() < 0.65 {
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.control = SpacelingControl::default();
+                    self.place = Place::Floor(self.feet);
+                    return true;
+                }
+                monument.step_cut_booster(world, &mut self.spaceling, suit, half_h, false, DT);
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if let Some(col) = ingot_collider
+                && monument.salvage.grip_cooldown == 0
+                && self
+                    .spaceling
+                    .grip_target(world, self.facing, |id| id == col)
+                    .is_some()
+            {
+                self.spaceling
+                    .control_grip(world, &mut self.facing, 0.0, true, |id| id == col);
+                monument.salvage.grip_cooldown = 14;
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl {
+                walk: 0.20 * want_facing,
+                jump_held: false,
+            };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        // Navigate across deck, trestle, or ARENA_FLOOR to the booster/ingot spot.
+        monument.salvage.cut_elapsed = 0.0;
+        monument.salvage.hand = None;
+        let same_side =
+            (self.feet.x - target_pose.position.x) * (spot.x - target_pose.position.x) >= 0.0;
+        let on_ingot = ingot_collider.is_some_and(|col| {
+            suit.support
+                .is_some_and(|s| s.collider.entity == col.entity)
+        }) || suit
+            .support
+            .is_some_and(|s| s.collider.entity == HEAVY_TANK);
+        let past_ingot = if spot.x < target_pose.position.x {
+            self.feet.x <= target_pose.position.x - 0.50
+        } else {
+            self.feet.x >= target_pose.position.x + 0.50
+        };
+        let near_target_hop = (on_trestle_or_deck
+            && self.feet.x >= pad_left - 0.20
+            && self.feet.x <= pad_right + 0.20
+            || (!on_trestle_or_deck && (self.feet.x - target_pose.position.x).abs() <= 2.20))
+            && self.feet.y >= stand_y - 0.20
+            && self.feet.y <= stand_y + 2.20
+            && !suit.needs_get_up();
+        if near_target_hop && (on_ingot || !same_side || (!suit.grounded() && !past_ingot)) {
+            self.spaceling.release_grip(world);
+            let dir = (spot.x - target_pose.position.x).signum();
+            if on_ingot {
+                // Standing right on top of the ingot/tank: walk cleanly off its
+                // side instead of holding `jump_held` against a grounded latch.
+                if self.phase != Phase::Walking {
+                    self.enter(Phase::Walking);
+                }
+                self.control = SpacelingControl {
+                    walk: 0.55 * dir,
+                    jump_held: false,
+                };
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            if suit.grounded() && self.spaceling.energy() < 0.45 {
+                if self.phase != Phase::Standing {
+                    self.enter(Phase::Standing);
+                }
+                self.control = SpacelingControl::default();
+                self.place = Place::Floor(self.feet);
+                return true;
+            }
+            let top_y = (target_pose.position.y + CLOCK_ORE_HALF.y).max(stand_y + 0.50);
+            let clear_height = self.feet.y >= top_y + 0.22;
+            let walk = if clear_height { 0.75 * dir } else { 0.0 };
+            // Pulse `jump_held` while grounded so `SpacelingAssembly` always
+            // gets a clean rising edge after any touchdown.
+            let jump_held = if suit.grounded() {
+                (monument.salvage.booster_elapsed_ticks % 16) < 10
+            } else {
+                self.feet.y < top_y + 0.38
+            };
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl { walk, jump_held };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+        if near_target_hop && !suit.grounded() {
+            self.control = SpacelingControl::default();
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        let clear_walk = dy <= 0.45
+            && suit.grounded()
+            && !suit.needs_get_up()
+            && dx.abs() <= 6.0
+            && same_side
+            && (on_trestle_or_deck
+                || (spot.x <= pad_left - 0.10 && self.feet.x <= pad_left - 0.10)
+                || (spot.x >= pad_right + 0.10 && self.feet.x >= pad_right + 0.10));
+        if clear_walk {
+            self.spaceling.release_grip(world);
+            let walk = (dx * 1.8).clamp(-0.55, 0.55);
+            if walk != 0.0 {
+                self.facing = walk.signum();
+            }
+            if self.phase != Phase::Walking {
+                self.enter(Phase::Walking);
+            }
+            self.control = SpacelingControl {
+                walk,
+                jump_held: false,
+            };
+            self.place = Place::Floor(self.feet);
+            return true;
+        }
+
+        if suit.grounded() && !suit.needs_get_up() {
+            self.spaceling.release_grip(world);
+            if self.step_clear_of_trestle_sill(suit, monument.pad_x, floor_y, spot.x) {
+                return true;
+            }
+            let crossing_pad = (self.feet.x <= pad_left && spot.x >= pad_right)
+                || (self.feet.x >= pad_right && spot.x <= pad_left);
+            if self.spaceling.energy() >= 0.85 {
+                let gantry_hop = Vec2::new(monument.pad_x - 3.15, gantry_top);
+                let right_hop = Vec2::new(monument.pad_x + 1.55, deck_y);
+                let destination = if crossing_pad && self.reachable(world, gantry_hop) {
+                    gantry_hop
+                } else if !crossing_pad && self.reachable(world, spot) {
+                    spot
+                } else if self.feet.y >= deck_y - 0.15
+                    && spot.x >= pad_right
+                    && self.feet.x < monument.pad_x + 0.60
+                    && self.reachable(world, right_hop)
+                {
+                    right_hop
+                } else if self.reachable(world, gantry_hop)
+                    && (self.feet.x - gantry_hop.x).abs() > 1.2
+                    && (spot.x - gantry_hop.x).abs() < (spot.x - self.feet.x).abs()
+                {
+                    gantry_hop
+                } else {
+                    let pad_min = pad_left - 0.8;
+                    let pad_max = pad_right + 0.8;
+                    let mid_x = (self.feet.x + spot.x) * 0.5;
+                    let drain = self.layout.drain_half_width() + 1.2;
+                    let mut safe_x = if mid_x.abs() < drain {
+                        drain * (spot.x - self.feet.x).signum()
+                    } else {
+                        mid_x
+                    };
+                    if safe_x > pad_min && safe_x < pad_max {
+                        let right_clear = pad_max + 0.4;
+                        let left_clear = pad_min - 0.4;
+                        let min_bound = self.layout.bounds_min.x + self.layout.frame_width + 1.2;
+                        let max_bound = self.layout.bounds_max.x - self.layout.frame_width - 1.2;
+                        safe_x = if (self.feet.x - right_clear).abs()
+                            <= (self.feet.x - left_clear).abs()
+                            && right_clear <= max_bound
+                            && right_clear.abs() >= drain
+                        {
+                            right_clear
+                        } else if left_clear >= min_bound && left_clear.abs() >= drain {
+                            left_clear
+                        } else {
+                            right_clear.clamp(min_bound, max_bound)
+                        };
+                    }
+                    Vec2::new(safe_x, self.layout.floor_y)
+                };
+                self.fly(Place::Floor(destination));
+                return true;
+            }
+            self.control = SpacelingControl::default();
+            if self.phase != Phase::Standing {
+                self.enter(Phase::Standing);
+            }
+            return true;
+        }
+        false
+    }
+
     pub(in crate::stranded) fn tend_heavy_launch(
         &mut self,
         world: &mut PhysicsWorld,
@@ -2994,8 +4182,33 @@ impl Stranded {
             return false;
         }
 
-        if heavy.paused || (!heavy.on_complex(suit) && suit.grounded() && !suit.needs_get_up()) {
-            if heavy.on_complex(suit) && suit.grounded() && !suit.needs_get_up() {
+        let needs_deck_fly = heavy.launches_completed > 0
+            && self.phase != Phase::Flying
+            && self.spaceling.grip(world).is_none()
+            && (heavy.paused
+                || (heavy.foundry_driver.phase == FoundryPhase::HandedOffToCrew
+                    && self.feet.x < heavy.pad_x - 3.95))
+            && (heavy.on_complex(suit) || (!suit.grounded() && self.feet.y >= heavy.deck_y - 0.15))
+            && heavy.pad.sled_locked(world)
+            && heavy.foundry.anchored(world, heavy.trestles[0])
+            && heavy.canopy_intact(world)
+            && heavy.tank.as_ref().is_some_and(|t| {
+                !heavy.pad.mounted(world, &heavy.booster, t)
+                    && world.motion(t.body()).is_some_and(|m| {
+                        m.position.y
+                            >= heavy.deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x
+                                - 0.20
+                            && m.position.x >= heavy.pad_x - 4.25
+                    })
+            })
+            && (self.feet.x < heavy.pad_x - 2.50 || !suit.grounded());
+
+        if heavy.paused
+            || needs_deck_fly
+            || (!heavy.on_complex(suit) && suit.grounded() && !suit.needs_get_up())
+        {
+            if !needs_deck_fly && heavy.on_complex(suit) && suit.grounded() && !suit.needs_get_up()
+            {
                 heavy.ore_ingots.retain(|p| world.contains_body(p.body));
                 heavy.feedstock.retain(|p| world.contains_body(p.body));
                 let canopy_intact = heavy.canopy_intact(world);
@@ -3026,6 +4239,96 @@ impl Stranded {
                 self.spaceling.release_grip(world);
                 heavy.tool = Fastening::default();
                 heavy.foundry.reset_work();
+                if needs_deck_fly && !suit.needs_get_up() && self.feet.x >= heavy.pad_x - 4.85 {
+                    // Hop cleanly OVER both `0.50 m` HEAVY_FEEDSTOCK blocks
+                    // (`-3.55`, `-2.90`) straight into the open pocket left of
+                    // the salvaged HeavyTank (`revisit_spot`), never letting
+                    // low-altitude `Flight` push a fuel block into the tank.
+                    let spot = heavy.revisit_spot(world);
+                    let gantry_top =
+                        heavy.deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x;
+                    if suit.grounded() && self.spaceling.energy() < 0.70 {
+                        if self.phase != Phase::Standing {
+                            self.enter(Phase::Standing);
+                        }
+                        self.control = SpacelingControl::default();
+                        self.place = Place::Floor(self.feet);
+                        self.heavy_launch = Some(heavy);
+                        return true;
+                    }
+                    let clear_height = self.feet.y >= gantry_top + 0.72;
+                    let walk = if clear_height && self.feet.x < spot.x - 0.10 {
+                        0.62
+                    } else if !suit.grounded() && self.feet.x > spot.x + 0.08 {
+                        -0.30
+                    } else {
+                        0.0
+                    };
+                    let jump_held = if suit.grounded() {
+                        (self.age % 16) < 10
+                    } else {
+                        self.feet.y < gantry_top + 0.90 && self.feet.x < spot.x - 0.20
+                    };
+                    self.facing = 1.0;
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl { walk, jump_held };
+                    self.place = Place::Floor(self.feet);
+                    self.heavy_launch = Some(heavy);
+                    return true;
+                }
+                // Step clear from beneath the overhead ClockCanopy into the
+                // `[-4.85, -4.00]` sky bay before hopping over feedstock,
+                // hopping cleanly over any staged alloy ingot ahead of us
+                // (keeping forward `walk` active through the airborne hop!).
+                if needs_deck_fly && !suit.needs_get_up() && self.feet.x < heavy.pad_x - 4.75 {
+                    let on_foundry = suit
+                        .support
+                        .is_some_and(|s| s.collider.entity == CLOCK_FOUNDRY);
+                    let on_ingot = heavy.ore_ingots.iter().any(|piece| {
+                        suit.support
+                            .is_some_and(|s| s.collider.entity == piece.body.entity)
+                    });
+                    let ingot_ahead = !on_ingot
+                        && heavy.ore_ingots.iter().any(|piece| {
+                            world.motion(piece.body).is_some_and(|m| {
+                                m.position.x > self.feet.x + 0.12
+                                    && m.position.x < self.feet.x + 0.85
+                                    && self.feet.y < m.position.y + CLOCK_ORE_HALF.y + 0.12
+                            })
+                        });
+                    let step_up = !on_foundry
+                        && !on_ingot
+                        && self.feet.x >= heavy.pad_x - 7.35
+                        && self.feet.x < heavy.pad_x - 6.75
+                        && self.feet.y < heavy.deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y - 0.02;
+                    let want_hop = step_up || ingot_ahead;
+                    if suit.grounded() && want_hop && self.spaceling.energy() < 0.35 {
+                        if self.phase != Phase::Standing {
+                            self.enter(Phase::Standing);
+                        }
+                        self.control = SpacelingControl::default();
+                        self.place = Place::Floor(self.feet);
+                        self.heavy_launch = Some(heavy);
+                        return true;
+                    }
+                    self.facing = 1.0;
+                    if self.phase != Phase::Walking {
+                        self.enter(Phase::Walking);
+                    }
+                    self.control = SpacelingControl {
+                        walk: 0.48,
+                        jump_held: if suit.grounded() {
+                            want_hop && (self.age % 20) < 8
+                        } else {
+                            want_hop
+                        },
+                    };
+                    self.place = Place::Floor(self.feet);
+                    self.heavy_launch = Some(heavy);
+                    return true;
+                }
                 if suit.grounded() && !suit.needs_get_up() {
                     let spot = heavy.revisit_spot(world);
                     if self.step_clear_of_trestle_sill(
