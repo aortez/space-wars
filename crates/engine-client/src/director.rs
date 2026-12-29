@@ -216,40 +216,87 @@ impl LeaseTable {
         status
     }
 
-    /// Snapshots any newly completed terminal leases (`exit`, `exit_ship`,
-    /// `board_ship` reaching `arrived` or `blocked` after observing the actor)
-    /// into a bounded FIFO so `scene wait --lease-id` still observes completion
-    /// after a departing or transferring actor leaves `SceneState::actors`.
+    /// Snapshots any newly arrived terminal leases (`exit`, `exit_ship`,
+    /// `board_ship` reaching `arrived`) into a bounded FIFO so
+    /// `scene wait --lease-id` still observes completion after a departing or
+    /// transferring actor leaves `SceneState::actors`.
+    ///
+    /// Transient `blocked` states while a visitor is still active or entering
+    /// are NOT frozen here; scenarios call [`Self::record_completed_lease`]
+    /// only when a definitive terminal failure occurs.
     pub(crate) fn sync_completed_leases(&mut self, current_tick: u64) {
-        for (actor, lease) in &self.leases {
-            let is_terminal = matches!(
-                lease.goal.directive,
-                DirectorDirective::Exit
-                    | DirectorDirective::ExitShip
-                    | DirectorDirective::BoardShip
-            ) && (lease.status == LeaseEvalStatus::Arrived
-                || (lease.status == LeaseEvalStatus::Blocked && lease.saw_actor_active));
-            if !is_terminal {
-                continue;
-            }
-            if self
-                .completed
-                .iter()
-                .any(|entry| entry.lease_id == lease.lease_id)
-            {
-                continue;
-            }
-            self.completed.push_back(SceneCompletedLease {
-                lease_id: lease.lease_id,
-                actor: actor.clone(),
-                directive: lease.goal.directive.as_str().into(),
-                target: lease.goal.target.format_compact(),
-                status: lease.status.as_str().into(),
+        let arrived: Vec<(String, u64, String, String)> = self
+            .leases
+            .iter()
+            .filter(|(_, lease)| {
+                matches!(
+                    lease.goal.directive,
+                    DirectorDirective::Exit
+                        | DirectorDirective::ExitShip
+                        | DirectorDirective::BoardShip
+                ) && lease.status == LeaseEvalStatus::Arrived
+            })
+            .map(|(actor, lease)| {
+                (
+                    actor.clone(),
+                    lease.lease_id,
+                    lease.goal.directive.as_str().into(),
+                    lease.goal.target.format_compact(),
+                )
+            })
+            .collect();
+        for (actor, lease_id, directive, target) in arrived {
+            self.upsert_completed_lease(SceneCompletedLease {
+                lease_id,
+                actor,
+                directive,
+                target,
+                status: LeaseEvalStatus::Arrived.as_str().into(),
                 completed_tick: current_tick,
             });
-            while self.completed.len() > MAX_COMPLETED_LEASES {
-                self.completed.pop_front();
+        }
+    }
+
+    /// Explicitly records a definitive terminal lease outcome (e.g. a departing
+    /// visitor whose visit ended without reaching the exit). A later `Arrived`
+    /// outcome for the same `lease_id` supersedes an earlier provisional entry.
+    pub(crate) fn record_completed_lease(
+        &mut self,
+        actor: &str,
+        status: LeaseEvalStatus,
+        current_tick: u64,
+    ) {
+        let Some(lease) = self.leases.get(actor) else {
+            return;
+        };
+        let entry = SceneCompletedLease {
+            lease_id: lease.lease_id,
+            actor: actor.to_owned(),
+            directive: lease.goal.directive.as_str().into(),
+            target: lease.goal.target.format_compact(),
+            status: status.as_str().into(),
+            completed_tick: current_tick,
+        };
+        self.upsert_completed_lease(entry);
+    }
+
+    fn upsert_completed_lease(&mut self, entry: SceneCompletedLease) {
+        if let Some(existing) = self
+            .completed
+            .iter_mut()
+            .find(|prev| prev.lease_id == entry.lease_id)
+        {
+            if existing.status != LeaseEvalStatus::Arrived.as_str()
+                || entry.status == LeaseEvalStatus::Arrived.as_str()
+            {
+                existing.status = entry.status;
+                existing.completed_tick = entry.completed_tick;
             }
+            return;
+        }
+        self.completed.push_back(entry);
+        while self.completed.len() > MAX_COMPLETED_LEASES {
+            self.completed.pop_front();
         }
     }
 

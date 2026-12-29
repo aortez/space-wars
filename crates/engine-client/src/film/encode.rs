@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
@@ -64,7 +64,8 @@ impl Drop for TempFilmDir {
 
 /// Resolves and validates the MP4 output path and allocates a same-filesystem
 /// temp directory, strictly refusing any output path inside a Git repository
-/// (following symlinks) and refusing to clobber existing files unless
+/// (following symlinks, without creating directories inside rejected repos)
+/// and refusing to clobber existing files or dangling symlinks unless
 /// `overwrite` is set.
 pub(crate) fn resolve_output_path(
     explicit_output: Option<&Path>,
@@ -74,35 +75,16 @@ pub(crate) fn resolve_output_path(
     overwrite: bool,
 ) -> Result<ResolvedOutput, String> {
     let final_path = if let Some(output) = explicit_output {
-        if output.as_os_str().is_empty() {
-            return Err("--film-output path must not be empty".into());
-        }
-        if output.file_name().is_none() {
-            return Err(format!(
-                "--film-output {} must name a file, not a directory",
-                output.display()
-            ));
-        }
+        validate_file_path_syntax(output, "--film-output")?;
         let abs = absolutize(output)?;
-        ensure_outside_git_repo(&abs)?;
-        if abs.exists() {
-            if abs.is_dir() {
-                return Err(format!(
-                    "--film-output {} is an existing directory",
-                    abs.display()
-                ));
-            }
-            if !overwrite {
-                return Err(format!(
-                    "refusing to overwrite existing output {}; pass --film-overwrite to replace it",
-                    abs.display()
-                ));
-            }
-        }
-        let parent = abs
+        let normalized = validate_path_before_mkdir(&abs)?;
+        let file_name = normalized
+            .file_name()
+            .ok_or_else(|| format!("--film-output {} must name a file", output.display()))?;
+        let parent = normalized
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| format!("invalid output parent for {}", abs.display()))?;
+            .ok_or_else(|| format!("invalid output parent for {}", normalized.display()))?;
         fs::create_dir_all(parent).map_err(|error| {
             format!(
                 "failed to create output directory {}: {error}",
@@ -117,7 +99,9 @@ pub(crate) fn resolve_output_path(
             )
         })?;
         ensure_canonical_outside_git_repo(&canonical_parent)?;
-        canonical_parent.join(abs.file_name().unwrap())
+        let candidate = canonical_parent.join(file_name);
+        check_destination_clobber(&candidate, overwrite)?;
+        candidate
     } else {
         let base_dir = if let Some(dir) = explicit_dir {
             dir.to_path_buf()
@@ -128,18 +112,21 @@ pub(crate) fn resolve_output_path(
                 "no film output destination provided; pass --film-output <MP4>, --film-dir <DIR>, or set {FILM_DIR_ENV}"
             ));
         };
+        if base_dir.as_os_str().is_empty() {
+            return Err("film output directory must not be empty".into());
+        }
         let abs_dir = absolutize(&base_dir)?;
-        ensure_outside_git_repo(&abs_dir)?;
-        fs::create_dir_all(&abs_dir).map_err(|error| {
+        let normalized_dir = validate_path_before_mkdir(&abs_dir)?;
+        fs::create_dir_all(&normalized_dir).map_err(|error| {
             format!(
                 "failed to create film output directory {}: {error}",
-                abs_dir.display()
+                normalized_dir.display()
             )
         })?;
-        let canonical_dir = fs::canonicalize(&abs_dir).map_err(|error| {
+        let canonical_dir = fs::canonicalize(&normalized_dir).map_err(|error| {
             format!(
                 "failed to canonicalize film output directory {}: {error}",
-                abs_dir.display()
+                normalized_dir.display()
             )
         })?;
         ensure_canonical_outside_git_repo(&canonical_dir)?;
@@ -156,15 +143,79 @@ pub(crate) fn resolve_output_path(
     })
 }
 
-/// Derives a sibling `.partial.mp4` path alongside `final_path` when
-/// `--film-keep-partial` is requested.
-pub(crate) fn partial_output_path(final_path: &Path) -> PathBuf {
+/// Allocates a non-colliding sibling `.partial.mp4` path alongside `final_path`
+/// when `--film-keep-partial` is requested, never reusing an existing file or
+/// dangling symlink.
+pub(crate) fn allocate_partial_output_path(final_path: &Path) -> Result<PathBuf, String> {
     let stem = final_path
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("stage-play");
-    final_path.with_file_name(format!("{stem}.partial.mp4"))
+    let first = final_path.with_file_name(format!("{stem}.partial.mp4"));
+    if fs::symlink_metadata(&first).is_err() {
+        return Ok(first);
+    }
+    for suffix in 2..=999u32 {
+        let candidate = final_path.with_file_name(format!("{stem}.partial-{suffix}.mp4"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "could not allocate unique partial MP4 filename next to {}",
+        final_path.display()
+    ))
+}
+
+fn validate_file_path_syntax(path: &Path, flag: &str) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err(format!("{flag} path must not be empty"));
+    }
+    let raw = path.to_string_lossy();
+    if raw.ends_with('/') || raw.ends_with(std::path::MAIN_SEPARATOR) {
+        return Err(format!(
+            "{flag} {} must name a file, not a directory (trailing path separator)",
+            path.display()
+        ));
+    }
+    match path.components().next_back() {
+        Some(Component::Normal(_)) => Ok(()),
+        _ => Err(format!(
+            "{flag} {} must end with an ordinary filename",
+            path.display()
+        )),
+    }
+}
+
+fn check_destination_clobber(path: &Path, overwrite: bool) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                return Err(format!(
+                    "--film-output {} is an existing directory",
+                    path.display()
+                ));
+            }
+            if !overwrite {
+                let kind = if meta.file_type().is_symlink() {
+                    "existing symlink"
+                } else {
+                    "existing file"
+                };
+                return Err(format!(
+                    "refusing to overwrite {kind} {}; pass --film-overwrite to replace it",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "failed inspecting output destination {}: {error}",
+            path.display()
+        )),
+    }
 }
 
 fn absolutize(path: &Path) -> Result<PathBuf, String> {
@@ -177,9 +228,87 @@ fn absolutize(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn ensure_outside_git_repo(path: &Path) -> Result<(), String> {
-    let mut probe = path;
-    while !probe.exists() {
+/// Validates and lexically resolves an absolute path BEFORE creating any
+/// directories: resolves existing prefixes via `canonicalize`, rejects
+/// unresolved `..` traversal past non-existent segments (so `missing/../repo/new`
+/// can never create directories inside a Git checkout), and verifies no existing
+/// ancestor is inside a Git repository.
+fn validate_path_before_mkdir(abs: &Path) -> Result<PathBuf, String> {
+    let mut resolved = PathBuf::new();
+    let mut missing_seen = false;
+
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+            Component::RootDir => resolved.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if missing_seen {
+                    return Err(format!(
+                        "refusing unresolved '..' component in path {}; supply a clean output path",
+                        abs.display()
+                    ));
+                }
+                if !resolved.pop() {
+                    return Err(format!(
+                        "invalid parent traversal in path {}",
+                        abs.display()
+                    ));
+                }
+                if fs::symlink_metadata(&resolved).is_ok() {
+                    let canonical = fs::canonicalize(&resolved).map_err(|error| {
+                        format!(
+                            "failed to canonicalize ancestor {}: {error}",
+                            resolved.display()
+                        )
+                    })?;
+                    ensure_canonical_outside_git_repo(&canonical)?;
+                    resolved = canonical;
+                }
+            }
+            Component::Normal(part) => {
+                resolved.push(part);
+                if !missing_seen {
+                    match fs::symlink_metadata(&resolved) {
+                        Ok(meta) => {
+                            if meta.file_type().is_symlink() {
+                                // Follow existing symlinks when resolvable; dangling leaf symlinks
+                                // stay intact so check_destination_clobber can reject them explicitly.
+                                if let Ok(canonical) = fs::canonicalize(&resolved) {
+                                    ensure_canonical_outside_git_repo(&canonical)?;
+                                    resolved = canonical;
+                                } else {
+                                    missing_seen = true;
+                                }
+                            } else {
+                                let canonical = fs::canonicalize(&resolved).map_err(|error| {
+                                    format!(
+                                        "failed to canonicalize ancestor {}: {error}",
+                                        resolved.display()
+                                    )
+                                })?;
+                                ensure_canonical_outside_git_repo(&canonical)?;
+                                resolved = canonical;
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            missing_seen = true;
+                        }
+                        Err(error) => {
+                            return Err(format!(
+                                "failed inspecting path component {}: {error}",
+                                resolved.display()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Also guard any existing prefix of the final resolved path.
+    let mut probe = resolved.as_path();
+    while fs::symlink_metadata(probe).is_err() {
         let Some(parent) = probe.parent() else {
             break;
         };
@@ -188,16 +317,10 @@ fn ensure_outside_git_repo(path: &Path) -> Result<(), String> {
         }
         probe = parent;
     }
-    if probe.exists() {
-        let canonical = fs::canonicalize(probe).map_err(|error| {
-            format!(
-                "failed to canonicalize ancestor {}: {error}",
-                probe.display()
-            )
-        })?;
+    if let Ok(canonical) = fs::canonicalize(probe) {
         ensure_canonical_outside_git_repo(&canonical)?;
     }
-    Ok(())
+    Ok(resolved)
 }
 
 fn ensure_canonical_outside_git_repo(canonical_dir: &Path) -> Result<(), String> {
@@ -210,6 +333,62 @@ fn ensure_canonical_outside_git_repo(canonical_dir: &Path) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// Atomically publishes a finished temporary MP4 to `final_path`.
+/// When `overwrite` is `false`, uses POSIX no-replace semantics (`hard_link`
+/// on the same filesystem, falling back to `create_new` on filesystems without
+/// hard-link support) so concurrent writers or dangling symlinks are never
+/// silently replaced.
+pub(crate) fn publish_mp4(src: &Path, final_path: &Path, overwrite: bool) -> Result<(), String> {
+    if overwrite {
+        fs::rename(src, final_path).map_err(|error| {
+            format!(
+                "failed atomically renaming {} to {}: {error}",
+                src.display(),
+                final_path.display()
+            )
+        })
+    } else {
+        match fs::hard_link(src, final_path) {
+            Ok(()) => {
+                let _ = fs::remove_file(src);
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                "refusing to overwrite existing destination {} (appeared concurrently); pass --film-overwrite to replace it",
+                final_path.display()
+            )),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                let mut reader = fs::File::open(src)
+                    .map_err(|err| format!("failed opening staged MP4 {}: {err}", src.display()))?;
+                let mut writer = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(final_path)
+                    .map_err(|err| {
+                        format!(
+                            "failed creating destination MP4 {}: {err}",
+                            final_path.display()
+                        )
+                    })?;
+                io::copy(&mut reader, &mut writer).map_err(|err| {
+                    let _ = fs::remove_file(final_path);
+                    format!(
+                        "failed copying staged MP4 to {}: {err}",
+                        final_path.display()
+                    )
+                })?;
+                let _ = fs::remove_file(src);
+                Ok(())
+            }
+            Err(error) => Err(format!(
+                "failed atomically publishing {} to {}: {error}",
+                src.display(),
+                final_path.display()
+            )),
+        }
+    }
 }
 
 fn slugify_title(title: &str) -> String {
@@ -376,6 +555,7 @@ impl VideoEncoder {
         mut self,
         audio_wav: Option<&Path>,
         final_path: &Path,
+        overwrite: bool,
     ) -> Result<u64, String> {
         let frames = self.frames_written;
         if frames == 0 {
@@ -411,13 +591,7 @@ impl VideoEncoder {
             &self.temp_video_path
         };
 
-        fs::rename(ready_mp4, final_path).map_err(|error| {
-            format!(
-                "failed atomically renaming {} to {}: {error}",
-                ready_mp4.display(),
-                final_path.display()
-            )
-        })?;
+        publish_mp4(ready_mp4, final_path, overwrite)?;
         Ok(frames)
     }
 
@@ -604,10 +778,63 @@ mod tests {
     }
 
     #[test]
-    fn partial_path_adds_partial_suffix() {
-        assert_eq!(
-            partial_output_path(Path::new("/tmp/show.mp4")),
-            PathBuf::from("/tmp/show.partial.mp4")
+    fn partial_path_allocates_unique_name_and_never_clobbers_existing() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("show.mp4");
+        let p1 = allocate_partial_output_path(&target).unwrap();
+        assert_eq!(p1, root.path().join("show.partial.mp4"));
+        fs::write(&p1, b"keep-me").unwrap();
+        let p2 = allocate_partial_output_path(&target).unwrap();
+        assert_eq!(p2, root.path().join("show.partial-2.mp4"));
+        assert_eq!(fs::read(&p1).unwrap(), b"keep-me");
+    }
+
+    #[test]
+    fn rejects_trailing_slash_dangling_symlink_concurrent_race_and_parent_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().join("existing.mp4");
+        fs::write(&existing, b"prior").unwrap();
+
+        // Trailing slash on existing filename must be rejected without touching the file.
+        let trailing = PathBuf::from(format!("{}/", existing.display()));
+        assert!(resolve_output_path(Some(&trailing), None, None, "Test", false).is_err());
+        assert_eq!(fs::read(&existing).unwrap(), b"prior");
+
+        // Dot suffix must be rejected.
+        let dot = existing.join(".");
+        assert!(resolve_output_path(Some(&dot), None, None, "Test", false).is_err());
+
+        // Dangling symlink must be rejected when overwrite is false.
+        #[cfg(unix)]
+        {
+            let dangling = root.path().join("dangling.mp4");
+            std::os::unix::fs::symlink("does_not_exist", &dangling).unwrap();
+            assert!(resolve_output_path(Some(&dangling), None, None, "Test", false).is_err());
+            assert!(fs::symlink_metadata(&dangling).is_ok());
+        }
+
+        // Concurrent writer race: publish_mp4(..., false) refuses to replace destination.
+        let src = root.path().join("staged.mp4");
+        let dst = root.path().join("race.mp4");
+        fs::write(&src, b"new-video").unwrap();
+        fs::write(&dst, b"concurrent-winner").unwrap();
+        assert!(publish_mp4(&src, &dst, false).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"concurrent-winner");
+
+        // N7: unresolved `missing/../fake-repo/newdir/file.mp4` must NOT create `fake-repo/newdir`.
+        let repo = root.path().join("fake-repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let sneaky = root
+            .path()
+            .join("missing")
+            .join("..")
+            .join("fake-repo")
+            .join("newdir")
+            .join("out.mp4");
+        assert!(resolve_output_path(Some(&sneaky), None, None, "Test", false).is_err());
+        assert!(
+            !repo.join("newdir").exists(),
+            "rejected traversal path must never create directories inside a Git checkout"
         );
     }
 }

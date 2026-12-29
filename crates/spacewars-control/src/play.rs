@@ -158,6 +158,9 @@ pub struct StageScenarioCapabilities {
     pub actor_waits: bool,
     pub clock_waits: bool,
     pub spacewars_waits: bool,
+    pub floor_target: bool,
+    pub clock_targets: bool,
+    pub planet_targets: bool,
 }
 
 impl StageScenarioCapabilities {
@@ -172,6 +175,9 @@ impl StageScenarioCapabilities {
                 actor_waits: true,
                 clock_waits: true,
                 spacewars_waits: false,
+                floor_target: true,
+                clock_targets: true,
+                planet_targets: false,
             }),
             "spacewars"
             | "spacewars-planetary"
@@ -188,6 +194,9 @@ impl StageScenarioCapabilities {
                 actor_waits: true,
                 clock_waits: false,
                 spacewars_waits: true,
+                floor_target: false,
+                clock_targets: false,
+                planet_targets: true,
             }),
             "spacewars-classic" | "spacewars-terrain" => Some(Self {
                 clock_setup: false,
@@ -198,6 +207,9 @@ impl StageScenarioCapabilities {
                 actor_waits: true,
                 clock_waits: false,
                 spacewars_waits: true,
+                floor_target: false,
+                clock_targets: false,
+                planet_targets: false,
             }),
             "spaceling-lab" | "spaceling-launch" => Some(Self {
                 clock_setup: false,
@@ -208,6 +220,9 @@ impl StageScenarioCapabilities {
                 actor_waits: true,
                 clock_waits: false,
                 spacewars_waits: false,
+                floor_target: false,
+                clock_targets: false,
+                planet_targets: false,
             }),
             "pizza" | "scorched-earth" | "spacewars-water" | "garden-lab" | "material-lab"
             | "rover-lab" | "terrain-lab" | "terrain-grains" | "null" => Some(Self {
@@ -219,6 +234,9 @@ impl StageScenarioCapabilities {
                 actor_waits: false,
                 clock_waits: false,
                 spacewars_waits: false,
+                floor_target: false,
+                clock_targets: false,
+                planet_targets: false,
             }),
             _ => None,
         }
@@ -944,7 +962,7 @@ impl StageWaitCondition {
             });
 
             let completed_matches = !live_matches
-                && (self.lease_ref.is_some() || self.lease_status.is_some())
+                && self.lease_ref.is_some()
                 && self.posture.is_none()
                 && self.controller.is_none()
                 && self.brain.is_none()
@@ -1442,6 +1460,22 @@ impl StagePlayScript {
                     )));
                 }
                 goal.validate()?;
+                validate_target_capabilities(
+                    &goal.target,
+                    "goal.target",
+                    capabilities,
+                    &self.scenario,
+                    index,
+                )?;
+                if let Some(face) = &goal.face {
+                    validate_target_capabilities(
+                        face,
+                        "goal.face",
+                        capabilities,
+                        &self.scenario,
+                        index,
+                    )?;
+                }
                 if let Some(alias) = save_lease_as {
                     validate_alias(alias, index)?;
                     if !declared_leases.insert(alias.clone()) {
@@ -1560,6 +1594,7 @@ impl StagePlayScript {
                     )));
                 }
                 let mut lease_actors: Vec<Option<&str>> = Vec::new();
+                let mut clear_actors: Vec<Option<&str>> = Vec::new();
                 let mut say_actors: Vec<&str> = Vec::new();
                 let mut brain_actors: Vec<&str> = Vec::new();
                 let mut trigger_events: BTreeSet<&'static str> = BTreeSet::new();
@@ -1586,7 +1621,7 @@ impl StagePlayScript {
                             lease_actors.push(Some(actor));
                         }
                         StageBeat::Clear { actor } => {
-                            let conflict = match actor.as_deref() {
+                            let lease_conflict = match actor.as_deref() {
                                 None => !lease_actors.is_empty(),
                                 Some(target) => {
                                     lease_actors.iter().any(|existing| match existing {
@@ -1595,17 +1630,31 @@ impl StagePlayScript {
                                     })
                                 }
                             };
-                            if conflict {
+                            let say_conflict = match actor.as_deref() {
+                                None => !say_actors.is_empty(),
+                                Some(target) => {
+                                    say_actors.iter().any(|other| actors_overlap(other, target))
+                                }
+                            };
+                            if lease_conflict || say_conflict {
                                 return Err(ProtocolError::InvalidInput(format!(
-                                    "beat {index}: conflicting clear/direct lease mutation inside parallel"
+                                    "beat {index}: conflicting clear/direct/say mutation inside parallel"
                                 )));
                             }
                             lease_actors.push(actor.as_deref());
+                            clear_actors.push(actor.as_deref());
                         }
                         StageBeat::Say { actor, .. } => {
-                            if say_actors.iter().any(|other| actors_overlap(other, actor)) {
+                            let clear_conflict =
+                                clear_actors.iter().any(|existing| match existing {
+                                    None => true,
+                                    Some(other) => actors_overlap(other, actor),
+                                });
+                            if clear_conflict
+                                || say_actors.iter().any(|other| actors_overlap(other, actor))
+                            {
                                 return Err(ProtocolError::InvalidInput(format!(
-                                    "beat {index}: duplicate say beat for actor {actor:?} inside parallel"
+                                    "beat {index}: conflicting say/clear beat for actor {actor:?} inside parallel"
                                 )));
                             }
                             say_actors.push(actor);
@@ -2013,6 +2062,39 @@ impl FilmResult {
 
 fn actors_overlap(a: &str, b: &str) -> bool {
     actor_id_matches(a, b) || actor_id_matches(b, a)
+}
+
+fn validate_target_capabilities(
+    target: &DirectorTarget,
+    field: &str,
+    capabilities: StageScenarioCapabilities,
+    scenario: &str,
+    beat_index: usize,
+) -> Result<(), ProtocolError> {
+    match target {
+        DirectorTarget::Floor { .. } if !capabilities.floor_target => {
+            Err(ProtocolError::InvalidInput(format!(
+                "beat {beat_index}: {field} floor target is not supported by scenario {scenario:?}"
+            )))
+        }
+        DirectorTarget::Digit { .. } | DirectorTarget::Exit { .. }
+            if !capabilities.clock_targets =>
+        {
+            Err(ProtocolError::InvalidInput(format!(
+                "beat {beat_index}: {field} Clock target ({}) is not supported by scenario {scenario:?}",
+                target.format_compact()
+            )))
+        }
+        DirectorTarget::Planet { .. } | DirectorTarget::NearestUnownedPlanet
+            if !capabilities.planet_targets =>
+        {
+            Err(ProtocolError::InvalidInput(format!(
+                "beat {beat_index}: {field} planet target ({}) is not supported by scenario {scenario:?}",
+                target.format_compact()
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn validate_alias(alias: &str, beat_index: usize) -> Result<(), ProtocolError> {
@@ -2446,5 +2528,159 @@ mod tests {
         assert!(cfg.validate().is_err());
         cfg.voice = "en-gb+f3".into();
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_scenario_incompatible_targets_and_parallel_clear_say_conflicts() {
+        // N5: Spacewars rejects Floor/Digit/Exit targets (including in goal.face).
+        let mut sw = StagePlayScript {
+            schema_version: STAGE_PLAY_SCHEMA_VERSION,
+            title: "SW".into(),
+            subtitle: None,
+            scenario: "spacewars".into(),
+            seed: 1,
+            width: 640,
+            height: 360,
+            fps: 30,
+            max_duration_seconds: 20.0,
+            title_card_seconds: 0.0,
+            clock: None,
+            initial_brains: Vec::new(),
+            narration: StageNarrationConfig::default(),
+            beats: vec![StageBeat::Direct {
+                actor: "spacewars.ship:0".into(),
+                goal: DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Floor { x: 2.0 },
+                    3000,
+                ),
+                save_lease_as: None,
+            }],
+        };
+        assert!(sw.validate().is_err());
+
+        // Goal target OK, but goal.face uses Floor -> rejected.
+        let mut bad_face =
+            DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 3000);
+        bad_face.face = Some(DirectorTarget::Floor { x: 0.0 });
+        sw.beats = vec![StageBeat::Direct {
+            actor: "spacewars.ship:0".into(),
+            goal: bad_face,
+            save_lease_as: None,
+        }];
+        assert!(sw.validate().is_err());
+
+        // Clock rejects Planet targets.
+        let mut clock = StagePlayScript::example_clock_play();
+        clock.beats = vec![StageBeat::Direct {
+            actor: "clock.duck".into(),
+            goal: DirectorGoal::new(
+                DirectorDirective::GoTo,
+                DirectorTarget::NearestUnownedPlanet,
+                3000,
+            ),
+            save_lease_as: None,
+        }];
+        assert!(clock.validate().is_err());
+
+        // N6: Parallel Say + global Clear or overlapping Clear fails in either ordering.
+        clock.beats = vec![StageBeat::Parallel {
+            beats: vec![
+                StageBeat::Say {
+                    actor: "clock.lamp:left".into(),
+                    text: "Hello!".into(),
+                    ttl_ms: 2000,
+                    style: SpeechBubbleStyle::Speech,
+                },
+                StageBeat::Clear { actor: None },
+            ],
+        }];
+        assert!(clock.validate().is_err());
+
+        clock.beats = vec![StageBeat::Parallel {
+            beats: vec![
+                StageBeat::Clear {
+                    actor: Some("clock.crow".into()),
+                },
+                StageBeat::Say {
+                    actor: "clock.crow:0".into(),
+                    text: "Caw!".into(),
+                    ttl_ms: 2000,
+                    style: SpeechBubbleStyle::Shout,
+                },
+            ],
+        }];
+        assert!(clock.validate().is_err());
+    }
+
+    #[test]
+    fn status_only_wait_never_matches_historical_completed_leases() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert(
+            "old_exit".into(),
+            StageLeaseBinding {
+                actor: "clock.duck".into(),
+                lease_id: 7,
+            },
+        );
+        let state = SceneState {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            scenario: "clock".into(),
+            scenario_revision: 1,
+            tick: 400,
+            paused: false,
+            game_over: false,
+            clock: None,
+            spacewars: None,
+            actors: vec![SceneActor {
+                id: "clock.duck".into(),
+                kind: SceneActorKind::Duck,
+                seat: None,
+                pos: [0.0, -32.0],
+                vel: [0.0, 0.0],
+                posture: "grounded".into(),
+                health: None,
+                energy: None,
+                controller: SceneActorController::Scripted,
+                brain: Some("scripted".into()),
+                facing: Some("right".into()),
+                saying: None,
+                current_goal: None,
+                lease: Some(SceneLeaseStatus {
+                    lease_id: 8,
+                    directive: "go_to".into(),
+                    target: "floor(10.0)".into(),
+                    status: "active".into(),
+                    remaining_ms: 4000,
+                }),
+            }],
+            completed_leases: vec![SceneCompletedLease {
+                lease_id: 7,
+                actor: "clock.duck".into(),
+                directive: "exit".into(),
+                target: "exit(right)".into(),
+                status: "arrived".into(),
+                completed_tick: 300,
+            }],
+        };
+
+        // Status-only wait without lease_ref must NOT match historical #7 while #8 is active.
+        assert!(
+            !StageWaitCondition {
+                actor: Some("clock.duck".into()),
+                lease_status: Some("arrived".into()),
+                ..Default::default()
+            }
+            .matches(&state, &bindings)
+        );
+        // Explicit lease_ref for #7 still matches historical #7.
+        assert!(
+            StageWaitCondition {
+                lease_ref: Some("old_exit".into()),
+                lease_status: Some("arrived".into()),
+                ..Default::default()
+            }
+            .matches(&state, &bindings)
+        );
     }
 }

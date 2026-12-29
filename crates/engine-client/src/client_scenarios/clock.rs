@@ -3238,6 +3238,7 @@ impl ClockClientScenario {
             .state
             .duck_state()
             .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited));
+        let sim_tick = self.state.simulation_tick();
         if duck_exited {
             if let Some(live) = self.leases.get_mut("clock.duck")
                 && live.is_executing()
@@ -3248,15 +3249,25 @@ impl ClockClientScenario {
             }
             self.scripted_duck_lease_claimed = false;
         } else if !self.state.has_duck_visit() {
+            let mut record_blocked = false;
             if let Some(live) = self.leases.get_mut("clock.duck")
                 && live.is_executing()
                 && live.goal.directive == DirectorDirective::Exit
             {
                 live.status = LeaseEvalStatus::Blocked;
+                record_blocked = live.saw_actor_active;
+            }
+            if record_blocked {
+                self.leases.record_completed_lease(
+                    "clock.duck",
+                    LeaseEvalStatus::Blocked,
+                    sim_tick,
+                );
             }
             self.scripted_duck_lease_claimed = false;
         }
         if !self.state.has_crow_visit() {
+            let mut record_flock_blocked = false;
             if let Some(live) = self.leases.get_mut("clock.crow")
                 && live.is_executing()
                 && live.goal.directive == DirectorDirective::Exit
@@ -3269,11 +3280,21 @@ impl ClockClientScenario {
                 live.status = if exited {
                     LeaseEvalStatus::Arrived
                 } else {
+                    record_flock_blocked = true;
                     LeaseEvalStatus::Blocked
                 };
             }
+            if record_flock_blocked {
+                self.leases.record_completed_lease(
+                    "clock.crow",
+                    LeaseEvalStatus::Blocked,
+                    sim_tick,
+                );
+            }
             for m in 0..engine_common::CLOCK_MAX_CROWS {
-                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                let key = format!("clock.crow:{m}");
+                let mut record_member_blocked = false;
+                if let Some(live) = self.leases.get_mut(&key)
                     && live.is_executing()
                     && live.goal.directive == DirectorDirective::Exit
                     && live.saw_actor_active
@@ -3284,8 +3305,13 @@ impl ClockClientScenario {
                     live.status = if exited {
                         LeaseEvalStatus::Arrived
                     } else {
+                        record_member_blocked = true;
                         LeaseEvalStatus::Blocked
                     };
+                }
+                if record_member_blocked {
+                    self.leases
+                        .record_completed_lease(&key, LeaseEvalStatus::Blocked, sim_tick);
                 }
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];

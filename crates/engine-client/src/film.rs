@@ -11,13 +11,16 @@ use std::fs;
 use std::path::PathBuf;
 
 use clap::Args;
-use spacewars_control::{STAGE_SUPPORTED_FPS, StagePlayScript};
+use spacewars_control::{
+    FilmBeatFailure, FilmResult, STAGE_PLAY_SCHEMA_VERSION, STAGE_SUPPORTED_FPS, StagePlayScript,
+};
 
 mod audio;
 mod encode;
 mod runner;
 
 #[derive(Args, Debug, Clone, Default)]
+#[group(id = "film_options")]
 pub(crate) struct Options {
     /// Render a stage-play JSON cue sheet headlessly to an MP4 video.
     #[arg(long, value_name = "PLAY.JSON")]
@@ -115,14 +118,49 @@ pub(crate) fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         return Err("no film command specified".into());
     };
 
-    let mut script = load_script(script_path)?;
+    match run_film_pipeline(script_path, options) {
+        Ok(result) => {
+            print_outcome(&result, options.film_json)?;
+            Ok(())
+        }
+        Err(FilmPipelineError::Structured { result, summary }) => {
+            print_outcome(&result, options.film_json)?;
+            Err(summary.into())
+        }
+        Err(FilmPipelineError::Early(message)) => {
+            if options.film_json {
+                let envelope = serde_json::json!({
+                    "schema_version": STAGE_PLAY_SCHEMA_VERSION,
+                    "ok": false,
+                    "error": message,
+                });
+                println!("{}", serde_json::to_string_pretty(&envelope)?);
+            }
+            Err(message.into())
+        }
+    }
+}
+
+enum FilmPipelineError {
+    Structured { result: FilmResult, summary: String },
+    Early(String),
+}
+
+fn run_film_pipeline(
+    script_path: &PathBuf,
+    options: &Options,
+) -> Result<FilmResult, FilmPipelineError> {
+    let mut script =
+        load_script(script_path).map_err(|e| FilmPipelineError::Early(e.to_string()))?;
     if let Some(fps) = options.film_fps {
         script.fps = fps;
     }
     if options.film_no_narration {
         script.narration.enabled = false;
     }
-    script.validate()?;
+    script
+        .validate()
+        .map_err(|e| FilmPipelineError::Early(e.to_string()))?;
 
     let env_dir = env::var_os(encode::FILM_DIR_ENV);
     let resolved = encode::resolve_output_path(
@@ -131,57 +169,90 @@ pub(crate) fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         env_dir.as_deref(),
         &script.title,
         options.film_overwrite,
-    )?;
+    )
+    .map_err(FilmPipelineError::Early)?;
 
     let encoder = encode::VideoEncoder::spawn(
         script.width,
         script.height,
         script.fps,
         resolved.temp_dir.path(),
-    )?;
-    let mut sink = runner::SlintFilmSink::new(script.width, script.height, encoder)?;
+    )
+    .map_err(FilmPipelineError::Early)?;
+    let mut sink = runner::SlintFilmSink::new(script.width, script.height, encoder)
+        .map_err(FilmPipelineError::Early)?;
     let mut narrator = audio::EspeakNarrator::new(resolved.temp_dir.path());
 
-    let mut outcome = runner::run_stage_script(&script, &mut sink, &mut narrator)?;
+    let mut outcome = runner::run_stage_script(&script, &mut sink, &mut narrator)
+        .map_err(FilmPipelineError::Early)?;
     let encoder = sink.take_encoder();
 
     if outcome.result.ok {
         let audio_wav = if outcome.timeline.has_audio() {
             let wav_path = resolved.temp_dir.path().join("narration-mix.wav");
-            outcome
-                .timeline
-                .write_mixed_wav(&wav_path, outcome.result.total_frames, script.fps)?;
+            if let Err(error) =
+                outcome
+                    .timeline
+                    .write_mixed_wav(&wav_path, outcome.result.total_frames, script.fps)
+            {
+                encoder.abort();
+                return Err(stage_failure(outcome.result, "audio_mix", error));
+            }
             Some(wav_path)
         } else {
             None
         };
-        encoder.finish(audio_wav.as_deref(), &resolved.final_path)?;
+        if let Err(error) = encoder.finish(
+            audio_wav.as_deref(),
+            &resolved.final_path,
+            options.film_overwrite,
+        ) {
+            return Err(stage_failure(outcome.result, "encode", error));
+        }
         outcome.result.output_path = Some(resolved.final_path.display().to_string());
-        print_outcome(&outcome.result, options.film_json)?;
-        Ok(())
+        Ok(outcome.result)
     } else {
+        let mut partial_warning: Option<String> = None;
         if options.film_keep_partial && encoder.frames_written() > 0 {
-            let partial_path = encode::partial_output_path(&resolved.final_path);
-            let partial_wav = if outcome.timeline.has_audio() {
-                let wav_path = resolved.temp_dir.path().join("narration-partial.wav");
-                outcome
-                    .timeline
-                    .write_mixed_wav(&wav_path, encoder.frames_written(), script.fps)
-                    .ok()
-                    .map(|_| wav_path)
-            } else {
-                None
-            };
-            if encoder
-                .finish(partial_wav.as_deref(), &partial_path)
-                .is_ok()
-            {
-                outcome.result.partial_output_path = Some(partial_path.display().to_string());
+            match encode::allocate_partial_output_path(&resolved.final_path) {
+                Ok(partial_path) => {
+                    let partial_wav = if outcome.timeline.has_audio() {
+                        let wav_path = resolved.temp_dir.path().join("narration-partial.wav");
+                        outcome
+                            .timeline
+                            .write_mixed_wav(&wav_path, encoder.frames_written(), script.fps)
+                            .ok()
+                            .map(|_| wav_path)
+                    } else {
+                        None
+                    };
+                    // Partial outputs NEVER overwrite an existing file.
+                    match encoder.finish(partial_wav.as_deref(), &partial_path, false) {
+                        Ok(_) => {
+                            outcome.result.partial_output_path =
+                                Some(partial_path.display().to_string());
+                        }
+                        Err(error) => {
+                            partial_warning = Some(format!("failed saving partial MP4: {error}"));
+                        }
+                    }
+                }
+                Err(error) => {
+                    encoder.abort();
+                    partial_warning = Some(error);
+                }
             }
         } else {
             encoder.abort();
         }
-        print_outcome(&outcome.result, options.film_json)?;
+        if let Some(warning) = partial_warning {
+            if let Some(failure) = outcome.result.failure.as_mut() {
+                failure.message = format!("{}; {warning}", failure.message);
+            }
+            if !options.film_json {
+                eprintln!("Warning: {warning}");
+            }
+        }
         let summary = outcome.result.failure.as_ref().map_or_else(
             || "stage filming failed".to_owned(),
             |f| {
@@ -191,7 +262,26 @@ pub(crate) fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
                 )
             },
         );
-        Err(summary.into())
+        Err(FilmPipelineError::Structured {
+            result: outcome.result,
+            summary,
+        })
+    }
+}
+
+fn stage_failure(mut result: FilmResult, stage: &str, message: String) -> FilmPipelineError {
+    result.ok = false;
+    result.failure = Some(FilmBeatFailure {
+        beat_index: result.beats_completed,
+        beat_type: stage.into(),
+        label: None,
+        message: message.clone(),
+        tick: result.sim_ticks,
+        elapsed_ms: (result.duration_seconds * 1000.0).round() as u64,
+    });
+    FilmPipelineError::Structured {
+        result,
+        summary: format!("{stage} failed: {message}"),
     }
 }
 

@@ -460,8 +460,9 @@ fn run_live_play(client: &ControlClient, path: &PathBuf, json: bool) -> Result<(
     let script = StagePlayScript::from_json(&raw)
         .map_err(|error| human_error(format!("invalid stage play {}: {error}", path.display())))?;
 
+    let overall_deadline = deadline(Duration::from_secs_f32(script.max_duration_seconds))?;
     let initial_state = client
-        .scene_state_before(deadline(Duration::from_secs(3))?)
+        .scene_state_before(capped_deadline(Duration::from_secs(3), overall_deadline)?)
         .map_err(|e| control_error(e, json))?;
     if initial_state.scenario != script.scenario {
         return Err(human_error(format!(
@@ -486,7 +487,10 @@ fn run_live_play(client: &ControlClient, path: &PathBuf, json: bool) -> Result<(
         let mut req = SceneBrainRequest::new(binding.actor.clone(), binding.brain.clone());
         req.expected_scenario_revision = Some(revision);
         client
-            .scene_brain_before(&req, deadline(Duration::from_secs(3))?)
+            .scene_brain_before(
+                &req,
+                capped_deadline(Duration::from_secs(3), overall_deadline)?,
+            )
             .map_err(|e| control_error(e, json))?;
     }
 
@@ -494,7 +498,8 @@ fn run_live_play(client: &ControlClient, path: &PathBuf, json: bool) -> Result<(
     let mut beats_completed = 0usize;
 
     for (beat_index, beat) in script.beats.iter().enumerate() {
-        let outcome = execute_live_beat(client, revision, beat, &mut leases, json);
+        let outcome =
+            execute_live_beat(client, revision, beat, &mut leases, overall_deadline, json);
         if let Err(err) = outcome {
             if json {
                 let detail = match &err {
@@ -551,17 +556,32 @@ fn run_live_play(client: &ControlClient, path: &PathBuf, json: bool) -> Result<(
     Ok(())
 }
 
+fn capped_deadline(step_timeout: Duration, overall_deadline: Instant) -> Result<Instant, CliError> {
+    let now = Instant::now();
+    if now >= overall_deadline {
+        return Err(human_error(
+            "live play exceeded script max_duration_seconds",
+        ));
+    }
+    let step_end = now.checked_add(step_timeout).unwrap_or(overall_deadline);
+    Ok(step_end.min(overall_deadline))
+}
+
 fn execute_live_beat(
     client: &ControlClient,
     revision: u64,
     beat: &StageBeat,
     leases: &mut BTreeMap<String, StageLeaseBinding>,
+    overall_deadline: Instant,
     json: bool,
 ) -> Result<(), CliError> {
+    if Instant::now() >= overall_deadline {
+        return Err(max_duration_error(json));
+    }
     match beat {
         StageBeat::Parallel { beats } => {
             for sub in beats {
-                execute_live_beat(client, revision, sub, leases, json)?;
+                execute_live_beat(client, revision, sub, leases, overall_deadline, json)?;
             }
             Ok(())
         }
@@ -571,8 +591,9 @@ fn execute_live_beat(
             flat_stage,
             entry_side,
         } => {
+            let step_deadline = capped_deadline(Duration::from_secs(5), overall_deadline)?;
             let clock = client
-                .clock_state_before(deadline(Duration::from_secs(3))?)
+                .clock_state_before(step_deadline)
                 .map_err(|e| control_error(e, json))?;
             if clock.scenario_revision != revision {
                 return Err(stale_revision_error(
@@ -586,7 +607,12 @@ fn execute_live_beat(
             req.flat_stage = *flat_stage;
             req.entry_side = *entry_side;
             client
-                .clock_trigger_before(&req, deadline(Duration::from_secs(3))?)
+                .clock_trigger_before(&req, step_deadline)
+                .map_err(|e| control_error(e, json))?;
+            // Wait for admission confirmation rather than treating queue ack as execution.
+            let remaining = step_deadline.saturating_duration_since(Instant::now());
+            client
+                .wait_for_clock_state(&req.started_predicate(), remaining)
                 .map_err(|e| control_error(e, json))?;
             Ok(())
         }
@@ -598,7 +624,10 @@ fn execute_live_beat(
             let mut req = SceneDirectRequest::new(actor.clone(), goal.clone());
             req.expected_scenario_revision = Some(revision);
             let result = client
-                .scene_direct_before(&req, deadline(Duration::from_secs(3))?)
+                .scene_direct_before(
+                    &req,
+                    capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                )
                 .map_err(|e| control_error(e, json))?;
             if let Some(alias) = save_lease_as {
                 leases.insert(
@@ -621,7 +650,10 @@ fn execute_live_beat(
             req.style = *style;
             req.expected_scenario_revision = Some(revision);
             client
-                .scene_say_before(&req, deadline(Duration::from_secs(3))?)
+                .scene_say_before(
+                    &req,
+                    capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                )
                 .map_err(|e| control_error(e, json))?;
             Ok(())
         }
@@ -629,7 +661,10 @@ fn execute_live_beat(
             let mut req = SceneClearRequest::new(actor.clone());
             req.expected_scenario_revision = Some(revision);
             client
-                .scene_clear_before(&req, deadline(Duration::from_secs(3))?)
+                .scene_clear_before(
+                    &req,
+                    capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                )
                 .map_err(|e| control_error(e, json))?;
             Ok(())
         }
@@ -637,7 +672,10 @@ fn execute_live_beat(
             let mut req = SceneBrainRequest::new(actor.clone(), brain.clone());
             req.expected_scenario_revision = Some(revision);
             client
-                .scene_brain_before(&req, deadline(Duration::from_secs(3))?)
+                .scene_brain_before(
+                    &req,
+                    capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                )
                 .map_err(|e| control_error(e, json))?;
             Ok(())
         }
@@ -654,13 +692,17 @@ fn execute_live_beat(
                 let dur = hold_seconds
                     .map(Duration::from_secs_f32)
                     .unwrap_or_else(|| readable_caption_hold(text));
-                sleep_checking_revision(client, revision, dur, json)?;
+                sleep_checking_revision(client, revision, dur, overall_deadline, json)?;
             }
             Ok(())
         }
-        StageBeat::Hold { seconds } => {
-            sleep_checking_revision(client, revision, Duration::from_secs_f32(*seconds), json)
-        }
+        StageBeat::Hold { seconds } => sleep_checking_revision(
+            client,
+            revision,
+            Duration::from_secs_f32(*seconds),
+            overall_deadline,
+            json,
+        ),
         StageBeat::Wait {
             condition,
             timeout_seconds,
@@ -671,6 +713,7 @@ fn execute_live_beat(
             condition,
             leases,
             Duration::from_secs_f32(*timeout_seconds),
+            overall_deadline,
             label.as_deref(),
             json,
         ),
@@ -681,12 +724,15 @@ fn sleep_checking_revision(
     client: &ControlClient,
     revision: u64,
     duration: Duration,
+    overall_deadline: Instant,
     json: bool,
 ) -> Result<(), CliError> {
-    let deadline_at = deadline(duration)?;
+    let target_end = deadline(duration)?;
+    let deadline_at = target_end.min(overall_deadline);
     loop {
+        let poll_deadline = capped_deadline(Duration::from_secs(3), overall_deadline)?;
         let state = client
-            .scene_state_before(deadline(Duration::from_secs(3))?)
+            .scene_state_before(poll_deadline)
             .map_err(|e| control_error(e, json))?;
         if state.scenario_revision != revision {
             return Err(stale_revision_error(
@@ -695,8 +741,15 @@ fn sleep_checking_revision(
                 json,
             ));
         }
-        let remaining = deadline_at.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        if now >= overall_deadline && target_end > overall_deadline {
+            return Err(max_duration_error(json));
+        }
+        let remaining = deadline_at.saturating_duration_since(now);
         if remaining.is_zero() {
+            if target_end > overall_deadline {
+                return Err(max_duration_error(json));
+            }
             return Ok(());
         }
         thread::sleep(Duration::from_millis(50).min(remaining));
@@ -709,10 +762,11 @@ fn wait_live_condition(
     condition: &StageWaitCondition,
     leases: &BTreeMap<String, StageLeaseBinding>,
     timeout: Duration,
+    overall_deadline: Instant,
     label: Option<&str>,
     json: bool,
 ) -> Result<(), CliError> {
-    let deadline_at = deadline(timeout)?;
+    let deadline_at = capped_deadline(timeout, overall_deadline)?;
     let mut last: Option<SceneState> = None;
     loop {
         let state = match client.scene_state_before(deadline_at) {
@@ -745,6 +799,9 @@ fn wait_live_condition(
         }
         thread::sleep(Duration::from_millis(25).min(remaining));
     }
+    if Instant::now() >= overall_deadline {
+        return Err(max_duration_error(json));
+    }
     let prefix = label.map_or_else(String::new, |l| format!("{l}: "));
     let detail = match last {
         Some(state) => format!(
@@ -767,6 +824,17 @@ fn wait_live_condition(
         ))),
         json,
     ))
+}
+
+fn max_duration_error(json: bool) -> CliError {
+    control_error(
+        spacewars_control::ControlClientError::Failure(Box::new(ControlFailure::new(
+            ControlFailureCode::Timeout,
+            "Live play exceeded script max_duration_seconds",
+            None,
+        ))),
+        json,
+    )
 }
 
 fn stale_revision_error(expected: u64, found: u64, json: bool) -> CliError {

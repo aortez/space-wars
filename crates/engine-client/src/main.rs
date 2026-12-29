@@ -3666,6 +3666,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cli_args_pass_clap_debug_assert() {
+        use clap::CommandFactory;
+        Args::command().debug_assert();
+    }
+
     fn base_args() -> Args {
         Args {
             clock_art: None,

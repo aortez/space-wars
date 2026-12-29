@@ -1231,7 +1231,7 @@ impl SceneStatePredicate {
                     })
             });
             let completed_matches = !live_matches
-                && (self.lease_id.is_some() || self.lease_status.is_some())
+                && self.lease_id.is_some()
                 && self.posture.is_none()
                 && self.controller.is_none()
                 && self.brain.is_none()
@@ -2206,5 +2206,32 @@ mod tests {
             ..Default::default()
         };
         assert!(!wrong_id.matches(&departed));
+
+        // B4: Status-only waits without an explicit lease_id must NOT match historical completed leases.
+        let mut renewed = sample_clock_scene();
+        renewed.completed_leases.push(SceneCompletedLease {
+            lease_id: 7,
+            actor: "clock.duck".into(),
+            directive: "exit".into(),
+            target: "exit(auto)".into(),
+            status: "arrived".into(),
+            completed_tick: 500,
+        });
+        renewed.actors[0].lease = Some(SceneLeaseStatus {
+            lease_id: 8,
+            directive: "go_to".into(),
+            target: "floor(10.0)".into(),
+            status: "active".into(),
+            remaining_ms: 4000,
+        });
+        assert!(
+            !SceneStatePredicate {
+                actor: Some("clock.duck".into()),
+                lease_status: Some("arrived".into()),
+                ..Default::default()
+            }
+            .matches(&renewed),
+            "historical completed lease #7 must not satisfy status-only wait when lease #8 is active"
+        );
     }
 }

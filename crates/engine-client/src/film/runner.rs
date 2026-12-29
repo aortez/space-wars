@@ -303,6 +303,9 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
     narrator: &mut N,
 ) -> Result<FilmRunOutcome, String> {
     script.validate().map_err(|error| error.to_string())?;
+    // Suppress ambient `SPACEWARS_*_BRAIN` env overrides so film outputs depend
+    // strictly on the cue sheet's own settings and `initial_brains`.
+    let _brain_env_guard = crate::creature_brain_host::AmbientBrainEnvGuard::disable_for_film();
 
     let viewport = Viewport::new(script.width as f32, script.height as f32);
     let settings = build_film_settings(script);
@@ -374,6 +377,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
             },
         );
     }
+    record_effective_initial_brains(&scenario, &mut resolved_brains);
 
     let frame_stride = u64::from(SIM_HZ as u32 / script.fps);
     let max_video_ticks = seconds_to_sim_ticks(script.max_duration_seconds);
@@ -385,6 +389,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
     }
 
     let mut total_frames = 0u64;
+    let mut stage_frames = 0u64;
     for _ in 0..title_card_frames {
         sink.emit_title_card(&script.title, script.subtitle.as_deref())?;
         total_frames += 1;
@@ -404,7 +409,8 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                              timeline: &CaptionTimeline,
                              sim_tick: &mut u64,
                              video_tick: &mut u64,
-                             total_frames: &mut u64|
+                             total_frames: &mut u64,
+                             stage_frames: &mut u64|
      -> Result<(), String> {
         if *video_tick >= max_video_ticks {
             return Err(format!(
@@ -428,6 +434,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
             };
             sink.emit_stage_frame(scenario, caption)?;
             *total_frames += 1;
+            *stage_frames += 1;
         }
         Ok(())
     };
@@ -499,6 +506,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                                     &mut sim_tick,
                                     &mut video_tick,
                                     &mut total_frames,
+                                    &mut stage_frames,
                                 ) {
                                     err = Some(message);
                                     break;
@@ -524,6 +532,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                         &mut sim_tick,
                         &mut video_tick,
                         &mut total_frames,
+                        &mut stage_frames,
                     ) {
                         err = Some(message);
                         break;
@@ -550,6 +559,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                         &mut sim_tick,
                         &mut video_tick,
                         &mut total_frames,
+                        &mut stage_frames,
                     ) {
                         err = Some(message);
                         break;
@@ -614,6 +624,7 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
                 &mut sim_tick,
                 &mut video_tick,
                 &mut total_frames,
+                &mut stage_frames,
             ) {
                 failure = Some(FilmBeatFailure {
                     beat_index: script.beats.len().saturating_sub(1),
@@ -628,9 +639,11 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
         }
     }
 
-    // Ensure a valid script with only instant cues and zero title card still
-    // produces at least one rendered frame instead of an empty stream.
-    if failure.is_none() && total_frames == 0 {
+    // Ensure every successful play emits at least one stage frame (even after a
+    // title card with an instant-only or sub-stride hold) AND covers any
+    // residual simulation ticks not aligned to `frame_stride` so tail narration
+    // audio is never truncated by frame-rate rounding.
+    if failure.is_none() && (stage_frames == 0 || !sim_tick.is_multiple_of(frame_stride)) {
         let caption = if script.narration.subtitle_bar {
             timeline.active_subtitle(video_tick)
         } else {
@@ -638,7 +651,9 @@ pub(crate) fn run_stage_script<S: StageFrameSink, N: Narrator>(
         };
         sink.emit_stage_frame(&scenario, caption)?;
         total_frames += 1;
+        stage_frames += 1;
     }
+    let _ = stage_frames;
 
     let duration_seconds = total_frames as f64 / f64::from(script.fps);
     let ok = failure.is_none();
@@ -790,6 +805,42 @@ fn record_resolved_brain(list: &mut Vec<FilmResolvedBrain>, item: FilmResolvedBr
         *existing = item;
     } else {
         list.push(item);
+    }
+}
+
+fn record_effective_initial_brains(
+    scenario: &HostedScenario,
+    resolved: &mut Vec<FilmResolvedBrain>,
+) {
+    let snapshot = scenario.scene_state_snapshot(1, false);
+    if let Some(clock) = snapshot.clock {
+        for (actor, label) in [
+            ("clock.duck", clock.configured_brains.duck),
+            ("clock.crow", clock.configured_brains.crow),
+            ("clock.tank", clock.configured_brains.tank),
+        ] {
+            if !resolved.iter().any(|entry| entry.actor == actor) {
+                let controller = if label == "scripted" {
+                    spacewars_control::SceneActorController::Scripted
+                } else {
+                    spacewars_control::SceneActorController::C3
+                };
+                resolved.push(FilmResolvedBrain {
+                    actor: actor.into(),
+                    controller,
+                    brain: Some(label),
+                });
+            }
+        }
+    }
+    for actor in snapshot.actors {
+        if !resolved.iter().any(|entry| entry.actor == actor.id) {
+            resolved.push(FilmResolvedBrain {
+                actor: actor.id,
+                controller: actor.controller,
+                brain: actor.brain,
+            });
+        }
     }
 }
 
@@ -1046,5 +1097,133 @@ mod tests {
         assert!(outcome.result.ok);
         assert_eq!(outcome.result.sim_ticks, 150);
         assert_eq!(outcome.result.total_frames, 75);
+    }
+
+    #[test]
+    fn early_exit_during_duck_entry_still_records_terminal_arrived() {
+        // B3 regression: issuing exit immediately after duck trigger (before
+        // the duck finishes entering through the doorway) transiently hits
+        // `Blocked`, then becomes `Active` and must record terminal `arrived`.
+        let mut play = StagePlayScript::example_clock_play();
+        play.title_card_seconds = 0.0;
+        play.narration.enabled = false;
+        play.beats = vec![
+            StageBeat::Trigger {
+                event: engine_common::ClockEventKind::Duck,
+                crow_count: None,
+                flat_stage: Some(true),
+                entry_side: Some(spacewars_control::DirectorExitSide::Left),
+            },
+            StageBeat::Direct {
+                actor: "clock.duck".into(),
+                goal: DirectorGoal::new(
+                    DirectorDirective::Exit,
+                    DirectorTarget::Exit {
+                        side: spacewars_control::DirectorExitSide::Right,
+                    },
+                    15_000,
+                ),
+                save_lease_as: Some("leave".into()),
+            },
+            StageBeat::Wait {
+                condition: StageWaitCondition {
+                    lease_ref: Some("leave".into()),
+                    lease_status: Some("arrived".into()),
+                    ..Default::default()
+                },
+                timeout_seconds: 12.0,
+                label: Some("early exit arrives".into()),
+            },
+        ];
+
+        let mut sink = RecordingSink::default();
+        let mut narrator = MockNarrator {
+            samples_per_clip: 0,
+        };
+        let outcome = run_stage_script(&play, &mut sink, &mut narrator).unwrap();
+        assert!(
+            outcome.result.ok,
+            "early duck exit must resolve to arrived rather than freezing transient blocked: {:?}",
+            outcome.result.failure
+        );
+    }
+
+    #[test]
+    fn short_play_emits_stage_frame_and_zero_pad_narration_is_never_truncated() {
+        // N2 regression 1: 15 fps + 1s title card + 0.05s hold (3 ticks < stride 4)
+        // must emit at least one stage frame beyond the title card.
+        let short = StagePlayScript {
+            schema_version: STAGE_PLAY_SCHEMA_VERSION,
+            title: "Short".into(),
+            subtitle: None,
+            scenario: "clock".into(),
+            seed: 1,
+            width: 640,
+            height: 360,
+            fps: 15,
+            max_duration_seconds: 10.0,
+            title_card_seconds: 1.0,
+            clock: None,
+            initial_brains: Vec::new(),
+            narration: StageNarrationConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            beats: vec![StageBeat::Hold { seconds: 0.05 }],
+        };
+        let mut sink = RecordingSink::default();
+        let mut narrator = MockNarrator {
+            samples_per_clip: 0,
+        };
+        let outcome = run_stage_script(&short, &mut sink, &mut narrator).unwrap();
+        assert!(outcome.result.ok);
+        assert_eq!(sink.title_frames, 15);
+        assert!(
+            sink.stage_frames >= 1,
+            "sub-stride hold after title card must still emit a stage frame"
+        );
+
+        // N2 regression 2: zero-padding 25,350-sample clip must fit completely
+        // inside the emitted video duration at every supported framerate.
+        for fps in [15u32, 20, 30, 60] {
+            let narrated = StagePlayScript {
+                schema_version: STAGE_PLAY_SCHEMA_VERSION,
+                title: "Audio Fit".into(),
+                subtitle: None,
+                scenario: "clock".into(),
+                seed: 1,
+                width: 640,
+                height: 360,
+                fps,
+                max_duration_seconds: 10.0,
+                title_card_seconds: 0.0,
+                clock: None,
+                initial_brains: Vec::new(),
+                narration: StageNarrationConfig {
+                    enabled: true,
+                    pad_seconds: 0.0,
+                    ..Default::default()
+                },
+                beats: vec![StageBeat::Caption {
+                    text: "Exact fit.".into(),
+                    voice: None,
+                    rate_wpm: None,
+                    wait: true,
+                    hold_seconds: None,
+                }],
+            };
+            let mut s = RecordingSink::default();
+            let mut n = MockNarrator {
+                samples_per_clip: 25_350,
+            };
+            let out = run_stage_script(&narrated, &mut s, &mut n).unwrap();
+            assert!(out.result.ok);
+            let audio_capacity =
+                super::super::audio::samples_for_video_frames(out.result.total_frames, fps);
+            assert!(
+                audio_capacity >= 25_350,
+                "fps={fps}: video audio capacity {audio_capacity} truncated 25,350-sample clip"
+            );
+        }
     }
 }
