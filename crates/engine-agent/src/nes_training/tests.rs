@@ -290,7 +290,8 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
     assert_eq!(smb::classify_metatile(0x5f), SmbTileKind::Empty);
     assert_eq!(smb::classify_metatile(0x60), SmbTileKind::Empty);
     assert_eq!(smb::classify_metatile(0x54), SmbTileKind::Solid);
-    assert_eq!(smb::classify_metatile(0x67), SmbTileKind::Solid);
+    assert_eq!(smb::classify_metatile(0x67), SmbTileKind::Spring);
+    assert_eq!(smb::classify_metatile(0x68), SmbTileKind::Spring);
     assert_eq!(smb::classify_metatile(0x26), SmbTileKind::Empty);
     assert_eq!(smb::classify_metatile(0x6e), SmbTileKind::Empty);
     assert_eq!(smb::classify_metatile(0xc2), SmbTileKind::Coin);
@@ -298,7 +299,7 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
     assert_eq!(smb::classify_metatile(0x1f), SmbTileKind::ExitPipe);
     assert_eq!(smb::classify_metatile(0x6c), SmbTileKind::ExitPipe);
     assert_eq!(smb::classify_metatile(0x24), SmbTileKind::Goal);
-    assert_eq!(smb::classify_metatile(0xc5), SmbTileKind::Goal);
+    assert_eq!(smb::classify_metatile(0xc5), SmbTileKind::Axe);
 
     // Verify C3Genome runs cleanly on SMB observation.
     let genome = C3Genome::random(21, 0);
@@ -1371,9 +1372,12 @@ fn smb_catalog_scan_preserves_registered_rom_and_override_replaces_stale_path() 
     let _rom_guard = ROM_SLOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
 
-    // Build two distinct valid NROM cartridges: synthetic 32K SMB1 vs 16K non-SMB.
+    // Build two distinct valid NROM cartridges: synthetic 32K SMB1 (authentic CHR "NINTENDO"
+    // + PRG "MARIO"/"WORLD" signatures) vs 16K non-SMB.
     let mut smb_builder = NromBuilder::new_32k();
-    smb_builder.write(0x8100, &[0x17, 0x12, 0x17, 0x1d, 0x0e, 0x17, 0x0d, 0x18]);
+    smb_builder.write_chr(0x1fab, &[0x17, 0x12, 0x17, 0x1d, 0x0e, 0x17, 0x0d, 0x18]);
+    smb_builder.write(0x8755, &[0x16, 0x0a, 0x1b, 0x12, 0x18]); // "MARIO"
+    smb_builder.write(0x875d, &[0x20, 0x18, 0x1b, 0x15, 0x0d]); // "WORLD"
     let smb_path = dir.path().join("smb.nes");
     std::fs::write(&smb_path, smb_builder.build()).unwrap();
     let smb_img = smb::load_rom_path(&smb_path).unwrap();
@@ -7856,6 +7860,748 @@ fn smb_real_rom_exit_pipes_sense_script_and_score_end_to_end() {
             returned_progress,
             Some((5, 0)),
             "1-1 bonus return at x=2616 must score exact distance (2616-40=2576 -> 5 zones, 0 gaps)"
+        );
+    }
+}
+
+#[test]
+fn smb_flagpoles_bonus_rooms_8_4_springs_and_rom_signature_fixes() {
+    use super::polar::NES_SENSOR_RANGE_PX;
+    use engine_common::{ClockDuckOutcome, NesSmbCoursePattern, brain_controls::CreatureControls};
+    use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
+
+    const HAZARD_ENABLED_COL: usize = 1 + ObjectKind::ClockExit as usize + 9;
+    const ACTIVE_FRAME_COL: usize = HAZARD_ENABLED_COL + 1;
+
+    let make_ram = |world: u8, level: u8, area_id: u8, x: u16| {
+        let mut ram = [0_u8; 0x800];
+        ram[0x000e] = 0x08;
+        ram[0x00b5] = 1;
+        ram[0x00ce] = 144;
+        ram[0x074e] = (area_id >> 5) & 0x03;
+        ram[0x074f] = area_id & 0x1f;
+        ram[0x075a] = 2;
+        ram[0x075f] = world;
+        ram[0x075c] = level;
+        ram[0x0760] = 2;
+        ram[0x0770] = 1;
+        ram[0x0772] = 3;
+        ram[0x006d] = (x >> 8) as u8;
+        ram[0x0086] = (x & 0xff) as u8;
+        ram
+    };
+    let set_x = |ram: &mut [u8; 0x800], x: u16| {
+        ram[0x006d] = (x >> 8) as u8;
+        ram[0x0086] = (x & 0xff) as u8;
+    };
+    let set_area = |ram: &mut [u8; 0x800], area_id: u8| {
+        ram[0x074e] = (area_id >> 5) & 0x03;
+        ram[0x074f] = area_id & 0x1f;
+    };
+    let prog_val =
+        |p: scenario_clock::duck_training::DuckProgress| p.crossings * 1000 + p.crossing_milli;
+    let set_tile = |ram: &mut [u8; 0x800], col: usize, row: usize, tile: u8| {
+        let page = (col / 16) & 1;
+        let c = col % 16;
+        ram[0x0500 + page * (16 * 13) + row * 16 + c] = tile;
+    };
+
+    // 1. Flagpole over-jump clamp + immediate dead-end at `flagpole_x + 48`, while allowing
+    //    recoverable 1-2 tile overshoot (`+24 px`) and mid-shaft goal aiming (`world_y = 104`).
+    {
+        let mut ram = make_ram(1, 0, 0x28, 40); // 2-1 (`flagpole_x = 3200`)
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld2);
+        adapter.reset_from_ram(&ram);
+        set_x(&mut ram, 3200);
+        let p_shaft = adapter.update_from_ram(&ram, 100);
+        assert_eq!(p_shaft.outcome, None);
+        // Landing 24 px behind shaft (`3224`) is still recoverable and earns 0 extra progress.
+        set_x(&mut ram, 3224);
+        let p_behind = adapter.update_from_ram(&ram, 101);
+        assert_eq!(p_behind.outcome, None);
+        assert_eq!(
+            prog_val(p_behind),
+            prog_val(p_shaft),
+            "passing behind 2-1 flagpole must earn 0 extra progress"
+        );
+        // Running >= 48 px past shaft (`3248`) into infinite flatland fails immediately!
+        set_x(&mut ram, 3248);
+        let p_dead = adapter.update_from_ram(&ram, 102);
+        assert_eq!(
+            p_dead.outcome,
+            Some(ClockDuckOutcome::Fell),
+            "jumping >= 48 px past 2-1 flagpole must fail immediately as warped_out"
+        );
+        // Normal flagpole grab + castle walk past `3248` while `$000E = 0x05` must NOT fail!
+        let mut ram_win = make_ram(0, 0, 0x25, 40); // 1-1 (`flagpole_x = 3168`)
+        let mut win_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld1);
+        win_adapter.reset_from_ram(&ram_win);
+        set_x(&mut ram_win, 3168);
+        ram_win[0x000e] = 0x04;
+        assert_eq!(win_adapter.update_from_ram(&ram_win, 200).outcome, None);
+        set_x(&mut ram_win, 3250);
+        ram_win[0x000e] = 0x05; // walking into castle during cutscene
+        assert_eq!(
+            win_adapter.update_from_ram(&ram_win, 250).outcome,
+            None,
+            "normal castle walk past flagpole_x+48 during $000E=0x05 must not fail"
+        );
+
+        // Mid-shaft flagpole goal aiming: place full flagpole (`0x24` at r00, `0x25` at r01..r09).
+        let mut f_ram = make_ram(0, 0, 0x25, 3072);
+        f_ram[0x071a] = (3008 >> 8) as u8;
+        f_ram[0x071c] = (3008 & 0xff) as u8;
+        f_ram[0x0725] = 13;
+        f_ram[0x00ce] = 176; // Small Mario center world_y = 240 - 200 = 40
+        set_tile(&mut f_ram, 198, 0, 0x24); // orb: world_y = 200
+        for r in 1..=9 {
+            set_tile(&mut f_ram, 198, r, 0x25); // shaft: row 6 -> world_y = 104
+        }
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&f_ram, 1, CreatureControls::default(), &mut obs)
+            .unwrap();
+        let goal_dy = obs.self_goal[1] * NES_SENSOR_RANGE_PX;
+        assert!(
+            (goal_dy - (104.0 - 40.0)).abs() < 1.0,
+            "flagpole goal must aim at mid-shaft row 6 (dy=+64), not top orb (dy=+160); got dy={goal_dy}"
+        );
+    }
+
+    // 2. Castle Axe (`0xC5`): solid in `solid_rows` (visible to polar rays from the side),
+    //    emits `ClockExit`, and clamps overshoot into Toad/Peach room across all 6 castles.
+    {
+        let mut ram = make_ram(0, 3, 0x60, 40); // 1-4 (`axe_x = 2256`)
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_4);
+        adapter.reset_from_ram(&ram);
+        set_x(&mut ram, 2256);
+        let p_axe = adapter.update_from_ram(&ram, 100);
+        set_x(&mut ram, 2400); // overshot into Toad's room
+        let p_toad = adapter.update_from_ram(&ram, 110);
+        assert_eq!(p_toad.outcome, None);
+        assert_eq!(
+            prog_val(p_toad),
+            prog_val(p_axe),
+            "overshooting castle axe into Toad room must earn 0 extra progress"
+        );
+        // Side-solidity check: place Mario at col 14 row 6 right next to `$C5` at col 13 row 6
+        // with NO other solid tiles; nearest solid surface must detect `$C5` to Mario's left!
+        let mut axe_ram = make_ram(0, 3, 0x60, 224); // col 14, center x=232
+        axe_ram[0x071a] = 0;
+        axe_ram[0x071c] = 0;
+        axe_ram[0x0725] = 1;
+        axe_ram[0x00ce] = 112; // Small Mario center Y = 240 - 136 = 104 (exact row 6 center)
+        set_tile(&mut axe_ram, 13, 6, 0xc5); // Axe at x=208..224, y=96..112
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&axe_ram, 10, CreatureControls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.geometry.nearest[0] > 0.5 && obs.geometry.nearest[2] < 0.0,
+            "solid castle axe ($C5) must appear as nearest solid to the left of Mario, got {:?}",
+            &obs.geometry.nearest[..4]
+        );
+        assert!(
+            obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+            "castle axe ($C5) must still emit ClockExit"
+        );
+    }
+
+    // 3. Cloud Bonus Room Exit (`0x2B`/`0x34`, `$0743 == 3`) survives `y_hi >= 2`,
+    //    while `0x2F` Cloud Warp Zone fails immediately on active entry!
+    {
+        let mut ram = make_ram(1, 0, 0x28, 1320); // 2-1
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld2);
+        adapter.reset_from_ram(&ram);
+        let p_pre = adapter.update_from_ram(&ram, 10);
+        // Enter Cloud Bonus `0x2B` with `$0743 = 3`.
+        set_area(&mut ram, 0x2b);
+        ram[0x0743] = 3;
+        set_x(&mut ram, 40);
+        let _ = adapter.update_from_ram(&ram, 20);
+        set_x(&mut ram, 1200);
+        let p_cloud = adapter.update_from_ram(&ram, 30);
+        assert_eq!(
+            prog_val(p_cloud),
+            prog_val(p_pre),
+            "Cloud Bonus 0x2B must not feed fake progress into main-level max_progress_px"
+        );
+        // Drop off bottom of cloud (`y_hi = 2..4`, `$0743 = 3`): must NOT die!
+        for (i, y_hi) in [2_u8, 3, 4].into_iter().enumerate() {
+            ram[0x00b5] = y_hi;
+            assert!(
+                !SmbAdapter::is_ram_dying(&ram),
+                "Cloud Bonus drop with $0743=3 must not report is_ram_dying"
+            );
+            assert_eq!(
+                adapter.update_from_ram(&ram, 31 + i as u64).outcome,
+                None,
+                "Cloud Bonus drop with $0743=3 must not terminate as Fell"
+            );
+        }
+        // Normal pit (`$0743 = 0, y_hi = 2`) still dies immediately!
+        ram[0x0743] = 0;
+        ram[0x00b5] = 2;
+        assert!(SmbAdapter::is_ram_dying(&ram));
+
+        // 4-2 Cloud Warp Zone (`0x2F`) fails IMMEDIATELY on first active frame (`x = 40`).
+        let warp_ram = make_ram(3, 1, 0x2f, 40);
+        let mut warp_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
+        warp_adapter.reset_from_ram(&warp_ram);
+        assert_eq!(
+            warp_adapter.update_from_ram(&warp_ram, 1).outcome,
+            Some(ClockDuckOutcome::Fell),
+            "4-2 Cloud Warp Zone 0x2F must fail immediately upon active entry"
+        );
+    }
+
+    // 4. Optional Bonus Rooms (`0x42` 6-2 `+1,952 px` exploit & underwater `0x00` bonus)
+    //    never inflate `max_progress_px`, do not falsely stall, and score honestly on return!
+    {
+        let mut ram = make_ram(5, 1, 0x23, 40); // 6-2
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
+        adapter.reset_from_ram(&ram);
+        set_x(&mut ram, 304); // Pipe #1 at pg1c3
+        let p_pipe1 = adapter.update_from_ram(&ram, 50);
+        // Enter 0x42 pg8 (`raw_x = 2072..2274`)!
+        set_area(&mut ram, 0x42);
+        set_x(&mut ram, 2072);
+        let _ = adapter.update_from_ram(&ram, 60);
+        for step in 0..200_u64 {
+            set_x(&mut ram, 2072 + step as u16);
+            let p = adapter.update_from_ram(&ram, 61 + step);
+            assert_eq!(
+                p.outcome, None,
+                "walking across 0x42 bonus room must not stall"
+            );
+            assert_eq!(
+                prog_val(p),
+                prog_val(p_pipe1),
+                "6-2 bonus room 0x42 pg8 must earn ZERO fake main-level progress"
+            );
+        }
+        // Return to 6-2 pg2 (`x = 552`): honest progress (`552 - 40 = 512 px` = 1 crossing)!
+        set_area(&mut ram, 0x23);
+        set_x(&mut ram, 552);
+        let p_return = adapter.update_from_ram(&ram, 300);
+        assert_eq!(
+            (p_return.crossings, p_return.crossing_milli),
+            (1, 0),
+            "returning from 6-2 0x42 pg8 to pg2 (x=552) must score honest 512 px, not +1952 px"
+        );
+
+        // 5-2 / 6-2 Water Bonus (`0x00` with `$0704 = 1`) also earns 0 fake progress inside bonus!
+        ram[0x0704] = 1;
+        set_area(&mut ram, 0x00);
+        set_x(&mut ram, 40);
+        let _ = adapter.update_from_ram(&ram, 310);
+        set_x(&mut ram, 976);
+        let p_wbonus = adapter.update_from_ram(&ram, 320);
+        assert_eq!(
+            prog_val(p_wbonus),
+            prog_val(p_return),
+            "underwater bonus 0x00 ($0704=1) must not feed fake progress into main level"
+        );
+    }
+
+    // 5. World 8-4 (`0x65 <-> 0x02`): Pipe #3 water room progress beats `pg16` dead-end loop,
+    //    `0x02` clamps at `1072`, one-time guard prevents re-entry farming, wrong pipes do NOT
+    //    reset stall anchor, and damage (`$000E=0x0A`) after rewind does NOT reset stall anchor!
+    {
+        // Compare running past Pipe #3 into `pg16` loop (`x=3970`) vs taking Pipe #3 -> `0x02`!
+        let mut loop_ram = make_ram(7, 3, 0x65, 40);
+        let mut loop_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
+        loop_adapter.reset_from_ram(&loop_ram);
+        set_x(&mut loop_ram, 3970);
+        let p_dead_loop = loop_adapter.update_from_ram(&loop_ram, 100);
+
+        let mut ram = make_ram(7, 3, 0x65, 40);
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
+        adapter.reset_from_ram(&ram);
+        set_x(&mut ram, 3648); // Pipe #3 at pg14c4
+        let p_pipe3 = adapter.update_from_ram(&ram, 100);
+        // Enter 0x02 underwater room!
+        ram[0x000e] = 0x03;
+        let _ = adapter.update_from_ram(&ram, 110);
+        set_area(&mut ram, 0x02);
+        ram[0x0704] = 1;
+        set_x(&mut ram, 40);
+        let _ = adapter.update_from_ram(&ram, 120);
+        ram[0x000e] = 0x08;
+        let p_water_start = adapter.update_from_ram(&ram, 121);
+        assert!(prog_val(p_water_start) > prog_val(p_pipe3));
+        set_x(&mut ram, 1072);
+        let p_water_end = adapter.update_from_ram(&ram, 200);
+        assert!(
+            prog_val(p_water_end) > prog_val(p_dead_loop),
+            "8-4 swimming 0x02 ({}) must strictly beat skipping Pipe #3 into pg16 loop ({})",
+            prog_val(p_water_end),
+            prog_val(p_dead_loop)
+        );
+        // Overshooting 0x02 `0x6C` pipe (`x=1090`) earns 0 extra px!
+        set_x(&mut ram, 1090);
+        assert_eq!(
+            prog_val(adapter.update_from_ram(&ram, 201)),
+            prog_val(p_water_end),
+            "0x02 overshoot past 1072 must earn 0 extra px"
+        );
+        // Exit `0x02 -> 0x65 pg16` (`x=4136`) -> Bowser Axe (`x=4816`) advances monotonically!
+        ram[0x000e] = 0x02;
+        let _ = adapter.update_from_ram(&ram, 210);
+        set_area(&mut ram, 0x65);
+        ram[0x0704] = 0;
+        set_x(&mut ram, 4136);
+        let _ = adapter.update_from_ram(&ram, 220);
+        ram[0x000e] = 0x08;
+        let p_pg16 = adapter.update_from_ram(&ram, 221);
+        assert!(prog_val(p_pg16) > prog_val(p_water_end));
+        set_x(&mut ram, 4816);
+        let p_axe = adapter.update_from_ram(&ram, 260);
+        assert!(prog_val(p_axe) > prog_val(p_pg16));
+        // Overshooting 8-4 axe earns 0 extra px.
+        set_x(&mut ram, 4920);
+        assert_eq!(
+            prog_val(adapter.update_from_ram(&ram, 261)),
+            prog_val(p_axe)
+        );
+
+        // 8-4 wrong trap pipe (`pg3c3` `x=816 -> pg1` `x=296` with `$000E = 0x03`) must NOT reset
+        // `area_stall_anchor_x`, so looping `pg1 -> pg3c3 -> pg1` stalls out cleanly!
+        let mut trap_ram = make_ram(7, 3, 0x65, 40);
+        let mut trap_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
+        trap_adapter.reset_from_ram(&trap_ram);
+        set_x(&mut trap_ram, 816);
+        let _ = trap_adapter.update_from_ram(&trap_ram, 10);
+        let mut stalled = false;
+        let mut tick = 20_u64;
+        for _ in 0..8 {
+            trap_ram[0x000e] = 0x03; // Pipe transition
+            let _ = trap_adapter.update_from_ram(&trap_ram, tick);
+            tick += 1;
+            set_x(&mut trap_ram, 296); // Emerge back at pg1
+            trap_ram[0x000e] = 0x08;
+            for step in 0..65_u64 {
+                set_x(&mut trap_ram, 296 + (step * 8) as u16); // Walk back to 816
+                let p = trap_adapter.update_from_ram(&trap_ram, tick);
+                tick += 1;
+                if p.outcome == Some(ClockDuckOutcome::TimedOut) {
+                    stalled = true;
+                    break;
+                }
+            }
+            if stalled {
+                break;
+            }
+        }
+        assert!(
+            stalled,
+            "8-4 wrong trap pipe loop (`0x65 -> 0x65 pg1`) must stall out instead of resetting stall forever"
+        );
+
+        // Damage (`$000E = 0x0A`) after a 4-4 castle rewind must NOT reset `area_stall_anchor_x`!
+        let mut dmg_ram = make_ram(3, 3, 0x61, 40);
+        let mut dmg_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
+        dmg_adapter.reset_from_ram(&dmg_ram);
+        set_x(&mut dmg_ram, 1400);
+        let _ = dmg_adapter.update_from_ram(&dmg_ram, 10);
+        set_x(&mut dmg_ram, 376); // -1024 px rewind
+        let _ = dmg_adapter.update_from_ram(&dmg_ram, 11);
+        dmg_ram[0x000e] = 0x0a; // Big Mario shrinking from damage
+        let _ = dmg_adapter.update_from_ram(&dmg_ram, 12);
+        dmg_ram[0x000e] = 0x08;
+        let mut dmg_stalled = false;
+        for step in 0..320_u64 {
+            set_x(&mut dmg_ram, (376 + step * 2) as u16); // moving forward but still < 1400
+            if dmg_adapter.update_from_ram(&dmg_ram, 13 + step).outcome
+                == Some(ClockDuckOutcome::TimedOut)
+            {
+                dmg_stalled = true;
+                break;
+            }
+        }
+        assert!(
+            dmg_stalled,
+            "damage animation ($000E=0x0A) after castle rewind must not reset area_stall_anchor_x"
+        );
+    }
+
+    // 6. Mandatory Jumpsprings (`0x67`/`0x68` tiles and active `enemy_id == 0x32`) stay solid
+    //    AND emit `ClockEntrance { active_frame: true }` ahead of floating coins!
+    {
+        let mut s_ram = make_ram(1, 0, 0x28, 64);
+        s_ram[0x071a] = 0;
+        s_ram[0x071c] = 0;
+        s_ram[0x0725] = 1;
+        set_tile(&mut s_ram, 6, 9, 0x67); // spring top
+        set_tile(&mut s_ram, 6, 10, 0x68); // spring bottom
+        set_tile(&mut s_ram, 8, 9, 0xc2); // coin (`active_frame: false`)
+        let adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld2);
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&s_ram, 1, CreatureControls::default(), &mut obs)
+            .unwrap();
+        let active_springs = obs
+            .objects
+            .iter()
+            .filter(|r| {
+                r[0] > 0.5
+                    && r[ObjectKind::ClockEntrance as usize] > 0.5
+                    && r[ACTIVE_FRAME_COL] > 0.5
+                    && r[HAZARD_ENABLED_COL] < 0.5
+            })
+            .count();
+        assert_eq!(
+            active_springs, 1,
+            "2-tile jumpspring ($67/$68) must emit exactly 1 non-hazard ClockEntrance with active_frame=1"
+        );
+        // Active compressed spring (`enemy_id == 0x32`) when tiles are blanked also emits it!
+        set_tile(&mut s_ram, 6, 9, 0x00);
+        set_tile(&mut s_ram, 6, 10, 0x00);
+        s_ram[0x000f] = 1;
+        s_ram[0x0016] = 0x32;
+        s_ram[0x0087] = 96;
+        s_ram[0x00b6] = 1;
+        s_ram[0x00cf] = 176;
+        adapter
+            .encode_ram_into(&s_ram, 2, CreatureControls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects.iter().any(|r| {
+                r[0] > 0.5
+                    && r[ObjectKind::ClockEntrance as usize] > 0.5
+                    && r[ACTIVE_FRAME_COL] > 0.5
+            }),
+            "active compressed jumpspring (enemy_id=0x32) must remain visible as ClockEntrance"
+        );
+    }
+
+    // 7. Authentic SMB1 ROM discovery rejects `Xevious.nes` (which has "NINTENDO" in PRG-ROM
+    //    instead of CHR-ROM) and selects `smb.nes` (CHR "NINTENDO" + PRG "MARIO"/"WORLD")!
+    {
+        let dir = tempfile::tempdir().unwrap();
+        // Fake `A_Xevious.nes` sorted alphabetically BEFORE `smb.nes` with "NINTENDO" in PRG-ROM.
+        let mut xevious = NromBuilder::new_32k();
+        xevious.write(0xa8bd, &[0x17, 0x12, 0x17, 0x1d, 0x0e, 0x17, 0x0d, 0x18]);
+        let xev_path = dir.path().join("A_Xevious.nes");
+        std::fs::write(&xev_path, xevious.build()).unwrap();
+        let xev_img = smb::load_rom_path(&xev_path).unwrap();
+        assert!(
+            !smb::is_smb1_cartridge(&xev_img, Some("A_Xevious.nes")),
+            "Xevious-like NROM 32K/8K with PRG NINTENDO must NOT match is_smb1_cartridge"
+        );
+
+        let mut real_smb = NromBuilder::new_32k();
+        real_smb.write_chr(0x1fab, &[0x17, 0x12, 0x17, 0x1d, 0x0e, 0x17, 0x0d, 0x18]);
+        real_smb.write(0x8755, &[0x16, 0x0a, 0x1b, 0x12, 0x18]);
+        real_smb.write(0x875d, &[0x20, 0x18, 0x1b, 0x15, 0x0d]);
+        let smb_path = dir.path().join("smb.nes");
+        std::fs::write(&smb_path, real_smb.build()).unwrap();
+        let smb_img = smb::load_rom_path(&smb_path).unwrap();
+
+        let discovered =
+            smb::resolve_rom_for_run_in_dir(None, None, None, Some(dir.path())).unwrap();
+        assert_eq!(
+            smb::format_rom_identity(discovered.identity()),
+            smb::format_rom_identity(smb_img.identity()),
+            "SMB1 auto-discovery must pick authentic smb.nes over Xevious.nes"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires local NTSC SMB1 ROM (roms/smb.nes)"]
+fn smb_real_rom_flagpoles_bonus_rooms_and_8_4() {
+    use super::NesGameAdapter;
+    use super::polar::NES_SENSOR_RANGE_PX;
+    use engine_nes::{
+        AudioOutput, ControllerButtons, FrameInput, MachineConfig, NesMachine, VideoOutput,
+    };
+
+    const ACTIVE_FRAME_COL: usize = 1 + ObjectKind::ClockExit as usize + 10;
+
+    // 1. Verify auto-discovery on real `~/.config/spacewars/roms` selects `smb.nes`, NOT `Xevious.nes`!
+    let rom = smb::resolve_rom().expect("local smb.nes required");
+    assert!(
+        smb::is_smb1_cartridge(&rom, None),
+        "auto-discovered ROM must match authentic SMB1 PRG+CHR signatures even without filename hint"
+    );
+
+    let make_machine = || {
+        NesMachine::power_on(
+            (*rom).clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        )
+    };
+    let step_btn = |m: &mut NesMachine, seq: &mut u64, btn: ControllerButtons| {
+        m.run_frame_with_input(FrameInput::new(*seq, [btn, ControllerButtons::NONE]))
+            .unwrap();
+        *seq += 1;
+    };
+    let scroll_to = |m: &mut NesMachine, seq: &mut u64, target_cam_x: u16| {
+        for _ in 0..4500 {
+            let cam_x = {
+                let ram = m.bus().ram();
+                (u16::from(ram[0x071a]) << 8) | u16::from(ram[0x071c])
+            };
+            if cam_x >= target_cam_x {
+                break;
+            }
+            {
+                let ram = m.bus_mut().ram_mut();
+                ram[0x079e] = 20;
+                ram[0x00b5] = 0;
+                ram[0x00ce] = 224;
+                ram[0x009f] = 0;
+                ram[0x001d] = 0;
+                for s in 0..5 {
+                    ram[0x000f + s] = 0;
+                }
+                let next = cam_x.saturating_add(128);
+                ram[0x006d] = (next >> 8) as u8;
+                ram[0x0086] = (next & 0xff) as u8;
+                ram[0x0057] = 0x20;
+            }
+            step_btn(m, seq, ControllerButtons::RIGHT);
+        }
+    };
+
+    // 2. World 2-1: live mandatory jumpspring (`0x67`/`0x68`) sensing, mid-shaft flagpole goal,
+    //    and immediate `Fell` when jumping past the flagpole (`x >= 3248`).
+    {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld2);
+        let seed_2_1 = (0..1000_u64)
+            .find(|&s| NesSmbCoursePattern::SmbWorld2.start_level(s) == (2, 1))
+            .unwrap();
+        adapter.boot_to_gameplay(&mut m, seed_2_1, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        // Scroll to mandatory spring at pg11c12 (`x=3008`) & flagpole at pg12c8 (`x=3200`).
+        scroll_to(&mut m, &mut seq, 2976);
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (3000 >> 8) as u8;
+            ram[0x0086] = (3000 & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 176;
+            ram[0x001d] = 0;
+        }
+        step_btn(&mut m, &mut seq, ControllerButtons::NONE);
+        let mut obs = CreatureObservation::default();
+        adapter
+            .observe_into(&m, 10, CreatureAction::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects.iter().any(|r| {
+                r[0] > 0.5
+                    && r[ObjectKind::ClockEntrance as usize] > 0.5
+                    && r[ACTIVE_FRAME_COL] > 0.5
+            }),
+            "2-1 real ROM must surface mandatory jumpspring as ClockEntrance with active_frame=1"
+        );
+        // Mid-shaft flagpole goal check (row 6 world_y=104 vs Mario world_y=40 -> dy ≈ +64, NOT +160).
+        let goal_dy = obs.self_goal[1] * NES_SENSOR_RANGE_PX;
+        assert!(
+            goal_dy < 110.0,
+            "2-1 real ROM flagpole goal must aim at mid-shaft, not top orb; got dy={goal_dy}"
+        );
+        // Jumping past 2-1 flagpole (`x=3250`) fails immediately as `Fell`!
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (3250 >> 8) as u8;
+            ram[0x0086] = (3250 & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 176;
+        }
+        assert_eq!(
+            adapter
+                .update_after_step(&m, 20, CreatureAction::default())
+                .outcome,
+            Some(ClockDuckOutcome::Fell),
+            "2-1 real ROM jumping past flagpole must fail immediately"
+        );
+    }
+
+    // 3. World 6-2 Pipe #1 (`0x23 -> 0x42 pg8 -> 0x23 pg2`): ZERO `+1,952 px` fake progress!
+    {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
+        let seed_6_2 = (0..1000_u64)
+            .find(|&s| NesSmbCoursePattern::SmbLateGame.start_level(s) == (6, 2))
+            .unwrap();
+        adapter.boot_to_gameplay(&mut m, seed_6_2, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        // Place Mario right on top of 6-2 Pipe #1 (`pg1c3`, x=308, y=112) and press DOWN.
+        scroll_to(&mut m, &mut seq, 200);
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (312 >> 8) as u8;
+            ram[0x0086] = (312 & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 112;
+            ram[0x0057] = 0;
+            ram[0x009f] = 0;
+            ram[0x001d] = 0;
+        }
+        let pre_pipe = adapter.update_after_step(&m, 10, CreatureAction::default());
+        let mut saw_42 = false;
+        for f in 1..=260_u64 {
+            let area_id = ((m.bus().ram()[0x074e] & 3) << 5) | (m.bus().ram()[0x074f] & 0x1f);
+            let btn = if area_id == 0x23 && f < 60 {
+                ControllerButtons::DOWN
+            } else {
+                ControllerButtons::RIGHT
+            };
+            step_btn(&mut m, &mut seq, btn);
+            let p = adapter.update_after_step(&m, 10 + f, CreatureAction::default());
+            let after_id = ((m.bus().ram()[0x074e] & 3) << 5) | (m.bus().ram()[0x074f] & 0x1f);
+            if after_id == 0x42 && m.bus().ram()[0x000e] == 0x08 {
+                saw_42 = true;
+                assert_eq!(
+                    (p.crossings, p.crossing_milli),
+                    (pre_pipe.crossings, pre_pipe.crossing_milli),
+                    "6-2 real ROM inside 0x42 pg8 must earn ZERO fake main-level progress"
+                );
+            }
+        }
+        assert!(
+            saw_42,
+            "6-2 real ROM must enter 0x42 pg8 bonus room via Pipe #1"
+        );
+    }
+
+    // 4. World 1-4 Castle Axe (`0x60`): live `$C5` emits solid collision + `ClockExit` and
+    //    overshooting into Toad's room earns 0 extra progress!
+    {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_4);
+        adapter.boot_to_gameplay(&mut m, 1, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        scroll_to(&mut m, &mut seq, 2144);
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (2240 >> 8) as u8;
+            ram[0x0086] = (2240 & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 112;
+            ram[0x001d] = 0;
+        }
+        step_btn(&mut m, &mut seq, ControllerButtons::NONE);
+        let mut obs = CreatureObservation::default();
+        adapter
+            .observe_into(&m, 10, CreatureAction::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+            "1-4 real ROM castle axe ($C5) must emit ClockExit"
+        );
+        let p_before = adapter.update_after_step(&m, 19, CreatureAction::default());
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (2256 >> 8) as u8;
+            ram[0x0086] = (2256 & 0xff) as u8;
+        }
+        let p_axe = adapter.update_after_step(&m, 20, CreatureAction::default());
+        assert!(
+            (p_axe.crossings, p_axe.crossing_milli) > (p_before.crossings, p_before.crossing_milli),
+            "1-4 real ROM advancing from x=2240 to axe x=2256 must earn the final 16 px"
+        );
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (2360 >> 8) as u8;
+            ram[0x0086] = (2360 & 0xff) as u8;
+        }
+        let p_toad = adapter.update_after_step(&m, 21, CreatureAction::default());
+        assert_eq!(
+            (p_toad.crossings, p_toad.crossing_milli),
+            (p_axe.crossings, p_axe.crossing_milli),
+            "1-4 real ROM Toad-room overshoot past axe (2256) must earn 0 extra progress"
+        );
+    }
+
+    // 5. World 8-4 (`0x65`): entering wrong pipe `pg3c3` (`x=816 -> pg1`) stays in `0x65`
+    //    without resetting stall anchor!
+    {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbLateGame);
+        let seed_8_4 = (0..1000_u64)
+            .find(|&s| NesSmbCoursePattern::SmbLateGame.start_level(s) == (8, 4))
+            .unwrap();
+        adapter.boot_to_gameplay(&mut m, seed_8_4, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        scroll_to(&mut m, &mut seq, 704);
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (824 >> 8) as u8;
+            ram[0x0086] = (824 & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 112;
+            ram[0x0057] = 0;
+            ram[0x009f] = 0;
+            ram[0x001d] = 0;
+        }
+        let _ = adapter.update_after_step(&m, 10, CreatureAction::default());
+        let mut emerged_pg1 = false;
+        let mut tick = 11_u64;
+        for f in 0..200_u64 {
+            let btn = if f < 40 {
+                ControllerButtons::DOWN
+            } else {
+                ControllerButtons::NONE
+            };
+            step_btn(&mut m, &mut seq, btn);
+            let _ = adapter.update_after_step(&m, tick, CreatureAction::default());
+            tick += 1;
+            let ram = m.bus().ram();
+            if ram[0x000e] == 0x08 && SmbAdapter::mario_world_x_u16(ram) < 400 {
+                emerged_pg1 = true;
+                break;
+            }
+        }
+        assert!(
+            emerged_pg1,
+            "8-4 real ROM pg3c3 wrong pipe must emerge at pg1"
+        );
+        // Verify walking forward from pg1 (x≈296) back toward x=700 (< 824) does NOT reset stall!
+        let mut stalled = false;
+        let mut walked_right = false;
+        let emerge_x = SmbAdapter::mario_world_x_u16(m.bus().ram());
+        for _ in 0..340 {
+            let cur_x = SmbAdapter::mario_world_x_u16(m.bus().ram());
+            let btn = if cur_x < 680 {
+                ControllerButtons::RIGHT
+            } else {
+                ControllerButtons::NONE
+            };
+            step_btn(&mut m, &mut seq, btn);
+            if SmbAdapter::mario_world_x_u16(m.bus().ram()) > emerge_x + 48 {
+                walked_right = true;
+            }
+            let p = adapter.update_after_step(&m, tick, CreatureAction::default());
+            tick += 1;
+            if p.outcome == Some(ClockDuckOutcome::TimedOut) {
+                stalled = true;
+                break;
+            }
+        }
+        assert!(
+            walked_right,
+            "8-4 real ROM test must actually move right after emerging at pg1"
+        );
+        assert!(
+            stalled,
+            "8-4 real ROM wrong-pipe return to pg1 must stall out without resetting stall anchor"
         );
     }
 }
