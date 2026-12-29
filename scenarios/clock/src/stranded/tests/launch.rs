@@ -2791,3 +2791,276 @@ fn living_clock_second_spaceling_salvages_left_side_tank_and_falls_back_when_tan
     assert!(saw_lost_booster_smelt_core);
     assert_eq!(lost_booster.stranded.accounting.escaped_by_rocket, 2);
 }
+
+fn run_first_crewed_escape_with_evergreen(
+    aspect: f32,
+    seed: u64,
+    branch_cells: &[[i32; 2]],
+) -> ClockState {
+    let mut state = ready_with(aspect, seed, [12, 34, 50], false);
+    state
+        .admit_evergreen()
+        .expect("grown Clock Evergreen plants on bank");
+    assert!(
+        state.start_spaceling_crewed_launch(),
+        "crewed launch complex should place cleanly beside Evergreen"
+    );
+    for _ in 0..170 * SECOND {
+        advance_clock(&mut state);
+        if state.stranded.accounting.escaped_by_rocket == 1 {
+            break;
+        }
+    }
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 1);
+    assert!(state.stranded.spaceling.is_none());
+    assert!(state.stranded.monument.is_some());
+
+    // Break real orthogonal 1.0 m Evergreen boughs so they fall naturally onto
+    // ARENA_FLOOR while Spaceling #1's spent Stage-1 settles.
+    for &cell in branch_cells {
+        let _ = state.break_branch(cell);
+    }
+    for _ in 0..8 * SECOND {
+        advance_clock(&mut state);
+        if state
+            .stranded_state()
+            .and_then(|s| s.monument)
+            .is_some_and(|m| m.tank_salvageable && m.booster_salvageable && m.timber_salvageable)
+        {
+            break;
+        }
+    }
+    state
+}
+
+#[test]
+fn living_clock_second_spaceling_harvests_evergreen_timber_for_heavy_fuel() {
+    // Part A: With two fallen 1.0 m Clock Evergreen branches on ARENA_FLOOR,
+    // Spaceling #2 salvages Spaceling #1's HeavyTank + HeavyBooster ingot AND
+    // physically handsaws (`Evergreen::split_log`) and carries BOTH 75.0 kg
+    // Evergreen timber fuel blocks onto `gantry_deck` before SpaceportResupply.
+    // Recommission packs 0 orbital alloy ingots AND 0 orbital fuel blocks —
+    // only a fresh dry HeavyBooster — and Spaceling #2 rides real Evergreen-
+    // fueled propellant out the top of the Clock!
+    let mut state = run_first_crewed_escape_with_evergreen(4.0 / 3.0, 42, &[[6, 3], [5, 3]]);
+    let before_diag = state.stranded_state().unwrap().monument.unwrap();
+    assert!(before_diag.intact);
+    assert!(before_diag.tank_salvageable);
+    assert!(before_diag.booster_salvageable);
+    assert!(
+        before_diag.timber_salvageable,
+        "fallen Evergreen branches must be reported timber_salvageable"
+    );
+    assert_eq!(before_diag.timber_salvaged, 0);
+
+    state.start_spaceling_preview();
+    let mut saw_timber_cut = false;
+    let mut saw_two_timber_staged = false;
+    let mut saw_resupply = false;
+    let mut saw_recommissioned = false;
+    let mut saw_fuel_full = false;
+    for step in 0..420 * SECOND {
+        advance_clock(&mut state);
+        if state.stranded.cutting().is_some() {
+            if !saw_timber_cut {
+                let frame = crate::ClockScenario::render_frame(&state);
+                assert!(
+                    !frame.layers.is_empty(),
+                    "Clock renderer must draw live Evergreen handsaw cutting cleanly"
+                );
+            }
+            saw_timber_cut = true;
+        }
+        if let Some(diag) = state.stranded_state().and_then(|s| s.monument)
+            && diag.timber_salvaged == 2
+        {
+            saw_two_timber_staged = true;
+        }
+        if let Some(drop) = &state.stranded.recovery_drop {
+            assert_eq!(drop.kind, launch::RecoveryDropKind::SpaceportResupply);
+            assert!(
+                saw_two_timber_staged,
+                "must harvest & stage both 75 kg Evergreen fuel blocks before SpaceportResupply (tick={step}, saw_cut={saw_timber_cut}, mon={:?}, pilot={:?})",
+                state.stranded_state().and_then(|s| s.monument),
+                state
+                    .stranded
+                    .spaceling
+                    .as_ref()
+                    .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+            );
+            saw_resupply = true;
+        }
+        if let Some(pilot) = &state.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_recommissioned {
+                saw_recommissioned = true;
+                assert_eq!(heavy.ore_ingots.len(), 1);
+                assert_eq!(
+                    heavy.ore_ingots[0].body.entity,
+                    launch::heavy::SALVAGED_INGOT,
+                    "Part A: 0 orbital alloy ingots needed"
+                );
+                assert_eq!(heavy.feedstock.len(), 2);
+                for block in &heavy.feedstock {
+                    assert!(
+                        canonical::EVERGREEN.contains(&block.body.entity.value()),
+                        "Part A: expected 0 orbital fuel blocks — both must be real Clock Evergreen timber (got {:?})",
+                        block.body.entity
+                    );
+                }
+            }
+            let diag = heavy.diagnostics();
+            if diag.fuel_grams >= 149_900 {
+                saw_fuel_full = true;
+                // Evergreen inspection must stay valid after FuelPress consumes
+                // the live Evergreen offcut bodies into propellant!
+                assert!(state.evergreen().is_some());
+            }
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Part A: Evergreen-fueled Spaceling #2 halted at tick {step}: {diag:?}, foundry={:?}, crew={:?}, feet={:?}, tank={:?}, feed={:?}",
+                heavy.foundry_driver.phase,
+                heavy.launcher.stage(),
+                pilot.feet - Vec2::new(heavy.pad_x, heavy.deck_y),
+                heavy
+                    .tank
+                    .as_ref()
+                    .and_then(|t| state.arena.world().unwrap().motion(t.body())),
+                heavy
+                    .feedstock
+                    .iter()
+                    .map(|f| (
+                        f.body.entity,
+                        state
+                            .arena
+                            .world()
+                            .unwrap()
+                            .motion(f.body)
+                            .map(|m| m.position)
+                    ))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if state.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(
+        saw_timber_cut,
+        "Part A: expected real Evergreen::split_log handsaw animation: acc={:?}, mon={:?}, pilot={:?}, support={:?}, tree_x={:?}, tank={:?}, booster={:?}, logs={:?}",
+        state.stranded.accounting,
+        state.stranded_state().and_then(|s| s.monument),
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .map(|p| (p.feet, p.phase, p.place, p.spaceling.energy())),
+        state.stranded.spaceling.as_ref().and_then(|p| {
+            p.spaceling
+                .snapshot(state.arena.world().unwrap())
+                .map(|s| (s.grounded(), s.support.map(|c| c.collider.entity)))
+        }),
+        state.grove.first().and_then(|t| state
+            .arena
+            .world()
+            .unwrap()
+            .motion(t.ball())
+            .map(|m| m.position.x)),
+        state.stranded.monument.as_ref().and_then(|m| {
+            m.tank.as_ref().and_then(|t| {
+                state
+                    .arena
+                    .world()
+                    .unwrap()
+                    .motion(t.body())
+                    .map(|p| p.position)
+            })
+        }),
+        state.stranded.monument.as_ref().and_then(|m| {
+            state
+                .arena
+                .world()
+                .unwrap()
+                .motion(m.booster.body())
+                .map(|p| p.position)
+        }),
+        state
+            .grove
+            .iter()
+            .flat_map(|t| t.loose_segments(state.arena.world().unwrap()))
+            .filter_map(|b| state
+                .arena
+                .world()
+                .unwrap()
+                .motion(b)
+                .map(|p| (b.entity, p.position)))
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        saw_two_timber_staged,
+        "Part A: expected both 75 kg Evergreen blocks staged on gantry_deck: mon={:?}, pilot={:?}",
+        state.stranded_state().and_then(|s| s.monument),
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .map(|p| (p.feet, p.phase, p.spaceling.energy())),
+    );
+    assert!(saw_resupply);
+    assert!(saw_recommissioned);
+    assert!(
+        saw_fuel_full,
+        "Part A: FuelPress must convert both 75 kg Evergreen blocks into 150 kg propellant"
+    );
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 2);
+
+    // Part B: With only ONE fallen 1.0 m Evergreen branch, Spaceling #2
+    // harvests 1 local 75 kg Evergreen fuel block (`timber_salvaged == 1`),
+    // SpaceportResupply packs exactly 1 orbital `HEAVY_FEEDSTOCK` block beside
+    // it without overlapping, and Spaceling #2 still fuels to 150 kg & escapes!
+    let mut partial = run_first_crewed_escape_with_evergreen(4.0 / 3.0, 42, &[[6, 3]]);
+    partial.start_spaceling_preview();
+    let mut saw_partial_recommission = false;
+    for step in 0..380 * SECOND {
+        advance_clock(&mut partial);
+        if let Some(pilot) = &partial.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_partial_recommission {
+                saw_partial_recommission = true;
+                assert_eq!(heavy.feedstock.len(), 2);
+                let evergreen_count = heavy
+                    .feedstock
+                    .iter()
+                    .filter(|b| canonical::EVERGREEN.contains(&b.body.entity.value()))
+                    .count();
+                let orbital_count = heavy
+                    .feedstock
+                    .iter()
+                    .filter(|b| launch::heavy::HEAVY_FEEDSTOCK.contains(&b.body.entity))
+                    .count();
+                assert_eq!(
+                    evergreen_count, 1,
+                    "Part B: expected 1 local Evergreen fuel block preserved"
+                );
+                assert_eq!(
+                    orbital_count, 1,
+                    "Part B: expected exactly 1 orbital HEAVY_FEEDSTOCK fallback block"
+                );
+            }
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Part B: partial-harvest Spaceling #2 halted at tick {step}: {diag:?}"
+            );
+        }
+        if partial.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(saw_partial_recommission);
+    assert_eq!(partial.stranded.accounting.escaped_by_rocket, 2);
+}

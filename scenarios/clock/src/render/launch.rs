@@ -740,9 +740,12 @@ fn draw_heavy_complex(
         draw_bolt(frame, bounds, root, angle, 0.24);
     }
 
-    // Remaining 75 kg evergreen fuel blocks staged on the gantry deck.
+    // Remaining 75 kg fuel blocks staged on the gantry deck (skip live Clock
+    // Evergreen offcuts since `Evergreen::draw` already renders them).
     for &block in feedstock {
-        draw_timber(frame, world, bounds, block, BOARD_BODY);
+        if !crate::arena::ids::canonical::EVERGREEN.contains(&block.body.entity.value()) {
+            draw_timber(frame, world, bounds, block, BOARD_BODY);
+        }
     }
 
     // Foundry-cast Heavy PropellantTank (45 kg dry / 195 kg wet) with live cyan sight-glass.

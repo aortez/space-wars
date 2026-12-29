@@ -2764,6 +2764,14 @@ pub struct ClockSpaceportMonument {
     /// `HeavyBooster` has been carried onto the left foundry apron for reuse.
     #[serde(default)]
     pub ingot_salvaged: bool,
+    /// True when local Clock `Evergreen` timber can still supply at least one
+    /// more `75 kg` heavy-rocket fuel block (`timber_salvaged < 2`).
+    #[serde(default)]
+    pub timber_salvageable: bool,
+    /// Number (`0..=2`) of local `75 kg` Clock `Evergreen` timber fuel blocks
+    /// physically harvested and staged on `gantry_deck` for the next flight.
+    #[serde(default)]
+    pub timber_salvaged: u8,
 }
 
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,

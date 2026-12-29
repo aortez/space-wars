@@ -540,6 +540,7 @@ impl Evergreen {
                 .chain(
                     self.offcuts
                         .iter()
+                        .filter(|piece| world.contains_body(piece.body))
                         .map(|piece| part(piece.body, None, piece.half, false, false)),
                 )
                 .collect(),

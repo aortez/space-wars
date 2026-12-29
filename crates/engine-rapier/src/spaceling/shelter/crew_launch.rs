@@ -875,9 +875,20 @@ impl CrewLauncher {
                     return HandAction::default();
                 };
                 self.target_block = Some(block.body.entity);
-                // Approach the right face of the 75 kg block so we pull it
-                // rightward while staying between the block and the tank.
-                let target_x = loc.x + block.half.x + 0.24;
+                // Approach the right face of the 75 kg block (accounting for
+                // rotation when rectangular Evergreen offcuts lie on their side)
+                // to pull it rightward while staying between block and tank.
+                let half_x = if (block.half.x - block.half.y).abs() < 1e-3 {
+                    block.half.x
+                } else {
+                    world.motion(block.body).map_or(block.half.x, |m| {
+                        let bx = Vec2::from_radians(m.angle);
+                        let by = Vec2::new(-bx.y, bx.x);
+                        block.half.x * bx.dot(frame.to_right).abs()
+                            + block.half.y * by.dot(frame.to_right).abs()
+                    })
+                };
+                let target_x = loc.x + half_x + 0.24;
                 if (here.x - target_x).abs() > 0.10 {
                     return HandAction {
                         walk: frame.walk_to(here.x, target_x, 0.65),
