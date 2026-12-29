@@ -16,6 +16,7 @@ PRESETS = {
 PLANT_PRESETS = {
     "match": ("rule-bot", "planner-bot", 0, "round"),
     "cut": ("human", "human", 0, "angular"),
+    "recovery": ("human", "human", 0, "angular"),
 }
 
 
@@ -23,7 +24,8 @@ def settings(name, air, plants=None, *, wind=False, storms=False):
     p1, p2, interval, mode = (PLANT_PRESETS if name in PLANT_PRESETS else PRESETS)[name]
     auto = name == "repeat"
     limit = {"match": 600, "cut": 60, "repeat": 12}.get(name, 60)
-    seed = 42 if name == "cut" else 7
+    seed = 42 if name in ("cut", "recovery") else 7
+    climate = 'climate = "mild"\n' if name == "recovery" else ""
     vegetation = "" if plants is None else f"plants = {str(plants).lower()}\n"
     return f'''last_scenario = "spacewars"
 
@@ -60,7 +62,7 @@ player_2_view_height = 320.0
 atmospheres = {str(air).lower()}
 wind = {str(wind).lower()}
 storms = {str(storms).lower()}
-{vegetation}starfield = "normal"
+{climate}{vegetation}starfield = "normal"
 time_limit_seconds = {limit}
 
 [video]
@@ -94,7 +96,7 @@ def main():
             (args.output / f"{tag}.toml").write_text(text, encoding="utf-8")
     if args.plants:
         # Identical settings. The qualification build alone can suppress moss.
-        for name in PLANT_PRESETS:
+        for name in ("match", "cut"):
             (args.output / f"{name}-grass.toml").write_text(
                 settings(name, True, True), encoding="utf-8")
         (args.output / "match-missing.toml").write_text(settings("match", True), encoding="utf-8")

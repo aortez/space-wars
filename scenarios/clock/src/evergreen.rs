@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod biology;
 mod crosscut;
-pub(crate) use crosscut::Cut;
+pub(crate) use crosscut::{Cut, PrunableBranch};
 mod physics;
 mod render;
 
@@ -540,6 +540,7 @@ impl Evergreen {
                 .chain(
                     self.offcuts
                         .iter()
+                        .filter(|piece| world.contains_body(piece.body))
                         .map(|piece| part(piece.body, None, piece.half, false, false)),
                 )
                 .collect(),

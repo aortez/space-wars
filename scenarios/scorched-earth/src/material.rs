@@ -17,6 +17,7 @@ pub struct MaterialBalance {
 /// The parent field always occupies slot zero, even after a complete cut.
 pub(super) struct Ground<'a> {
     pub terrain: &'a mut Vec<TerrainFragment>,
+    pub grass: Option<&'a mut grass::Trial>,
     pub loose: &'a mut LooseTerrain,
     pub next_id: &'a mut u64,
     pub ids_end: u64,
@@ -68,6 +69,9 @@ impl Ground<'_> {
                     self.next_id,
                 )
                 .expect("pre-admitted material transfer");
+            if let Some(plants) = &mut self.grass {
+                plants.release(body.id, &commit, self.loose);
+            }
             body.hash = body.terrain.hash();
             body.edited_chunks = commit.dirty_chunks;
             new_fragments.extend(commit.fragments);
@@ -81,6 +85,7 @@ impl Ground<'_> {
             }
         });
         self.terrain.extend(new_fragments);
+        self.reconcile_grass(physics);
         Ok(())
     }
 
@@ -102,14 +107,31 @@ impl Ground<'_> {
                 DT,
             )
             .expect("valid shared deposition");
+        if commits.is_empty() {
+            return;
+        }
         for commit in commits {
             let body = self
                 .terrain
                 .iter_mut()
                 .find(|b| b.assembly.body() == commit.body)
                 .unwrap();
+            if let Some(plants) = &mut self.grass {
+                plants.deposit(&commit, &body.terrain);
+            }
             body.hash = body.terrain.hash();
             body.edited_chunks = commit.dirty_chunks;
+        }
+        self.reconcile_grass(physics);
+    }
+
+    fn reconcile_grass(&mut self, physics: &PhysicsWorld) {
+        if let Some(plants) = &mut self.grass {
+            plants.reconcile(grass::Land {
+                world: physics,
+                fields: self.terrain,
+                loose: self.loose,
+            });
         }
     }
 }
@@ -182,6 +204,7 @@ impl Duel {
     pub(super) fn materials(&mut self) -> (Ground<'_>, Option<&mut response::Trial>) {
         (
             Ground {
+                grass: self.grass.as_deref_mut(),
                 terrain: &mut self.terrain,
                 loose: &mut self.loose,
                 next_id: &mut self.next_id,
@@ -483,6 +506,9 @@ impl Duel {
             .iter_mut()
             .find(|b| b.assembly.body() == commit.body)
             .unwrap();
+        if let Some(plants) = &mut self.grass {
+            plants.release(body.id, &commit.release, &self.loose);
+        }
         body.hash = body.terrain.hash();
         body.edited_chunks = commit.release.dirty_chunks;
         self.terrain.retain(|body| {
@@ -494,6 +520,7 @@ impl Duel {
             }
         });
         self.terrain.extend(commit.release.fragments);
+        self.materials().0.reconcile_grass(physics);
     }
 
     pub(super) fn settle(&mut self, physics: &mut PhysicsWorld) {

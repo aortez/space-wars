@@ -429,6 +429,7 @@ fn frozen_two_probe_failures_continue_with_the_candidate_without_resetting() {
     ] {
         let mut original = ScorchedState::new(
             ScorchedConfig {
+                grass: grass::Preset::Bare,
                 shape,
                 wheel_tuning: WheelTuning::REFERENCE,
                 demo: true,

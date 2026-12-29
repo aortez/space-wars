@@ -78,6 +78,10 @@ pub(super) struct TerrainState {
     pub heavy_launches: Vec<surface_sortie::heavy_launch::HeavyLaunch>,
     /// Deployed multi-planet forward Field Foundry outposts in Planetary Start.
     pub forward_outposts: Vec<surface_sortie::heavy_launch::outpost::ForwardOutpost>,
+    /// Battlefield wrecks, torch-cut alloy ingots, and charred scrap remnants.
+    pub(crate) salvage: surface_sortie::salvage::SalvageState,
+    /// Living established Evergreen conifers rooted on dry Spacewars planets.
+    pub(crate) evergreens: surface_sortie::evergreen::EvergreenForest,
     /// Planet-local bearings (radians) of seeded natural dry golden `ORE` seams
     /// on non-homeworld planets in Planetary Start, used for O(1) live surface
     /// scouting without scanning the full planet circumference every tick.
@@ -142,6 +146,8 @@ impl Default for TerrainState {
             launch: None,
             heavy_launches: Vec::new(),
             forward_outposts: Vec::new(),
+            salvage: surface_sortie::salvage::SalvageState::default(),
+            evergreens: surface_sortie::evergreen::EvergreenForest::default(),
             planetary_ore_seams: Vec::new(),
             defense_hits: Vec::new(),
             pending: Vec::new(),
@@ -651,6 +657,13 @@ fn reconcile_support(state: &mut SpacewarsState) {
     for (&index, terrain) in &state.terrain.planets {
         if state.physics.material_queries_dirty && !state.terrain.wood.is_empty() {
             loose::release_unsupported_wood(&mut state.physics.world, terrain, &state.terrain.wood);
+        }
+        if state.physics.material_queries_dirty && !state.terrain.evergreens.is_empty() {
+            state.terrain.evergreens.release_unsupported_roots(
+                &mut state.physics.world,
+                index,
+                terrain,
+            );
         }
         if terrain.supported {
             continue;

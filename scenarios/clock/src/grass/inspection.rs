@@ -16,7 +16,18 @@ pub(crate) fn snapshot(state: &crate::ClockState) -> Option<ClockGrassInspection
         .filter(|t| Some(t.organism) == organism)
         .map(|t| ClockGrassTissue {
             id: t.id,
-            cell: t.cell,
+            stores: t.stores,
+            cell: state
+                .plants
+                .clips
+                .cell(t.id)
+                .or_else(|| {
+                    let (p, _) = state.plants.clips.pose(t.id)?;
+                    let soil = state.soil.as_ref()?;
+                    let c = soil.terrain().local_to_cell(p - soil.origin())?;
+                    Some([c.x, c.y])
+                })
+                .unwrap_or(t.cell),
             role: match t.role {
                 engine_core::plants::Role::Root => "root",
                 engine_core::plants::Role::Runner => "runner",
@@ -59,7 +70,21 @@ pub(crate) fn snapshot(state: &crate::ClockState) -> Option<ClockGrassInspection
         }
     }
     debug_assert!(tissues.len() <= MAX_PLANT_TISSUES && soil_cells.len() <= MAX_SOIL_CELLS);
+    let rooting = tissues
+        .iter()
+        .filter_map(|t| {
+            let a = state.plants.clips.attempt(t.id)?;
+            Some(engine_common::ClockRootAttempt {
+                parent: t.id,
+                tip: a.site.below()?,
+                settled_ms: a.settled.as_millis() as u64,
+                growth_ms: a.growth.as_millis() as u64,
+                phase: format!("{:?}", a.phase),
+            })
+        })
+        .collect();
     Some(ClockGrassInspection {
+        rooting,
         organism,
         tissues,
         connections,

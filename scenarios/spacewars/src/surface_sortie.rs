@@ -24,6 +24,12 @@ pub mod combat;
 pub mod comparison;
 pub mod compatibility;
 pub mod destination_cover;
+pub mod evergreen;
+pub use evergreen::{
+    EVERGREEN_CROSSCUT_SECONDS, EVERGREEN_FUEL_BLOCK_MASS, EVERGREEN_FUEL_MIN_MASS,
+    EVERGREEN_PRUNE_SECONDS, EVERGREEN_SAW_REACH, EvergreenCutKind, EvergreenCutObservation,
+    EvergreenOffcutObservation, EvergreenTreeObservation, MAX_PLANETARY_TREES,
+};
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
 pub(crate) mod foundry;
@@ -87,6 +93,14 @@ pub mod recovery_sensors;
 mod render;
 pub use render::{ATMOSPHERE_BANDS, ATMOSPHERE_LAYER};
 pub mod return_trial;
+pub mod salvage;
+pub use salvage::{
+    BOOSTER_SCRAP_MASS, DEFENSE_SCRAP_MASS, DEFENSE_SPALL_SHARD_MASS, DEFENSE_WRECK_MASS,
+    HEAVY_WRECK_MASS, SALVAGE_INGOT_MASS, SALVAGE_PLATE_MASS, SHIP_WRECK_MAX_ALTITUDE,
+    SalvageIngotObservation, SalvageObservation, SalvageScrapObservation, SalvageTargetKind,
+    TORCH_CUT_DRAIN_PER_SEC, TORCH_CUT_SECONDS, TORCH_MIN_SUIT_ENERGY, TORCH_REACH_RANGE,
+    WreckKind, WreckObservation,
+};
 mod scene;
 pub use scene::{SurfaceScenePlanet, SurfaceSceneSeat, SurfaceSceneSnapshot};
 #[cfg(feature = "sensor-profile")]
@@ -352,6 +366,8 @@ pub(super) struct SurfacePilot {
     pub(super) outpost_kit_loaded: bool,
     pub(super) outpost_deploy_elapsed: f32,
     pub(super) field_repair: Option<heavy_launch::outpost::FieldRepairObservation>,
+    pub(super) salvage_cut: Option<salvage::ActiveTorchCut>,
+    pub(super) evergreen_cut: Option<evergreen::ActiveEvergreenCut>,
 }
 
 impl SurfacePilot {
@@ -374,6 +390,8 @@ impl SurfacePilot {
             outpost_kit_loaded: false,
             outpost_deploy_elapsed: 0.0,
             field_repair: None,
+            salvage_cut: None,
+            evergreen_cut: None,
             motion_metrics: SurfaceMotionMetrics::default(),
             idle_anchor: None,
             input: SurfaceSortieAction::default(),
@@ -1275,7 +1293,7 @@ impl Scenario for SurfaceSortieScenario {
         if let (Some(bed), Some(attached)) = (&mut state.grass, attached) {
             #[cfg(feature = "plant-qualification")]
             let start = std::time::Instant::now();
-            bed.reconcile(&mut state.world, attached);
+            bed.reconcile(&mut state.world, attached, state.planting.as_deref());
             bed.prepare_damage(&mut state.world);
             #[cfg(feature = "plant-qualification")]
             {
@@ -1410,8 +1428,10 @@ impl Scenario for SurfaceSortieScenario {
             } else if state.has_heavy_launch_for(player) {
                 state.control_heavy_launch(player, dt.as_secs_f32());
                 state.control_forward_outposts(player, dt.as_secs_f32());
+                state.control_salvage(player, dt.as_secs_f32());
                 state.station_keep_orbital_ship(player);
             }
+            state.control_evergreens(player, dt.as_secs_f32());
         }
         state.update_base_doors();
         // Schedule terrain, solve gravity, and step Rapier exactly once for all seats.
@@ -1477,6 +1497,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_mining();
         state.update_construction(match_dt);
         state.step_foundry_field_service(match_dt);
+        state.step_evergreens();
         if let Some(bed) = &mut state.grass {
             #[cfg(feature = "plant-qualification")]
             let start = std::time::Instant::now();

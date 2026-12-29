@@ -105,6 +105,7 @@ export struct ScenePrimitive {
     font-size: length,
     text-x: length,
     text-y: length,
+    text-centered: bool,
 }
 
 component ScenePrimitiveItem inherits Rectangle {
@@ -118,8 +119,8 @@ component ScenePrimitiveItem inherits Rectangle {
     background: #00000000;
 
     Text {
-        x: primitive.text-x;
-        y: primitive.text-y;
+        x: primitive.text-centered ? primitive.text-x - self.preferred-width / 2 : primitive.text-x;
+        y: primitive.text-centered ? primitive.text-y - self.preferred-height / 2 : primitive.text-y;
         text: primitive.text;
         color: primitive.color;
         font-size: primitive.font-size;
@@ -953,6 +954,11 @@ export component MainWindow inherits Window {
     in property <bool> raster-visible: false;
     in property <bool> compact-hud-visible: false;
     in property <image> raster-frame;
+    in property <bool> film-title-card-visible: false;
+    in property <string> film-title: "";
+    in property <string> film-subtitle: "";
+    in property <bool> film-caption-visible: false;
+    in property <string> film-caption-text: "";
     in property <bool> native-video-visible: false;
     in property <image> native-video-frame;
     in property <int> native-video-crop-x: 0;
@@ -5568,6 +5574,112 @@ export component MainWindow inherits Window {
                 } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
                     UserActivity.pointer-held = false;
                 }
+            }
+        }
+    }
+
+    // Full-window narrator subtitle bar for offline stage filming (--film).
+    // Shrink-wraps horizontally to the unwrapped caption width (capped to
+    // 86% of the window); longer captions wrap within the height cap.
+    if root.film-caption-visible && root.film-caption-text != "" && !root.film-title-card-visible: Rectangle {
+        property <length> pad-x: parent.width >= 640px ? 20px : 12px;
+        property <length> pad-y: parent.height >= 480px ? 8px : 6px;
+        property <length> margin-x: Math.max(20px, parent.width * 0.07);
+        property <length> margin-bottom: Math.max(6px, parent.height * 0.012);
+        property <length> max-bar-w: Math.max(120px, parent.width - 2 * self.margin-x);
+        property <length> caption-font: root.height >= 640px ? 20px : (root.height >= 420px ? 16px : 13px);
+        width: Math.min(self.max-bar-w, film-caption-measure.preferred-width + 2 * self.pad-x + 4px);
+        x: (parent.width - self.width) / 2;
+        height: Math.min(parent.height * 0.24, film-caption-label.preferred-height + 2 * self.pad-y);
+        y: parent.height - self.height - self.margin-bottom;
+        background: #070b14e0;
+        border-color: #7eb6ff77;
+        border-width: 1.5px;
+        border-radius: 8px;
+        clip: true;
+
+        film-caption-measure := Text {
+            visible: false;
+            text: root.film-caption-text;
+            font-size: parent.caption-font;
+            font-weight: 600;
+        }
+
+        film-caption-label := Text {
+            x: parent.pad-x;
+            y: parent.pad-y;
+            width: parent.width - 2 * parent.pad-x;
+            height: parent.height - 2 * parent.pad-y;
+            text: root.film-caption-text;
+            color: #f4f7ff;
+            font-size: parent.caption-font;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+
+    // Full-window opening title card for offline stage filming (--film).
+    if root.film-title-card-visible: Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: #050712;
+
+        Rectangle {
+            property <length> card-w: Math.min(parent.width - 48px, 920px);
+            property <length> pad-x: parent.width >= 640px ? 44px : 20px;
+            property <length> pad-y: parent.height >= 480px ? 36px : 20px;
+            property <length> subtitle-gap: root.film-subtitle != "" ? 18px : 0px;
+            property <length> subtitle-h: root.film-subtitle != "" ? film-subtitle-label.preferred-height : 0px;
+            width: self.card-w;
+            height: Math.min(
+                parent.height - 48px,
+                film-title-label.preferred-height + self.subtitle-gap + self.subtitle-h + 2 * self.pad-y + 24px
+            );
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #0b1122f2;
+            border-color: #7eb6ff88;
+            border-width: 2px;
+            border-radius: 14px;
+            clip: true;
+
+            film-title-label := Text {
+                x: parent.pad-x;
+                y: parent.pad-y;
+                width: parent.width - 2 * parent.pad-x;
+                text: root.film-title;
+                color: #f8fbff;
+                font-size: root.height >= 640px ? 46px : (root.height >= 420px ? 32px : 22px);
+                font-weight: 700;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                x: (parent.width - Math.min(180px, parent.width * 0.32)) / 2;
+                y: parent.pad-y + film-title-label.preferred-height + 10px;
+                width: Math.min(180px, parent.width * 0.32);
+                height: 3px;
+                border-radius: 1.5px;
+                background: #66b2ff;
+            }
+
+            film-subtitle-label := Text {
+                visible: root.film-subtitle != "";
+                x: parent.pad-x;
+                y: parent.pad-y + film-title-label.preferred-height + 24px;
+                width: parent.width - 2 * parent.pad-x;
+                text: root.film-subtitle;
+                color: #a8ccf8;
+                font-size: root.height >= 640px ? 22px : (root.height >= 420px ? 16px : 13px);
+                font-weight: 500;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
         }
     }

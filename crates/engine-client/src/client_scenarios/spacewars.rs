@@ -300,6 +300,7 @@ impl ClientScenario for SpacewarsClientScenario {
                     .map(|idx| format!("Player {} wins", idx + 1)),
             }),
             actors,
+            completed_leases: Vec::new(),
         })
     }
 

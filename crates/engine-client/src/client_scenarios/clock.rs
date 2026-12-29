@@ -2020,7 +2020,6 @@ enum ClockTime {
 impl ClockTime {
     /// The host's time, if its source vouches for it.
     fn now(source: &TimeSource) -> Self {
-        #[cfg(test)]
         if let TimeSource::Scripted(reading) = source {
             let reading = *reading.lock().unwrap();
             return reading.map_or(Self::Unknown, Self::Reading);
@@ -2082,6 +2081,15 @@ impl ClockClientScenario {
         use spacewars_control::{DirectorExitSide, DirectorTarget};
         match target {
             DirectorTarget::Point { pos } => Some(Vec2::new(pos[0], pos[1])),
+            DirectorTarget::Floor { x } => {
+                let y = self.state.scene_floor_y()
+                    + if ground_exit {
+                        self.state.duck_body_radius().unwrap_or(1.4)
+                    } else {
+                        0.0
+                    };
+                Some(Vec2::new(*x, y))
+            }
             DirectorTarget::SelfPos => lease.and_then(|l| {
                 member_hint
                     .and_then(|m| l.per_member_self_pos.get(&m).copied())
@@ -3230,6 +3238,7 @@ impl ClockClientScenario {
             .state
             .duck_state()
             .is_some_and(|d| d.outcome == Some(engine_common::ClockDuckOutcome::Exited));
+        let sim_tick = self.state.simulation_tick();
         if duck_exited {
             if let Some(live) = self.leases.get_mut("clock.duck")
                 && live.is_executing()
@@ -3240,15 +3249,25 @@ impl ClockClientScenario {
             }
             self.scripted_duck_lease_claimed = false;
         } else if !self.state.has_duck_visit() {
+            let mut record_blocked = false;
             if let Some(live) = self.leases.get_mut("clock.duck")
                 && live.is_executing()
                 && live.goal.directive == DirectorDirective::Exit
             {
                 live.status = LeaseEvalStatus::Blocked;
+                record_blocked = live.saw_actor_active;
+            }
+            if record_blocked {
+                self.leases.record_completed_lease(
+                    "clock.duck",
+                    LeaseEvalStatus::Blocked,
+                    sim_tick,
+                );
             }
             self.scripted_duck_lease_claimed = false;
         }
         if !self.state.has_crow_visit() {
+            let mut record_flock_blocked = false;
             if let Some(live) = self.leases.get_mut("clock.crow")
                 && live.is_executing()
                 && live.goal.directive == DirectorDirective::Exit
@@ -3261,11 +3280,21 @@ impl ClockClientScenario {
                 live.status = if exited {
                     LeaseEvalStatus::Arrived
                 } else {
+                    record_flock_blocked = true;
                     LeaseEvalStatus::Blocked
                 };
             }
+            if record_flock_blocked {
+                self.leases.record_completed_lease(
+                    "clock.crow",
+                    LeaseEvalStatus::Blocked,
+                    sim_tick,
+                );
+            }
             for m in 0..engine_common::CLOCK_MAX_CROWS {
-                if let Some(live) = self.leases.get_mut(&format!("clock.crow:{m}"))
+                let key = format!("clock.crow:{m}");
+                let mut record_member_blocked = false;
+                if let Some(live) = self.leases.get_mut(&key)
                     && live.is_executing()
                     && live.goal.directive == DirectorDirective::Exit
                     && live.saw_actor_active
@@ -3276,8 +3305,13 @@ impl ClockClientScenario {
                     live.status = if exited {
                         LeaseEvalStatus::Arrived
                     } else {
+                        record_member_blocked = true;
                         LeaseEvalStatus::Blocked
                     };
+                }
+                if record_member_blocked {
+                    self.leases
+                        .record_completed_lease(&key, LeaseEvalStatus::Blocked, sim_tick);
                 }
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
@@ -3360,6 +3394,11 @@ impl ClockClientScenario {
             }
             self.scripted_crow_lease_claimed = [false; engine_common::CLOCK_MAX_CROWS];
         }
+        // Snapshot completed terminal leases (e.g. `exit` -> `arrived`) BEFORE
+        // TTL expiration so `SceneState::completed_leases` preserves them after
+        // departing actors leave `SceneState::actors`.
+        self.leases
+            .sync_completed_leases(self.state.simulation_tick());
         // B7: Charge TTL AFTER the physics step has consumed this tick's controls,
         // and immediately release expired overrides back to native autonomy.
         let expired = self.leases.tick_all();
@@ -3449,6 +3488,90 @@ fn create_crewed_launch(
     Ok(Box::new(host))
 }
 
+/// Deterministic Clock constructor for offline stage filming (`engine-client --film`).
+/// Isolates ambient `SPACEWARS_CLOCK_*` fixture env vars and uses a scripted
+/// `TimeSource` instead of the host wall clock or device time service.
+pub(crate) fn create_for_film(
+    seed: u64,
+    settings: &Settings,
+    viewport: Viewport,
+    time: TimeSource,
+) -> Box<dyn ClientScenario> {
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            ceiling_sunlight: true,
+            lamp_plant_light: true,
+            lightning: true,
+            ceiling_optics: false,
+            grass_inspection: false,
+            favorable_grass_fixture: false,
+            restore_presents: false,
+            fonts: settings.clock.fonts,
+            aspect_ratio: viewport.aspect_ratio(),
+            water_lab: scenario_clock::ClockWaterLab::from_override(None),
+            arena_fixture: scenario_clock::arena_fixture::FixtureStart::from_override(None),
+            chess_fixture: scenario_clock::chess::Fixture::from_override(None),
+            duck_debug_overlay: false,
+            duck_direct_flap_landing: false,
+            duck_jump_profile: None,
+            time_format: settings.clock.time_format,
+            show_date: settings.clock.show_date,
+            week_start: settings.clock.week_start,
+            duck_course_pattern: None,
+            event_profile: settings.clock.event_profile,
+            events: settings.clock.events,
+            marquee_preset: settings.clock.marquee_preset,
+            marquee_message: settings.clock.marquee_message,
+            rain_amount: settings.clock.rain_amount,
+            snow_amount: settings.clock.snow_amount,
+            crow_water_tolerance: settings.clock.crow_water_tolerance,
+            crow_brains: settings.clock.crow_brains,
+            tank_brains: settings.clock.tank_brains,
+            duck_brains: settings.clock.duck_brains,
+            lamps: settings.clock.lamps,
+            afterglow: settings.clock.afterglow,
+            life_preset: settings.clock.life_preset,
+            theme: settings.clock.theme,
+        },
+        seed,
+    );
+    state.set_viewport(viewport.width, viewport.height);
+    let now = ClockTime::now(&time);
+    ClockScenario::step(&mut state, &[now.action()], Duration::ZERO);
+    let duck_brain = Some(ClockDuckBrainHost::configured(
+        settings.creature_brains.clock_duck_brain.clone(),
+        settings.clock.duck_brains,
+        seed,
+        None,
+    ));
+    let crow_brain = Some(ClockCrowBrainHost::configured(
+        settings.creature_brains.clock_crow_brain.clone(),
+        settings.clock.crow_brains,
+        seed,
+        None,
+    ));
+    let tank_brain = Some(ClockTankBrainHost::configured(
+        settings.creature_brains.clock_tank_brain.clone(),
+        settings.clock.tank_brains,
+        seed,
+        None,
+    ));
+    Box::new(ClockClientScenario {
+        state,
+        time,
+        last_emitted: Cell::new(Some(now)),
+        benchmark: None,
+        stations: ClockStationBridge::default(),
+        duck_brain,
+        crow_brain,
+        tank_brain,
+        leases: crate::director::LeaseTable::default(),
+        scripted_duck_lease_claimed: false,
+        scripted_crow_lease_claimed: [false; engine_common::CLOCK_MAX_CROWS],
+        scripted_tank_lease_claimed: [false; 2],
+    })
+}
+
 /// A Clock that shows only the time its source vouches for, from its first
 /// frame on, so a kiosk without one never flashes the host's clock.
 fn live(
@@ -3520,8 +3643,14 @@ fn live(
     state.set_viewport(viewport.width, viewport.height);
     // Both reference sequences measure one plant step per second. The
     // ceiling fixture keeps the room light and water supply unchanged.
-    if matches!(grass_fixture.as_str(), "shortage-v1" | "ceiling-v1") {
+    if matches!(
+        grass_fixture.as_str(),
+        "shortage-v1" | "ceiling-v1" | "recovery-v1"
+    ) {
         state.set_plant_playback(scenario_clock::grass::PlantPlayback::OnePerSecond);
+    }
+    if grass_fixture == "recovery-v1" {
+        state.start_grass_recovery_trial();
     }
     if grass_fixture == "shortage-v1" {
         state.set_plant_conditions(0, [0; 2]);
@@ -3670,7 +3799,7 @@ impl ClientScenario for ClockClientScenario {
             }
             if let Some(monument) = state.monument {
                 diag.push_str(&format!(
-                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_repairable={}\nclock_monument_foundry_anchored={}\nclock_monument_canopy_intact={}\nclock_monument_sled_locked={}\nclock_monument_tank_salvageable={}\nclock_monument_tank_salvaged={}",
+                    "\nclock_monument_launches={}\nclock_monument_intact={}\nclock_monument_repairable={}\nclock_monument_foundry_anchored={}\nclock_monument_canopy_intact={}\nclock_monument_sled_locked={}\nclock_monument_tank_salvageable={}\nclock_monument_tank_salvaged={}\nclock_monument_booster_salvageable={}\nclock_monument_ingot_salvaged={}\nclock_monument_timber_salvageable={}\nclock_monument_timber_salvaged={}",
                     monument.launches_completed,
                     monument.intact,
                     monument.repairable,
@@ -3679,6 +3808,10 @@ impl ClientScenario for ClockClientScenario {
                     monument.sled_locked,
                     monument.tank_salvageable,
                     monument.tank_salvaged,
+                    monument.booster_salvageable,
+                    monument.ingot_salvaged,
+                    monument.timber_salvageable,
+                    monument.timber_salvaged,
                 ));
             }
             if state.accounting.escaped_by_rocket > 0 {
@@ -4295,6 +4428,7 @@ impl ClientScenario for ClockClientScenario {
             }),
             spacewars: None,
             actors,
+            completed_leases: self.leases.completed_leases(),
         })
     }
 
@@ -4668,14 +4802,10 @@ impl ClientScenario for ClockClientScenario {
         ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
     }
 
-    fn trigger_clock_event_staged(&mut self, request: &spacewars_control::ClockTriggerRequest) {
-        let has_staging = request.crow_count.is_some()
-            || request.flat_stage.unwrap_or(false)
-            || request.entry_side.is_some();
-        if !has_staging && self.state.can_trigger_event() {
-            self.trigger_clock_event(request.event);
-            return;
-        }
+    fn trigger_clock_event_staged(
+        &mut self,
+        request: &spacewars_control::ClockTriggerRequest,
+    ) -> bool {
         let actions = self.actions_for_now();
         if !actions.is_empty() {
             ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
@@ -4683,7 +4813,7 @@ impl ClientScenario for ClockClientScenario {
         let entry_right = request
             .entry_side
             .map(|side| side == spacewars_control::DirectorExitSide::Right);
-        self.state.trigger_staged_event(
+        let admitted = self.state.trigger_staged_event(
             request.event,
             request.crow_count,
             request.flat_stage.unwrap_or(false),
@@ -4693,6 +4823,7 @@ impl ClientScenario for ClockClientScenario {
         // `ClockAction::trigger_event` so surfaces and arena fixtures publish
         // immediately rather than waiting for the next tick.
         ClockScenario::step(&mut self.state, &[], Duration::ZERO);
+        admitted
     }
 
     fn apply_clock_presents(&mut self, action: engine_common::ClockPresentsAction) {

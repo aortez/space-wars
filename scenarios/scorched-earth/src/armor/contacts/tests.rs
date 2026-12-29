@@ -435,7 +435,10 @@ fn wood_breaks_on_a_tank_without_marking_it_and_still_pushes_it() {
 
 #[test]
 fn two_tanks_can_wreck_each_other_in_one_step() {
-    let mut state = quiet(Some(DrivingCourse::Flat));
+    wreck_both(quiet(Some(DrivingCourse::Flat)));
+}
+
+fn wreck_both(mut state: ScorchedState) -> ScorchedState {
     // Leave each tank with less armor than one high-speed knock costs.
     for tank in &mut state.duel.tanks {
         let left = tank.armor.remaining() - 0.0005 * tank.armor.capacity();
@@ -467,6 +470,28 @@ fn two_tanks_can_wreck_each_other_in_one_step() {
         contact.absorbed.iter().all(|&work| work > 0.0),
         "{contact:?}"
     );
+    state
+}
+
+#[test]
+fn a_draw_leaves_the_original_hills_alive_and_the_guns_silent() {
+    let mut state = quiet(None);
+    let before = state.grass().unwrap().observe();
+    state = wreck_both(state);
+    let draw = state.grass().unwrap().observe();
+    assert!(draw.tick >= before.tick);
+    // Let the guns come due. Mutual destruction still forbids firing.
+    for tank in &mut state.duel.tanks {
+        tank.next_shot = 0;
+    }
+    state.command(Command::Fire);
+    run(&mut state, u64::from(FIXED_HZ * 10));
+    let later = state.grass().unwrap().observe();
+    assert_eq!(later.tick, draw.tick + 10);
+    assert!(later.tissues.len() > draw.tissues.len());
+    assert!(later.ledger.growth.iter().all(|&n| n > 0));
+    assert_eq!(state.shots, 0);
+    assert!(!state.fighting() && state.winner().is_none());
 }
 
 #[test]
@@ -528,6 +553,7 @@ fn pauses_clones_and_resets_price_each_impact_once() {
 /// plot or learn, drive and dodge, on slumping dirt.
 fn dodging(seed: u64) -> ScorchedConfig {
     ScorchedConfig {
+        grass: grass::Preset::Bare,
         shape: if seed & 1 == 0 {
             GrainShape::Round
         } else {

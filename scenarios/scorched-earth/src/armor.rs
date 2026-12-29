@@ -173,7 +173,7 @@ impl Recipients for NoRecipients {
 
 /// Bridges `Duel`'s tanks and a host's `Recipients` into `Weapons::settle`,
 /// scaling materials to the world's `scale` and charging results back.
-pub(super) struct DuelRecipients<'a, H> {
+pub(super) struct DuelRecipients<'a, H: ?Sized> {
     tanks: &'a mut [Tank; 2],
     entities: [Option<PhysicsId>; 2],
     tank_circles: Vec<Reachable>,
@@ -185,7 +185,7 @@ pub(super) struct DuelRecipients<'a, H> {
     pub(super) surfaces: Option<response::Surfaces<'a>>,
 }
 
-impl<'a, H: Recipients> DuelRecipients<'a, H> {
+impl<'a, H: Recipients + ?Sized> DuelRecipients<'a, H> {
     pub(super) fn new(
         tanks: &'a mut [Tank; 2],
         entities: [Option<PhysicsId>; 2],
@@ -211,7 +211,7 @@ impl<'a, H: Recipients> DuelRecipients<'a, H> {
     }
 }
 
-impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
+impl<H: Recipients + ?Sized> Recipients for DuelRecipients<'_, H> {
     fn shot_contact(&self, body: BodyId) -> ShotContact {
         let contact = match &self.surfaces {
             Some(surfaces) => surfaces.contact(body),
@@ -251,6 +251,10 @@ impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
             reachable.push(circle);
         }
         reachable
+    }
+
+    fn tissue_visible(&mut self, world: &PhysicsWorld, from: Vec2, to: Vec2) -> bool {
+        self.host.tissue_visible(world, from, to)
     }
 
     fn region(&self, key: u64) -> Option<(Region, Section)> {

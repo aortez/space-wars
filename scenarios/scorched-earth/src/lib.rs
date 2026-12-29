@@ -33,6 +33,7 @@ mod driving;
 pub mod driving_lab;
 mod drop_test;
 mod duel;
+pub mod grass;
 mod hillside;
 pub mod host;
 mod material;
@@ -78,6 +79,8 @@ pub const MAX_TERRAIN_FRAGMENTS: usize = 64;
 #[derive(Debug, Clone, Copy)]
 pub struct ScorchedConfig {
     pub shape: GrainShape,
+    /// Standalone hills only. Hosted battles supply their own vegetation.
+    pub grass: grass::Preset,
     pub max_grains: usize,
     pub demo: bool,
     /// Two independent human seats (Tank 1 = P1, Tank 2 = P2), locally or across stations.
@@ -122,6 +125,7 @@ impl Default for ScorchedConfig {
     fn default() -> Self {
         Self {
             shape: GrainShape::Hexagon,
+            grass: grass::Preset::Living,
             max_grains: 192,
             demo: false,
             two_player: false,
@@ -212,6 +216,7 @@ pub struct Duel {
     contacts: armor::contacts::Contacts,
     contact_events: Vec<host::Contact>,
     terrain: Vec<TerrainFragment>,
+    grass: Option<Box<grass::Trial>>,
     loose: LooseTerrain,
     next_id: u64,
     initial_cells: u64,
@@ -288,7 +293,9 @@ impl ScorchedState {
     /// A duel in `physics`, a world from [`Self::mechanics`]. Its contacts
     /// charge the tanks only if the world captures them.
     fn in_world(physics: PhysicsWorld, config: ScorchedConfig, seed: u64) -> Self {
-        Self::standalone(physics, config, seed, None)
+        let mut state = Self::standalone(physics, config, seed, None);
+        state.plant_hills();
+        state
     }
     fn standalone(
         mut physics: PhysicsWorld,
@@ -355,12 +362,18 @@ impl ScorchedState {
         let drives = self
             .duel
             .prepare_controls_pair(&mut self.physics, drives_in);
-        self.duel.last_physics = self.physics.step_with_surface_drives(DT, &drives);
+        self.solve(&drives);
+    }
+    // Combat and aftermath share one fixed step, including diagnostic forks.
+    fn solve(&mut self, drives: &[engine_rapier::world::SurfaceDrive]) {
+        self.duel.last_physics = self.physics.step_with_surface_drives(DT, drives);
+        self.duel.move_grass(&self.physics);
         self.duel.finish_step(
             &mut self.physics,
             &mut armor::NoRecipients,
             &mut armor::contacts::NoSurfaces,
         );
+        self.duel.advance_grass(&mut self.physics);
     }
     fn advance_with_drive_override(
         &mut self,
@@ -376,12 +389,7 @@ impl ScorchedState {
             ground,
             support,
         );
-        self.duel.last_physics = self.physics.step_with_surface_drives(DT, &drives);
-        self.duel.finish_step(
-            &mut self.physics,
-            &mut armor::NoRecipients,
-            &mut armor::contacts::NoSurfaces,
-        );
+        self.solve(&drives);
     }
 
     pub fn camera(&self) -> Camera2 {
@@ -401,6 +409,26 @@ impl ScorchedState {
         self.physics.collider_count()
     }
     pub fn command(&mut self, command: Command) {
+        if let Some(trial) = self.grass_experiment() {
+            match command {
+                Command::Barrage => return self.duel.arm_grass(),
+                Command::Collapse if !trial.armed() => {
+                    return self.duel.cut_hills(&mut self.physics);
+                }
+                Command::Fire
+                | Command::AimUp
+                | Command::AimDown
+                | Command::PowerUp
+                | Command::PowerDown
+                    if trial.armed() => {}
+                Command::Select
+                | Command::Reset
+                | Command::Shape
+                | Command::DriveLeft
+                | Command::DriveRight => {}
+                _ => return,
+            }
+        }
         if self.response.is_some() && self.trial_command(command) {
             return;
         }
@@ -659,7 +687,9 @@ impl Scenario for ScorchedScenario {
             }
             if let Action::Pointer(p) = action {
                 let at = Vec2::new(p.position.x, p.position.y);
-                let command = if let Some(trial) = &state.response {
+                let command = if let Some(trial) = state.grass_experiment() {
+                    render::grass_button(at, trial)
+                } else if let Some(trial) = &state.response {
                     render::response_button(at, trial.scene)
                 } else {
                     render::button_at(at)
@@ -797,7 +827,9 @@ impl Scenario for ScorchedScenario {
         StepResult::default()
     }
     fn observe(state: &Self::State) -> Observation {
-        state.duel.observe(&state.physics)
+        state
+            .duel
+            .observe_with_grass(&state.physics, state.grass.as_deref())
     }
     fn render_frame(state: &Self::State) -> RenderFrame {
         render::frame(state)

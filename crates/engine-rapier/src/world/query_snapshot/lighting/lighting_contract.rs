@@ -302,6 +302,14 @@ fn compound_shape_complexity_is_bounded_before_queries() {
         Some(light_collider_id(id))
     );
     assert_eq!(terrain.blocker(ray(Vec2::Y, Vec2::Y + Vec2::X)), None);
+    let excluded = snapshot
+        .terrain_lighting_visibility_excluding(&[], &[id])
+        .unwrap();
+    assert_eq!(excluded.blocker(ray(-Vec2::X, Vec2::X)), None);
+    assert!(matches!(
+        snapshot.terrain_lighting_visibility_excluding(&[], &[id; MAX_OPTICAL_EXCLUSIONS + 1]),
+        Err(LightingError::Capacity)
+    ));
     let disk = OpaqueFootprint {
         id: LightId(2, 1),
         center: Vec2::ZERO,

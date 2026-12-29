@@ -223,6 +223,7 @@ pub(crate) struct HeavyLaunch {
 pub struct HeavyLaunchObservation {
     pub sled: Vec2,
     pub sled_angle: f32,
+    pub booster_present: bool,
     pub booster: Vec2,
     pub booster_angle: f32,
     pub gimbal: f32,
@@ -1797,6 +1798,20 @@ impl SurfaceSortieScenario {
 }
 
 impl HeavyLaunch {
+    pub(crate) fn has_active_work(&self) -> bool {
+        self.sill_anchor_target.is_some()
+            || self.pad_build_target.is_some()
+            || self
+                .foundry
+                .as_ref()
+                .is_some_and(|f| f.anchoring_elapsed > 0.0 || f.smelt_elapsed > 0.0)
+            || self
+                .turret
+                .as_ref()
+                .is_some_and(|t| t.anchoring_elapsed > 0.0)
+            || self.tool.progress() > 0.0
+    }
+
     pub(crate) fn height(&self, world: &PhysicsWorld, planet_center: Vec2) -> f32 {
         world.motion(self.booster.body()).map_or(0.0, |pose| {
             pose.position.distance_to(planet_center) - self.origin_radius
@@ -3271,16 +3286,16 @@ impl SurfaceSortieState {
         (clear, depth)
     }
 
-    fn crew_launch_view_for(&self, player: usize) -> Option<CrewLaunchView<'_>> {
-        let heavy = self.world.terrain.heavy_launch(player)?;
-        let tank = heavy.tank.as_ref()?;
-        Some(CrewLaunchView {
-            pad: heavy.pad,
-            booster: &heavy.booster,
-            tank,
-            feedstock: &heavy.feedstock,
-            airborne: heavy.flight.is_some(),
-        })
+    fn combined_fuel_feedstock(&self, player: usize) -> Vec<LooseWood> {
+        let Some(heavy) = self.world.terrain.heavy_launch(player) else {
+            return Vec::new();
+        };
+        let mut combined = heavy.feedstock.clone();
+        combined.extend(self.world.terrain.evergreens.fuel_offcuts(
+            &self.world.physics.world,
+            super::evergreen::EVERGREEN_FUEL_MIN_MASS,
+        ));
+        combined
     }
 
     /// Hand off the crewed heavy launch complex to the canonical autonomous
@@ -3290,7 +3305,16 @@ impl SurfaceSortieState {
     }
 
     pub fn crew_launch_controller_for(&self, player: usize) -> Option<CrewLauncher> {
-        let view = self.crew_launch_view_for(player)?;
+        let heavy = self.world.terrain.heavy_launch(player)?;
+        let tank = heavy.tank.as_ref()?;
+        let feedstock = self.combined_fuel_feedstock(player);
+        let view = CrewLaunchView {
+            pad: heavy.pad,
+            booster: &heavy.booster,
+            tank,
+            feedstock: &feedstock,
+            airborne: heavy.flight.is_some(),
+        };
         Some(CrewLauncher::resume(
             view,
             self.pilots.get(player)?.body()?,
@@ -3309,7 +3333,16 @@ impl SurfaceSortieState {
         player: usize,
         launcher: &mut CrewLauncher,
     ) -> Option<[Action; 3]> {
-        let view = self.crew_launch_view_for(player)?;
+        let heavy = self.world.terrain.heavy_launch(player)?;
+        let tank = heavy.tank.as_ref()?;
+        let feedstock = self.combined_fuel_feedstock(player);
+        let view = CrewLaunchView {
+            pad: heavy.pad,
+            booster: &heavy.booster,
+            tank,
+            feedstock: &feedstock,
+            airborne: heavy.flight.is_some(),
+        };
         let pilot = self.pilots.get(player)?;
         let mut input = launcher.decide(
             view,
@@ -3382,7 +3415,9 @@ impl SurfaceSortieState {
         let heavy = self.world.terrain.heavy_launch(player)?;
         let world = &self.world.physics.world;
         let sled_pose = world.motion(heavy.pad.sled.body())?;
-        let booster_pose = world.motion(heavy.booster.body())?;
+        let booster_pose_opt = world.motion(heavy.booster.body());
+        let booster_present = booster_pose_opt.is_some();
+        let booster_pose = booster_pose_opt.unwrap_or(sled_pose);
         let tank_pose = heavy.tank.as_ref().and_then(|t| world.motion(t.body()));
         let pilot_seat = self.pilots.get(player)?;
         let pilot = pilot_seat.body();
@@ -3393,10 +3428,11 @@ impl SurfaceSortieState {
         let planet_center = self.world.planets[heavy.planet].position;
         let queries_ok = !self.world.physics.material_queries_dirty;
         let sled_locked = heavy.pad.sled_locked(world);
-        let mounted = heavy
-            .tank
-            .as_ref()
-            .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
+        let mounted = booster_present
+            && heavy
+                .tank
+                .as_ref()
+                .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
         let harnessed = heavy
             .tank
             .as_ref()
@@ -3483,6 +3519,7 @@ impl SurfaceSortieState {
                 world,
                 &heavy.feedstock,
                 &heavy.ore_boulders,
+                &self.world.terrain.salvage.ingots,
                 active_foundry_recipe,
                 pad_pose,
                 deck_half,
@@ -3544,11 +3581,17 @@ impl SurfaceSortieState {
                     })
                 }));
         let scratch_deploy_ready = self.scratch_deploy_ready(player);
+        let timber_fuel = self
+            .world
+            .terrain
+            .evergreens
+            .fuel_offcuts(world, super::evergreen::EVERGREEN_FUEL_MIN_MASS);
         let ore_on_gantry = if deck_bolted {
             pad_pose.map_or(0, |(origin, up, right)| {
                 heavy
                     .feedstock
                     .iter()
+                    .chain(timber_fuel.iter())
                     .filter(|piece| {
                         if held_collider == Some(solid(**piece)) {
                             return false;
@@ -3719,7 +3762,8 @@ impl SurfaceSortieState {
         } else {
             false
         };
-        let tank_aligned = if sled_locked
+        let tank_aligned = if booster_present
+            && sled_locked
             && tank_cast
             && !mounted
             && heavy.flight.is_none()
@@ -3796,9 +3840,10 @@ impl SurfaceSortieState {
         Some(HeavyLaunchObservation {
             sled: sled_pose.position,
             sled_angle: sled_pose.angle,
+            booster_present,
             booster: booster_pose.position,
             booster_angle: booster_pose.angle,
-            gimbal: if heavy.burning {
+            gimbal: if booster_present && heavy.burning {
                 heavy.booster.last_gimbal()
             } else {
                 0.0
@@ -3827,14 +3872,15 @@ impl SurfaceSortieState {
             sled_locked,
             mounted,
             harnessed,
-            ready: queries_ok
+            ready: booster_present
+                && queries_ok
                 && heavy.flight.is_none()
                 && heavy
                     .tank
                     .as_ref()
                     .zip(pilot)
                     .is_some_and(|(t, body)| heavy.pad.ready(body, world, &heavy.booster, t)),
-            exhaust_clear: queries_ok && heavy.booster.exhaust_clear(world),
+            exhaust_clear: booster_present && queries_ok && heavy.booster.exhaust_clear(world),
             broken: all_joints
                 .into_iter()
                 .flatten()
@@ -3873,7 +3919,7 @@ impl SurfaceSortieState {
             locking_sled: !anchoring_sill && !bolting_gantry && heavy.tool.locking_sled(),
             pressing_fuel: !anchoring_sill && !bolting_gantry && heavy.tool.pressing_fuel(),
             harnessing: !anchoring_sill && !bolting_gantry && heavy.tool.harnessing(),
-            feedstock_count: heavy.feedstock.len(),
+            feedstock_count: heavy.feedstock.len() + timber_fuel.len(),
             height: heavy.height(world, planet_center),
             apogee: heavy.apogee,
             speed: heavy.speed,
@@ -3917,6 +3963,8 @@ impl SurfaceSortieState {
         let pilot = &mut self.pilots[player];
         let physics = &mut self.world.physics;
         let terrain_wood = &mut self.world.terrain.wood;
+        let salvage = &mut self.world.terrain.salvage;
+        let evergreens = &mut self.world.terrain.evergreens;
         let Some(heavy) = self
             .world
             .terrain
@@ -4476,6 +4524,7 @@ impl SurfaceSortieState {
                     ground,
                     feedstock,
                     ore_boulders,
+                    &salvage.ingots,
                     candidate_recipe,
                     pad_origin,
                     pad_up,
@@ -4486,19 +4535,16 @@ impl SurfaceSortieState {
                 )
             };
             if let Some(req) = cast_req {
-                // Strictly mass-conserving pour: consume the 75 kg ore boulder
-                // before inserting the cast hardware rigid body (`<= 72 kg`) or
-                // crediting refined minerals into the planet's live base ledger.
-                physics.world.remove_entity(req.boulder_id);
-                if req.boulder_index < heavy.feedstock.len()
-                    && heavy.feedstock[req.boulder_index].body.entity == req.boulder_id
-                {
-                    heavy.feedstock.remove(req.boulder_index);
-                } else {
-                    heavy.feedstock.retain(|p| p.body.entity != req.boulder_id);
+                // Strictly mass-conserving pour: consume the staged ore boulder
+                // or salvaged alloy ingot(s) (`sum(input) >= output_mass`) before
+                // inserting the cast hardware rigid body or crediting minerals.
+                for id in req.consumed.ids().into_iter().flatten() {
+                    physics.world.remove_entity(id);
+                    heavy.feedstock.retain(|p| p.body.entity != id);
+                    heavy.ore_boulders.remove(&id);
+                    terrain_wood.remove(&id);
+                    salvage.remove_entity(id);
                 }
-                heavy.ore_boulders.remove(&req.boulder_id);
-                terrain_wood.remove(&req.boulder_id);
                 let ids = heavy.ids;
                 match req.recipe {
                     super::foundry::FoundryRecipe::FrontPier => {
@@ -4695,6 +4741,10 @@ impl SurfaceSortieState {
             return;
         };
         let world = &mut physics.world;
+        if !world.contains_body(heavy.booster.body()) {
+            heavy.tool.interrupt(false);
+            return;
+        }
         if allow_repair
             && let Some(stage) = heavy.pad.payload
             && world
@@ -4703,20 +4753,45 @@ impl SurfaceSortieState {
         {
             let _ = world.remove_connection(stage.clamp);
         }
-        if let Some(consumed) = heavy.tool.work_heavy_launch(
-            heavy.pad,
-            &heavy.booster,
-            tank,
-            &heavy.feedstock,
-            body,
-            world,
-            pilot.facing,
-            true,
-            dt,
-        ) {
+        let timber_fuel = evergreens.fuel_offcuts(world, super::evergreen::EVERGREEN_FUEL_MIN_MASS);
+        let consumed = if salvage.ingots.is_empty() && timber_fuel.is_empty() {
+            heavy.tool.work_heavy_launch(
+                heavy.pad,
+                &heavy.booster,
+                tank,
+                &heavy.feedstock,
+                body,
+                world,
+                pilot.facing,
+                true,
+                dt,
+            )
+        } else {
+            let mut combined = heavy.feedstock.clone();
+            for ingot in salvage.ingots.values() {
+                if ingot.mass + 1e-5 >= super::salvage::SALVAGE_INGOT_MASS {
+                    combined.push(ingot.piece);
+                }
+            }
+            combined.extend(timber_fuel);
+            heavy.tool.work_heavy_launch(
+                heavy.pad,
+                &heavy.booster,
+                tank,
+                &combined,
+                body,
+                world,
+                pilot.facing,
+                true,
+                dt,
+            )
+        };
+        if let Some(consumed) = consumed {
             heavy.feedstock.retain(|p| p.body.entity != consumed);
             heavy.ore_boulders.remove(&consumed);
             terrain_wood.remove(&consumed);
+            salvage.remove_entity(consumed);
+            evergreens.remove_offcut(consumed);
         }
     }
 

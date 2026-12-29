@@ -788,3 +788,60 @@ fn changing_the_flag_on_a_planted_planet_preserves_soil_and_living_tissue() {
     idle(&mut game, 60);
     assert_eq!(game.grass_observation().unwrap().tick, grass.tick + 1);
 }
+
+#[test]
+fn a_capture_during_grass_recovery_changes_only_the_flag_and_ownership() {
+    let mut game = SurfaceSortieScenario::init_material_match(42);
+    game.enable_seeded_atmospheres(42);
+    game.enable_seeded_planet_water(42);
+    game.enable_match_plants_with_climate(engine_common::MatchClimate::Mild);
+    game.world
+        .queue_planet_edit(
+            2,
+            engine_terrain::TerrainEdit {
+                brush: engine_terrain::Brush::Circle {
+                    center: engine_terrain::CellCoord::new(92, 2),
+                    radius: 0,
+                },
+                mode: engine_terrain::EditMode::Remove,
+            },
+        )
+        .unwrap();
+    idle(&mut game, 135);
+    let o = game.grass_observation().unwrap();
+    assert!(o.rooting[0].growth_ms > 0);
+    let mut unclaimed = game.clone();
+    SurfaceSortieScenario::place_capture_trial_flag(&mut game, 2, P1, 0.);
+    let anchor = game.claims[2].flag.unwrap().anchor;
+    for expected in [None, Some(P2.index())] {
+        game.claims[2].update(
+            &mut game.world.planets[2].owner_id,
+            motion::SurfaceFrame::read(&game.world.physics, 2),
+            &[Claimant {
+                player: P2,
+                planet: Some(2),
+                status: PlanetClaimStatus::Ready,
+                anchor: Some(anchor),
+            }],
+            [SurfaceOpposition::default(); SPACEWARS_PLAYER_COUNT],
+            Duration::from_secs(3),
+        );
+        assert_eq!(game.world.planets[2].owner_id, expected);
+        assert_eq!(game.grass_observation().unwrap(), o);
+    }
+    assert_eq!(game.committed_owner(2), Some(P2));
+    idle(&mut game, 45);
+    idle(&mut unclaimed, 45);
+    // The captured planet adds colliders. Query visit counts may differ.
+    // Compare the light that reached each shoot and the actual plants.
+    let a = game.grass_observation().unwrap();
+    let b = unclaimed.grass_observation().unwrap();
+    assert_eq!(a.sunlight.unwrap().samples, b.sunlight.unwrap().samples);
+    assert_eq!(a.tissues, b.tissues);
+    assert_eq!(a.connections, b.connections);
+    assert_eq!(
+        (a.accepted, a.growth, a.loss),
+        (b.accepted, b.growth, b.loss)
+    );
+    assert_eq!((a.recovered, b.recovered), (1, 1));
+}

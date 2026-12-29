@@ -37,7 +37,7 @@ usage() {
         '  --warmup N        Warm-up seconds, excluded from report (default: 2)' \
         '  --width N         Logical viewport width (default: 1024)' \
         '  --height N        Logical viewport height (default: 768)' \
-        '  --cases LIST      Comma-separated case IDs (default: all seventeen)' \
+        '  --cases LIST      Comma-separated case IDs (grass-recovery is opt-in)' \
         '  --recipe NAME     Fixed Marquee recipe (default: clock-wave)' \
         '  --seed N          Fixed seed (default: 7)' \
         '  --theme NAME      normal, christmas, or turning between them (default: normal)' \
@@ -73,7 +73,7 @@ IFS=, read -r -a bench_case_list <<< "$bench_cases"
 declare -A bench_seen_cases=()
 for bench_case in "${bench_case_list[@]}"; do
     case "$bench_case" in
-        idle|falling|color-cycle|meltdown|duck|marquee|digit-slide|rain|aquarium|grass|residents|spider|tanks|crow|flock|rain-crow|rain-flock) ;;
+        idle|falling|color-cycle|meltdown|duck|marquee|digit-slide|rain|aquarium|grass|grass-recovery|residents|spider|tanks|crow|flock|rain-crow|rain-flock) ;;
         *) printf 'Unknown case: %s\n' "$bench_case" >&2; exit 2 ;;
     esac
     if [[ -n "${bench_seen_cases[$bench_case]:-}" ]]; then

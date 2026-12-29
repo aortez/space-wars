@@ -47,6 +47,168 @@ pub(crate) fn render_loose(
 ) {
     for wood in state.terrain.wood.values() {
         let pose = state.physics.world.motion(wood.body).expect("loose wood");
+        if let Some(wreck) = state.terrain.salvage.wrecks.get(&wood.body.entity) {
+            let hx = wood.half.x;
+            let hy = wood.half.y;
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
+            // Charred angled hull silhouette with scorched faction stripe and cut seam.
+            let hull = [
+                Vec2::new(-hx, -hy),
+                Vec2::new(hx * 0.92, -hy),
+                Vec2::new(hx, -hy * 0.25),
+                Vec2::new(hx * 0.84, hy),
+                Vec2::new(-hx * 0.88, hy * 0.92),
+                Vec2::new(-hx, hy * 0.15),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: hull.into_iter().map(to_world).collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.17, 0.19, 0.22))),
+                    stroke: Some(Stroke::new(RenderColor::rgb(0.42, 0.36, 0.30), 1.4)),
+                }),
+            );
+            let stripe_col = RenderColor::rgb(
+                wreck.color.r * 0.55 + 0.10,
+                wreck.color.g * 0.55 + 0.10,
+                wreck.color.b * 0.55 + 0.10,
+            );
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Line(engine_common::RenderLine::new(
+                    to_world(Vec2::new(-hx * 0.72, -hy * 0.20)),
+                    to_world(Vec2::new(hx * 0.72, -hy * 0.20)),
+                    Stroke::new(stripe_col, 2.0),
+                )),
+            );
+            // Warm amber torch-cut seam across the damaged armor plate.
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Line(engine_common::RenderLine::new(
+                    to_world(Vec2::new(-hx * 0.14, -hy * 0.78)),
+                    to_world(Vec2::new(hx * 0.14, hy * 0.78)),
+                    Stroke::new(RenderColor::rgba(0.95, 0.58, 0.20, 0.80), 1.4),
+                )),
+            );
+            continue;
+        }
+        if let Some(ingot) = state.terrain.salvage.ingots.get(&wood.body.entity) {
+            let hx = wood.half.x;
+            let hy = wood.half.y;
+            let c = 0.74;
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
+            let billet = [
+                Vec2::new(-hx, -hy * c),
+                Vec2::new(-hx * c, -hy),
+                Vec2::new(hx * c, -hy),
+                Vec2::new(hx, -hy * c),
+                Vec2::new(hx, hy * c),
+                Vec2::new(hx * c, hy),
+                Vec2::new(-hx * c, hy),
+                Vec2::new(-hx, hy * c),
+            ];
+            let body_col = if ingot.mass >= 0.070 {
+                RenderColor::rgb(0.46, 0.56, 0.66)
+            } else {
+                RenderColor::rgb(0.40, 0.49, 0.58)
+            };
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: billet.into_iter().map(to_world).collect(),
+                    fill: Some(Fill::new(body_col)),
+                    stroke: Some(Stroke::new(RenderColor::rgb(0.98, 0.64, 0.24), 1.6)),
+                }),
+            );
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Line(engine_common::RenderLine::new(
+                    to_world(Vec2::new(-hx * 0.58, hy * 0.25)),
+                    to_world(Vec2::new(hx * 0.58, hy * 0.25)),
+                    Stroke::new(RenderColor::rgb(0.80, 0.88, 0.94), 1.4),
+                )),
+            );
+            continue;
+        }
+        if let Some(scrap) = state.terrain.salvage.scrap.get(&wood.body.entity) {
+            let hx = wood.half.x;
+            let hy = wood.half.y;
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
+            let shape = if scrap.from_booster {
+                vec![
+                    Vec2::new(-hx, -hy),
+                    Vec2::new(hx, -hy),
+                    Vec2::new(hx * 0.72, hy),
+                    Vec2::new(-hx * 0.72, hy),
+                ]
+            } else {
+                vec![
+                    Vec2::new(-hx, -hy * 0.85),
+                    Vec2::new(hx * 0.85, -hy),
+                    Vec2::new(hx, hy * 0.65),
+                    Vec2::new(-hx * 0.70, hy),
+                ]
+            };
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: shape.into_iter().map(to_world).collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.14, 0.15, 0.17))),
+                    stroke: Some(Stroke::new(RenderColor::rgb(0.45, 0.34, 0.28), 1.2)),
+                }),
+            );
+            continue;
+        }
+        if state.terrain.evergreens.is_offcut(wood.body.entity) {
+            let (angle, half) = if wood.half.x < wood.half.y {
+                (
+                    pose.angle + std::f32::consts::FRAC_PI_2,
+                    Vec2::new(wood.half.y, wood.half.x),
+                )
+            } else {
+                (pose.angle, wood.half)
+            };
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(angle));
+            let hx = half.x;
+            let hy = half.y;
+            let block = [
+                Vec2::new(-hx, -hy),
+                Vec2::new(hx, -hy),
+                Vec2::new(hx, hy),
+                Vec2::new(-hx, hy),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: block.into_iter().map(to_world).collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.67, 0.41, 0.20))),
+                    stroke: Some(Stroke::new(RenderColor::rgb(0.45, 0.25, 0.12), 1.3)),
+                }),
+            );
+            // Freshly crosscut end-grain face distinguishing renewable timber fuel.
+            let cut_face = [
+                Vec2::new(hx - 0.07, -hy),
+                Vec2::new(hx, -hy),
+                Vec2::new(hx, hy),
+                Vec2::new(hx - 0.07, hy),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon::filled(
+                    cut_face.into_iter().map(to_world).collect(),
+                    RenderColor::rgb(0.97, 0.75, 0.40),
+                )),
+            );
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Line(engine_common::RenderLine::new(
+                    to_world(Vec2::new(-hx * 0.72, 0.0)),
+                    to_world(Vec2::new(hx * 0.55, 0.0)),
+                    Stroke::new(RenderColor::rgb(0.84, 0.56, 0.28), 1.2),
+                )),
+            );
+            continue;
+        }
         let is_ore = state
             .terrain
             .heavy_launches

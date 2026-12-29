@@ -1,7 +1,7 @@
 use super::*;
 use crate::grass::{
     ClockPlants, SoilHabitat,
-    residents::{OpticalScene, optical_polygons},
+    residents::{OpticalScene, OpticalWorld, optical_polygons},
 };
 use engine_core::{
     lighting::{LightId, MAX_RECEIVERS, Receiver},
@@ -148,7 +148,7 @@ impl Evergreen {
         let scene = OpticalScene {
             footprints: &[],
             polygons: &polygons,
-            geometry: Some(&geometry),
+            geometry: Some(OpticalWorld::Room(&geometry)),
             transparent: &transparent,
         };
         for tree in grove {

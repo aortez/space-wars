@@ -45,6 +45,11 @@ pub struct WorldOccluders<'a> {
     pub transparent: &'a [ColliderId],
 }
 
+enum Scene<'a> {
+    Ordinary(WorldOccluders<'a>),
+    Terrain,
+}
+
 /// One publication per completed tick, shared by every plant on this support.
 /// Borrowing root inputs prevents geometry/world mutation before physiology.
 /// Use one publisher for the entire admitted set, never one per query batch.
@@ -114,6 +119,39 @@ impl<'a, 'w> PlantLight<'a, 'w> {
         )
     }
 
+    /// One receiver batch on a large interpolated hill. The larger
+    /// compound-shape budget requires a small, opaque tissue set, without
+    /// external disks, transparent colliders or extra probes. Motion and
+    /// terrain edits make each completed step a new geometry generation.
+    /// For other moving carriers the host supplies the exact position and
+    /// resolves uptake separately. Check the body generation here as well.
+    pub fn publish_terrain(
+        publisher: &mut LightingPublisher,
+        tick: u64,
+        source: DirectionalSource,
+        roots: &'a RootUptake<'w>,
+        tissues: &[Tissue],
+        namespace: u64,
+        placed: &dyn Fn(&Tissue) -> Option<engine_core::Vec2>,
+    ) -> Result<Self, LightingError> {
+        if tissues.len() > lighting::MAX_RECEIVERS {
+            return Err(LightingError::Capacity);
+        }
+        Self::measure(
+            publisher,
+            tick,
+            tick,
+            source,
+            roots,
+            tissues,
+            namespace,
+            Scene::Terrain,
+            &[],
+            &|_| 0.0,
+            placed,
+        )
+    }
+
     /// Also measure light at up to MAX_PROBES distinct cells of the terrain,
     /// each sampled where a size-one blade there would sample; a cell inside
     /// solid geometry reads dark. Probes shade nothing; a tree reads them to
@@ -136,19 +174,54 @@ impl<'a, 'w> PlantLight<'a, 'w> {
         transmits: &dyn Fn(&Tissue) -> f32,
         placed: &dyn Fn(&Tissue) -> Option<engine_core::Vec2>,
     ) -> Result<Self, LightingError> {
-        if occluders.tick != tick {
-            return Err(LightingError::Stale);
-        }
-        if occluders.geometry_generation != geometry_generation {
-            return Err(LightingError::GeometryGeneration);
-        }
+        Self::measure(
+            publisher,
+            tick,
+            geometry_generation,
+            source,
+            roots,
+            tissues,
+            namespace,
+            Scene::Ordinary(occluders),
+            probes,
+            transmits,
+            placed,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn measure(
+        publisher: &mut LightingPublisher,
+        tick: u64,
+        geometry_generation: u64,
+        source: DirectionalSource,
+        roots: &'a RootUptake<'w>,
+        tissues: &[Tissue],
+        namespace: u64,
+        scene: Scene<'_>,
+        probes: &[[i32; 2]],
+        transmits: &dyn Fn(&Tissue) -> f32,
+        placed: &dyn Fn(&Tissue) -> Option<engine_core::Vec2>,
+    ) -> Result<Self, LightingError> {
+        let external = match &scene {
+            Scene::Terrain => &[][..],
+            Scene::Ordinary(occluders) => {
+                if occluders.tick != tick {
+                    return Err(LightingError::Stale);
+                }
+                if occluders.geometry_generation != geometry_generation {
+                    return Err(LightingError::GeometryGeneration);
+                }
+                occluders.footprints
+            }
+        };
         if publisher.snapshot().is_some_and(|previous| {
             tick <= previous.tick() || geometry_generation < previous.geometry_generation()
         }) {
             return Err(LightingError::Stale);
         }
         if tissues.len() > MAX_TISSUES
-            || occluders.footprints.len() > MAX_TISSUES - tissues.len()
+            || external.len() > MAX_TISSUES - tissues.len()
             || probes.len() > MAX_PROBES
         {
             return Err(LightingError::Capacity);
@@ -184,11 +257,23 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             if !identities.insert(tissue.id) {
                 return Err(LightingError::ConflictingIdentity);
             }
-            if tissue.size == 0 || tissue.support != Some(roots.assembly.plant_support()) {
+            // A loose clipping can shade and receive light only at its
+            // actual pose. Never treat its old cell as a current support.
+            let placement = placed(tissue);
+            let attached = tissue.support.is_some_and(|s| {
+                use crate::world::{BodyId, BodyRole, PhysicsId};
+                let body = BodyId::new(PhysicsId::new(s.body), BodyRole::PRIMARY);
+                s == roots.assembly.plant_support()
+                    || (matches!(scene, Scene::Terrain)
+                        && placement.is_some()
+                        && crate::grass::transfer::body_support(roots.world, body) == Some(s))
+            });
+            if tissue.size == 0 || !(attached || (tissue.support.is_none() && placement.is_some()))
+            {
                 return Err(LightingError::InvalidInput);
             }
             let (mut center, mut footprint) = disk(roots, &motion, tissue, namespace);
-            if let Some(at) = placed(tissue) {
+            if let Some(at) = placement {
                 if !(at.x.is_finite() && at.y.is_finite()) {
                     return Err(LightingError::InvalidInput);
                 }
@@ -228,7 +313,7 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             }
             shoots.push(tissue);
         }
-        footprints.extend_from_slice(occluders.footprints);
+        footprints.extend_from_slice(external);
         let blade = roots.terrain.cell_size() * 0.25;
         let probe_receivers: Vec<Receiver> = probes
             .iter()
@@ -238,9 +323,12 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             })
             .collect();
         let geometry = roots.world.query_snapshot();
-        let visibility = geometry
-            .lighting_visibility(&footprints, occluders.transparent)?
-            .with_translucent(&translucent)?;
+        let visibility = match scene {
+            Scene::Terrain => geometry.terrain_lighting_visibility(&footprints)?,
+            Scene::Ordinary(occluders) => geometry
+                .lighting_visibility(&footprints, occluders.transparent)?
+                .with_translucent(&translucent)?,
+        };
         let measured = if probes.is_empty() {
             Vec::new()
         } else {

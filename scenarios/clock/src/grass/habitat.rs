@@ -898,3 +898,18 @@ impl SoilHabitat {
         }
     }
 }
+
+impl SoilHabitat {
+    /// A detached column can still feed its own roots until export. It is
+    /// no longer a landing site, even when a panel closes underneath it.
+    pub(super) fn bank(&self, x: i32) -> Option<super::surfaces::Surface> {
+        if self.falling.contains_key(&x) {
+            return None;
+        }
+        self.surface_at(x)
+    }
+
+    pub(super) fn surface_line(&self) -> f32 {
+        self.floor_y
+    }
+}

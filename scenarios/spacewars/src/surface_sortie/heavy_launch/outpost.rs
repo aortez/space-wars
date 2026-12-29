@@ -213,6 +213,7 @@ impl ForwardOutpost {
     pub(crate) fn observe(
         &self,
         physics: &physics::SpacewarsPhysics,
+        salvage_ingots: &std::collections::BTreeMap<PhysicsId, super::super::salvage::SalvageIngot>,
         frame: motion::SurfaceFrame,
         base_operational: bool,
         base_needs_minerals: bool,
@@ -226,6 +227,7 @@ impl ForwardOutpost {
             world,
             &self.feedstock,
             &self.ore_boulders,
+            salvage_ingots,
             active_recipe,
             Some(pad_pose),
             deck_half,
@@ -1099,6 +1101,7 @@ impl SurfaceSortieState {
                 self.base_waiting_for_minerals_for(outpost.planet, owner_id);
             if let Some(obs) = outpost.observe(
                 &self.world.physics,
+                &self.world.terrain.salvage.ingots,
                 frame,
                 base_operational,
                 base_needs_minerals,
@@ -1204,6 +1207,7 @@ impl SurfaceSortieState {
         };
         let physics = &mut self.world.physics;
         let terrain_wood = &mut self.world.terrain.wood;
+        let salvage = &mut self.world.terrain.salvage;
         let outpost = &mut self.world.terrain.forward_outposts[outpost_idx];
 
         // 2a. Anchor unbolted DefenseTurret on surviving solid bedrock.
@@ -1239,6 +1243,7 @@ impl SurfaceSortieState {
             planet_body,
             &outpost.feedstock,
             &outpost.ore_boulders,
+            &salvage.ingots,
             active_recipe,
             pad_origin,
             pad_up,
@@ -1248,11 +1253,12 @@ impl SurfaceSortieState {
             dt,
         );
         if let Some(req) = cast {
-            physics.world.remove_entity(req.boulder_id);
-            terrain_wood.remove(&req.boulder_id);
-            outpost.ore_boulders.remove(&req.boulder_id);
-            if req.boulder_index < outpost.feedstock.len() {
-                outpost.feedstock.remove(req.boulder_index);
+            for id in req.consumed.ids().into_iter().flatten() {
+                physics.world.remove_entity(id);
+                terrain_wood.remove(&id);
+                outpost.ore_boulders.remove(&id);
+                outpost.feedstock.retain(|p| p.body.entity != id);
+                salvage.remove_entity(id);
             }
             let ids = outpost.ids;
             match req.recipe {
@@ -1718,10 +1724,16 @@ const EMERGENCY_UPGRADE_HOSTILE_RANGE: f32 = 95.0;
 /// Canonical autonomous stages for establishing, arming, hardening, and
 /// operating a forward Field Foundry outpost on a claimed planet using
 /// ordinary controls.
+/// Maximum range from an outpost's Field Foundry hearth within which
+/// `ForwardOutpostBuilder` actively harvests battlefield wrecks / salvaged
+/// alloy ingots before quarrying fresh planetary ore.
+const OUTPOST_SALVAGE_RANGE: f32 = 18.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForwardOutpostStage {
     DeployFoundry,
+    SalvageWreck,
     MineOre,
     HaulOre,
     SmeltTurret,
@@ -2477,7 +2489,28 @@ impl ForwardOutpostBuilder {
         let owner_id = pilot.owner;
         let base_needs_minerals = state.base_needs_minerals_for(self.planet, owner_id);
         let base_waiting_minerals = state.base_waiting_for_minerals_for(self.planet, owner_id);
+        let crucible = hearth_pos + pad_up * (FOUNDRY_HALF.y + 0.22);
+        let staged_salvage = state.staged_hopper_salvage_mass(crucible);
+        let has_any_salvage = state
+            .nearest_salvage_ingot_on_planet(
+                self.planet,
+                hearth_pos,
+                Some(crucible),
+                OUTPOST_SALVAGE_RANGE,
+                0.025,
+            )
+            .is_some()
+            || state
+                .nearest_cuttable_salvage_on_planet(
+                    self.planet,
+                    hearth_pos,
+                    OUTPOST_SALVAGE_RANGE,
+                    0.025,
+                )
+                .is_some();
         let has_ore_or_boulder = !outpost.feedstock.is_empty()
+            || has_any_salvage
+            || staged_salvage >= 0.025
             || state
                 .nearest_ore_cell_on_planet(self.planet, hearth_pos)
                 .is_some();
@@ -2490,16 +2523,22 @@ impl ForwardOutpostBuilder {
             && has_ore_or_boulder
             && (!self.reboard_when_done
                 || self.elapsed_ticks < CANOPY_TIME_CUTOFF
-                || !outpost.feedstock.is_empty())
+                || !outpost.feedstock.is_empty()
+                || has_any_salvage)
         {
             Some(FoundryRecipe::FoundryCanopy)
         } else if self.smelt_minerals
-            && (base_waiting_minerals || (base_needs_minerals && !outpost.feedstock.is_empty()))
+            && (base_waiting_minerals
+                || (base_needs_minerals
+                    && (!outpost.feedstock.is_empty()
+                        || has_any_salvage
+                        || staged_salvage >= 0.025)))
             && ingots_smelted < MAX_INGOTS_PER_SORTIE
             && has_ore_or_boulder
             && (!self.reboard_when_done
                 || self.elapsed_ticks < MINERAL_TIME_CUTOFF
-                || !outpost.feedstock.is_empty())
+                || !outpost.feedstock.is_empty()
+                || has_any_salvage)
         {
             Some(FoundryRecipe::MineralIngot)
         } else {
@@ -2518,15 +2557,16 @@ impl ForwardOutpostBuilder {
             return (action, fasten_held, mining);
         };
 
-        // Check if an ore boulder is already staged in the hopper for `target_recipe`.
-        let hopper_boulder = outpost.foundry.hopper_ore_boulder(
+        // Check if ore or salvaged alloy ingot(s) are already staged in the hopper for `target_recipe`.
+        let hopper_charge = outpost.foundry.hopper_feedstock(
             world,
             &outpost.feedstock,
             &outpost.ore_boulders,
+            &state.world.terrain.salvage.ingots,
             target_recipe.output_mass(),
             pad_up,
         );
-        if let Some((_, boulder_id, _)) = hopper_boulder {
+        if let Some(charge) = hopper_charge {
             self.stage = match target_recipe {
                 FoundryRecipe::DefenseTurret => ForwardOutpostStage::SmeltTurret,
                 FoundryRecipe::FoundryCanopy => ForwardOutpostStage::SmeltCanopy,
@@ -2559,7 +2599,7 @@ impl ForwardOutpostBuilder {
                 world,
                 outpost.ids.foundry,
                 target_recipe,
-                Some(boulder_id),
+                Some(charge),
                 pad_origin,
                 pad_up,
                 pad_right,
@@ -2610,11 +2650,63 @@ impl ForwardOutpostBuilder {
             return (action, fasten_held, mining);
         }
 
-        // If a calved ore boulder exists, haul it to the hearth hopper.
-        if let Some((boulder_id, b_pos)) = outpost.feedstock.iter().find_map(|piece| {
-            let p = world.motion(piece.body)?.position;
-            Some((piece.body.entity, p))
-        }) {
+        // If a calved ore boulder OR a qualifying salvaged alloy ingot/plate
+        // exists off the hearth, haul it onto the hearth hopper first.
+        let min_needed = (target_recipe.output_mass() - staged_salvage).max(0.025);
+        let haul_target = state
+            .nearest_salvage_ingot_on_planet(
+                self.planet,
+                hearth_pos,
+                Some(crucible),
+                OUTPOST_SALVAGE_RANGE,
+                min_needed,
+            )
+            .map(|(id, pos, _)| (id, pos))
+            .or_else(|| {
+                // If we hold a smaller salvage plate (45 kg) and another plate
+                // or cuttable wreck can pair with it to reach 72 kg, stage it!
+                let have_second_plate = state
+                    .world
+                    .terrain
+                    .salvage
+                    .ingots
+                    .values()
+                    .filter(|i| {
+                        world.motion(i.piece.body).is_some_and(|m| {
+                            m.position.distance_to(hearth_pos) <= OUTPOST_SALVAGE_RANGE
+                        })
+                    })
+                    .count()
+                    >= 2
+                    || state
+                        .nearest_cuttable_salvage_on_planet(
+                            self.planet,
+                            hearth_pos,
+                            OUTPOST_SALVAGE_RANGE,
+                            super::super::salvage::SALVAGE_PLATE_MASS,
+                        )
+                        .is_some();
+                if staged_salvage <= 1e-4 && have_second_plate {
+                    state
+                        .nearest_salvage_ingot_on_planet(
+                            self.planet,
+                            hearth_pos,
+                            Some(crucible),
+                            OUTPOST_SALVAGE_RANGE,
+                            super::super::salvage::SALVAGE_PLATE_MASS,
+                        )
+                        .map(|(id, pos, _)| (id, pos))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                outpost.feedstock.iter().find_map(|piece| {
+                    let p = world.motion(piece.body)?.position;
+                    Some((piece.body.entity, p))
+                })
+            });
+        if let Some((boulder_id, b_pos)) = haul_target {
             self.stage = ForwardOutpostStage::HaulOre;
             let hopper = hearth_pos + pad_up * (FOUNDRY_HALF.y + 0.28);
             let standing_on_boulder = suit
@@ -2744,6 +2836,68 @@ impl ForwardOutpostBuilder {
                 action.brake_held = true;
                 self.toggle_cooldown = 12;
                 self.grip_attempts = self.grip_attempts.wrapping_add(1);
+            }
+            return (action, fasten_held, mining);
+        }
+
+        // If a cuttable battlefield wreck or spent HeavyBooster lies near the
+        // outpost, walk over and plasma torch-cut an alloy ingot from it before
+        // quarrying fresh planetary ore.
+        let cut_min_yield = if staged_salvage + super::super::salvage::SALVAGE_PLATE_MASS + 1e-5
+            >= target_recipe.output_mass()
+        {
+            super::super::salvage::SALVAGE_PLATE_MASS
+        } else {
+            min_needed
+        };
+        if let Some((_wreck_id, wreck_pos, _kind)) = state.nearest_cuttable_salvage_on_planet(
+            self.planet,
+            hearth_pos,
+            OUTPOST_SALVAGE_RANGE,
+            cut_min_yield,
+        ) {
+            self.stage = ForwardOutpostStage::SalvageWreck;
+            self.carry = None;
+            self.carry_settled_ticks = 0;
+            if held_entity.is_some() {
+                if self.toggle_cooldown == 0 {
+                    action.brake_held = true;
+                    self.toggle_cooldown = 10;
+                }
+                return (action, fasten_held, mining);
+            }
+            let w_up = (wreck_pos - frame.position).normalized();
+            let arc_angle =
+                libm::atan2f(suit_up.x * w_up.y - suit_up.y * w_up.x, suit_up.dot(w_up));
+            let dx = -arc_angle * outpost.surface_radius;
+            let dist = suit.motion.position.distance_to(wreck_pos);
+            let cutting = state
+                .salvage_observation(self.player)
+                .is_some_and(|s| s.cutting);
+            if dist > super::super::salvage::TORCH_REACH_RANGE - 0.35 && !cutting {
+                if self.hop_ticks > 0 {
+                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
+                    return (action, fasten_held, mining);
+                }
+                action.horizontal = dx.signum() * 0.85;
+                if (dx - self.last_x).abs() < 0.01 {
+                    self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+                } else {
+                    self.stuck_ticks = 0;
+                }
+                self.last_x = dx;
+                if self.stuck_ticks > 18 && suit.grounded() && jetpack_charge >= 0.45 {
+                    self.hop_ticks = 22;
+                    self.stuck_ticks = 0;
+                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
+                }
+            } else if suit.grounded()
+                && suit.relative_speed.abs() <= 0.20
+                && (cutting || jetpack_charge >= 0.72)
+            {
+                self.hop_ticks = 0;
+                self.stuck_ticks = 0;
+                fasten_held = true;
             }
             return (action, fasten_held, mining);
         }

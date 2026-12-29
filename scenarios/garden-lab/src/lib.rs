@@ -23,6 +23,7 @@ use engine_terrain::{
 };
 use std::{collections::BTreeMap, time::Duration};
 
+pub mod clippings;
 pub mod tree_bed;
 use tree_bed::next_light;
 pub use tree_bed::{
@@ -97,6 +98,12 @@ pub enum Command {
     Dig,
     Fill,
     SeedTrial,
+    ClippingTrial,
+    Lift,
+    Crush,
+    MoveSoil,
+    ShortStep,
+    Sweep,
 }
 impl Command {
     pub fn action(self) -> Action {
@@ -153,12 +160,18 @@ impl Command {
             Self::Dig,
             Self::Fill,
             Self::SeedTrial,
+            Self::ClippingTrial,
+            Self::Lift,
+            Self::Crush,
+            Self::MoveSoil,
+            Self::ShortStep,
+            Self::Sweep,
         ]
         .get(*v as usize)
         .copied()
     }
 }
-pub const CONTROLS: [(&str, Command); 25] = [
+pub const CONTROLS: [(&str, Command); 26] = [
     ("Pause / resume", Command::Pause),
     ("Single step", Command::Step),
     ("Faster (max 16x)", Command::Faster),
@@ -182,6 +195,7 @@ pub const CONTROLS: [(&str, Command); 25] = [
     ("Break rock edge", Command::BreakRock),
     ("Remove rock", Command::RemoveRock),
     ("Scrape moss strip", Command::ScrapeMoss),
+    ("Clipping trial (fresh bed)", Command::ClippingTrial),
     ("Grass seed trial (fresh bed, 4x)", Command::SeedTrial),
     ("Tree bed: a conifer beside grass", Command::TreeBed),
 ];
@@ -389,6 +403,7 @@ pub struct GardenLabState {
     pub plants: Plants,
     pub grass: Grass,
     pub seed_trial: bool,
+    pub clippings: Option<clippings::Trial>,
     /// Dirt moss on the bed, created only by deliberate placement.
     pub moss: Option<Moss>,
     pub moss_plan: Plan,
@@ -479,6 +494,10 @@ impl GardenLabState {
         self.world.step(1.0 / 60.0);
     }
     pub fn tick(&mut self) {
+        if self.clippings.is_some() {
+            self.advance_clippings((1_000_000_000 - self.pending_ns) / self.speed);
+            return;
+        }
         let before = self.plants.observe();
         if before.tick >= MAX_TICKS {
             return;
@@ -559,7 +578,11 @@ impl GardenLabState {
             roots: &roots,
             physiology: &roots,
         };
-        grass_plan(&self.grass, &self.plants.observe(), &env)
+        if self.clippings.is_some() {
+            clippings::Trial::plan(&self.grass, &self.plants.observe(), &env)
+        } else {
+            grass_plan(&self.grass, &self.plants.observe(), &env)
+        }
     }
     pub fn current_moss_plan(&self) -> Option<Plan> {
         let roots = self.roots();
@@ -709,12 +732,17 @@ impl GardenLabState {
             }
             return;
         }
+        let controls = if self.clippings.is_some() {
+            clippings::CONTROLS
+        } else {
+            &CONTROLS
+        };
         match c {
             Command::Previous => {
-                self.control = (self.control + CONTROLS.len() - 1) % CONTROLS.len()
+                self.control = (self.control + controls.len() - 1) % controls.len()
             }
-            Command::Next => self.control = (self.control + 1) % CONTROLS.len(),
-            Command::Activate => self.command(CONTROLS[self.control].1),
+            Command::Next => self.control = (self.control + 1) % controls.len(),
+            Command::Activate => self.command(controls[self.control].1),
             Command::MoreTissues => {
                 self.grass.traits.max_tissues = (self.grass.traits.max_tissues + 1).min(128)
             }
@@ -746,12 +774,25 @@ impl GardenLabState {
                 self.update_shade();
             }
             Command::Left | Command::Right => {
-                self.shade_x =
-                    (self.shade_x + if matches!(c, Command::Left) { -1 } else { 1 }).clamp(3, 13);
+                let (min, max) = if self.clippings.is_some() {
+                    (2, 22)
+                } else {
+                    (3, 13)
+                };
+                self.shade_x = (self.shade_x + if matches!(c, Command::Left) { -1 } else { 1 })
+                    .clamp(min, max);
                 self.update_shade();
             }
             Command::Inspect => self.inspect = !self.inspect,
             Command::Select => self.selected = self.selected.wrapping_add(1),
+            Command::ShortStep => {
+                if self.paused && self.clippings.is_some() {
+                    self.advance_clippings(200_000_000);
+                }
+            }
+            Command::Lift | Command::Sweep | Command::Crush | Command::MoveSoil => {
+                self.clipping_control(c)
+            }
             Command::Cut => {
                 let ids: Vec<_> = self
                     .plants
@@ -762,11 +803,18 @@ impl GardenLabState {
                     .map(|t| t.id)
                     .collect();
                 self.plants.remove_many(&ids).unwrap();
+                if let Some(trial) = &mut self.clippings {
+                    trial.retire(&ids);
+                }
             }
             // A fresh grass bed; the tree bed is its own and stays as it is.
-            Command::Reset | Command::SeedTrial => {
+            Command::Reset | Command::SeedTrial | Command::ClippingTrial => {
                 let tree_bed = self.tree_bed.take();
-                *self = GardenLabScenario::init((), self.seed);
+                *self = if c == Command::ClippingTrial {
+                    Self::clipping_trial(self.seed)
+                } else {
+                    GardenLabScenario::init((), self.seed)
+                };
                 self.tree_bed = tree_bed;
                 if c == Command::SeedTrial {
                     self.seed_trial = true;
@@ -868,6 +916,13 @@ impl GardenLabState {
         if self.paused || dt.is_zero() {
             return;
         }
+        if self.clippings.is_some() {
+            let ns = dt.as_nanos().min(u128::from(u64::MAX)) as u64;
+            let admitted = ns.min(MAX_CATCHUP * 1_000_000_000 / self.speed);
+            self.dropped_ms = self.dropped_ms.saturating_add((ns - admitted) / 1_000_000);
+            self.advance_clippings(admitted);
+            return;
+        }
         let incoming = dt.as_nanos().min(u128::from(u64::MAX / 16)) as u64 * self.speed;
         let total = self.pending_ns.saturating_add(incoming);
         let admitted = total.min(MAX_CATCHUP * TICK_MS * 1_000_000 + 999_999_999);
@@ -952,13 +1007,11 @@ fn brief(plan: &Plan) -> String {
     reasons.join("; ")
 }
 
-impl Scenario for GardenLabScenario {
-    type State = GardenLabState;
-    type Config = ();
-    fn init(_: (), seed: u64) -> GardenLabState {
+impl GardenLabState {
+    fn bed(seed: u64, trial: bool) -> GardenLabState {
         let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
         let terrain = Terrain::generate(
-            16,
+            if trial { 25 } else { 16 },
             8,
             1.0,
             vec![Material {
@@ -975,7 +1028,11 @@ impl Scenario for GardenLabScenario {
             &mut world,
             PhysicsId::new(1),
             BodySpec {
-                kind: BodyKind::Fixed,
+                kind: if trial {
+                    BodyKind::KinematicPosition
+                } else {
+                    BodyKind::Fixed
+                },
                 ..Default::default()
             },
             &terrain,
@@ -990,6 +1047,7 @@ impl Scenario for GardenLabScenario {
             plants: Plants::new(plants::grass::physiology(), seed).unwrap(),
             grass,
             seed_trial: false,
+            clippings: None,
             moss: None,
             moss_plan: Plan::default(),
             rock: None,
@@ -1016,6 +1074,9 @@ impl Scenario for GardenLabScenario {
             assembly,
             publisher: LightingPublisher::default(),
         };
+        if trial {
+            return state;
+        }
         let roots = state.roots();
         let env = GrassEnvironment {
             roots: &roots,
@@ -1025,6 +1086,13 @@ impl Scenario for GardenLabScenario {
         state.grass.plant(&mut plants, &env).unwrap();
         state.plants = plants;
         state
+    }
+}
+impl Scenario for GardenLabScenario {
+    type State = GardenLabState;
+    type Config = ();
+    fn init(_: (), seed: u64) -> GardenLabState {
+        GardenLabState::bed(seed, false)
     }
     fn step(s: &mut GardenLabState, actions: &[Action], dt: Duration) -> StepResult {
         for a in actions {
@@ -1044,6 +1112,9 @@ impl Scenario for GardenLabScenario {
         TickModel::FixedTimestep { hz: 60 }
     }
     fn render_frame(s: &GardenLabState) -> RenderFrame {
+        if let Some(trial) = &s.clippings {
+            return trial.render(s);
+        }
         if let Some(bed) = s.shown_tree_bed() {
             return bed.render_frame();
         }

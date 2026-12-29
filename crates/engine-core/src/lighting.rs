@@ -369,7 +369,7 @@ pub struct LightingCounters {
     pub rejected: u64,
     pub capacity_rejections: u64,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LightingPublisher {
     current: Option<std::sync::Arc<LightingSnapshot>>,
     counters: LightingCounters,

@@ -138,12 +138,20 @@
       "reason": "Full normal-speed resource shortage, dieback and retirement sequence; default-room admission/pause/disable/restart smoke stays on PRs."
     },
     {
+      "test": "clock::grass_recovery_keeps_the_original_clock_resident",
+      "reason": "The full suite follows the same clipping from launch to payment in both renderers. Clock grass controls and the headless recovery cases stay on PRs."
+    },
+    {
       "test": "clock::marquee_recipes_preview_pause_persist_and_restore_live_clock",
       "reason": "Repeated random recipes and complete lifecycle matrix; one preview/settings/recovery smoke and validation/save-failure checks stay on PRs."
     },
     {
       "test": "clock::rain_settings_preview_pause_cleanup_and_persistence",
       "reason": "Complete rain/floating/drain lifecycle; shared Clock settings and other fluid-event controls stay on PRs."
+    },
+    {
+      "test": "garden_lab::garden_lab_clippings_show_contact_and_paid_growth",
+      "reason": "The full suite drives the five-column clipping trial step by step through both renderers. Headless Garden Lab and shared rooting tests run on PRs."
     },
     {
       "test": "garden_lab::garden_lab_moss_surfaces_light_motion_and_support_loss_in_both_renderers",

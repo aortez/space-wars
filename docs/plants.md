@@ -402,9 +402,113 @@ query ceilings and support-loss accounting. These are deterministic headless
 claims. Garden Lab visuals, device captures, reproduction and evolution remain
 outside #211; no visible presentation or device performance is established here.
 
+## Recovery of uprooted grass (#349)
+
+The [clipping trial](garden-lab.md#clipping-trial),
+[Clock dirt banks](clock-grass-inspection.md#recovering-a-clipping-351),
+[planted Spacewars matches](#recovering-clippings-in-spacewars-352) and
+[Scorched duels](scorched-earth.md#when-a-clipping-takes-root-353) use
+[grass recovery](../crates/engine-core/src/plants/grass/rooting.rs).
+The Orbit fixture and the [Scorched hill trial](scorched-earth.md#grass-in-flight-310)
+keep loose clippings detached. A clipping
+keeps its living connections, tissue and organism IDs, grass policy
+`0x6772617373000002`, finite stores, health and deficit counters. A patch
+that keeps a living root in its soil continues on its support. A severed
+shoot has no tissue that can start a root.
+
+### Contact and time
+
+The [terrain adapter](../crates/engine-rapier/src/grass/rooting.rs) resolves
+a loose point in the chosen assembly's current body frame. The solid
+surface must own that cell and the host must identify its material as
+dirt. A body alone supplies nothing. The adapter subtracts the surface
+velocity at the point, including rotation, and transforms gravity into
+local up. The cell one step down is the candidate for a new root.
+
+A living root or runner must spend **0.5 physical seconds** on the same
+dirt. The initial limits are 0.20 cell widths per second of relative speed
+and 0.10 cell widths of drift from the first local sample. Each point
+must stay in its cell. These are engineering tolerances for the comparison.
+One cell is a metre in the lab. A moving clod can qualify. During a sliding
+pass a surviving root can draw its share of soil supply, even though the
+clipping cannot attach.
+
+Split intervals at contact changes, edits and biological tick boundaries.
+Pass the current loose points to `Recovery::advance` once per interval.
+Call `interrupt` on loss, including mining and refilling the same cell
+between samples. Use `remap` only for the same physical material tracked by
+an authoritative transfer. Loss, a new site, sliding or a blocked root
+cell discards uncommitted progress. A pause advances neither clock.
+
+The runtime integrates soil availability over each biological second
+before rounding and applying the ordinary root allowance and storage
+limits. Time already in contact belongs to that root across a transfer.
+A runner receives no soil intake. Light still reaches detached blades at
+their current positions. Inspecting a sample or rendering it changes no
+balance.
+
+### Payment and handoff
+
+After settling, one growth interval comes due at a time. At default traits
+this takes **one biological second**. The dots in the lab show the proposed
+tip. `Recovery::tick` applies ordinary intake, upkeep, deaths and the host's
+attached intents. It then considers one ready parent per surviving loose
+component in stable ID order. All members must fit on one current support.
+An ordinary `Grow` buys one size-two root for six units each of nutrients,
+water and chemical energy. The connected component pays, including when a
+neighbor has a richer store. Failure leaves its reserves after upkeep
+intact. A new root first draws soil supply in the following interval.
+
+On success, the host retires the returned members' loose motion once and
+keeps their current placement on the support. No new organism or physics
+joint is created. Later loss goes through the ordinary grass transfer path.
+A paid root can survive a second cut and grow another root below itself.
+In Garden Lab the bed limit counts every loose piece. Established turf
+grows first, then each new root needs a free slot. In Spacewars loose
+pieces count toward the world limit. Only the landing group and its new
+root need room alongside the plants already on that surface.
+
+Each living root has at most one supply accumulator and each eligible
+tissue at most one current attempt. Removed IDs leave the tracker on the
+next sample. There is no contact history to replay or search.
+
+### Recovering clippings in Spacewars (#352)
+
+The [match adapter](../scenarios/spacewars/src/surface_sortie/grass/recovery.rs)
+runs automatically with **Plants**. A clipping sweeps against its departing
+surface in that body's moving frame. A glancing impact can leave enough
+speed for another pass. Only complete intervals of sustained contact
+count toward settling. The 60 fixed steps divide exactly one biological
+second. A pause or another view adds no time.
+
+The material tracker follows the contact and proposed tip separately.
+Cutting a bank loose can preserve both points in its new local coordinates.
+A lost cell, a loose grain or a tip on a different body breaks the attempt.
+A deposited cell can qualify again. An already rooted plant that leaves
+with its soil still uses [ordinary transfers](../crates/engine-rapier/src/grass/transfer.rs).
+Roots can draw the ambient nutrient and water allowance during real
+contact. Only attached roots can claim additional water from the finite
+soil reservoir. Blades keep using the same physical sunlight samples.
+Exposed roots and runners remain vulnerable to weapons and to pressure
+from a vehicle on the same support.
+
+The host keeps at most one point per admitted tissue and two material
+samples per candidate. The 42 slots include clippings and dead tissue.
+A support can hold 21 tissues across species. A ready clipping shares
+the single growth turn per second with rooted grass, moss and germinating
+seeds. Successful recovery keeps the original pose relative to the moving
+surface. The new root starts drawing its own allowance next second.
+
+Inspect `grass_observation().rooting` for the tissue, support, cell, phase,
+settled milliseconds and growth milliseconds. `recovered` counts successful
+handoffs. A clone preserves the attempt, the partial offer and the
+attachment. A rebuilt match starts fresh. See the [seed 42 trial and
+measurements](design/spacewars-plant-qualification.md#clipping-recovery-352).
+
 ## Grass seeds (#218)
 
-Clock, Spacewars matches with plants, and the [Garden Lab seed trial](garden-lab.md#grass-seed-trial)
+Clock, [Scorched Earth duels](scorched-earth.md#grass-seeds-under-fire),
+Spacewars matches with plants and the [Garden Lab seed trial](garden-lab.md#grass-seed-trial)
 use the [same seed rules](../crates/engine-core/src/plants/grass/seeds.rs).
 A runner extends a connected patch. A seed can cross a gap and start an
 independent patch with its own growth origin. Both use the same fixed grass
@@ -444,8 +548,10 @@ limits still apply.
 
 A seed needs three consecutive ticks of moist dirt, space for the root and
 future blade, and a valid support. A dry spell resets that count. Clock
-checks its floor windows. Spacewars also checks local up, actor clearance,
-submersion and the same climate and soil moisture limits as runners.
+checks its floor windows. Scorched checks the original hill or fragment,
+its orientation and clearance above the dirt. Spacewars also checks local
+up, actor clearance, submersion and the same climate and soil moisture
+limits as runners.
 Only germination takes the match's shared growth opportunity. While a seed
 waits, rooted plants can continue to grow.
 
@@ -629,8 +735,8 @@ clippings. Severing a link needs no new organism slot.
 Each uprooted piece inherits the release point's velocity and spin. One
 point per connected piece follows the same gravity field and sweeps for
 solid terrain. After landing it rides the surface until that surface goes
-away. It can still receive sunlight. It cannot take up water or nutrients,
-grow or establish new roots. After 60 seconds of unmet upkeep, health
+away. In the Orbit fixture it can still receive sunlight but cannot
+take up water or nutrients, grow or establish new roots. After 60 seconds of unmet upkeep, health
 falls by one per second. The blades shrink and turn brown. Dead tissue
 remains visible for five seconds, then only the plant records are removed.
 
@@ -662,12 +768,15 @@ without the bed. An approaching ship applies no load in flight. Its landing
 breaks two shoots. Roots and runners under the surface follow the soil
 through the existing edit and transfer rules.
 
-The [damage adapter](../scenarios/spacewars/src/surface_sortie/grass/damage.rs)
-uses the reference soft tissue, with 0.0005 m³ per size unit and a 0.01 m
+Spacewars, [Scorched duels](scorched-earth.md#living-hills-in-ordinary-duels-312)
+and the [Scorched live fire trial](scorched-earth.md#live-fire-311)
+share a [damage adapter](../crates/engine-rapier/src/grass/damage.rs).
+It uses the reference soft tissue, with 0.0005 m³ per size unit and a 0.01 m
 thick section deforming over 0.1 m. A new size-one shoot can absorb
 0.03 tonne m²/s² of permanent work. One failed region costs the plant that
-tissue's share of stores exactly once. The material and physiology records
-remain separate until failure.
+tissue's share of stores exactly once. When several tissues fail in one
+physics step, each loses the share it held before the first loss. Only
+then does the plant redistribute the remaining stores among survivors.
 
 - A laser pulse shares its energy with the shoots along its traced path.
   Seven size-one shoots absorb 0.21 in total. The asteroid behind them
@@ -707,7 +816,7 @@ older configurations default to Off. Only the normal material match and its
 Planetary Start variant read it, once at world creation. Automatic rounds,
 restarts and rematches use the same constructor. A clone keeps its clock,
 stores, damage, clippings and effective choice. The Orbit fixture continues
-to show a cross-section. Player views show shoots and moss above ground.
+to show a cross-section. Player views show shoots, moss and exposed clippings.
 
 The [sparse preset](../scenarios/spacewars/src/surface_sortie/grass/planting.rs)
 visits planets in a seed-dependent order after lakes, ships and structures
@@ -928,6 +1037,84 @@ cleared cell. `moss_policy_contract` covers the headless policy and runtime
 accounting. Clock moss on digits (#223), succession on the retained Clock floor
 (#518), spores, seeds and fragment dispersal remain separate work.
 
+## Moss on Scorched hills (#316)
+
+In the [mixed trial](scorched-earth.md#grass-and-moss-trial-316), grass
+gets exactly its usual starting sites. A separate seeded stream picks which
+side of each patch to try first. The search checks at most 50 shelves per
+patch, two to six cells to either side and up to two rows above or below.
+Each pair needs two exposed faces clear of actors and plant tissue. The
+search also leaves 2.5 m around each tank center and 1.5 m around each
+muzzle. A failed search leaves that patch without moss.
+
+On each dirt shape, seeds 0–63 gave 192 pairs from 518 candidates. The
+tanks, grass, bodies and colliders matched the same seeds without moss.
+Each pair uses the [Spacewars starter](#moss-on-a-spacewars-planet-334)
+at eight ticks old, with 12 units each of nutrients, water and energy per
+cushion. Only the natural hill and pieces of it can supply new sites. An exposed
+rock layer needs explicit identification by the host. A sandstone fixture
+checks that a registered material alone grants no uptake and that the
+designated rock feeds moss even where a grass root cannot feed.
+
+Every second one light publication covers the whole field. Each living
+cushion can take two nutrients and two water from one surface, even at a
+corner. It makes up to two energy at light 50 out of 1,000 and spends one
+of each resource on upkeep. Light below 25 counts as shade. After 60 s
+of continuous shade or shortage, health falls one point per second.
+Restoring light and food before death heals up to ten points per second.
+A shaded cushion died at 160 s alongside a healthy, connected neighbor.
+An entirely dead patch stayed dead after the cover moved away.
+
+The three grass patches can each propose one action per second. The
+shared moss policy can propose one adjacent cushion every four seconds
+across the hill, checking up to four neighbors per cushion. Each purchase
+costs 20 of each resource. The first turn alternates between species at
+each opportunity. The field checks occupancy again before payment, so
+a root can share soil with moss above it but a shoot and a cushion cannot
+both buy the same opening. The limits are 24 moss tissues and 64 total,
+including dead tissue until cleanup. On seed 309 six cushions became nine
+by 9 s and the whole field reached its limit at 11 s.
+
+Inspect `scorched_grass` in `spacewars-cli status`. The `moss` entry gives
+placement counts, patch origins, rates, candidate checks and competing
+claims. Each moss tissue records its source cell, material, light blocker,
+surface supply, stores and local shortage or shade. Inspection only reads
+the latest sampling interval.
+
+### Moss under fire (#317)
+
+Each cushion keeps the material and face it grew on. A cut can move
+its source to a smaller slab, even when the cushion sits just beyond
+the slab's last row. A rolling grain can still supply its cushion.
+When it settles, the nearest face in the receiving grid follows the
+grain's rotation. The inspection fields `source`, `on_grain` and
+`buried` show where the cushion went.
+
+A split breaks connections across moving pieces. Each side keeps its
+share of the original stores. Living mats on the hill and slabs take
+turns within the same four-second growth schedule. Both the new air
+cell and its supporting material must touch the parent's corresponding
+cells. A bare gap can separate two mats even when they share a hill.
+On [Round hills with seed 108](scorched-earth.md#moss-on-the-crater-rim-317),
+the surviving pair spends 20 of each resource to occupy a newly exposed
+site. The next sample checks that cushion's own light and soil contact.
+
+Buried moss stays at its original depth and loses light and surface
+supply. In the burial check, uncovering a pair at 61 seconds allowed it
+to heal. Leaving it buried for 160 seconds killed both cushions. Removing
+the cover afterward left the site bare. A cushion that loses its source
+altogether carries the motion of that point on the moving ground. It
+uses its remaining stores, even after landing, and cannot reattach.
+Cleanup retires dead tissue after five plant ticks.
+
+Scorched and Spacewars use the same soft target for each cushion.
+Cover shields it from a shell but can transmit pressure. On both Round
+and Angular hills, seed 110 let a shell cut through a pair on its way
+to a distant hit. On seed 43 the blast killed a pair. Each shot had the
+same single solid hit as the grass-only comparison. With room for only
+one loose grain, the terrain stayed intact and the plants still took
+damage. Both rigid and sprung wheels crushed moss along their path.
+
 ## Moss on a Spacewars planet (#334)
 
 `SurfaceSortieScenario::init_moss_fixture(7, None)` puts three pairs of moss
@@ -1023,7 +1210,7 @@ Dead tissue disappears after the usual five-second retention period.
 Cleanup leaves the terrain alone.
 
 A laser or shell can hit exposed moss up to its first hard target. The
-[damage pass](../scenarios/spacewars/src/surface_sortie/grass/damage.rs)
+[damage pass](../crates/engine-rapier/src/grass/damage.rs)
 uses the same soft tissue material as grass. In the grazing beam test,
 five cushions and five shoots absorbed 0.30 tonne m²/s² together. The
 beam hit the same hard target at the same point as on bare terrain.

@@ -1507,6 +1507,14 @@ pub struct ClockPresentsState {
 /// Persistent Clock habitat and paid plant diagnostics, including between events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockGrassState {
+    #[serde(default)]
+    pub loose_tissues: usize,
+    #[serde(default)]
+    pub active_contacts: usize,
+    #[serde(default)]
+    pub recovered: u64,
+    #[serde(default)]
+    pub growth: [u64; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling_optics: Option<ClockCeilingOptics>,
     #[serde(default)]
@@ -1600,6 +1608,8 @@ pub struct ClockCeilingSample {
 /// Bounded read-only view of one retained organism, in stable material cells.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockGrassInspection {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooting: Vec<ClockRootAttempt>,
     pub organism: Option<u64>,
     pub tissues: Vec<ClockGrassTissue>,
     pub connections: Vec<[u64; 2]>,
@@ -1608,7 +1618,18 @@ pub struct ClockGrassInspection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockRootAttempt {
+    pub parent: u64,
+    pub tip: [i32; 2],
+    pub settled_ms: u64,
+    pub growth_ms: u64,
+    pub phase: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockGrassTissue {
+    #[serde(default)]
+    pub stores: [u64; 3],
     pub id: u64,
     pub cell: [i32; 2],
     pub role: String,
@@ -2735,6 +2756,22 @@ pub struct ClockSpaceportMonument {
     /// onto the spaceport loading bay for direct reuse on the next flight.
     #[serde(default)]
     pub tank_salvaged: bool,
+    /// True when the prior flight's spent Stage-1 `HeavyBooster` (or its cut
+    /// `75 kg` alloy ingot) is intact inside Clock bounds and ready to recycle.
+    #[serde(default)]
+    pub booster_salvageable: bool,
+    /// True once a `75 kg` alloy ingot cut from the spent Stage-1
+    /// `HeavyBooster` has been carried onto the left foundry apron for reuse.
+    #[serde(default)]
+    pub ingot_salvaged: bool,
+    /// True when local Clock `Evergreen` timber can still supply at least one
+    /// more `75 kg` heavy-rocket fuel block (`timber_salvaged < 2`).
+    #[serde(default)]
+    pub timber_salvageable: bool,
+    /// Number (`0..=2`) of local `75 kg` Clock `Evergreen` timber fuel blocks
+    /// physically harvested and staged on `gantry_deck` for the next flight.
+    #[serde(default)]
+    pub timber_salvaged: u8,
 }
 
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,

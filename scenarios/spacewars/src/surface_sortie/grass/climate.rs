@@ -78,6 +78,47 @@ fn conditions(
     (temperature, water)
 }
 
+fn local(
+    world: &SpacewarsState,
+    air: Option<&crate::atmosphere::AtmosphereField>,
+    support: Support,
+    point: Vec2,
+) -> (usize, Option<u16>, u16) {
+    // A separated fragment samples its current surroundings, even if
+    // it has crossed to a different planet since the last update.
+    let planet = physics::planet_index(PhysicsId::new(support.body)).unwrap_or_else(|| {
+        let distance = |p: &crate::PlanetState| point.distance_to(p.position) - p.radius;
+        world
+            .planets
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            .unwrap()
+            .0
+    });
+    let density = (!world.atmosphere_profiles().is_empty()).then(|| {
+        let actual = air
+            .and_then(|f| f.sample(point).ok())
+            .map_or(0., |s| s.air.density);
+        crate::climate::relative_density(actual)
+    });
+    (planet, density, shore(world, planet, point))
+}
+
+/// Loose roots draw the climate's ambient allowance for their time on
+/// this patch. Access to the finite soil reservoir starts after attachment.
+pub(super) fn ambient_water(
+    world: &SpacewarsState,
+    air: Option<&crate::atmosphere::AtmosphereField>,
+    setup: &MatchPlanting,
+    support: Support,
+    point: Vec2,
+    lit: bool,
+) -> u16 {
+    let (planet, air, shore) = local(world, air, support, point);
+    conditions(setup.planet_climates[planet], air, shore, true, lit).1
+}
+
 /// One snapshot for the established plants and all proposed neighbors.
 /// Candidates never receive stores or consume an extra sunlight ray.
 pub(super) struct Sites<'a> {
@@ -119,31 +160,6 @@ impl<'a> Sites<'a> {
             .is_some_and(|(_, id)| self.light.intensity(id) > 0)
     }
 
-    fn local(&self, support: Support, point: Vec2) -> (usize, Option<u16>, u16) {
-        let world = self.world;
-        // A separated fragment samples its current surroundings, even if
-        // it has crossed to a different planet since the last update.
-        let planet = physics::planet_index(PhysicsId::new(support.body)).unwrap_or_else(|| {
-            let distance = |p: &crate::PlanetState| point.distance_to(p.position) - p.radius;
-            world
-                .planets
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
-                .unwrap()
-                .0
-        });
-        let density = (!world.atmosphere_profiles().is_empty()).then(|| {
-            let actual = self
-                .air
-                .as_ref()
-                .and_then(|f| f.sample(point).ok())
-                .map_or(0., |s| s.air.density);
-            crate::climate::relative_density(actual)
-        });
-        (planet, density, shore(world, planet, point))
-    }
-
     fn moisture(&self, support: Support, cell: [i32; 2]) -> Option<moisture::Moisture> {
         // A detached clipping or fragment has no access to the old planet.
         let planet = physics::planet_index(PhysicsId::new(support.body))?;
@@ -172,7 +188,7 @@ impl<'a> Sites<'a> {
                 || moss
                     .and_then(|m| m.anchors.get(&t.id))
                     .is_some_and(|a| a.material == SOIL.id);
-            let (planet, air, shore) = self.local(support, point);
+            let (planet, air, shore) = local(self.world, self.air.as_ref(), support, point);
             let climate = self.setup.planet_climates[planet];
             let (temperature_c, mut water) = conditions(climate, air, shore, soil, sunlit);
             let mut soil_moisture = 0;
@@ -225,7 +241,7 @@ impl<'a> Sites<'a> {
                 self.soil_sunlit(support, point),
             ),
         };
-        let (planet, air, shore) = self.local(support, point);
+        let (planet, air, shore) = local(self.world, self.air.as_ref(), support, point);
         let (temp, mut water) =
             conditions(self.setup.planet_climates[planet], air, shore, soil, sunlit);
         if role == Role::Root

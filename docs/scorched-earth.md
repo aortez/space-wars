@@ -9,8 +9,10 @@ cargo run --locked --release -p engine-client -- --scenario scorched-earth --see
 This first playable slice of [#25](https://github.com/aortez/space-wars/issues/25)
 puts two physical tanks on seeded hills with downward gravity. Drive into position,
 aim and fire at the opponent, or undermine its footing. The CPU repositions and
-stops to shoot on a five-second cadence when it has stable footing. The first tank reduced to zero health loses; **Reset** starts again on
-the same hills. A simultaneous destruction is a draw.
+stops to shoot on a five-second cadence when it has stable footing. When a
+tank reaches zero health, the guns fall silent. A shell already in flight
+can still destroy the winner and turn the result into a draw. **Reset**
+starts again on the same hills.
 
 ![Angular dirt after repeated shell impacts on the Picade](screenshots/scorched-earth/picade-angular-impact.png)
 
@@ -44,6 +46,277 @@ a ravine and drive the other tank over it.
 In [Demolition](quarry-demolition.md), take out a post beneath six
 levels of stone. See whether the rubble leaves room for the other tank.
 
+## Living hills in ordinary duels (#312)
+
+Play either tank or turn on **Demo**. Three small patches start on the
+hills wherever the dirt can support them. Watch the wheels flatten grass
+or a shell tear it away. After a win or draw, loose dirt still falls,
+wrecks still press down on shoots and surviving roots keep feeding the
+plant. The field shares three growth actions per simulated second. Each
+patch can use one. Rooting a clipping or germinating a seed also counts
+toward the field limit.
+
+To see a damaged patch recover, start with Angular dirt and the default
+controls. Press **V** for **Demo**, then **R** to start both CPUs together.
+
+```sh
+cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 19 --config-dir "$(mktemp -d)"
+```
+
+On seed 19 the teal tank crushes five shoots on the left. Look just left
+of the orange tank. At 16 seconds the middle patch has six shoots. A blast
+leaves two. Tank 1 wins with 55 health, then the same patch grows two new
+shoots by second 27. The left patch is still bare at second 30. Switching
+dirt shapes can change the fight.
+
+Pause freezes the field. Selecting a tank or toggling **Demo** on the hills
+keeps the current plants. **Reset**, **R** and the pause menu restart
+restore the original dirt and starting stores for the current setup.
+The firing ranges, driving courses and other terrain experiments use
+their own layouts. Returning to the duel plants fresh hills.
+
+Both dirt shapes placed all three patches on seeds 0 through 63, 309
+and the largest 64-bit seed. In a controlled Round duel on seed 309,
+we isolated the middle patch's last root and shoot before firing. The
+shot killed both, along with a root, shoot and runner from its new
+seedling. The parent patch stayed empty through the rest of the duel
+and three more simulated minutes, while other grass survived. The field
+stayed within its 64-tissue limit. Only Reset brought that patch back.
+See the [combat, endurance and display checks](design/scorched-grass-qualification.md) for the fixtures, limits and Pi results.
+
+### Grass seeds under fire
+
+Start an ordinary duel on seed **12**, press **V** for **Demo**, then **R**.
+Watch the far right patch. Round and Angular dirt both work.
+
+```sh
+cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 12 --config-dir "$(mktemp -d)"
+```
+
+Six seconds in, a golden seed arcs to the left. It finds moist soil at
+seconds 8, 9 and 10 and grows a root on the third reading. At second 12
+a second seed falls to the right, where existing roots occupy the site.
+Look for two new blades on the left as the flowering shoot bends and
+browns. That shoot retires at second 22.
+
+Run `spacewars-cli status` and look under `scorched_grass` to follow the
+new plant. The `seeds` report tracks the head, the loose seed's age and
+stores, offspring and expirations.
+
+Clock and Scorched use the [same seed rules](plants.md#grass-seeds-218).
+In Clock, the resident soil stays alive through the Tanks event. The
+duel's temporary hills start bare and shade the floor. A seed already on
+the floor can sprout through that shade. In standalone Scorched, the hills
+themselves support the plants. A blast can destroy the flowering shoot
+before release. Once released, the seed carries its own reserves and takes
+no direct blast damage. Losing the dirt beneath it or blocking its blade
+resets the soak. It can wait up to 96 plant ticks on its original support.
+
+### When a clipping takes root (#353)
+
+Try **Angular** dirt on seed **455**. Switch on **Demo** with **V**, then
+press **R**. Watch the patch just to the left of the orange tank.
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=rooting cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 455 --config-dir "$(mktemp -d)"
+```
+
+Around 18 seconds a shell cuts a crater through the patch. A tiny amber
+runner drops into it. At 21 seconds it turns green as it grows a root.
+It can draw water again, but has spent its last energy and has no leaf
+to replace it. Other clippings can land there too. Only one owns the site.
+The [replay and measurements](design/scorched-grass-rooting.md) follow the
+same runner on both dirt shapes.
+
+In manual play and Demo, a live runner or root needs half a second of
+steady contact, room in the dirt and enough reserves to grow a root.
+A shoot alone cannot take root. A patch that stays in its own soil can
+keep growing while the soil moves. Growth continues after the last shot.
+The walkthrough uses `SPACEWARS_SCORCHED_TRIAL=rooting` to isolate
+clipping recovery from seed dispersal. To disable both, set
+`SPACEWARS_SCORCHED_TRIAL=established` before launching the duel.
+
+## Grass and moss trial (#316)
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=moss cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 21 --config-dir "$(mktemp -d)"
+```
+
+Watch the low green tufts in the three soil views. The top strip enlarges
+the moss patch nearest the selected tank. Each gold bar marks a sunlit
+cushion and each blue bar a shaded one. New growth gets its first reading
+a second later. A mint line marks the corresponding soil view.
+
+On Angular hills, wait eight seconds, then hold **Drive right** for about
+two seconds. Watch the first patch turn teal under the tank. The cushions
+still draw water and nutrients from their contact with the ground. Back
+away to see the light return. **Switch** selects the other tank, **Reset**
+repeats the seed and **Dirt shape** switches between Angular and Round.
+Use `SPACEWARS_SCORCHED_TRIAL=moss-round` to start on Round hills.
+
+The guns stay parked until you choose **Live fire**. **Cut hills** lifts
+two planted slabs and breaks one apart in flight. The bottom views follow
+the plants. The field count includes moss on individual grains and moss
+buried under dirt. A loose cushion has lost its supporting material.
+Use **Reset** between experiments. Ordinary duels keep their grass,
+clippings and seeds.
+
+### Moss on the crater rim (#317)
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=moss-round cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 108 --config-dir "$(mktemp -d)"
+```
+
+Choose **Live fire** and press **Fire** once when the timer reads 1 or
+2 seconds. Leave Tank 1 at 22° and 36 m/s. The shell cuts the middle
+hill. In the enlarged view, dots mark dirt knocked loose by the impact.
+Look for two green cushions on the left rim. At 5 seconds a gold pointer
+marks the third cushion, just to their right. It grew into a space the
+shell cleared. Firing before the tank settles sends the shot much farther
+and leaves a bare crater.
+
+To see growth on a moving slab, use Round hills with seed 309. Choose
+**Cut hills** about half a second after the timer reaches 4 seconds.
+Watch the middle slab grow a third cushion as the right slab scatters
+into grains.
+
+The [surface and damage checks](plants.md#moss-under-fire-317) cover both
+dirt shapes and explain how a patch can survive a hit.
+
+## Living hills trial (#309)
+
+Start a quiet hill field with working tanks and three small patches of grass.
+Both tanks hold fire until you choose **Live fire**. This view adds enlarged
+panels for inspecting the same grass that grows during an ordinary duel.
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=grass-angular cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 309 --config-dir "$(mktemp -d)"
+```
+
+Watch the gold runners spread between pale roots in the three enlarged views.
+Drive the first tank left for about 1½ seconds with **A**, **Left**, the
+D-pad or **Drive left**. Park above the grass until a shoot turns amber,
+then back away. Each shoot tracks its own light deficit even when its
+neighbors feed it. **Switch** or a tap of **Tab** transfers control.
+**Reset** repeats the seed. **Dirt shape** switches between Angular and
+Round. To start on Round hills, set
+`SPACEWARS_SCORCHED_TRIAL=grass-round`.
+
+### What the trial measures
+
+The trial uses the [shared grass policy](plants.md#grass-policy-211) and the
+same established patch as Spacewars. The ordinary hills, gravity and tanks
+are already in place when a separate seeded stream picks one starting column
+in each third of the field. The search checks each interior column at most
+once. It needs a three-cell dirt shelf with air above, one open side for
+spread, and a center at least 4 m horizontally from either hull center and
+3 m from either muzzle. A failed search leaves that part of the hill bare.
+
+- Each patch starts 1.5 m across with three 1 m shoots, three roots and
+  two runners on the existing 0.5 m grid. It brings 84 units each of
+  nutrients, water and energy once. The maximum spread is four cells from
+  the origin on each axis, with 64 tissues across the field.
+- Grass follows the dirt that supports it through cuts and landings. Every
+  60 steps (one simulated second), roots in
+  registered Scorched dirt offer up to 16 nutrients and 16 water each.
+  World-up sunlight supplies up to eight energy per unit of shoot size.
+  Each living shoot receives one fresh visibility query against the hill,
+  tanks and opaque plant footprints. Pauses, rendering and inspection
+  advance neither the sample nor the ledger.
+- Each second, a root or runner pays one unit of each resource per size.
+  Shoots pay one nutrient, two water and two energy per size. Each patch
+  can propose one growth action. A runner costs two of each resource,
+  a size-two root six and a new size-one shoot four. Occupied space blocks
+  new shoots. Shade has a 60-second grace period, then costs the affected
+  shoot one health per second. Moving the blocker lets it recover.
+
+The `scorched_grass` entry in `spacewars-cli status` reports placement
+attempts and refusals, patch origins, tissue cells, root contact and uptake,
+sunlight and first blocker, reserves, health, growth decisions and costs.
+On both shapes, seeds 0, 1, 7, 17, 42, 309 and 991 each placed all three
+patches. Seed 309 grew three runners on the first tick. With both tanks
+parked, both shapes reached 25 absorbing roots and 17 sunlit shoots at
+second 16. In the single-shoot cover test, lifting the cover after
+61 seconds restored full health at second 62. Keeping it in place killed
+that shoot at second 160 while its lit neighbors survived.
+
+### Grass in flight (#310)
+
+Start the trial above with seed 309, leave both tanks parked for 16 seconds,
+then choose **Cut hills** (**K** or the right face button). The left patch
+stays on the hill. The middle patch rides a rotating slab. Half a second
+after launch the right slab breaks into grains. Some roots travel with
+individual grains. The last close-up follows the loose shoots as they land,
+lose color and disappear over the next three minutes. **Reset** repeats the
+experiment.
+
+The cuts use the same terrain edits and deposition as a duel. A rejected cut
+leaves the plants untouched. A committed cut maps the dirt at each root,
+runner and shoot foot into the new body. Each tissue keeps its identity,
+health and stores. Connections across separate pieces break, so one piece
+cannot feed another. A root can still draw water and nutrients from a moving
+piece of dirt. The whole field shares one sunlight sample per second, and
+each original patch still gets at most one growth action per second.
+
+A loose clipping inherits the speed and spin of the point it left.
+The [shared clipping code](../crates/engine-rapier/src/grass/clipping.rs)
+tracks one point per connected group under gravity. Landing lets it rest on
+a surface. It cannot support a tank, draw from the soil or grow new roots.
+After 60 seconds of shortage it loses one health per second. Dead tissue
+remains visible for five seconds before cleanup.
+
+In the fixed-step test, cutting at second 16 on either dirt shape preserved
+all 64 tissues through both cuts. Fourteen connections broke. Ten seconds
+after launch, all seven loose groups had landed and nine attachments had
+returned to the hill with deposited dirt. The `transfer` section of
+`scorched_grass` reports these changes, including any tissue crushed by
+burial and resources lost.
+
+### Live fire (#311)
+
+Start the same trial on seed 309. Choose **Live fire** or press **J** or
+the left shoulder button. Both guns start at 22° and 36 m/s. You control
+one tank at a time and the other stays parked. **Tab** switches tanks.
+The arrow keys and D-pad adjust aim and power again. Drive with **A** and
+**D** or the left stick. **Reset** returns to the quiet trial so you can
+try **Cut hills** on the same ground.
+
+1. Leave the sights alone. When the clock reads 16 s, tap **Space** or
+   the bottom face button. Watch the middle panel. The shell cuts through
+   the grass and bursts on the hill. All six shoots die, but seven roots
+   survive underground.
+2. At 21 s hold **A** for about 1.7 seconds. The wheels crush the five
+   shoots on the left. At 25 s hold **D** for about 2.5 seconds to back
+   away. Watch for green shoots in both panels over the next ten seconds.
+   A shoot costs four units of water, four of nutrients and four of
+   energy. A patch that loses its last living root cannot replace its shoots.
+
+The gold totals count individual shoots, runners and roots lost to each
+cause. On both dirt shapes, the shell cut nine tissues and its blast killed
+three more. The wheels crushed five. Broken shoots leave brown stubble for
+five seconds. The `hits` and `damage` fields of `scorched_grass` report
+weapon losses, material work and the stores lost with the damaged tissue.
+
+Scorched and Spacewars share the [plant damage rules](plants.md#driving-and-shooting-through-grass-302).
+The shell can cut exposed tissue up to its first solid hit. Soil shields
+buried roots and runners. A crown at an open face presents a 0.1 m radius
+target. If there is no room for more loose dirt, the blast still does
+damage and the ground stays put. Tank impacts and steady wheel loads both
+act on the shoots. Enabling damage with the tank already parked over the
+left patch crushed two shoots in one step. Holding it there for another
+second cost the plant nothing more. Grass provides no support, armor or
+rolling resistance.
+
+The inspection and live fire trials keep the original clipping behavior.
+Return to the [ordinary duel](#when-a-clipping-takes-root-353) to see
+loose runners take root.
+
 ## Controls
 
 | Action | Keyboard | Controller |
@@ -67,7 +340,7 @@ or cancelling the pointer stops the command. **CPU drive ON / CPU stationary**
 switches between local repositioning and the retained stationary aiming policy.
 Every playable and scripted scene uses the shared sprung-wheel tank.
 The other on-screen controls adjust aim/power, fire, select a tank, toggle Demo,
-switch dirt, and reset. The on-screen **Reset** retains the current dirt shape
+switch dirt, and reset. **Reset** retains the current dirt shape
 and Demo, CPU driving, collapse, scene and strength choices. Camera framing fits the entire battlefield in landscape and
 narrow windows. The host provides the normal launcher, pause, and renderer controls.
 

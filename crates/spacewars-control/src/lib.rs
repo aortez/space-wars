@@ -12,6 +12,7 @@ mod input;
 pub mod install;
 #[cfg(target_os = "linux")]
 pub mod network;
+mod play;
 mod scene;
 #[cfg(target_os = "linux")]
 pub mod update_check;
@@ -30,6 +31,21 @@ pub use input::{
     INPUT_PRESS_COMMAND, INPUT_SCHEMA_VERSION, InputButton, InputPressRequest, InputPressResult,
     InputProfile, InputReleaseReason,
 };
+pub use play::{
+    FilmBeatFailure, FilmResolvedBrain, FilmResult, STAGE_CALENDAR_MIN_HEIGHT,
+    STAGE_CALENDAR_MIN_WIDTH, STAGE_CLOCK_MAX_ASPECT, STAGE_CLOCK_MIN_ASPECT, STAGE_DEFAULT_FPS,
+    STAGE_DEFAULT_HEIGHT, STAGE_DEFAULT_MAX_DURATION_SECONDS, STAGE_DEFAULT_TITLE_CARD_SECONDS,
+    STAGE_DEFAULT_WAIT_TIMEOUT_SECONDS, STAGE_DEFAULT_WIDTH, STAGE_MAX_BEATS,
+    STAGE_MAX_CAPTION_CHARS, STAGE_MAX_DURATION_SECONDS, STAGE_MAX_HEIGHT,
+    STAGE_MAX_TITLE_CARD_SECONDS, STAGE_MAX_WAIT_TIMEOUT_SECONDS, STAGE_MAX_WIDTH,
+    STAGE_MIN_DURATION_SECONDS, STAGE_MIN_HEIGHT, STAGE_MIN_WAIT_TIMEOUT_SECONDS, STAGE_MIN_WIDTH,
+    STAGE_NARRATION_DEFAULT_PAD_SECONDS, STAGE_NARRATION_DEFAULT_VOICE,
+    STAGE_NARRATION_DEFAULT_WPM, STAGE_NARRATION_MAX_PAD_SECONDS, STAGE_NARRATION_MAX_WPM,
+    STAGE_NARRATION_MIN_WPM, STAGE_PLAY_SCHEMA_VERSION, STAGE_SUPPORTED_FPS, StageBeat,
+    StageBrainBinding, StageClockConfig, StageClockDate, StageClockTime, StageLeaseBinding,
+    StageNarrationConfig, StagePlanetOwnerFilter, StagePlayScript, StageScenarioCapabilities,
+    StageWaitCondition,
+};
 pub use scene::{
     DIRECTOR_DEFAULT_TTL_MS, DIRECTOR_MAX_TTL_MS, DIRECTOR_MIN_TTL_MS, DirectorDirective,
     DirectorEmote, DirectorExitSide, DirectorGoal, DirectorTarget, SCENE_BRAIN_COMMAND,
@@ -37,9 +53,9 @@ pub use scene::{
     SCENE_STATE_SCHEMA_VERSION, SPEECH_DEFAULT_TTL_MS, SPEECH_MAX_CHARS, SPEECH_MAX_TTL_MS,
     SPEECH_MIN_TTL_MS, SceneActor, SceneActorController, SceneActorKind, SceneBrainRequest,
     SceneBrainResult, SceneClearRequest, SceneClearResult, SceneClockBrainConfig, SceneClockDigit,
-    SceneClockSummary, SceneDirectRequest, SceneDirectResult, SceneGoalSummary, SceneLeaseStatus,
-    ScenePlanetSummary, SceneSayRequest, SceneSayResult, SceneSeatScore, SceneSpacewarsSummary,
-    SceneState, SceneStatePredicate, SpeechBubbleStyle,
+    SceneClockSummary, SceneCompletedLease, SceneDirectRequest, SceneDirectResult,
+    SceneGoalSummary, SceneLeaseStatus, ScenePlanetSummary, SceneSayRequest, SceneSayResult,
+    SceneSeatScore, SceneSpacewarsSummary, SceneState, SceneStatePredicate, SpeechBubbleStyle,
 };
 
 pub use client::{ControlClient, ControlClientError, UiStatePredicate};

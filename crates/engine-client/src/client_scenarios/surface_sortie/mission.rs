@@ -110,6 +110,7 @@ fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
     match stage {
         FoundryStage::AnchorFoundry => "Anchor Foundry",
         FoundryStage::AnchorLeftSill => "Anchor Left Sill",
+        FoundryStage::SalvageWreck(_) => "Salvage Wreck",
         FoundryStage::MineOreFor(
             scenario_spacewars::surface_sortie::FoundryRecipe::FoundryCanopy
             | scenario_spacewars::surface_sortie::FoundryRecipe::DefenseTurret,
@@ -172,6 +173,7 @@ fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
 fn forward_outpost_stage_summary(stage: ForwardOutpostStage) -> &'static str {
     match stage {
         ForwardOutpostStage::DeployFoundry => "Deploy Foundry",
+        ForwardOutpostStage::SalvageWreck => "Salvage Wreck",
         ForwardOutpostStage::MineOre => "Mine Ore",
         ForwardOutpostStage::HaulOre => "Haul Ore",
         ForwardOutpostStage::SmeltTurret => "Smelt Turret",
@@ -975,9 +977,13 @@ fn create_match_for(
             state.enable_grass_control(climate);
         } else {
             state.enable_match_plants_with_climate(climate);
+            state.enable_planetary_evergreens(seed);
         }
         #[cfg(not(feature = "plant-qualification"))]
-        state.enable_match_plants_with_climate(climate);
+        {
+            state.enable_match_plants_with_climate(climate);
+            state.enable_planetary_evergreens(seed);
+        }
     }
     if mode == ScenarioStartMode::Live && worker::requested() {
         let worker =
@@ -1076,13 +1082,18 @@ impl ClientScenario for MaterialMissionClientScenario {
         if self.registration.id == MATCH_REGISTRATION.id
             && self.seed == 42
             && self.sortie.state.player_count() == 2
-            && self.sortie.state.tick() == 1800
-            && std::env::var("SPACEWARS_PLANT_CUT").as_deref() == Ok("1")
+            && matches!(self.sortie.state.tick(), 0 | 1800)
         {
-            self.sortie
-                .state
-                .queue_qualification_cut()
-                .expect("plant qualification fixture");
+            let state = &mut self.sortie.state;
+            match (
+                state.tick(),
+                std::env::var("SPACEWARS_PLANT_CUT").as_deref(),
+            ) {
+                (0, Ok("recovery")) => state.queue_recovery_cut(),
+                (1800, Ok("1")) => state.queue_qualification_cut(),
+                _ => Ok(()),
+            }
+            .expect("plant qualification fixture");
         }
         let result = self
             .sortie
@@ -1521,6 +1532,7 @@ impl ClientScenario for MaterialMissionClientScenario {
                                 "\nplant_batches={}\nplant_light_ns={}\nplant_peak_light_ns={}\nplant_rejected_batches={}",
                                 "\nplant_peak_samples={}\nplant_peak_colliders={}\nplant_peak_footprints={}",
                                 "\nplant_stale_support={}\nplant_severed={}\nplant_clippings={}\nplant_detached={}",
+                                "\nplant_rooting={}\nplant_recovered={}",
                                 "\nplant_draw_calls={}\nplant_draw_ns={}",
                             ),
                             p.steps,
@@ -1539,6 +1551,8 @@ impl ClientScenario for MaterialMissionClientScenario {
                             grass.severed,
                             grass.clippings,
                             grass.detached,
+                            grass.rooting.len(),
+                            grass.recovered,
                             calls,
                             ns
                         );

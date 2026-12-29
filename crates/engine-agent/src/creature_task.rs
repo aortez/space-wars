@@ -51,11 +51,11 @@ pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
 pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v4";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
-pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v1";
+pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v3";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
-pub const NES_SMB2_RECIPE: &str = "nes_smb2_clear_v1";
+pub const NES_SMB2_RECIPE: &str = "nes_smb2_clear_v2";
 pub const NES_BUBBLE_BOBBLE_RECIPE: &str = "nes_bubble_bobble_coop_v1";
-pub const NES_SMB3_RECIPE: &str = "nes_smb3_clear_v1";
+pub const NES_SMB3_RECIPE: &str = "nes_smb3_clear_v2";
 pub const NES_LIFE_FORCE_RECIPE: &str = "nes_life_force_coop_v1";
 pub const SHARED_SCORE_ID: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 

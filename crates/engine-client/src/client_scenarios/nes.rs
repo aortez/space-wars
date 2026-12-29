@@ -22,8 +22,9 @@ use engine_agent::{
         smb::is_smb1_cartridge,
         smb2::is_smb2_cartridge,
         smb3::{
-            build_smb3_observation, controls_to_buttons as smb3_controls_to_nes_buttons,
-            is_smb3_cartridge, is_smb3_gameplay_active,
+            Smb3RoomDirection, build_smb3_observation_tracked,
+            controls_to_buttons as smb3_controls_to_nes_buttons, is_smb3_cartridge,
+            is_smb3_gameplay_active,
         },
     },
 };
@@ -644,6 +645,7 @@ impl LiveSmb2Brain {
 struct LiveSmb3Brain {
     driver: LiveCreatureDriver,
     observation: CreatureObservation,
+    room_direction: Smb3RoomDirection,
     prev_controls: Smb3Controls,
     in_stage: bool,
     prev_lives: u8,
@@ -655,6 +657,7 @@ impl LiveSmb3Brain {
         Self {
             driver,
             observation: CreatureObservation::default(),
+            room_direction: Smb3RoomDirection::default(),
             prev_controls: Smb3Controls::default(),
             in_stage: false,
             prev_lives: 4,
@@ -665,10 +668,12 @@ impl LiveSmb3Brain {
     fn yield_to_human(&mut self) {
         self.active = false;
         self.in_stage = false;
+        self.room_direction.reset();
     }
 
     fn reset_stage(&mut self) {
         self.driver.reset();
+        self.room_direction.reset();
         self.prev_controls = Smb3Controls::default();
         self.in_stage = false;
     }
@@ -701,7 +706,14 @@ impl LiveSmb3Brain {
         } else {
             self.prev_lives = self.prev_lives.max(ram[0x0736]);
         }
-        if build_smb3_observation(machine, self.prev_controls, &mut self.observation).is_ok() {
+        if build_smb3_observation_tracked(
+            machine,
+            self.prev_controls,
+            &mut self.room_direction,
+            &mut self.observation,
+        )
+        .is_ok()
+        {
             let controls = self.driver.decide_smb3(&self.observation);
             self.prev_controls = controls;
             return smb3_controls_to_nes_buttons(controls);
@@ -1368,9 +1380,10 @@ mod tests {
         }
         let mut ref_obs = CreatureObservation::default();
         let mut ref_prev = Smb3Controls::default();
+        let mut ref_dir = Smb3RoomDirection::default();
         for step in 0..4 {
             machine.bus_mut().ram_mut()[0x0090] = 48 + step * 6;
-            build_smb3_observation(&machine, ref_prev, &mut ref_obs).unwrap();
+            build_smb3_observation_tracked(&machine, ref_prev, &mut ref_dir, &mut ref_obs).unwrap();
             let expected = ref_driver.decide_smb3(&ref_obs);
             ref_prev = expected;
 
@@ -1396,7 +1409,7 @@ mod tests {
         // whose recurrent state was never reset across the door transition!
         machine.bus_mut().ram_mut()[0x03de] = 0;
         machine.bus_mut().ram_mut()[0x0090] = 96;
-        build_smb3_observation(&machine, ref_prev, &mut ref_obs).unwrap();
+        build_smb3_observation_tracked(&machine, ref_prev, &mut ref_dir, &mut ref_obs).unwrap();
         let expected_post_door = ref_driver.decide_smb3(&ref_obs);
         let mut post_ctrls = [ControllerButtons::NONE; 2];
         brain.apply_frame_for_machine(&machine, &mut post_ctrls);

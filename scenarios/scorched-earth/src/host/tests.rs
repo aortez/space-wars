@@ -18,6 +18,7 @@ fn world() -> PhysicsWorld {
 
 fn config(shape: GrainShape) -> ScorchedConfig {
     ScorchedConfig {
+        grass: grass::Preset::Bare,
         demo: true,
         shape,
         cpu_policy: [CpuPolicy::Reactive; 2],

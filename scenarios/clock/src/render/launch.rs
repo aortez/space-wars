@@ -740,9 +740,12 @@ fn draw_heavy_complex(
         draw_bolt(frame, bounds, root, angle, 0.24);
     }
 
-    // Remaining 75 kg evergreen fuel blocks staged on the gantry deck.
+    // Remaining 75 kg fuel blocks staged on the gantry deck (skip live Clock
+    // Evergreen offcuts since `Evergreen::draw` already renders them).
     for &block in feedstock {
-        draw_timber(frame, world, bounds, block, BOARD_BODY);
+        if !crate::arena::ids::canonical::EVERGREEN.contains(&block.body.entity.value()) {
+            draw_timber(frame, world, bounds, block, BOARD_BODY);
+        }
     }
 
     // Foundry-cast Heavy PropellantTank (45 kg dry / 195 kg wet) with live cyan sight-glass.
@@ -930,6 +933,9 @@ pub(super) fn render_heavy(
             draw_bolt(frame, bounds, root, angle, 0.26);
         }
     }
+    if let Some(scrap) = heavy.booster_scrap {
+        draw_booster_scrap(frame, world, bounds, scrap);
+    }
     if let Some((root, angle)) = world.connection_pose(heavy.pier_joint) {
         draw_bolt(frame, bounds, root, angle, 0.24);
     }
@@ -1022,6 +1028,38 @@ fn render_recovery_drop(
     );
 }
 
+fn draw_booster_scrap(
+    frame: &mut RenderFrame,
+    world: &PhysicsWorld,
+    bounds: Bounds,
+    scrap: LooseWood,
+) {
+    let Some(pose) = world.motion(scrap.body) else {
+        return;
+    };
+    draw_box(
+        frame,
+        bounds,
+        pose.position,
+        pose.angle,
+        scrap.half,
+        STEEL,
+        Some(EDGE),
+    );
+    let up = Vec2::Y.rotate_radians(pose.angle);
+    let across = Vec2::new(up.y, -up.x);
+    let rim = pose.position - up * (scrap.half.y - 0.045);
+    strip(
+        frame,
+        CREATURE_LAYER,
+        rim - across * (scrap.half.x * 0.88),
+        rim + across * (scrap.half.x * 0.88),
+        0.055,
+        bounds,
+        BRASS,
+    );
+}
+
 fn render_monument(
     frame: &mut RenderFrame,
     world: &PhysicsWorld,
@@ -1054,6 +1092,12 @@ fn render_monument(
         false,
         0,
     );
+    if let Some(scrap) = monument.booster_scrap {
+        draw_booster_scrap(frame, world, bounds, scrap);
+    }
+    if let Some(ingot) = monument.salvaged_ingot {
+        draw_ore_ingot(frame, world, bounds, ingot);
+    }
     for pin in monument.trestle_pins {
         if let Some((root, angle)) = world.connection_pose(pin) {
             draw_bolt(frame, bounds, root, angle, 0.26);
@@ -1077,14 +1121,19 @@ fn render_monument(
         );
     }
     if let Some(hand) = monument.salvage.hand {
-        let progress = monument.salvage.unclamp_progress();
+        let progress = monument.salvage.progress();
+        let color = if monument.salvage.cutting() {
+            MOLTEN_GLOW
+        } else {
+            AMBER
+        };
         disc(
             frame,
             CREATURE_LAYER,
             hand,
             0.07 + 0.06 * progress,
             bounds,
-            AMBER,
+            color,
         );
     }
 }

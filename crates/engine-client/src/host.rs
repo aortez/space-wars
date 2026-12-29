@@ -1456,55 +1456,15 @@ pub fn start_scenario_loop(
                 })
             } else {
                 match request {
-                    SceneMutationRequest::Brain(swap) => {
-                        match scenario.inner.swap_scene_brain_before(&swap, Some(deadline)) {
-                            Ok(mut result) => {
-                                scenario.annotate_scene_state(&mut result.state);
-                                result.state.scenario_revision = scenario_revision;
-                                result.state.paused = paused;
-                                result.state.game_over |= scenario.is_game_over();
-                                Ok(SceneMutationReply::Brain(result))
-                            }
-                            Err(error) => Err(SceneBrainFailure {
-                                code: error.code(),
-                                message: error.into_message(),
-                            }),
-                        }
-                    }
-                    SceneMutationRequest::Direct(direct) => {
-                        match scenario.inner.direct_scene_before(&direct, Some(deadline)) {
-                            Ok(mut result) => {
-                                scenario.annotate_scene_state(&mut result.state);
-                                result.state.scenario_revision = scenario_revision;
-                                result.state.paused = paused;
-                                result.state.game_over |= scenario.is_game_over();
-                                Ok(SceneMutationReply::Direct(result))
-                            }
-                            Err(error) => Err(SceneBrainFailure {
-                                code: error.code(),
-                                message: error.into_message(),
-                            }),
-                        }
-                    }
-                    SceneMutationRequest::Clear(clear) => {
-                        match scenario
-                            .inner
-                            .clear_scene_leases_before(&clear, Some(deadline))
-                        {
-                            Ok(mut result) => {
-                                scenario.clear_speech(clear.actor.as_deref());
-                                scenario.annotate_scene_state(&mut result.state);
-                                result.state.scenario_revision = scenario_revision;
-                                result.state.paused = paused;
-                                result.state.game_over |= scenario.is_game_over();
-                                Ok(SceneMutationReply::Clear(result))
-                            }
-                            Err(error) => Err(SceneBrainFailure {
-                                code: error.code(),
-                                message: error.into_message(),
-                            }),
-                        }
-                    }
+                    SceneMutationRequest::Brain(swap) => scenario
+                        .apply_brain_swap(&swap, scenario_revision, paused, Some(deadline))
+                        .map(SceneMutationReply::Brain),
+                    SceneMutationRequest::Direct(direct) => scenario
+                        .apply_direct(&direct, scenario_revision, paused, Some(deadline))
+                        .map(SceneMutationReply::Direct),
+                    SceneMutationRequest::Clear(clear) => scenario
+                        .apply_clear(&clear, scenario_revision, paused, Some(deadline))
+                        .map(SceneMutationReply::Clear),
                     SceneMutationRequest::Say(say) => scenario
                         .apply_say(&say, scenario_revision, paused)
                         .map(SceneMutationReply::Say),
@@ -1940,7 +1900,7 @@ fn step_scenario_inner(
                         flat_stage: trigger.flat_stage.then_some(true),
                         entry_side: trigger.entry_side,
                     };
-                    scenario.inner.trigger_clock_event_staged(&wire);
+                    let _ = scenario.apply_clock_trigger(&wire);
                 }
                 return HostStepResult::default();
             }
@@ -2272,17 +2232,21 @@ fn restart_scenario(
     settings: &Settings,
     viewport: Viewport,
 ) -> Result<(), HostError> {
-    let asset = scenario.asset.clone();
-    replace_scenario(scenario, || {
-        HostedScenario::new_with_asset(
-            scenario_name,
-            seed,
-            settings,
-            viewport,
-            ScenarioStartMode::Live,
-            &asset,
-        )
-    })?;
+    if !*benchmark_active && scenario.inner.reset_round() {
+        scenario.clear_speech(None);
+    } else {
+        let asset = scenario.asset.clone();
+        replace_scenario(scenario, || {
+            HostedScenario::new_with_asset(
+                scenario_name,
+                seed,
+                settings,
+                viewport,
+                ScenarioStartMode::Live,
+                &asset,
+            )
+        })?;
+    }
     *accumulator = Duration::ZERO;
     *paused = false;
     *benchmark_active = false;
@@ -3377,6 +3341,93 @@ impl HostedScenario {
         })
     }
 
+    pub(crate) fn new_clock_for_film(
+        seed: u64,
+        settings: &Settings,
+        viewport: Viewport,
+        time: client_scenarios::ClockTimeSource,
+    ) -> Self {
+        Self {
+            inner: client_scenarios::create_clock_for_film(seed, settings, viewport, time),
+            asset: ScenarioAsset::None,
+            speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+        }
+    }
+
+    pub(crate) fn apply_brain_swap(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+        revision: u64,
+        paused: bool,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneBrainResult, SceneBrainFailure> {
+        match self.inner.swap_scene_brain_before(request, deadline) {
+            Ok(mut result) => {
+                self.annotate_scene_state(&mut result.state);
+                result.state.scenario_revision = revision;
+                result.state.paused = paused;
+                result.state.game_over |= self.is_game_over();
+                Ok(result)
+            }
+            Err(error) => Err(SceneBrainFailure {
+                code: error.code(),
+                message: error.into_message(),
+            }),
+        }
+    }
+
+    pub(crate) fn apply_direct(
+        &mut self,
+        request: &spacewars_control::SceneDirectRequest,
+        revision: u64,
+        paused: bool,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneDirectResult, SceneBrainFailure> {
+        match self.inner.direct_scene_before(request, deadline) {
+            Ok(mut result) => {
+                self.annotate_scene_state(&mut result.state);
+                result.state.scenario_revision = revision;
+                result.state.paused = paused;
+                result.state.game_over |= self.is_game_over();
+                Ok(result)
+            }
+            Err(error) => Err(SceneBrainFailure {
+                code: error.code(),
+                message: error.into_message(),
+            }),
+        }
+    }
+
+    pub(crate) fn apply_clear(
+        &mut self,
+        request: &spacewars_control::SceneClearRequest,
+        revision: u64,
+        paused: bool,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneClearResult, SceneBrainFailure> {
+        match self.inner.clear_scene_leases_before(request, deadline) {
+            Ok(mut result) => {
+                self.clear_speech(request.actor.as_deref());
+                self.annotate_scene_state(&mut result.state);
+                result.state.scenario_revision = revision;
+                result.state.paused = paused;
+                result.state.game_over |= self.is_game_over();
+                Ok(result)
+            }
+            Err(error) => Err(SceneBrainFailure {
+                code: error.code(),
+                message: error.into_message(),
+            }),
+        }
+    }
+
+    pub(crate) fn apply_clock_trigger(
+        &mut self,
+        request: &spacewars_control::ClockTriggerRequest,
+    ) -> bool {
+        self.inner.trigger_clock_event_staged(request)
+    }
+
     /// Advances worker-backed speech TTL by the delta in authoritative
     /// simulation ticks since the last observation (zero delta while paused).
     fn sync_worker_speech_for_tick(&self, current_tick: u64) {
@@ -3438,6 +3489,7 @@ impl HostedScenario {
                 clock: None,
                 spacewars: None,
                 actors: Vec::new(),
+                completed_leases: Vec::new(),
             });
         self.annotate_scene_state(&mut state);
         state.scenario_revision = revision;
@@ -3699,7 +3751,7 @@ impl HostedScenario {
         self.inner.set_viewport(viewport);
     }
 
-    fn center_panel_state(
+    pub(crate) fn center_panel_state(
         &self,
         paused: bool,
         benchmark_active: bool,
@@ -3720,7 +3772,7 @@ impl HostedScenario {
     }
 }
 
-fn set_center_panel(window: &MainWindow, state: Option<CenterPanelState>) {
+pub(crate) fn set_center_panel(window: &MainWindow, state: Option<CenterPanelState>) {
     let Some(state) = state else {
         window.set_spacewars_ui_visible(false);
         return;
@@ -5303,6 +5355,56 @@ mod tests {
     }
 
     #[test]
+    fn scorched_restarts_keep_the_selected_hills_and_demo_with_fresh_grass() {
+        use scenario_scorched_earth::{Command, ScorchedAction};
+        let mut scene = hosted_scenario("scorched-earth", 19).unwrap();
+        let dt = Duration::from_secs_f64(1. / 60.);
+        let configure =
+            [Command::Shape, Command::Demo].map(|c| ScorchedAction::Command(c).encode());
+        scene.inner.step(&configure, dt);
+        let first = scene.inner.runtime_diagnostics();
+        let frame = scene.inner.render_frames(TEST_VIEWPORT);
+        assert!(first.contains("scorched_grass="));
+        for menu in [false, true] {
+            for _ in 0..120 {
+                scene.inner.step(&[], dt);
+            }
+            assert_ne!(first, scene.inner.runtime_diagnostics());
+            let mut input = ClientInput::default();
+            let mut controls = ScenarioControls::default();
+            if menu {
+                controls.request_restart();
+            } else {
+                input.press(input::GameKey::Reset);
+            }
+            let mut paused = menu;
+            let mut accumulator = dt;
+            let mut benchmark = false;
+            let result = step_scenario(
+                &mut scene,
+                "scorched-earth",
+                19,
+                TickModel::FixedTimestep { hz: 60 },
+                Some(dt),
+                Duration::ZERO,
+                &mut accumulator,
+                &mut input,
+                &mut controls,
+                &mut paused,
+                &mut benchmark,
+                false,
+                &Settings::default(),
+                TEST_VIEWPORT,
+                &[],
+            );
+            assert!(result.scenario_replaced && !paused && accumulator.is_zero());
+            scene.inner.step(&[], dt);
+            assert_eq!(scene.inner.runtime_diagnostics(), first);
+            assert_eq!(scene.inner.render_frames(TEST_VIEWPORT), frame);
+        }
+    }
+
+    #[test]
     fn reset_key_restarts_spacewars_with_same_seed() {
         let config = small_duel_config();
         let settings = settings_from_config(&config);
@@ -6100,6 +6202,7 @@ mod tests {
                         current_goal: None,
                         lease: None,
                     }],
+                    completed_leases: Vec::new(),
                 })
             }
             fn as_any(&self) -> &dyn std::any::Any {

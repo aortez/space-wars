@@ -2156,7 +2156,9 @@ impl SurfaceSortieClientScenario {
                     ))
                 }
             }
-            DirectorTarget::Digit { .. } | DirectorTarget::Exit { .. } => None,
+            DirectorTarget::Digit { .. }
+            | DirectorTarget::Exit { .. }
+            | DirectorTarget::Floor { .. } => None,
         }
     }
 
@@ -2323,6 +2325,7 @@ impl SurfaceSortieClientScenario {
                 }
             }
         }
+        self.leases.sync_completed_leases(self.state.tick());
         let expired = self.leases.tick_all();
         for entry in expired {
             if !entry.human_overridden
@@ -2687,6 +2690,7 @@ impl SurfaceSortieClientScenario {
                 winner: snap.winner,
             }),
             actors,
+            completed_leases: self.leases.completed_leases(),
         }
     }
 

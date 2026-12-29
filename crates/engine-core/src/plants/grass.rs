@@ -4,6 +4,7 @@ mod flower;
 pub use flower::Flower;
 mod seeds;
 pub use seeds::{MAX_OFFSPRING, Seed, SeedHead, Seeds};
+pub mod rooting;
 pub mod transfer;
 
 pub const POLICY: u64 = 0x6772_6173_7300_0002;
@@ -20,6 +21,40 @@ pub fn physiology() -> Config {
         root_intake_per_size: [8, 8, 0],
         development_per_size: [10; 3],
         ..Config::default()
+    }
+}
+
+/// Three root/shoot pairs joined by two runners. Health is 100 and each
+/// unit of size brings six units of each reserve, once, at world creation.
+pub fn established_patch(up: [i32; 2]) -> Established {
+    let [x, y] = up;
+    let tissue = |role, size: u16, across: i32, height: i32| EstablishedTissue {
+        role,
+        size,
+        cell: [across * y + height * x, -across * x + height * y],
+        health: 100,
+        stores: [6 * u64::from(size); 3],
+        development: [0; 3],
+        invested: [0; 3],
+        shade_ticks: 0,
+        shortage_ticks: 0,
+        bare_ticks: 0,
+        allocation: 0,
+    };
+    Established {
+        policy: POLICY,
+        age: 0,
+        tissues: vec![
+            tissue(Role::Root, 2, 0, 0),
+            tissue(Role::Shoot, 2, 0, 1),
+            tissue(Role::Runner, 1, 1, 0),
+            tissue(Role::Root, 2, 1, -1),
+            tissue(Role::Shoot, 2, 1, 1),
+            tissue(Role::Runner, 1, -1, 0),
+            tissue(Role::Root, 2, -1, -1),
+            tissue(Role::Shoot, 2, -1, 1),
+        ],
+        connections: vec![[1, 0], [2, 0], [3, 2], [4, 2], [5, 0], [6, 5], [7, 5]],
     }
 }
 
@@ -187,7 +222,7 @@ impl Grass {
                         Limit::Occupied
                     } else if !env.support_valid(Some(self.support), cell) {
                         Limit::Support
-                    } else if !env.space_available(cell, role, size) {
+                    } else if !env.space_available_on(Some(self.support), cell, role, size) {
                         Limit::Space
                     } else {
                         if (0..3).any(|i| pool[i] < cost[i]) {
@@ -246,7 +281,7 @@ impl Grass {
                 Limit::Work
             } else if !env.support_valid(t.support, t.cell) {
                 Limit::Support
-            } else if !env.space_available(t.cell, t.role, t.size + 1) {
+            } else if !env.space_available_on(t.support, t.cell, t.role, t.size + 1) {
                 Limit::Space
             } else if (0..3).any(|i| pool[i] < cost[i]) {
                 Limit::Resource

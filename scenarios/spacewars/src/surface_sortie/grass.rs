@@ -16,15 +16,17 @@ use terrain::{ORE, ROCK, SOIL};
 
 mod climate;
 pub use climate::HabitatSample;
-mod clipping;
+use engine_rapier::grass::clipping;
 mod damage;
-pub(crate) use damage::Damage;
 pub use damage::GrassDamage;
+pub(crate) use damage::{Damage, Vehicles};
 mod draw;
 mod moisture;
 mod moss;
 pub use moss::{MossObservation, MossPatch, MossSurface};
 mod physiology;
+mod recovery;
+pub use recovery::RootAttempt;
 mod planting;
 #[cfg(feature = "plant-qualification")]
 pub mod qualification;
@@ -224,6 +226,7 @@ pub(super) struct Bed {
     availability: [u16; 2],
     poses: BTreeMap<u64, Pose>,
     clips: Vec<Clipping>,
+    recovery: Option<recovery::Ground>,
     cleanup: plants::grass::transfer::Cleanup,
     crushed: usize,
     crush_loss: plants::Resources,
@@ -383,6 +386,7 @@ impl Bed {
             availability: [1000; 2],
             poses: BTreeMap::new(),
             clips: Vec::with_capacity(capacity * MAX_TISSUES),
+            recovery: None,
             cleanup: Default::default(),
             crush_loss: [0; 3],
             crushed: 0,
@@ -472,6 +476,9 @@ pub struct GrassObservation {
     pub connections: Vec<(u64, u64)>,
     pub clippings: usize,
     pub landed: usize,
+    pub recovered: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rooting: Vec<RootAttempt>,
     pub retired: usize,
     pub severed: usize,
     pub crushed: usize,
@@ -571,6 +578,8 @@ impl SurfaceSortieState {
             connections: o.connections.clone(),
             clippings: bed.clips.len(),
             landed: bed.clips.iter().filter(|c| c.landed()).count(),
+            recovered: bed.recovery.as_ref().map_or(0, |r| r.committed),
+            rooting: bed.recovery.as_ref().map_or_else(Vec::new, |r| r.observe()),
             retired: bed.retired,
             severed: bed.severed,
             crushed: bed.crushed,

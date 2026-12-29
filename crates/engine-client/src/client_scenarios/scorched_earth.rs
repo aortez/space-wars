@@ -7,9 +7,10 @@ use crate::{
     render::{FrameLayout, Viewport},
 };
 use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
+use engine_rapier::profile::{Profile, span};
 use scenario_scorched_earth::{
     Controls, CpuPolicy, Landscape, ScorchedAction, ScorchedConfig, ScorchedScenario,
-    ScorchedState, SeatControls,
+    ScorchedState, SeatControls, grass::Preset,
 };
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
 
 struct ScorchedClient {
     state: ScorchedState,
+    profile: Option<Profile>,
 }
 fn create(
     seed: u64,
@@ -40,25 +42,47 @@ fn create(
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    if let Ok(choice) = std::env::var("SPACEWARS_SCORCHED_TRIAL")
-        && let Some(scene) = Landscape::ALL
-            .into_iter()
-            .find(|s| s.label().eq_ignore_ascii_case(&choice))
-    {
-        return Ok(Box::new(ScorchedClient {
-            state: ScorchedState::terrain_trial(scene, seed),
-        }));
+    let profile =
+        (std::env::var("SPACEWARS_SCORCHED_PROFILE").as_deref() == Ok("1")).then(Profile::default);
+    let mut config = ScorchedConfig {
+        cpu_footing: [true; 2],
+        cpu_policy: [CpuPolicy::Reactive; 2],
+        course_goal_driving: true,
+        ..Default::default()
+    };
+    if let Ok(choice) = std::env::var("SPACEWARS_SCORCHED_TRIAL") {
+        use engine_rapier::terrain::GrainShape;
+        let trial = match choice.to_ascii_lowercase().as_str() {
+            "bare" => {
+                config.grass = Preset::Bare;
+                None
+            }
+            "rooting" => {
+                config.grass = Preset::Recovering;
+                None
+            }
+            "established" => {
+                config.grass = Preset::Sparse;
+                None
+            }
+            "moss-round" => Some(ScorchedState::moss_trial(GrainShape::Round, seed)),
+            "moss" | "moss-angular" => Some(ScorchedState::moss_trial(GrainShape::Hexagon, seed)),
+            "grass-round" => Some(ScorchedState::grass_trial(GrainShape::Round, seed)),
+            "grass" | "grass-angular" => {
+                Some(ScorchedState::grass_trial(GrainShape::Hexagon, seed))
+            }
+            _ => Landscape::ALL
+                .into_iter()
+                .find(|s| s.label().eq_ignore_ascii_case(&choice))
+                .map(|scene| ScorchedState::terrain_trial(scene, seed)),
+        };
+        if let Some(state) = trial {
+            return Ok(Box::new(ScorchedClient { state, profile }));
+        }
     }
     Ok(Box::new(ScorchedClient {
-        state: ScorchedScenario::init(
-            ScorchedConfig {
-                cpu_footing: [true; 2],
-                cpu_policy: [CpuPolicy::Reactive; 2],
-                course_goal_driving: true,
-                ..Default::default()
-            },
-            seed,
-        ),
+        state: ScorchedScenario::init(config, seed),
+        profile,
     }))
 }
 impl ClientScenario for ScorchedClient {
@@ -69,10 +93,33 @@ impl ClientScenario for ScorchedClient {
         ScorchedScenario::tick_model()
     }
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
-        ScorchedScenario::step(&mut self.state, actions, dt)
+        let Some(profile) = self.profile.as_mut().filter(|_| !dt.is_zero()) else {
+            return ScorchedScenario::step(&mut self.state, actions, dt);
+        };
+        let result = profile.measure(|| {
+            let _span = span("update");
+            ScorchedScenario::step(&mut self.state, actions, dt)
+        });
+        let physics = self.state.last_physics;
+        profile.record("rapier", physics.rapier_step_time);
+        profile.record("solver", physics.solver_time);
+        if let Some(ccd) = physics.ccd_time {
+            profile.record("ccd", ccd);
+        }
+        profile.record("contact_price", self.state.contact_times().price);
+        result
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
-        let mut actions = vec![ScorchedAction::Controls(controls(input)).encode()];
+        let mut primary = controls(input);
+        if self.state.grass().is_some_and(|g| !g.armed()) {
+            // The observation trial holds fire. Let the D-pad drive the
+            // shading tank directly, including on a single-stick cabinet.
+            if primary.drive == 0.0 {
+                primary.drive = primary.aim;
+            }
+            primary.aim = 0.0;
+        }
+        let mut actions = vec![ScorchedAction::Controls(primary).encode()];
         if self.state.config.two_player || input.is_gamepad_seat_connected(1) {
             actions.push(
                 ScorchedAction::SeatControls {
@@ -101,6 +148,10 @@ impl ClientScenario for ScorchedClient {
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::EqualHorizontal
     }
+    fn reset_round(&mut self) -> bool {
+        self.state.command(scenario_scorched_earth::Command::Reset);
+        true
+    }
     fn configure_remote_seats(
         &mut self,
         _local_views: Vec<usize>,
@@ -123,10 +174,26 @@ impl ClientScenario for ScorchedClient {
     fn runtime_diagnostics(&self) -> String {
         let (hp1, elev1, _, shots1) = self.state.tank_summary(0);
         let (hp2, elev2, _, shots2) = self.state.tank_summary(1);
-        format!(
+        let mut status = format!(
             "scorched_two_player={}\nscorched_t1_hp={hp1:.0}\nscorched_t2_hp={hp2:.0}\nscorched_t1_elev_deg={elev1:.1}\nscorched_t2_elev_deg={elev2:.1}\nscorched_t1_shots={shots1}\nscorched_t2_shots={shots2}",
             self.state.config.two_player
-        )
+        );
+        if let Some(trial) = self.state.grass() {
+            status.push_str(&format!("\nscorched_grass={}", trial.inspection()));
+        }
+        if let Some(profile) = &self.profile {
+            // Inclusive cumulative spans. Take differences between reports on
+            // the same client, without clearing samples when a reader polls.
+            let report = serde_json::json!({
+                "tick": self.state.tick, "bodies": self.state.body_count(),
+                "colliders": self.state.collider_count(), "fragments": self.state.fragment_count(),
+                "loose": self.state.loose_cells(), "deposited": self.state.deposited_cells(),
+                "impacts": self.state.impacts, "rejected": self.state.rejected_blasts,
+                "spans": profile.samples()
+            });
+            status.push_str(&format!("\nscorched_profile={report}"));
+        }
+        status
     }
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
@@ -219,6 +286,61 @@ mod tests {
     use super::*;
     use crate::input::{GamepadInput, GamepadSeatInput};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn profiling_counts_the_actual_solves_and_light_batches_without_advancing_on_pause() {
+        for grass in [
+            Preset::Bare,
+            Preset::Sparse,
+            Preset::Recovering,
+            Preset::Living,
+        ] {
+            let mut client = ScorchedClient {
+                state: ScorchedScenario::init(
+                    ScorchedConfig {
+                        grass,
+                        ..Default::default()
+                    },
+                    19,
+                ),
+                profile: Some(Profile::default()),
+            };
+            let mut control = client.state.clone();
+            let dt = Duration::from_secs_f64(1. / 60.);
+            for _ in 0..120 {
+                client.step(&[], dt);
+                ScorchedScenario::step(&mut control, &[], dt);
+            }
+            assert_eq!(client.state.observation_hash(), control.observation_hash());
+            let report = client.runtime_diagnostics();
+            client.step(&[], Duration::ZERO);
+            assert_eq!(client.runtime_diagnostics(), report);
+            let plants = report
+                .lines()
+                .find_map(|line| line.strip_prefix("scorched_grass="));
+            assert_eq!(plants.is_some(), grass != Preset::Bare);
+            if let Some(data) = plants {
+                let g: serde_json::Value = serde_json::from_str(data).unwrap();
+                assert_eq!(g["recovery"].is_object(), grass != Preset::Sparse);
+                assert_eq!(g["seeds"].is_object(), grass == Preset::Living);
+            }
+            let (_, json) = report.rsplit_once("scorched_profile=").unwrap();
+            let profile: serde_json::Value = serde_json::from_str(json).unwrap();
+            let spans = &profile["spans"];
+            assert_eq!(profile["tick"], 120);
+            assert_eq!(spans["update"]["calls"], 120);
+            assert_eq!(spans["world_step"]["calls"], 120);
+            if grass == Preset::Bare {
+                assert!(spans["grass_motion"].is_null());
+                assert!(spans["grass_biology"].is_null());
+            } else {
+                assert_eq!(spans["grass_motion"]["calls"], 120);
+                assert_eq!(spans["grass_biology"]["calls"], 2);
+                assert_eq!(spans["grass_light"]["calls"], 2);
+            }
+        }
+    }
+
     #[test]
     fn controller_buttons_and_axes_release_after_disconnect() {
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
@@ -271,6 +393,49 @@ mod tests {
     }
 
     #[test]
+    fn grass_trial_drives_with_the_d_pad_alone() {
+        let mut keyboard = ClientInput::default();
+        keyboard.press(GameKey::NesLeft);
+        let scene = ScorchedClient {
+            profile: None,
+            state: ScorchedState::grass_trial(engine_rapier::terrain::GrainShape::Round, 309),
+        };
+        let actions = scene.map_input(&mut keyboard, false);
+        let Some(ScorchedAction::Controls(c)) = ScorchedAction::decode(&actions[0]) else {
+            panic!("expected tank controls");
+        };
+        assert_eq!((c.drive, c.aim), (-1., 0.));
+    }
+
+    #[test]
+    fn live_fire_returns_the_d_pad_to_aim_and_keeps_the_other_tank_parked() {
+        let mut client = ScorchedClient {
+            profile: None,
+            state: ScorchedState::grass_trial(engine_rapier::terrain::GrainShape::Round, 309),
+        };
+        let mut keys = ClientInput::default();
+        let mut step = |input: &mut ClientInput| {
+            let actions = client.map_input(input, false);
+            client.step(&actions, Duration::from_secs_f32(1. / 60.));
+            client.state.tank_summary(0)
+        };
+        keys.press(GameKey::P1Wing);
+        let start = step(&mut keys);
+        keys.clear();
+        keys.press(GameKey::NesLeft);
+        assert!(step(&mut keys).1 < start.1);
+        keys.clear();
+        keys.press(GameKey::P1Laser);
+        assert_eq!(step(&mut keys).3, 1);
+        keys.clear();
+        for _ in 0..320 {
+            step(&mut keys);
+        }
+        assert_eq!(client.state.tank_summary(1).3, 0);
+        assert!(client.state.grass().unwrap().armed());
+    }
+
+    #[test]
     fn drive_and_aim_are_independent_and_picade_chord_only_drives() {
         let mut keyboard = ClientInput::default();
         keyboard.press(GameKey::P1TurnRight);
@@ -311,6 +476,7 @@ mod tests {
     fn tanks_and_controls_remain_visible_in_landscape_and_portrait() {
         use crate::raster::{RasterOptions, RasterRenderer};
         let scene = ScorchedClient {
+            profile: None,
             state: ScorchedScenario::init(ScorchedConfig::default(), 42),
         };
         for viewport in [Viewport::new(800.0, 480.0), Viewport::new(800.0, 1280.0)] {
@@ -342,6 +508,13 @@ mod tests {
                 RasterOptions::default(),
             );
             let pixels = image.to_rgb8().unwrap();
+            // Green blades share the ordinary tank view at either aspect ratio.
+            let green = pixels
+                .as_slice()
+                .iter()
+                .filter(|p| p.g > 200 && p.r < 165 && p.b < 130)
+                .count();
+            assert!(green > 15, "{green} grass pixels at {viewport:?}");
             for (r, g, b) in [(97_u8, 207_u8, 171_u8), (245, 135, 79)] {
                 assert!(
                     pixels
@@ -363,6 +536,7 @@ mod tests {
         use crate::stations::remote::RemoteGamepadState;
         let (input, _pads) = crate::input::new_shared_input();
         let mut scene = ScorchedClient {
+            profile: None,
             state: ScorchedScenario::init(ScorchedConfig::default(), 42),
         };
         scene.configure_remote_seats(Vec::new(), [None, Some("Guest · P1".into()), None, None]);

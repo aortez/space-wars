@@ -585,10 +585,15 @@ impl CrewLauncher {
                 } else {
                     (frame.tank_x - view.tank.spec().half.y - 0.24).max(frame.deck_left_x + 0.30)
                 };
+                let on_low_plank = suit.grounded()
+                    && !on_gantry
+                    && here.y >= frame.deck_top_y + half_h + 0.12
+                    && here.y <= frame.deck_top_y + half_h + 0.35
+                    && here.x <= frame.deck_right_x + 0.15;
                 let arrived = if view.pad.mounted(world, view.booster, view.tank) {
                     on_gantry && (here.x - target_x).abs() <= 0.35
                 } else {
-                    on_gantry
+                    (on_gantry || (on_low_plank && (here.x - target_x).abs() <= 0.16))
                         && here.x <= frame.tank_x - view.tank.spec().half.y - 0.14
                         && here.x >= frame.deck_left_x + 0.20
                 };
@@ -628,7 +633,7 @@ impl CrewLauncher {
                 let need_lift = here.y < obstacle_top + half_h;
                 let standing_on_obstacle = suit.grounded()
                     && !on_gantry
-                    && here.y >= frame.deck_top_y + half_h + 0.25
+                    && here.y >= frame.deck_top_y + half_h + 0.16
                     && here.x <= frame.deck_right_x + 0.15;
                 let want_jump =
                     if on_gantry && (here.x - target_x).abs() > 0.25 && here.x > target_x {
@@ -680,7 +685,13 @@ impl CrewLauncher {
                         ..Default::default()
                     };
                 }
-                if !on_gantry {
+                let on_low_plank = suit.grounded()
+                    && !on_gantry
+                    && here.y >= frame.deck_top_y + half_h + 0.12
+                    && here.y <= frame.deck_top_y + half_h + 0.35
+                    && here.x >= frame.deck_left_x + 0.20
+                    && here.x <= frame.tank_x - view.tank.spec().half.y - 0.05;
+                if !on_gantry && !on_low_plank {
                     self.enter(ClimbGantry);
                     return HandAction::default();
                 }
@@ -761,9 +772,11 @@ impl CrewLauncher {
                 self.settle = 0.0;
                 // If the dry tank snagged at an angle on the booster's left
                 // nose corner and stalled against the grip limit, release
-                // briefly so gravity seats it flat before re-gripping.
-                if self.elapsed > 2.5
-                    && tank_err < -0.04
+                // briefly so gravity seats it flat before re-gripping. Also
+                // rescue a prolonged stall in `(-0.04, -0.012)` (e.g. tilted
+                // against the right stop post) without affecting normal seating.
+                if ((self.elapsed > 2.5 && tank_err < -0.04)
+                    || (self.elapsed > 6.0 && !(min_err..=0.014).contains(&tank_err)))
                     && suit.relative_speed.abs() < 0.08
                     && self.cooldown <= 0.0
                 {
@@ -873,9 +886,20 @@ impl CrewLauncher {
                     return HandAction::default();
                 };
                 self.target_block = Some(block.body.entity);
-                // Approach the right face of the 75 kg block so we pull it
-                // rightward while staying between the block and the tank.
-                let target_x = loc.x + block.half.x + 0.24;
+                // Approach the right face of the 75 kg block (accounting for
+                // rotation when rectangular Evergreen offcuts lie on their side)
+                // to pull it rightward while staying between block and tank.
+                let half_x = if (block.half.x - block.half.y).abs() < 1e-3 {
+                    block.half.x
+                } else {
+                    world.motion(block.body).map_or(block.half.x, |m| {
+                        let bx = Vec2::from_radians(m.angle);
+                        let by = Vec2::new(-bx.y, bx.x);
+                        block.half.x * bx.dot(frame.to_right).abs()
+                            + block.half.y * by.dot(frame.to_right).abs()
+                    })
+                };
+                let target_x = loc.x + half_x + 0.24;
                 if (here.x - target_x).abs() > 0.10 {
                     return HandAction {
                         walk: frame.walk_to(here.x, target_x, 0.65),

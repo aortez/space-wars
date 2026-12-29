@@ -22,6 +22,81 @@ add several hundred primitives; counts also depend on the time and selected
 font. Do not use those old timings as a baseline for the current scene. Compare
 matching binaries with the fixed fixtures below and retain their metadata.
 
+## Clock grass recovery (#351)
+
+On 2026-12-28 we compared an empty Clock with the
+[clipping trial](clock-grass-inspection.md#recovering-a-clipping-351).
+The trial starts with one paid seedling in dim light, releases it after one
+biology tick and runs at one tick per second. The launch is diagnostic.
+In ordinary Clock a bank split can strand a living runner. Recovery uses
+the same [settling and payment rules](plants.md#recovery-of-uprooted-grass-349)
+in both cases.
+
+The tested source was `181d2ad84358` on the shared grass changes at
+`4aae6034`, before rebasing for the PR. The Git blobs for
+`grass/residents/clippings.rs` and `grass/residents.rs` under
+`scenarios/clock/src` were `921567cedd63` and `985057fc367d`.
+All runs used seed 351, events off, the normal theme and 1× raster.
+The Linux desktop client under Xvfb used both Winit software and FemtoVG
+at **1280×720, 800×600 and 600×900**. We checked viewport and PNG sizes.
+With inspection enabled, all six sequences showed loose grass, contact,
+the growing tip and the paid root below the digits. The new root appeared
+on tick four, with one charge of six nutrients, six water and six energy.
+
+### Live displays
+
+Both Pis used the same temporary AArch64 release client built with the
+Yocto toolchain, Rust 1.100.1, `pi-kiosk-gpu`, thin LTO and four client
+codegen units. We ran the Clock from the launcher with isolated settings,
+muted audio and inspection off. For each LinuxKMS backend we sampled
+12 seconds empty, then 12 seconds with `SPACEWARS_CLOCK_GRASS_FIXTURE=recovery-v1`.
+Each leg included one screenshot. All four trials peaked at two loose
+tissues and one contact, bought one root on tick four and finished with
+zero loose tissues and contacts. Controls had no attempts. No run reported
+a new seed event or refused light sample.
+
+The table gives medians of the rolling status samples from seconds 1 to 4
+after the first poll (six or seven samples per leg). Times are milliseconds.
+The two step values compare empty and recovering rooms. The remaining
+columns describe recovery. Scene construction, host preparation and KMS
+render CPU are separate measurements. Interval p95 is the median of the
+reported host interval percentiles.
+
+| Display and backend | Step empty → trial | Scene | Prepare | KMS render CPU | Interval p95 | FPS / UPS |
+|---|---:|---:|---:|---:|---:|---:|
+| Pi 4 Picade 1024×768, FemtoVG | 0.097 → 0.617 | 0.330 | 0.296 | 4.099 | 17.147 | 59.7 / 60.0 |
+| Pi 4 Picade 1024×768, software | 0.081 → 0.454 | 0.271 | 7.549 | 3.261 | 16.917 | 59.4 / 60.0 |
+| Pi 5 HyperPixel 800×480, FemtoVG | 0.031 → 0.189 | 0.105 | 0.075 | 1.005 | 16.714 | 60.1 / 60.1 |
+| Pi 5 HyperPixel 800×480, software | 0.035 → 0.183 | 0.113 | 2.016 | 2.150 | 16.680 | 60.1 / 60.1 |
+
+From seconds 6 to 12 the median step with the rooted plant was 0.610 and
+0.423 ms on Pi 4, 0.183 and 0.188 ms on Pi 5, in the same order. Most of
+the difference from empty Clock persisted after the clipping settled.
+The comparison includes the whole soil and plant workload. It cannot
+isolate the cost of a contact or predict performance at the 64-tissue cap.
+
+### Headless replay
+
+With the installed Clock running again, we ran three pairs on each Pi.
+Use the same native viewport as above. The example uses the Picade size.
+
+```sh
+./benchmark-clock.sh --seed 351 --cases grass-recovery,idle \
+  --width 1024 --height 768 --warmup 2 --seconds 6 --repeats 3
+```
+
+Values are medians of three frame-weighted run means in milliseconds.
+The final column takes the worst one-second p95 in each run before taking
+the median. The measured window includes the purchase and the rooted
+resident. Headless preparation draws the CPU raster without a screen flip.
+
+| Target and case | Step | Scene | Prepare | Total | Worst second p95 |
+|---|---:|---:|---:|---:|---:|
+| Pi 4 idle | 0.059 | 0.214 | 7.864 | 8.144 | 9.318 |
+| Pi 4 grass recovery | 0.462 | 0.260 | 7.920 | 8.649 | 10.449 |
+| Pi 5 idle | 0.010 | 0.055 | 1.817 | 1.883 | 2.205 |
+| Pi 5 grass recovery | 0.127 | 0.070 | 1.852 | 2.049 | 2.690 |
+
 ## Exact ARM alpha spans (2026-09-29)
 
 The current lights are real raster work: four translucent shells per lit cell

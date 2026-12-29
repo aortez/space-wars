@@ -11,6 +11,80 @@ R or the host Restart action creates a fresh world. The in-scene reset control
 also replaces all owned physics, light publication, tissue IDs, reserves,
 accumulation and diagnostics with a repeatable finite seed.
 
+## Clipping trial
+
+From the initial grass control press **Up three times**, then **Space**.
+The trial opens paused with the roots visible. Press **Space** again to
+run it. For a closer look, stay paused, press **Down twice** and use
+**Space** to advance 0.2 physical seconds at a time. **Single step** goes
+to the next plant tick. The bottom gamepad button also activates a control.
+
+The trial grows a patch for 24 plant ticks with a three-tissue limit.
+It imports five copies of that finite patch, then cuts them differently.
+The pink ring marks the tissue whose stores and accepted soil intake
+appear below the bed. Blue progress measures settling. A dotted gold tip
+shows the proposed root. The solid root appears when the clipping pays
+for it. Cyan links show the actual connections.
+
+| Piece | What to watch at 1× with seed 42 |
+| --- | --- |
+| Root and shoot | The old root absorbs during settling. A new root appears at 2 seconds. A runner grows at 3 seconds and a second blade at 5. |
+| Runner | The cut leaves 9 nutrients, 8 water and 9 energy. Upkeep and the new root leave 1, 0 and 1 respectively at 2 seconds. The new root absorbs on tick 3. By then the runner has spent its energy and cannot afford a blade. |
+| Shoot | It receives light on the same bed, but cannot start a root or absorb water. |
+| Dead root | Its stores are gone. It stays grey until removal after five dead ticks. |
+| Intact turf | It moves with its original dirt and grows normally. Its establishment count stays zero. |
+
+### Try the controls
+
+- Select **Move soil** before resuming. The flat bed translates and turns
+  between flights. The two viable cuttings still settle relative to the
+  soil. **Lift clippings again** interrupts a candidate or releases a paid
+  root for another attempt. **Sweep loose pieces away** slides them along
+  the bed at 9 m/s until their points leave its edge.
+- **Inspect next tissue** moves the ring. **Show / hide roots** changes
+  the view. **Cut shoots** removes the blades and their shares. **Crush
+  selected tissue** deals 100 damage through the usual plant runtime.
+- Change water, nutrients and light independently. Toggle shade over the
+  left patch and move it with left/right. Its blades suffer local shade
+  even when the other patch stays in full sun. Lower the tissue limit to
+  the starting count of eight to refuse all new sites. Increasing the
+  limit gives the survivors another chance at their own expense.
+- **Faster** and **Slower** change biology from 1× to 16×. An accelerated
+  runner may exhaust its reserves during the same physical wait. Only a
+  reset or a fresh trial restores the starting patch.
+
+The [shared recovery rules](plants.md#recovery-of-uprooted-grass-349)
+describe prices, relative motion, support continuity and intake. This
+fixture uses a 25 by 8 metre bed, one-metre cells, 18 m/s² downward
+gravity and a controlled vertical launch at 4.5 m/s. Flight takes 0.5 s.
+The first settled window ends at 1 s. Each one-second biological tick
+allows the ordinary size-two root purchase at a cost of [6, 6, 6].
+Recovery uses grass traits version 2 with a one-cell spread radius and
+32 tissues across the bed by default. The runtime bounds work at 16
+intents per tick, 80 physical samples per second at steady speed, eight
+plant ticks per update and 480 ticks per run.
+
+The client's `garden_lab` status includes `clippings` with physical time,
+patch age, sample counts, current attempts, uptake, cumulative swept
+stores and attachment counts. The existing tissue and ledger fields
+track the same five organisms. `garden_lab_clippings_show_contact_and_paid_growth`
+drives the launcher, pauses, steps and inspects the bed in both desktop
+backends (Winit software and FemtoVG). Both now use the raster scene on
+desktop. The former vector setting has been removed.
+
+### Measurement
+
+On the development workstation the moving trial used seed 42, full light
+and both supplies, 1× speed, and the optimized Cargo `ci` profile. The
+source was based on `db4e285c` with Git blobs `6af38792` for the shared
+rule and `e1338a60` for the lab driver. Each of ten 30-second runs of
+`measured_moving_trial_is_bounded_and_replayable` sampled 2,720 loose
+points and peaked at 21 tissues. The busiest light publication used seven
+rays, 91 footprint tests and seven collider records. Median elapsed time
+for 30 steps and their observations was 14.1 ms (13.9 to 15.1 ms).
+Timing excludes setup and rendering. The desktop checks make no prediction
+about Pi frame rates or the three gameplay integrations.
+
 ## Grass seed trial
 
 From the initial control press **Up twice**, then **Space** or the bottom
@@ -79,7 +153,7 @@ sun/dim and isolated supplies, connected shade death/recovery, paid regrowth
 and permanent death, pause/step/reset/equal-time playback/work bounds, and exact rendered-workflow
 milestones.
 The `garden_lab::` functional selection drives real launcher, gameplay input,
-pause, restart and return in vector and raster modes, retaining growth,
+pause, restart and return, retaining growth,
 connectivity, shade failure, cutting/regrowth and dim/shortage captures. Image
 review and complete host verification are required before acceptance; writing
 a fixture or capturing an image does not itself establish a passing workflow.

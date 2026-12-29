@@ -53,8 +53,15 @@ jobs:
       - name: Build optimized Linux test executables
         run: |
           mkdir -p "$RUNNER_TEMP/spacewars-ui-timings"
+          # Build workspace bin test harnesses before --all-targets so Cargo
+          # does not compile engine-client's Slint binary and its unit-test
+          # harness concurrently on the 16 GiB runner while keeping identical
+          # workspace feature unification.
           /usr/bin/time -f '%e' -o "$RUNNER_TEMP/spacewars-ui-timings/build.seconds" \
-            cargo test --locked --workspace --all-targets --profile ci --no-run --timings
+            bash -euo pipefail -c '
+              cargo test --locked --workspace --bins --profile ci --no-run --timings
+              cargo test --locked --workspace --all-targets --profile ci --no-run --timings
+            '
       - name: Run black-box UI functional tests
         # Retain workspace target/feature selection so this reuses the build.
         env:

@@ -271,6 +271,27 @@ impl SurfaceSortieState {
                     (false, None) => "Launch pad active".into(),
                 }
             }
+        } else if on_foot
+            && let Some(salvage) = self.salvage_observation(player)
+            && salvage.cutting
+        {
+            format!(
+                "TORCH-CUTTING · {} ({:.0}%)",
+                salvage.target_kind.label(),
+                salvage.progress * 100.0
+            )
+        } else if on_foot
+            && let Some(cut) = self.evergreen_cut_observation(player)
+            && cut.cutting
+        {
+            match cut.kind {
+                super::evergreen::EvergreenCutKind::PruneBough => {
+                    format!("SAWING · pruning bough ({:.0}%)", cut.progress * 100.0)
+                }
+                super::evergreen::EvergreenCutKind::CrosscutLog => {
+                    format!("SAWING · crosscutting log ({:.0}%)", cut.progress * 100.0)
+                }
+            }
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
         } else if aboard && ship.form == ShipForm::Ship && self.hostile_turret_locking_seat(player)
@@ -293,6 +314,37 @@ impl SurfaceSortieState {
                 format!("{kind} · {badges}")
             } else {
                 "Foundry pad · Kit stowed".into()
+            }
+        } else if on_foot
+            && let Some(salvage) = self.salvage_observation(player)
+            && (salvage.cutting || salvage.ready_to_cut)
+        {
+            if salvage.cutting {
+                format!(
+                    "TORCH-CUTTING · {} ({:.0}%)",
+                    salvage.target_kind.label(),
+                    salvage.progress * 100.0
+                )
+            } else {
+                format!("Salvage {} · Hold RB / J", salvage.target_kind.label())
+            }
+        } else if on_foot
+            && let Some(cut) = self.evergreen_cut_observation(player)
+            && (cut.cutting || cut.ready_to_cut)
+        {
+            match (cut.cutting, cut.kind) {
+                (true, super::evergreen::EvergreenCutKind::PruneBough) => {
+                    format!("SAWING · pruning bough ({:.0}%)", cut.progress * 100.0)
+                }
+                (true, super::evergreen::EvergreenCutKind::CrosscutLog) => {
+                    format!("SAWING · crosscutting log ({:.0}%)", cut.progress * 100.0)
+                }
+                (false, super::evergreen::EvergreenCutKind::PruneBough) => {
+                    "Prune bough · Hold RB / J".into()
+                }
+                (false, super::evergreen::EvergreenCutKind::CrosscutLog) => {
+                    "Crosscut log (75 kg fuel) · Hold RB / J".into()
+                }
             }
         } else if on_foot
             && self
@@ -685,6 +737,35 @@ impl SurfaceSortieState {
                     return Some(HudPrompt::new("Tipped pod", "Brake + thrust to lift"));
                 }
             }
+            if let Some(salvage) = self.salvage_observation(player)
+                && salvage.cutting
+            {
+                return Some(
+                    HudPrompt::new(
+                        format!("Torch-cutting {}", salvage.target_kind.label()),
+                        format!(
+                            "Keep holding RB / J · yields {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    )
+                    .progress(salvage.progress),
+                );
+            }
+            if let Some(cut) = self.evergreen_cut_observation(player)
+                && cut.cutting
+            {
+                let (title, detail) = match cut.kind {
+                    super::evergreen::EvergreenCutKind::PruneBough => (
+                        "Pruning evergreen bough",
+                        "Keep holding RB / J · drops 150 kg log (tree regrows)",
+                    ),
+                    super::evergreen::EvergreenCutKind::CrosscutLog => (
+                        "Crosscutting timber log",
+                        "Keep holding RB / J · yields 75 kg rocket fuel block",
+                    ),
+                };
+                return Some(HudPrompt::new(title, detail).progress(cut.progress));
+            }
             if let Some(prompt) = recovery_prompt(recovery) {
                 return Some(prompt);
             }
@@ -742,8 +823,48 @@ impl SurfaceSortieState {
             return transfer;
         }
         if let Some((tank, readiness)) = boarding {
+            if let Some(salvage) = self.salvage_observation(player)
+                && salvage.cutting
+            {
+                return Some(
+                    HudPrompt::new(
+                        format!("Torch-cutting {}", salvage.target_kind.label()),
+                        format!(
+                            "Keep holding RB / J · yields {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    )
+                    .progress(salvage.progress),
+                );
+            }
+            if let Some(cut) = self.evergreen_cut_observation(player)
+                && cut.cutting
+            {
+                let (title, detail) = match cut.kind {
+                    super::evergreen::EvergreenCutKind::PruneBough => (
+                        "Pruning evergreen bough",
+                        "Keep holding RB / J · drops 150 kg log (tree regrows)",
+                    ),
+                    super::evergreen::EvergreenCutKind::CrosscutLog => (
+                        "Crosscutting timber log",
+                        "Keep holding RB / J · yields 75 kg rocket fuel block",
+                    ),
+                };
+                return Some(HudPrompt::new(title, detail).progress(cut.progress));
+            }
             if let Some(claim) = &o.planet_claim {
                 if let Some(prompt) = claim_prompt(claim) {
+                    if let Some(salvage) = self.salvage_observation(player)
+                        && salvage.ready_to_cut
+                    {
+                        return Some(HudPrompt::new(
+                            format!("SALVAGE · {}", salvage.target_kind.label()),
+                            format!(
+                                "Hold RB / J (1.5 s) · cut {:.0} kg foundry alloy",
+                                salvage.yield_mass * 1000.0
+                            ),
+                        ));
+                    }
                     return Some(prompt);
                 }
             } else if let Some(post) = o
@@ -758,6 +879,35 @@ impl SurfaceSortieState {
                     )
                     .progress(post.capture_progress),
                 );
+            }
+            if let Some(salvage) = self.salvage_observation(player)
+                && salvage.cutting
+            {
+                return Some(
+                    HudPrompt::new(
+                        format!("Torch-cutting {}", salvage.target_kind.label()),
+                        format!(
+                            "Keep holding RB / J · yields {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    )
+                    .progress(salvage.progress),
+                );
+            }
+            if let Some(cut) = self.evergreen_cut_observation(player)
+                && cut.cutting
+            {
+                let (title, detail) = match cut.kind {
+                    super::evergreen::EvergreenCutKind::PruneBough => (
+                        "Pruning evergreen bough",
+                        "Keep holding RB / J · drops 150 kg log (tree regrows)",
+                    ),
+                    super::evergreen::EvergreenCutKind::CrosscutLog => (
+                        "Crosscutting timber log",
+                        "Keep holding RB / J · yields 75 kg rocket fuel block",
+                    ),
+                };
+                return Some(HudPrompt::new(title, detail).progress(cut.progress));
             }
             if let Some(deploy) = self.forward_outpost_deploy_observation(player) {
                 if deploy.deploying {
@@ -805,6 +955,38 @@ impl SurfaceSortieState {
             }
             if let Some(prompt) = self.forward_outpost_prompt(player, o) {
                 return Some(prompt);
+            }
+            if let Some(salvage) = self.salvage_observation(player) {
+                if salvage.ready_to_cut {
+                    return Some(HudPrompt::new(
+                        format!("SALVAGE · {}", salvage.target_kind.label()),
+                        format!(
+                            "Hold RB / J (1.5 s) · cut {:.0} kg foundry alloy",
+                            salvage.yield_mass * 1000.0
+                        ),
+                    ));
+                }
+                if salvage.low_energy {
+                    return Some(HudPrompt::warning(
+                        "Torch low energy",
+                        "Recharge suit energy before cutting salvage",
+                    ));
+                }
+            }
+            if let Some(cut) = self.evergreen_cut_observation(player)
+                && cut.ready_to_cut
+            {
+                let (title, detail) = match cut.kind {
+                    super::evergreen::EvergreenCutKind::PruneBough => (
+                        "EVERGREEN · Prune bough",
+                        "Hold RB / J (1.2 s) · drop 150 kg log (standing tree regrows)",
+                    ),
+                    super::evergreen::EvergreenCutKind::CrosscutLog => (
+                        "EVERGREEN · Crosscut log",
+                        "Hold RB / J (1.2 s) · split 75 kg fuel block for FuelPress",
+                    ),
+                };
+                return Some(HudPrompt::new(title, detail));
             }
             if matches!(o.hand, Some(SurfaceHand::Reachable { .. })) {
                 return Some(HudPrompt::new(

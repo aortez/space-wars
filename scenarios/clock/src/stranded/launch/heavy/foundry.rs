@@ -1071,12 +1071,23 @@ impl ClockFoundryDriver {
                                         && here.x > loc.x - 0.85))
                         })
                     });
+                    let ingot_ahead = ore_ingots.iter().any(|p| {
+                        world.motion(p.body).is_some_and(|m| {
+                            let loc = m.position - origin;
+                            here.y < loc.y + CLOCK_ORE_HALF.y + half_h + 0.12
+                                && err > 0.0
+                                && here.x < loc.x + 0.25
+                                && here.x > loc.x - 0.85
+                        })
+                    });
                     let brake = !suit.grounded() && vy < -2.2;
                     return FoundryStep {
                         control: SpacelingControl {
                             walk: (err * 2.2).clamp(-0.52, 0.52),
-                            jump_held: self
-                                .jump_if(step_up || tank_ahead || brake, suit.grounded()),
+                            jump_held: self.jump_if(
+                                step_up || tank_ahead || ingot_ahead || brake,
+                                suit.grounded(),
+                            ),
                         },
                         ..Default::default()
                     };
@@ -1275,6 +1286,32 @@ impl ClockFoundryDriver {
                             self.carry = None;
                             return self.release_grip();
                         }
+                        let tank_sin = libm::sinf(tank_pose.angle).abs();
+                        if !upright
+                            && self.stage_ticks > 420
+                            && tank_loc.x >= -2.55
+                            && tank_loc.x <= -0.75
+                        {
+                            // If a grazed feedstock corner left the freshly
+                            // airlifted tank sideways on the gantry deck past
+                            // normal settle time, tip it gently inland past
+                            // 57 deg and release so gravity seats it flat upright.
+                            if tank_sin >= 0.84 {
+                                self.carry = None;
+                                return self.release_grip();
+                            }
+                            let phase = self.stage_ticks % 48;
+                            let jump_held =
+                                phase < 6 && here.y < gantry_top + half_h + 0.55 && energy >= 0.25;
+                            let pull = if tank_loc.x > -1.65 { -0.30 } else { 0.30 };
+                            return FoundryStep {
+                                control: SpacelingControl {
+                                    walk: if phase < 18 { pull } else { 0.0 },
+                                    jump_held,
+                                },
+                                ..Default::default()
+                            };
+                        }
                         // Brake gently on the gantry deck so HeavyTank settles
                         // dead upright before release and never overshoots `-0.64`.
                         return FoundryStep {
@@ -1402,10 +1439,14 @@ impl ClockFoundryDriver {
                         ..Default::default()
                     };
                 }
+                let step_up = !on_foundry
+                    && here.x > CLOCK_FOUNDRY_X - 1.25
+                    && here.x < CLOCK_FOUNDRY_X - 0.45
+                    && here.y < hearth_top + half_h + 0.12;
                 FoundryStep {
                     control: SpacelingControl {
-                        walk: 0.22,
-                        jump_held: false,
+                        walk: if step_up { 0.30 } else { 0.22 },
+                        jump_held: self.jump_if(step_up, suit.grounded()),
                     },
                     ..Default::default()
                 }
@@ -1501,9 +1542,12 @@ impl ClockFoundryDriver {
                 }
 
                 // Approach the freshly cast 45 kg StarshipCore cleanly past its
-                // `-0.22 m` left wall to `core_loc.x - 0.52` on CLOCK_FOUNDRY.
-                let approach_x = core_loc.x - 0.52;
-                if here.x > core_loc.x - 0.46 && here.x < core_loc.x + 1.65 {
+                // `-0.22 m` left wall to `core_loc.x - 0.52` on CLOCK_FOUNDRY
+                // (clamped onto the hearth top if the cast core slid left).
+                let hearth_left = CLOCK_FOUNDRY_X - CLOCK_FOUNDRY_HALF.x;
+                let approach_x = (core_loc.x - 0.52).max(hearth_left + 0.14);
+                let hop_left_min = (core_loc.x - 0.46).max(hearth_left + 0.22);
+                if here.x > hop_left_min && here.x < core_loc.x + 1.65 {
                     if suit.grounded() && here.x > core_loc.x + 0.45 && energy < 0.65 {
                         return FoundryStep::default();
                     }
@@ -1554,10 +1598,14 @@ impl ClockFoundryDriver {
                         ..Default::default()
                     };
                 }
+                let step_up = !on_foundry
+                    && here.x > CLOCK_FOUNDRY_X - 1.25
+                    && here.x < CLOCK_FOUNDRY_X - 0.45
+                    && here.y < hearth_top + half_h + 0.12;
                 FoundryStep {
                     control: SpacelingControl {
-                        walk: 0.22,
-                        jump_held: false,
+                        walk: if step_up { 0.30 } else { 0.22 },
+                        jump_held: self.jump_if(step_up, suit.grounded()),
                     },
                     ..Default::default()
                 }

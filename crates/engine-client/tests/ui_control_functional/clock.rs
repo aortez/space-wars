@@ -274,6 +274,93 @@ fn art_studio_tries_a_bird_without_saving_then_keeps_only_the_chosen_pack() {
 
 #[test]
 #[ignore = "requires an explicit display and real client"]
+fn grass_recovery_keeps_the_original_clock_resident() {
+    for backend in ["winit-software", "winit-femtovg"] {
+        let mut settings = engine_common::Settings::default();
+        settings.launch.scenario = "clock".into();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.audio.muted = true;
+        run_functional_test_with_settings(
+            "clock-grass-recovery",
+            backend,
+            351,
+            Some(settings),
+            |h| {
+                let initial = start_clock(h).grass.unwrap();
+                let growing = h
+                    .clock_until("root tip", Duration::from_secs(12), |s| {
+                        s.grass
+                            .as_ref()
+                            .and_then(|g| g.inspection.as_ref())
+                            .is_some_and(|v| v.rooting.iter().any(|a| a.growth_ms >= 300))
+                    })
+                    .grass
+                    .unwrap();
+                assert_eq!(growing.loose_tissues, 2);
+                assert_eq!(growing.organisms, initial.organisms);
+                let tip = growing.inspection.as_ref().unwrap().rooting[0].tip;
+                let gameplay = h.state();
+                h.pause_guarded(&gameplay);
+                let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+                let paused = h.clock_state();
+                assert_eq!(paused.grass.as_ref().unwrap().active_contacts, 1);
+                h.assert_clock_paused_state_unchanged(&paused);
+                h.activate_guarded("pause.resume", &menu);
+                h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+                h.capture_screenshot("growing.png");
+                let paid = h
+                    .clock_until("new root", Duration::from_secs(12), |s| {
+                        s.grass.as_ref().is_some_and(|g| g.recovered == 1)
+                    })
+                    .grass
+                    .unwrap();
+                assert_eq!(paid.loose_tissues, 0);
+                assert_eq!(paid.organisms, initial.organisms);
+                assert_eq!(paid.seeded, 0);
+                let view = paid.inspection.unwrap();
+                assert!(view.rooting.is_empty());
+                assert!(
+                    view.tissues
+                        .iter()
+                        .any(|t| t.role == "root" && t.cell == tip && t.support.is_some())
+                );
+                h.capture_screenshot("paid.png");
+
+                // Restart clears the completed payment. Leaving the next
+                // trial during contact must also discard its pending tip.
+                let gameplay = h.state();
+                h.pause_guarded(&gameplay);
+                let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+                h.clock_more("pause.restart", &menu);
+                h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+                let again = h.clock_until("contact after restart", Duration::from_secs(12), |s| {
+                    s.grass.as_ref().is_some_and(|g| g.active_contacts == 1)
+                });
+                assert_ne!(again.scenario_revision, paused.scenario_revision);
+                assert_eq!(again.grass.unwrap().recovered, 0);
+                let gameplay = h.state();
+                h.pause_guarded(&gameplay);
+                let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+                h.clock_more("pause.return-to-launcher", &menu);
+                h.wait_for(
+                    UiStatePredicate {
+                        screen: Some(UiScreen::LauncherMain),
+                        revision_after: Some(menu.revision),
+                        ..UiStatePredicate::default()
+                    },
+                    TRANSITION_TIMEOUT,
+                );
+                let fresh = start_clock(h).grass.unwrap();
+                assert_eq!(fresh.recovered, 0);
+                assert_eq!(fresh.active_contacts, 0);
+                assert!(fresh.inspection.unwrap().rooting.is_empty());
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
 fn grass_raster_admission_controls_smoke() {
     grass_admission_smoke("clock-grass-smoke-raster", "raster");
 }

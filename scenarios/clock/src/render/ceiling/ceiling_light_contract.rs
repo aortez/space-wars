@@ -93,7 +93,8 @@ fn ceiling_light_contract_aligned_duck_pose_draws_light_to_lit_tissue() {
                 .is_some_and(|e| e.light == 1000)
         })
         .find_map(|t| {
-            crate::grass::residents::shoot_polygon(t, &o, soil).map(|polygon| (t, polygon[2]))
+            crate::grass::residents::shoot_polygon(&s.plants, t, &o, soil)
+                .map(|polygon| (t, polygon[2]))
         })
         .expect("a sunlit shoot at the aligned boundary");
     let frame = ClockScenario::render_frame(&s);
@@ -383,7 +384,7 @@ fn ceiling_light_contract_canonical_silhouettes_block_without_aabb_shadows() {
                 let samples = OpticalScene {
                     footprints: &[],
                     polygons: &[],
-                    geometry: Some(&snapshot),
+                    geometry: Some(OpticalWorld::Room(&snapshot)),
                     transparent: &[],
                 }
                 .query_light(0, 0, std::slice::from_ref(&source), &receivers)

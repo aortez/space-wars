@@ -860,6 +860,10 @@ impl ClockState {
             .map(|s| s.accounting())
             .unwrap_or_default();
         engine_common::ClockGrassState {
+            loose_tissues: self.plants.clips.len(),
+            active_contacts: self.plants.clips.contacts(),
+            recovered: self.plants.clips.recovered,
+            growth: o.ledger.growth,
             ceiling_optics: render::ceiling::optical_evidence(self),
             ceiling_phase: format!("{:?}", self.ceiling.phase).to_lowercase(),
             ceiling_elapsed_ms: self.ceiling.elapsed.as_millis().min(u64::MAX as u128) as u64,
@@ -1034,6 +1038,16 @@ impl ClockState {
         )
     }
 
+    /// Diagnostic launch from an ordinary paid seed. The default clock
+    /// never schedules this impulse, grants extra stores or changes pace.
+    pub fn start_grass_recovery_trial(&mut self) {
+        self.admit_soil();
+        let column = self.soil.as_ref().unwrap().column_at(0.) - 2;
+        if self.plant_grass(column).is_ok() {
+            self.plants.trial_at = Some(1);
+        }
+    }
+
     fn advance_plants(&mut self, dt: Duration) {
         if dt.is_zero() {
             return;
@@ -1051,20 +1065,31 @@ impl ClockState {
             }
             self.plants.crush_polygons(soil, &actors);
         }
-        let steps = self.plants.steps(dt);
-        if steps == 0 {
-            return;
-        }
-        self.plants.host_polygons = render::plant_face_polygons(self);
-        self.plants.host_polygons.extend(actors);
-        for _ in 0..steps {
+        let mut actors = Some(actors);
+        for (physical, biology, tick) in self.plants.intervals(dt) {
+            if let Some(soil) = &self.soil {
+                self.plants.advance_clips(soil, physical, biology);
+            }
+            if !tick {
+                continue;
+            }
+            if let Some(actors) = actors.take() {
+                self.plants.host_polygons = render::plant_face_polygons(self);
+                self.plants.host_polygons.extend(actors);
+            }
             // Copy the grass before it grows, so all the plants see the
             // same shade at the start of their biology step.
             let grass_shade = self
                 .soil
                 .as_ref()
                 .filter(|_| !self.grove.is_empty() && !growing)
-                .map(|soil| grass::residents::tissue_polygons(&self.plants.plants.observe(), soil))
+                .map(|soil| {
+                    grass::residents::tissue_polygons(
+                        &self.plants,
+                        &self.plants.plants.observe(),
+                        soil,
+                    )
+                })
                 .unwrap_or_default();
             if let Some(soil) = self.soil.as_ref() {
                 let world = arena::canonical_world(
@@ -1089,8 +1114,11 @@ impl ClockState {
                             .extend(tree.foliage(world).into_iter().map(|(_, p)| p));
                     }
                 }
-                self.plants
-                    .tick(soil, geometry.as_ref(), &transparent, Vec::new());
+                let optics = geometry.as_ref().map(|g| match self.active_event {
+                    Some(ActiveEvent::Tanks(_)) => grass::residents::OpticalWorld::Hills(g),
+                    _ => grass::residents::OpticalWorld::Room(g),
+                });
+                self.plants.tick(soil, optics, &transparent, Vec::new());
                 self.plants.host_polygons.truncate(host);
             }
             if !growing && !self.grove.is_empty() {
@@ -2404,7 +2432,9 @@ impl ClockState {
             .filter(|tissue| tissue.role != Role::Root)
             .filter_map(|tissue| {
                 let drawn = match tissue.role {
-                    Role::Shoot => grass::residents::shoot_polygon(tissue, &observation, soil),
+                    Role::Shoot => {
+                        grass::residents::shoot_polygon(&self.plants, tissue, &observation, soil)
+                    }
                     Role::Moss => grass::residents::moss_polygon(tissue, soil),
                     _ => None,
                 };
@@ -2768,7 +2798,8 @@ impl ClockState {
     /// The spaceling a Tanks fight's hills left behind, the flag one planted
     /// and what became of those the run has had, once it has had one.
     pub fn stranded_state(&self) -> Option<engine_common::ClockStrandedState> {
-        self.stranded.state(self.schedule.tick, self.arena.world())
+        self.stranded
+            .state(self.schedule.tick, self.arena.world(), &self.grove)
     }
 
     /// Linear velocity (m/s) of the live stranded spaceling, when present.
@@ -3165,9 +3196,14 @@ impl ClockState {
         if advance {
             let gone = self.stranded.step(world, around);
             self.stranded.step_monument(world, layout);
+            self.stranded
+                .finish_monument_timber_cut(world, &mut self.grove);
             if let Some(pilot) = &mut self.stranded.spaceling {
                 pilot.finish_cut(world, &mut self.grove);
                 pilot.finish_plank(world, &mut self.grove);
+            }
+            for tree in &mut self.grove {
+                tree.prune_missing_offcuts(world);
             }
             if let Some(x) = self.stranded.take_burial() {
                 self.bury_stranded(x);

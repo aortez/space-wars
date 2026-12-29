@@ -1,6 +1,9 @@
 //! Versioned, deterministic moss policy. Physiology remains owned by `Plants`.
 use super::*;
 
+mod draw;
+pub use draw::cushion;
+
 /// Moss policy version 1: contiguous paid surface spread from a placed patch.
 pub const POLICY: u64 = 0x6d6f_7373_0000_0001;
 /// Moss is one thin layer; every element has this physiological size.
@@ -26,6 +29,33 @@ impl Default for Traits {
             max_tissues: 24,
             starting_reserves: [24; 3],
         }
+    }
+}
+
+/// Two connected cushions along the surface, eight biology ticks old.
+/// Divide the patch's finite reserves between them, including any remainder.
+pub fn established_pair([x, y]: [i32; 2], reserves: Resources) -> Established {
+    let tissue = |cell, stores| EstablishedTissue {
+        role: Role::Moss,
+        cell,
+        size: TISSUE_SIZE,
+        health: 100,
+        stores,
+        development: [0; 3],
+        invested: [0; 3],
+        shortage_ticks: 0,
+        shade_ticks: 0,
+        bare_ticks: 0,
+        allocation: 0,
+    };
+    Established {
+        policy: POLICY,
+        age: 8,
+        tissues: vec![
+            tissue([0, 0], reserves.map(|n| n.div_ceil(2))),
+            tissue([y, -x], reserves.map(|n| n / 2)),
+        ],
+        connections: vec![[1, 0]],
     }
 }
 
@@ -78,6 +108,19 @@ impl Moss {
         o: &Observation,
         env: &impl Environment,
         lit: impl Fn(TissueId) -> bool,
+    ) -> Plan {
+        self.plan_with_surface(o, env, lit, |_, _| true)
+    }
+
+    /// In a crater, adjacent air cells can have their feet on opposite
+    /// walls. Hosts tracking the original faces can reject that crossing
+    /// and still consider the parent's other neighbors in the same turn.
+    pub fn plan_with_surface(
+        &self,
+        o: &Observation,
+        env: &impl Environment,
+        lit: impl Fn(TissueId) -> bool,
+        joined: impl Fn(&Tissue, [i32; 2]) -> bool,
     ) -> Plan {
         let mut plan = Plan::default();
         if !o
@@ -141,7 +184,9 @@ impl Moss {
                     Limit::Occupied
                 } else if !env.support_valid(Some(self.support), cell) {
                     Limit::Support
-                } else if !env.space_available(cell, Role::Moss, TISSUE_SIZE) {
+                } else if !env.space_available_on(Some(self.support), cell, Role::Moss, TISSUE_SIZE)
+                    || !joined(t, cell)
+                {
                     Limit::Space
                 } else if (0..3).any(|i| available[i] < cost[i]) {
                     Limit::Resource

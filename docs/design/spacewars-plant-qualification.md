@@ -1,5 +1,8 @@
 # Grass in Spacewars matches (#304)
 
+The original #304 results below describe the first grass rollout.
+[Clipping recovery](#clipping-recovery-352) has its own trial and measurements.
+
 **Plants defaults to Off.** Existing settings without a Plants key also
 start Off. Turning it on requests up to two small patches on the next
 world build. Changing the preference during a round leaves the live soil,
@@ -276,3 +279,86 @@ memory was 120.2 and 123.8 MiB respectively. Firmware throttle flags
 were unavailable. At about 36 FPS on the Pi 4, software rendering
 remains a recovery path. The installed client and settings hashes
 matched their pre-run values on both kiosks. Both returned to Clock.
+
+## Clipping recovery (#352)
+
+On December 28, 2026, the qualification build from `db4e285c388a` ran a
+two-seat material match with seed 42, Angular dirt, Mild climate, water,
+atmospheres and normal stars. Wind, storms and asteroids were off. Both
+human seats stayed idle with 320 m views. The planted layout hash was
+`a166eb49fb6a0b44`. Each run removed just cell (92, 2) on planet index 2
+at the first terrain boundary. The controller queues the same edit with
+Plants off. It supplies no launch speed, soil or plant resources.
+
+The root and blade fell onto (89, 2). After 0.5 seconds on that moving
+surface and one second of growth, the original component paid six units
+each of nutrients, water and energy for a size-two root at (89, 3).
+At step 120, the original root had been touching for half the preceding
+second and received an offer of eight nutrient units out of a possible
+sixteen. At step 180, its new root existed and the loose copy was gone.
+Every displayed On run reported one recovery, zero stale supports and
+zero rejected light batches. Each GPU match ended with 42 tissues.
+
+The [match tests](../../scenarios/spacewars/src/surface_sortie/grass/tests/recovery.rs)
+also split the bank at step 155. The attempt continued in fragment-local
+cell (2, 1) and committed at step 180 without changing the fragment's
+motion. Releasing the proposed root cell as Round or Angular dirt at
+step 125 stopped growth. Both deposits had to settle again. A lone
+runner with ten units of each reserve paid for its first root. A runner
+short of water or energy could not, even on the same soil.
+
+### Replaying the cut
+
+Generate the `recovery-off` and `recovery-on` presets in a fresh directory
+outside the checkout with `python3 tools/atmosphere-presets.py --plants "$out"`.
+Build the client with `plant-qualification` and start Spacewars from
+the launcher with seed 42, the matching settings and
+`SPACEWARS_PLANT_CUT=recovery`. This diagnostic is excluded from normal
+builds. The [kiosk capture script](../../tools/match-live-capture.sh)
+sets it for both recovery presets. Check `air_removed_cells`,
+`plant_rooting`, `plant_recovered` and `plant_clippings` in status.
+For a close-up in the two player camera paths, use an external output folder.
+
+```sh
+SPACEWARS_RECOVERY_FRAMES="$out/frames" cargo test --locked --profile ci \
+  -p engine-client --features plant-qualification --bin engine-client \
+  -- recovering_clipping_keeps_one_pose
+```
+
+### Displayed results
+
+The desktop used the CI profile on private 1280 × 720 X11 displays
+for 20 seconds per backend. The aarch64 client used Rust 1.100.1,
+the release profile, thin LTO and four codegen units for the client.
+Both Pi screens ran the GPU pair for the full 60-second match and
+the software pair for 30 seconds each. All runs used the simulation
+worker. These short runs exercise one recovery in an idle match.
+They do not measure sustained combat or isolate the cost of rooting
+from the rest of the Plants option.
+
+Each entry is the median of live status samples from step 120 onward,
+excluding game over. Simulation is the worker's mean mission time per
+update. Preparation is the host's mean preparation time per frame,
+including raster work on the software path. Render CPU is the KMS
+renderer's mean CPU time. Frame p95 is the median of the host's
+rolling 95th-percentile frame intervals. All times are milliseconds.
+The worker and display run concurrently.
+
+| Display | Plants | Simulation | Preparation | Render CPU | Frame p95 | FPS | Updates/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop software | On | 0.46 | 3.24 | — | 16.74 | 60.2 | 60.2 |
+| Desktop FemtoVG | On | 0.70 | 4.77 | — | 16.72 | 59.4 | 59.9 |
+| Pi 4 Picade GPU | Off | 2.03 | 0.24 | 10.07 | 16.79 | 60.0 | 60.0 |
+| Pi 4 Picade GPU | On | 2.87 | 0.34 | 10.63 | 16.79 | 59.0 | 60.0 |
+| Pi 5 HyperPixel GPU | Off | 0.71 | 0.10 | 1.47 | 16.68 | 60.1 | 60.1 |
+| Pi 5 HyperPixel GPU | On | 1.02 | 0.14 | 1.68 | 16.69 | 60.1 | 60.1 |
+| Pi 4 Picade software | Off | 1.61 | 15.88 | 11.79 | 30.04 | 35.6 | 59.9 |
+| Pi 4 Picade software | On | 2.30 | 15.95 | 11.65 | 29.65 | 35.8 | 59.9 |
+| Pi 5 HyperPixel software | Off | 0.62 | 3.45 | 6.69 | 16.68 | 60.1 | 60.1 |
+| Pi 5 HyperPixel software | On | 0.88 | 3.49 | 6.78 | 16.67 | 60.1 | 60.1 |
+
+For all plants together, tracking, preparation and advancement averaged
+0.688 ms per simulation step on Pi 4 GPU and 0.248 ms on Pi 5 GPU.
+The largest individual plant steps took 13.19 and 2.88 ms respectively.
+Plant drawing averaged 0.128 and 0.034 ms per view. Pi 4 software
+rendering remained near 36 FPS on both sides while simulation kept pace.
