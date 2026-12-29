@@ -1112,7 +1112,7 @@ fn focus_tip(w: &MainWindow, id: &str) -> &'static str {
             "Pick Champion A or B to race side by side on the same course"
         }
         id if id.starts_with("training.duck.queue.resume.") => {
-            "Re-queue this run from its saved checkpoint to continue or extend training"
+            "Re-queue this run from its saved checkpoint (resumes unfinished runs or extends completed runs by the top-bar gens)"
         }
         id if id.starts_with("training.duck.queue.pause.") => {
             "Pause or resume this job in its rotation slot"

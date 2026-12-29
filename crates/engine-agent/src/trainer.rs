@@ -1092,12 +1092,18 @@ impl Trainer {
     /// contract/format survive daemon/UI/CLI rebuilds. A run that another
     /// process holds stays. Returns whether `dir` was deleted.
     pub fn delete_if_stale(dir: &Path) -> Result<bool, String> {
+        Self::delete_if_stale_with_reason(dir).map(|reason| reason.is_some())
+    }
+
+    /// Same as [`Self::delete_if_stale`], returning the diagnostic reason when
+    /// `dir` was deleted so callers can log roll-forward removals.
+    pub fn delete_if_stale_with_reason(dir: &Path) -> Result<Option<String>, String> {
         let _owner = store::lock_run(dir)?;
-        if store::is_compatible(dir) {
-            return Ok(false);
-        }
+        let Some(why) = store::incompatibility_reason(dir) else {
+            return Ok(None);
+        };
         fs::remove_dir_all(dir).map_err(reason)?;
-        Ok(true)
+        Ok(Some(why))
     }
 
     /// Deterministic compatibility stamp for `task` (derived from the task's

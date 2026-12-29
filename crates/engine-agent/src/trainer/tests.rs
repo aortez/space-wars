@@ -53,23 +53,61 @@ fn a_run_from_another_build_is_deleted_and_this_builds_run_stays() {
     let mut bad_contract = state.clone();
     bad_contract["contract"]["scoring"] = "stale_scoring_v0".into();
     fs::write(&manifest, serde_json::to_vec(&bad_contract).unwrap()).unwrap();
-    assert!(Trainer::delete_if_stale(&path).unwrap());
+    let why = Trainer::delete_if_stale_with_reason(&path)
+        .unwrap()
+        .expect("contract mismatch should delete stale run");
+    assert!(
+        why.contains("contract mismatch") && why.contains("scoring 'stale_scoring_v0'"),
+        "expected diagnostic contract mismatch reason, got: {why}"
+    );
     assert!(!path.exists());
 
-    // Restore compatible checkpoint, then invalidate via mismatched runtime stamp.
+    // Changing a non-recipe/scoring contract field reports that exact field.
+    let mut job = Trainer::new(small(2, 3), path.clone()).unwrap();
+    job.run_generation().unwrap();
+    drop(job);
+    let mut bad_ticks: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    bad_ticks["contract"]["decision_ticks"] = 999.into();
+    fs::write(&manifest, serde_json::to_vec(&bad_ticks).unwrap()).unwrap();
+    let why = Trainer::delete_if_stale_with_reason(&path)
+        .unwrap()
+        .expect("decision_ticks mismatch should delete stale run");
+    assert!(
+        why.contains("decision_ticks 999 !="),
+        "expected decision_ticks mismatch in reason, got: {why}"
+    );
+    assert!(!path.exists());
+
+    // Restore compatible checkpoint, then invalidate via oversized/multiline runtime stamp.
     let mut job = Trainer::new(small(2, 3), path.clone()).unwrap();
     job.run_generation().unwrap();
     drop(job);
     state = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    state["runtime"] = "another build".into();
+    state["runtime"] = format!("another\nbuild-{}", "x".repeat(500)).into();
     fs::write(&manifest, serde_json::to_vec(&state).unwrap()).unwrap();
-    assert!(Trainer::delete_if_stale(&path).unwrap());
+    let why = Trainer::delete_if_stale_with_reason(&path)
+        .unwrap()
+        .expect("runtime stamp mismatch should delete stale run");
+    assert!(
+        why.contains("runtime stamp")
+            && why.contains(r"another\nbuild-")
+            && !why.contains('\n')
+            && why.len() < 260,
+        "expected bounded single-line runtime stamp reason, got: {why}"
+    );
     assert!(!path.exists());
 
-    // So is a run whose checkpoint this build cannot read.
+    // So is a run whose checkpoint has an older format version even when other fields differ.
     fs::create_dir_all(&path).unwrap();
     fs::write(&manifest, b"{\"version\": 0}").unwrap();
-    assert!(Trainer::delete_if_stale(&path).unwrap());
+    let why = Trainer::delete_if_stale_with_reason(&path)
+        .unwrap()
+        .expect("old checkpoint version should delete stale run");
+    assert!(
+        why.contains("checkpoint version 0 != expected"),
+        "expected version mismatch reason, got: {why}"
+    );
     assert!(!path.exists());
 }
 
