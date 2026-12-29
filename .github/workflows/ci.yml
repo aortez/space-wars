@@ -676,9 +676,17 @@ jobs:
       - name: Test GPU defaults, startup safety, text and rotation (no display required)
         if: ${{ !cancelled() }}
         run: |
+          # Build the engine-client bin test harness ahead of the combined
+          # --lib --bins --test backend_startup invocation so Cargo does not
+          # compile the engine-client binary and unit-test harness concurrently
+          # on the 16 GiB runner.
           /usr/bin/time -f '%e' -o "$RUNNER_TEMP/spacewars-ci-timings/gpu-text.seconds" \
-            cargo test --locked --profile ci -p femtovg -p i-slint-renderer-femtovg -p engine-client \
-              --no-default-features --features engine-client/pi-kiosk-gpu --lib --bins --test backend_startup
+            bash -euo pipefail -c '
+              cargo test --locked --profile ci -p femtovg -p i-slint-renderer-femtovg -p engine-client \
+                --no-default-features --features engine-client/pi-kiosk-gpu --bins --no-run
+              cargo test --locked --profile ci -p femtovg -p i-slint-renderer-femtovg -p engine-client \
+                --no-default-features --features engine-client/pi-kiosk-gpu --lib --bins --test backend_startup
+            '
       - name: Record compiler-cache statistics
         if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
         run: sccache --show-stats --stats-format json > "$RUNNER_TEMP/spacewars-ci-timings/sccache.json"

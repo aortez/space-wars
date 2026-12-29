@@ -88,6 +88,9 @@ pub struct StageSessionStartConfig {
     /// Render and return a PNG snapshot of tick 0 immediately after startup.
     #[serde(default)]
     pub snapshot: bool,
+    /// Optional caller-supplied correlation ID echoed back verbatim on the matching response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<u64>,
 }
 
 impl StageSessionStartConfig {
@@ -148,6 +151,8 @@ pub enum StageSessionRequest {
         beats: Vec<StageBeat>,
         #[serde(default)]
         snapshot: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
     },
     /// Advance the frozen simulation forward by an exact tick count, seconds,
     /// or until a [`StageWaitCondition`] matches (with timeout).
@@ -164,14 +169,26 @@ pub enum StageSessionRequest {
         label: Option<String>,
         #[serde(default)]
         snapshot: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
     },
     /// Render the current frozen stage frame to a PNG without advancing time.
-    Snapshot {},
+    Snapshot {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
+    },
     /// Inspect current tick, `SceneState`, active lease aliases, bookmarks, and
     /// recorded history without advancing time.
-    State {},
+    State {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
+    },
     /// Save (or update) a named bookmark at the exact current tick and history position.
-    Bookmark { name: String },
+    Bookmark {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
+    },
     /// Rewind time deterministically via replay from tick 0 (using cached TTS).
     /// Exactly one rewind target must be set.
     Rewind {
@@ -189,6 +206,8 @@ pub enum StageSessionRequest {
         undo_entries: Option<usize>,
         #[serde(default)]
         snapshot: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
     },
     /// Render the surviving edited timeline in one clean pass into an atomic
     /// H.264/AAC MP4 (outside Git repos), reusing cached TTS audio. Keeps the
@@ -202,12 +221,30 @@ pub enum StageSessionRequest {
         overwrite: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         save_script: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
     },
     /// Shut down the session cleanly and remove temporary files.
-    Close {},
+    Close {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
+    },
 }
 
 impl StageSessionRequest {
+    pub fn request_id(&self) -> Option<u64> {
+        match self {
+            Self::Start(cfg) => cfg.request_id,
+            Self::Cue { request_id, .. }
+            | Self::Step { request_id, .. }
+            | Self::Snapshot { request_id }
+            | Self::State { request_id }
+            | Self::Bookmark { request_id, .. }
+            | Self::Rewind { request_id, .. }
+            | Self::Finish { request_id, .. }
+            | Self::Close { request_id } => *request_id,
+        }
+    }
     pub fn from_json_line(raw: &str) -> Result<Self, ProtocolError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -284,7 +321,7 @@ impl StageSessionRequest {
                     )));
                 }
             }
-            Self::Bookmark { name } => validate_bookmark_name(name)?,
+            Self::Bookmark { name, .. } => validate_bookmark_name(name)?,
             Self::Rewind {
                 back_ticks,
                 back_seconds,
@@ -362,7 +399,7 @@ impl StageSessionRequest {
                     }
                 }
             }
-            Self::Snapshot {} | Self::State {} | Self::Close {} => {}
+            Self::Snapshot { .. } | Self::State { .. } | Self::Close { .. } => {}
         }
         Ok(())
     }
@@ -443,6 +480,8 @@ pub struct StageSessionResponse {
     pub ok: bool,
     pub op: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -496,6 +535,7 @@ impl StageSessionResponse {
             schema_version: STAGE_SESSION_SCHEMA_VERSION,
             ok: false,
             op: op.into(),
+            request_id: None,
             error: Some(message.into()),
             note: None,
             sim_tick: None,
@@ -527,6 +567,7 @@ impl StageSessionResponse {
             schema_version: STAGE_SESSION_SCHEMA_VERSION,
             ok: true,
             op: op.into(),
+            request_id: None,
             error: None,
             note: None,
             sim_tick: None,
@@ -619,8 +660,11 @@ mod tests {
             .is_ok()
         );
 
-        // Unknown fields rejected.
+        // Unknown fields rejected; optional request_id correlation accepted.
         assert!(StageSessionRequest::from_json_line(r#"{"op":"state","extra":123}"#).is_err());
+        let correlated =
+            StageSessionRequest::from_json_line(r#"{"op":"state","request_id":42}"#).unwrap();
+        assert_eq!(correlated.request_id(), Some(42));
 
         // Bookmark names validated.
         assert!(

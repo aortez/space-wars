@@ -209,8 +209,9 @@ impl StageSessionHost {
         &mut self,
         request: StageSessionRequest,
     ) -> (StageSessionResponse, bool) {
-        match request {
-            StageSessionRequest::Close {} => {
+        let request_id = request.request_id();
+        let (mut resp, should_exit) = match request {
+            StageSessionRequest::Close { .. } => {
                 self.active = None;
                 (StageSessionResponse::ok("close"), true)
             }
@@ -219,6 +220,7 @@ impl StageSessionHost {
                 beat,
                 beats,
                 snapshot,
+                ..
             } => {
                 let list = match beat {
                     Some(single) => vec![single],
@@ -233,6 +235,7 @@ impl StageSessionHost {
                 timeout_seconds,
                 label,
                 snapshot,
+                ..
             } => (
                 self.handle_step(
                     ticks,
@@ -244,9 +247,9 @@ impl StageSessionHost {
                 ),
                 false,
             ),
-            StageSessionRequest::Snapshot {} => (self.handle_snapshot(), false),
-            StageSessionRequest::State {} => (self.handle_state(), false),
-            StageSessionRequest::Bookmark { name } => (self.handle_bookmark(&name), false),
+            StageSessionRequest::Snapshot { .. } => (self.handle_snapshot(), false),
+            StageSessionRequest::State { .. } => (self.handle_state(), false),
+            StageSessionRequest::Bookmark { name, .. } => (self.handle_bookmark(&name), false),
             StageSessionRequest::Rewind {
                 back_ticks,
                 back_seconds,
@@ -255,6 +258,7 @@ impl StageSessionHost {
                 to_bookmark,
                 undo_entries,
                 snapshot,
+                ..
             } => (
                 self.handle_rewind(
                     back_ticks,
@@ -272,11 +276,14 @@ impl StageSessionHost {
                 film_dir,
                 overwrite,
                 save_script,
+                ..
             } => (
                 self.handle_finish(output, film_dir, overwrite, save_script),
                 false,
             ),
-        }
+        };
+        resp.request_id = request_id;
+        (resp, should_exit)
     }
 
     fn handle_start(&mut self, mut cfg: StageSessionStartConfig) -> StageSessionResponse {
@@ -1095,10 +1102,13 @@ pub(crate) fn run_stdio(
 
         let (resp, should_exit) = match StageSessionRequest::from_json_line(&line) {
             Ok(req) => host.handle_request(req),
-            Err(error) => (
-                StageSessionResponse::err("request", error.to_string()),
-                false,
-            ),
+            Err(error) => {
+                let mut err_resp = StageSessionResponse::err("request", error.to_string());
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                    err_resp.request_id = val.get("request_id").and_then(|v| v.as_u64());
+                }
+                (err_resp, false)
+            }
         };
         writeln!(out, "{}", resp.to_json_line()?)?;
         out.flush()?;
@@ -1180,9 +1190,11 @@ mod tests {
             },
             snapshot_dir: Some(snap_dir.path().display().to_string()),
             snapshot: true,
+            request_id: Some(1),
         }));
         let (r_start, exit) = host.handle_request(start_req);
         assert!(r_start.ok, "start failed: {:?}", r_start.error);
+        assert_eq!(r_start.request_id, Some(1));
         assert!(!exit);
         assert_eq!(r_start.sim_tick, Some(0));
         let snap0 = PathBuf::from(r_start.snapshot_path.unwrap());
@@ -1199,6 +1211,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_trig.ok, "trigger failed: {:?}", r_trig.error);
 
@@ -1212,6 +1225,7 @@ mod tests {
             timeout_seconds: Some(3.0),
             label: Some("duck appears".into()),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_step1.ok);
         assert_eq!(r_step1.condition_matched, Some(true));
@@ -1220,6 +1234,7 @@ mod tests {
         // Save bookmark right before directing the duck.
         let (r_bm, _) = host.handle_request(StageSessionRequest::Bookmark {
             name: "duck_entered".into(),
+            request_id: None,
         });
         assert!(r_bm.ok);
 
@@ -1231,6 +1246,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_step2.ok);
         assert_eq!(r_step2.sim_tick, Some(duck_tick + 60));
@@ -1269,6 +1285,7 @@ mod tests {
                 },
             ],
             snapshot: false,
+            request_id: None,
         });
         assert!(r_say.ok, "say cue failed: {:?}", r_say.error);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -1293,6 +1310,7 @@ mod tests {
                 },
             ],
             snapshot: false,
+            request_id: None,
         });
         assert!(!r_bad.ok);
         assert_eq!(r_bad.sim_tick, Some(pre_fail_tick));
@@ -1308,6 +1326,7 @@ mod tests {
             to_bookmark: Some("duck_entered".into()),
             undo_entries: None,
             snapshot: true,
+            request_id: None,
         });
         assert!(r_rw.ok, "rewind failed: {:?}", r_rw.error);
         assert_eq!(r_rw.sim_tick, Some(duck_tick));
@@ -1321,6 +1340,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_step2_again.ok);
         let duck_pos_take2 = r_step2_again
@@ -1351,6 +1371,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_say_cached.ok);
         assert_eq!(
@@ -1370,6 +1391,7 @@ mod tests {
             timeout_seconds: Some(0.2),
             label: Some("no crow".into()),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_timeout.ok);
         assert_eq!(r_timeout.condition_matched, Some(false));
@@ -1398,6 +1420,7 @@ mod tests {
                 film_dir: None,
                 overwrite: false,
                 save_script: Some(script_path.display().to_string()),
+                request_id: None,
             });
             assert!(r_finish.ok, "finish failed: {:?}", r_finish.error);
             assert_eq!(
@@ -1417,9 +1440,12 @@ mod tests {
             assert_eq!(saved_script.title, "Time Travel Test");
         }
 
-        // Close exits cleanly.
-        let (r_close, should_exit) = host.handle_request(StageSessionRequest::Close {});
+        // Close exits cleanly and echoes request_id.
+        let (r_close, should_exit) = host.handle_request(StageSessionRequest::Close {
+            request_id: Some(99),
+        });
         assert!(r_close.ok);
+        assert_eq!(r_close.request_id, Some(99));
         assert!(should_exit);
     }
 
@@ -1466,6 +1492,7 @@ mod tests {
             },
             snapshot_dir: snapshot_dir.map(|p| p.display().to_string()),
             snapshot: false,
+            request_id: None,
         }
     }
 
@@ -1484,6 +1511,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_step.ok);
 
@@ -1494,6 +1522,7 @@ mod tests {
             film_dir: None,
             overwrite: true,
             save_script: Some(colliding.display().to_string()),
+            request_id: None,
         });
         assert!(!r_same.ok);
         assert!(
@@ -1518,6 +1547,7 @@ mod tests {
             film_dir: None,
             overwrite: true,
             save_script: None,
+            request_id: None,
         });
         assert!(
             !r_priv_mp4.ok,
@@ -1529,6 +1559,7 @@ mod tests {
             film_dir: None,
             overwrite: true,
             save_script: Some(private_dir.join("leak.json").display().to_string()),
+            request_id: None,
         });
         assert!(
             !r_priv_script.ok,
@@ -1555,6 +1586,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: true,
+            request_id: None,
         });
         assert!(
             r_step.ok,
@@ -1608,6 +1640,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_trig.ok);
 
@@ -1621,11 +1654,13 @@ mod tests {
             timeout_seconds: Some(3.0),
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_enter.ok && r_enter.condition_matched == Some(true));
 
         let (r_bm, _) = host.handle_request(StageSessionRequest::Bookmark {
             name: "before_delete".into(),
+            request_id: None,
         });
         assert!(r_bm.ok);
 
@@ -1636,6 +1671,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_take1.ok);
         let pos1 = r_take1
@@ -1659,6 +1695,7 @@ mod tests {
             to_bookmark: Some("before_delete".into()),
             undo_entries: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(
             r_rw.ok,
@@ -1673,6 +1710,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_take2.ok);
         let pos2 = r_take2
@@ -1714,6 +1752,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_c0.ok, "{:?}", r_c0.error);
         let tick_after_0 = r_c0.sim_tick.unwrap();
@@ -1721,6 +1760,7 @@ mod tests {
 
         let (r_bm, _) = host.handle_request(StageSessionRequest::Bookmark {
             name: "after_c0".into(),
+            request_id: None,
         });
         assert!(r_bm.ok);
 
@@ -1736,6 +1776,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            request_id: None,
         });
         assert!(!r_over.ok);
         assert!(
@@ -1762,6 +1803,7 @@ mod tests {
                 }),
                 beats: Vec::new(),
                 snapshot: false,
+                request_id: None,
             });
             assert!(r_ci.ok, "filler {i} failed: {:?}", r_ci.error);
         }
@@ -1777,6 +1819,7 @@ mod tests {
             to_bookmark: Some("after_c0".into()),
             undo_entries: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_rw.ok, "rewind failed: {:?}", r_rw.error);
         assert_eq!(r_rw.sim_tick, Some(tick_after_0));
@@ -1799,6 +1842,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_trig.ok, "{:?}", r_trig.error);
 
@@ -1812,6 +1856,7 @@ mod tests {
             timeout_seconds: Some(3.0),
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_enter.ok && r_enter.condition_matched == Some(true));
 
@@ -1827,6 +1872,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            request_id: None,
         });
         assert!(r_dir.ok, "{:?}", r_dir.error);
 
@@ -1837,6 +1883,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            request_id: None,
         });
         assert!(r_step.ok);
         let summary = r_step
