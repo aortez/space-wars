@@ -2,11 +2,11 @@ use super::*;
 use engine_rapier::terrain::PreparedRelease;
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 
-fn cell(o: &plants::Observation, id: u64) -> &Tissue {
+pub(super) fn cell(o: &plants::Observation, id: u64) -> &Tissue {
     o.tissues.iter().find(|t| t.id == id).unwrap()
 }
 
-fn exact_split(before: &plants::Observation, after: &plants::Observation) {
+pub(super) fn exact_split(before: &plants::Observation, after: &plants::Observation) {
     assert_eq!(before.tissues.len(), after.tissues.len());
     assert_eq!(before.tick, after.tick);
     for t in &before.tissues {

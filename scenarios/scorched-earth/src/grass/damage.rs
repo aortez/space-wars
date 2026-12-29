@@ -59,6 +59,9 @@ impl Trial {
             });
             let body = support.map(transfer::body);
             let site = match t.role {
+                Role::Moss => {
+                    self.carriers.mats[&t.id].damage_site(pose, CELL_SIZE, t.support.is_some())
+                }
                 Role::Shoot => {
                     let foot = pose.position - pose.up * (CELL_SIZE * 0.5);
                     let radius = (CELL_SIZE * 0.5 * f32::from(t.size)).min(0.45);

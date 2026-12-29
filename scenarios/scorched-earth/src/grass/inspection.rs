@@ -71,9 +71,12 @@ impl Trial {
                 });
             }
             if t.role == Role::Moss {
-                if let Some(a) = self.carriers.attached.get(&t.id) {
-                    cell["source"] = json!([t.cell[0]-a.offset[0],t.cell[1]-a.offset[1]]);
-                    cell["material"] = json!(self.carriers.moves.0.iter().find(|s| s.tissue==t.id).map(|s|s.material.0));
+                let anchor = self.moss_anchor(t);
+                cell["buried"] = json!(anchor.is_some_and(|face| face.buried));
+                cell["on_grain"] = json!(anchor.is_some_and(|face| face.loose));
+                if let Some(face) = anchor {
+                    cell["source"] = json!(face.source(t.cell));
+                    cell["material"] = json!(face.material.0);
                 }
                 if let Some(surface) = o.ledger.surfaces.get(&t.id) {
                     cell["surface"] = json!({

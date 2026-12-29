@@ -23,16 +23,8 @@ const RANGE: [(Command, &str); 9] = [
     (Command::Reset, "Reset"),
 ];
 
-const MIXED: [(Command, &str); 5] = [BUTTONS[0], BUTTONS[1], BUTTONS[2], BUTTONS[5], BUTTONS[6]];
-
 fn buttons(trial: &grass::Trial) -> impl Iterator<Item = (Command, &'static str, Vec2, Vec2)> {
-    let buttons: &[_] = if trial.armed() {
-        &RANGE
-    } else if trial.mixed() {
-        &MIXED
-    } else {
-        &BUTTONS
-    };
+    let buttons: &[_] = if trial.armed() { &RANGE } else { &BUTTONS };
     let span = 91. / buttons.len() as f32;
     buttons.iter().enumerate().map(move |(i, &(cmd, label))| {
         let at = Vec2::new((i as f32 + 0.5) * span - 45.5, -28.);
@@ -204,21 +196,155 @@ fn moss_closeup(
         }
     }
     text(frame, Vec2::new(0., 23.), "Moss near the tank", 16., INK);
+    // Terrain edits invalidate the previous light publication. During a
+    // cut report live attachments directly, even between biology ticks.
+    let (status, detail) = if trial.cut_started() {
+        let living = o
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Moss && t.health > 0);
+        let anchors = living.clone().filter_map(|t| trial.moss_anchor(t));
+        let attached = anchors.clone().count();
+        let loose = living.count() - attached;
+        let grains = anchors.clone().filter(|a| a.loose).count();
+        let buried = anchors.filter(|a| a.buried).count();
+        (
+            format!("Field  ·  {attached} attached  ·  {loose} loose"),
+            format!("{grains} on grains  ·  {buried} buried"),
+        )
+    } else if sun + shaded == 0 {
+        ("Sampling light and soil".into(), String::new())
+    } else {
+        (
+            format!("{sun} in sun  ·  {shaded} shaded"),
+            format!("{contact} in contact with soil"),
+        )
+    };
+    text(frame, Vec2::new(32., 21.), status, 16., INK);
+    if !detail.is_empty() {
+        text(
+            frame,
+            Vec2::new(32., 17.5),
+            detail,
+            14.,
+            RenderColor::rgb(0.78, 0.83, 0.76),
+        );
+    }
+    Some(nearest)
+}
+
+/// Cross-section of the fixed hill at the last hit. Keep the focus still
+/// while ejecta settle so a new cushion is visible at its true location.
+fn rim(
+    frame: &mut RenderFrame,
+    state: &ScorchedState,
+    trial: &grass::Trial,
+    o: &Plants,
+    hit: &grass::ImpactSite,
+) -> Option<()> {
+    use engine_terrain::CellCoord;
+    let soil = grass::ground(&state.duel, &state.physics)?;
+    let body = soil.assembly.body();
+    let center = soil
+        .terrain
+        .local_to_cell(state.physics.world_point_to_body(body, hit.point)?)?;
+    let origin = state
+        .physics
+        .body_point_to_world(body, soil.terrain.cell_center(center))?;
+    let base = Vec2::new(0., 18.5);
+    let unit = 2.35;
+    let half = Vec2::new(8.5, 2.5) * unit;
+    rect(
+        frame,
+        12,
+        base - half,
+        base + half,
+        RenderColor::rgb(0.055, 0.11, 0.14),
+    );
+    // Draw behind the live hill so dirt settling back hides its own marks.
+    for &point in &hit.displaced {
+        let cell = soil.terrain.local_to_cell(point)?;
+        let x = cell.x - center.x;
+        let y = cell.y - center.y;
+        if x.abs() <= 8 && y.abs() <= 2 {
+            let at = base + Vec2::new(x as f32, y as f32) * unit;
+            frame.push_primitive(
+                13,
+                RenderPrimitive::Circle(RenderCircle::filled(
+                    super::point(at),
+                    0.14,
+                    RenderColor::rgb(0.75, 0.56, 0.36),
+                )),
+            );
+        }
+    }
+    for x in -8..=8 {
+        for y in -2..=2 {
+            let coord = CellCoord::new(center.x + x, center.y + y);
+            if let Some(c) = soil
+                .terrain
+                .cell(coord)
+                .filter(|c| c.material != MaterialId::VOID)
+            {
+                let at = base + Vec2::new(x as f32, y as f32) * unit;
+                let h = Vec2::new(0.5, 0.5) * unit;
+                rect(frame, 14, at - h, at + h, rock_color(c.material));
+            }
+        }
+    }
+    let mut alive = 0;
+    let mut new = 0;
+    for t in o
+        .tissues
+        .iter()
+        .filter(|t| t.role == Role::Moss && t.support == Some(soil.assembly.plant_support()))
+    {
+        let Some((foot, up, corner)) = trial.moss_foot(t) else {
+            continue;
+        };
+        let at = base + (foot - origin) * (unit / CELL_SIZE);
+        if (at.x - base.x).abs() > half.x - 0.55 * unit
+            || (at.y - base.y).abs() > half.y - 0.55 * unit
+        {
+            continue;
+        }
+        cushion(frame, 15, t, at, up * unit, corner);
+        if t.health > 0 {
+            alive += 1;
+            if t.id > hit.last_tissue {
+                new += 1;
+                let point = at + up * (unit * 0.54);
+                let side = Vec2::new(up.y, -up.x) * 0.23;
+                polygon(
+                    frame,
+                    15,
+                    [point, point + up * 0.35 - side, point + up * 0.35 + side],
+                    RenderColor::rgb(1., 0.80, 0.34),
+                );
+            }
+        }
+    }
+    let label = if hit.displaced.is_empty() {
+        "Impact site"
+    } else {
+        "Impact site   ·   Dots mark displaced dirt"
+    };
+    text(frame, Vec2::new(0., 25.55), label, 15., INK);
     text(
         frame,
         Vec2::new(32., 21.),
-        format!("{sun} in sun  ·  {shaded} shaded"),
+        format!("Living moss   {alive}"),
         16.,
         INK,
     );
     text(
         frame,
         Vec2::new(32., 17.5),
-        format!("{contact} in contact with soil"),
+        format!("New since impact   {new}"),
         14.,
-        RenderColor::rgb(0.78, 0.83, 0.76),
+        RenderColor::rgb(1., 0.80, 0.34),
     );
-    Some(nearest)
+    Some(())
 }
 
 pub(super) fn panels(
@@ -248,14 +374,37 @@ pub(super) fn panels(
             16.,
             INK,
         );
+        let tank = state.tanks[state.selected];
+        let hint = if trial.armed() {
+            let status = if !state.fighting() {
+                "Cease fire"
+            } else if tank.next_shot > state.tick {
+                "Reloading"
+            } else {
+                "Ready"
+            };
+            format!(
+                "{:.0}°  ·  {:.1} m/s  ·  {status}",
+                tank.elevation.to_degrees(),
+                tank.speed
+            )
+        } else if trial.cut_started() {
+            "Moss moves with its soil".into()
+        } else {
+            "Drive to cast shade".into()
+        };
         text(
             frame,
             Vec2::new(-32., 17.5),
-            "Drive to cast shade",
+            hint,
             14.,
             RenderColor::rgb(0.68, 0.80, 0.84),
         );
-        focus = moss_closeup(frame, state, trial, o);
+        if let Some(hit) = trial.moss_impact() {
+            rim(frame, state, trial, o, hit);
+        } else {
+            focus = moss_closeup(frame, state, trial, o);
+        }
     } else if let Some(damage) = trial.damage_stats() {
         let tank = state.tanks[state.selected];
         let (cut, blast) = trial.weapon_losses();
@@ -455,18 +604,29 @@ fn moving_patch(
     id: u64,
     o: &Plants,
 ) {
-    let loose = index == 2 && trial.chipped();
+    let loose = !trial.mixed() && index == 2 && trial.chipped();
+    let neighbor = trial.moss_neighbor(id);
     let cells: Vec<_> = o
         .tissues
         .iter()
-        .filter(|t| t.organism == id && (!loose || t.support.is_none()))
+        .filter(|t| {
+            (t.organism == id || Some(t.organism) == neighbor) && (!loose || t.support.is_none())
+        })
         .filter_map(|t| Some((t, trial.pose(t.id)?)))
         .collect();
     let roots = cells
         .iter()
         .filter(|(t, _)| t.role == Role::Root && t.health > 0 && t.support.is_some())
         .count();
-    let label = if trial.armed() {
+    let label = if trial.mixed() {
+        let living = cells.iter().filter(|(t, _)| t.health > 0);
+        let shoots = living
+            .clone()
+            .filter(|(t, _)| t.role == Role::Shoot)
+            .count();
+        let moss = living.filter(|(t, _)| t.role == Role::Moss).count();
+        format!("Shoots {shoots} · Roots {roots} · Moss {moss}")
+    } else if trial.armed() {
         let shoots = cells
             .iter()
             .filter(|(t, _)| t.role == Role::Shoot && t.health > 0)
@@ -544,7 +704,18 @@ fn moving_patch(
     let center = (high + low) * 0.5;
     for (t, p) in cells {
         let at = base + (p.position - center) * scale;
-        if t.role == Role::Shoot {
+        if t.role == Role::Moss {
+            if let Some((foot, up, corner)) = trial.moss_foot(t) {
+                cushion(
+                    frame,
+                    15,
+                    t,
+                    base + (foot - center) * scale,
+                    up * unit,
+                    corner,
+                );
+            }
+        } else if t.role == Role::Shoot {
             blade(
                 frame,
                 at - p.up * (unit * 0.5),

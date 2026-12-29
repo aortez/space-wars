@@ -1051,7 +1051,7 @@ On each dirt shape, seeds 0–63 gave 192 pairs from 518 candidates. The
 tanks, grass, bodies and colliders matched the same seeds without moss.
 Each pair uses the [Spacewars starter](#moss-on-a-spacewars-planet-334)
 at eight ticks old, with 12 units each of nutrients, water and energy per
-cushion. Only the current natural hill can supply new sites. An exposed
+cushion. Only the natural hill and pieces of it can supply new sites. An exposed
 rock layer needs explicit identification by the host. A sandstone fixture
 checks that a registered material alone grants no uptake and that the
 designated rock feeds moss even where a grass root cannot feed.
@@ -1080,6 +1080,40 @@ placement counts, patch origins, rates, candidate checks and competing
 claims. Each moss tissue records its source cell, material, light blocker,
 surface supply, stores and local shortage or shade. Inspection only reads
 the latest sampling interval.
+
+### Moss under fire (#317)
+
+Each cushion keeps the material and face it grew on. A cut can move
+its source to a smaller slab, even when the cushion sits just beyond
+the slab's last row. A rolling grain can still supply its cushion.
+When it settles, the nearest face in the receiving grid follows the
+grain's rotation. The inspection fields `source`, `on_grain` and
+`buried` show where the cushion went.
+
+A split breaks connections across moving pieces. Each side keeps its
+share of the original stores. Living mats on the hill and slabs take
+turns within the same four-second growth schedule. Both the new air
+cell and its supporting material must touch the parent's corresponding
+cells. A bare gap can separate two mats even when they share a hill.
+On [Round hills with seed 108](scorched-earth.md#moss-on-the-crater-rim-317),
+the surviving pair spends 20 of each resource to occupy a newly exposed
+site. The next sample checks that cushion's own light and soil contact.
+
+Buried moss stays at its original depth and loses light and surface
+supply. In the burial check, uncovering a pair at 61 seconds allowed it
+to heal. Leaving it buried for 160 seconds killed both cushions. Removing
+the cover afterward left the site bare. A cushion that loses its source
+altogether carries the motion of that point on the moving ground. It
+uses its remaining stores, even after landing, and cannot reattach.
+Cleanup retires dead tissue after five plant ticks.
+
+Scorched and Spacewars use the same soft target for each cushion.
+Cover shields it from a shell but can transmit pressure. On both Round
+and Angular hills, seed 110 let a shell cut through a pair on its way
+to a distant hit. On seed 43 the blast killed a pair. Each shot had the
+same single solid hit as the grass-only comparison. With room for only
+one loose grain, the terrain stayed intact and the plants still took
+damage. Both rigid and sprung wheels crushed moss along their path.
 
 ## Moss on a Spacewars planet (#334)
 

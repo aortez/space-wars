@@ -26,11 +26,11 @@ fn drive(s: &mut ScorchedState, drive: f32, n: u32) {
     }
 }
 
-fn stats(s: &ScorchedState) -> engine_rapier::grass::damage::GrassDamage {
+pub(super) fn stats(s: &ScorchedState) -> engine_rapier::grass::damage::GrassDamage {
     s.grass().unwrap().damage_stats().unwrap()
 }
 
-fn bare(s: &ScorchedState) -> ScorchedState {
+pub(super) fn bare(s: &ScorchedState) -> ScorchedState {
     let mut bare = s.clone();
     bare.duel.grass = None;
     // Keep the second gun parked in both worlds.
@@ -38,7 +38,7 @@ fn bare(s: &ScorchedState) -> ScorchedState {
     bare
 }
 
-fn hit(s: &mut ScorchedState) -> host::Impact {
+pub(super) fn hit(s: &mut ScorchedState) -> host::Impact {
     for _ in 0..300 {
         steps(s, 1);
         if let Some(hit) = s.impact_events().first() {
