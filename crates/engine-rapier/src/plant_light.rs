@@ -123,6 +123,8 @@ impl<'a, 'w> PlantLight<'a, 'w> {
     /// compound-shape budget requires a small, opaque tissue set, without
     /// external disks, transparent colliders or extra probes. Motion and
     /// terrain edits make each completed step a new geometry generation.
+    /// For other moving carriers the host supplies the exact position and
+    /// resolves uptake separately. Check the body generation here as well.
     pub fn publish_terrain(
         publisher: &mut LightingPublisher,
         tick: u64,
@@ -258,9 +260,15 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             // A loose clipping can shade and receive light only at its
             // actual pose. Never treat its old cell as a current support.
             let placement = placed(tissue);
-            if tissue.size == 0
-                || !(tissue.support == Some(roots.assembly.plant_support())
-                    || (tissue.support.is_none() && placement.is_some()))
+            let attached = tissue.support.is_some_and(|s| {
+                use crate::world::{BodyId, BodyRole, PhysicsId};
+                let body = BodyId::new(PhysicsId::new(s.body), BodyRole::PRIMARY);
+                s == roots.assembly.plant_support()
+                    || (matches!(scene, Scene::Terrain)
+                        && placement.is_some()
+                        && crate::grass::transfer::body_support(roots.world, body) == Some(s))
+            });
+            if tissue.size == 0 || !(attached || (tissue.support.is_none() && placement.is_some()))
             {
                 return Err(LightingError::InvalidInput);
             }

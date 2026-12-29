@@ -213,6 +213,7 @@ pub struct Duel {
     contacts: armor::contacts::Contacts,
     contact_events: Vec<host::Contact>,
     terrain: Vec<TerrainFragment>,
+    grass: Option<Box<grass::Trial>>,
     loose: LooseTerrain,
     next_id: u64,
     initial_cells: u64,
@@ -248,7 +249,6 @@ pub struct Duel {
 pub struct ScorchedState {
     physics: PhysicsWorld,
     duel: Duel,
-    grass: Option<Box<grass::Trial>>,
 }
 
 impl std::ops::Deref for ScorchedState {
@@ -312,11 +312,7 @@ impl ScorchedState {
         duel.driving = std::array::from_fn(|i| {
             driving::TankDrive::new(physics.motion(duel.tanks[i].body).unwrap().position)
         });
-        let mut state = Self {
-            physics,
-            duel,
-            grass: None,
-        };
+        let mut state = Self { physics, duel };
         if state.config.course == Some(DrivingCourse::Rubble) {
             state.release_course_rubble();
         }
@@ -366,14 +362,13 @@ impl ScorchedState {
             .duel
             .prepare_controls_pair(&mut self.physics, drives_in);
         self.duel.last_physics = self.physics.step_with_surface_drives(DT, &drives);
+        self.duel.move_grass(&self.physics);
         self.duel.finish_step(
             &mut self.physics,
             &mut armor::NoRecipients,
             &mut armor::contacts::NoSurfaces,
         );
-        if let Some(grass) = &mut self.grass {
-            grass.advance(&self.duel, &self.physics);
-        }
+        self.duel.advance_grass(&mut self.physics);
     }
     fn advance_with_drive_override(
         &mut self,
@@ -414,6 +409,10 @@ impl ScorchedState {
         self.physics.collider_count()
     }
     pub fn command(&mut self, command: Command) {
+        if self.grass.is_some() && command == Command::Collapse {
+            self.duel.cut_hills(&mut self.physics);
+            return;
+        }
         if self.grass.is_some()
             && !matches!(
                 command,

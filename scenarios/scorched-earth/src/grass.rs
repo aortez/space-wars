@@ -1,5 +1,5 @@
-//! Opt-in standalone hill experiment. Plant coordinates belong to the original
-//! hill assembly. No grass collider, substitute soil or second physics world.
+//! Opt-in standalone hill experiment. The current hill, fragment or grain
+//! owns each attachment. A loose clipping has no load-bearing collider.
 use super::*;
 use engine_core::{
     lighting::LightingPublisher,
@@ -10,7 +10,7 @@ use engine_core::{
     rng::{random_unit_f32, seeded_rng},
 };
 use engine_rapier::{
-    grass::{GrassEnvironment, detach_invalid, local_up},
+    grass::{GrassEnvironment, local_up},
     plant_light::{PlantLight, full_sun},
     root_uptake::RootUptake,
     world::CollisionGroups,
@@ -18,7 +18,13 @@ use engine_rapier::{
 use engine_terrain::CellCoord;
 use std::collections::BTreeMap;
 
+mod cuts;
 mod inspection;
+mod physiology;
+mod transfer;
+use physiology::Habitat;
+use transfer::Carriers;
+pub(super) use transfer::Land;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +39,8 @@ pub struct Trial {
     plants: Plants,
     patches: Vec<(plants::OrganismId, Grass)>,
     placement: Placement,
-    ground: Option<(Support, u64)>,
+    carriers: Carriers,
+    cut: Option<cuts::Cut>,
     cleanup: Cleanup,
     light: LightingPublisher,
     last: Option<inspection::Sample>,
@@ -54,7 +61,8 @@ impl ScorchedState {
             seed,
         );
         state.duel.firing = false;
-        state.grass = Some(Box::new(Trial::new(&state.duel, &state.physics)));
+        state.duel.loose.track_release_origins(true);
+        state.duel.grass = Some(Box::new(Trial::new(&state.duel, &state.physics)));
         state
     }
 
@@ -66,23 +74,7 @@ impl ScorchedState {
 // Only the standalone duel can supply this view. Material IDs are local to
 // that host (e.g. the same number denotes rock on a Spacewars planet).
 pub(super) fn ground<'a>(duel: &'a Duel, world: &'a PhysicsWorld) -> Option<RootUptake<'a>> {
-    let hill = duel
-        .terrain
-        .iter()
-        .find(|f| f.id == duel.placement.ground())?;
-    if !world.contains_body(hill.assembly.body()) {
-        return None;
-    }
-    Some(RootUptake {
-        world,
-        assembly: &hill.assembly,
-        terrain: &hill.terrain,
-        geometry: &hill.geometry,
-        dirt: hill.terrain.material(DIRT)?.id,
-        rates: [1000; 2],
-        availability: [1000; 2],
-        tick_ms: 1000,
-    })
+    Land::new(duel, world).field(duel.placement.ground().value())
 }
 
 fn world_point(soil: &RootUptake<'_>, local: Vec2) -> Vec2 {
@@ -101,49 +93,6 @@ pub(super) fn foot(soil: &RootUptake<'_>, [x, y]: [i32; 2]) -> Vec2 {
         .project_source_surface(soil.terrain, base, top, Vec2::Y)
         .map_or(top, |(point, _)| point);
     world_point(soil, local)
-}
-
-struct Habitat<'a, E> {
-    cells: GrassEnvironment<'a, E>,
-    // Actors block admission and growth. Parking over an existing shoot
-    // shades it, even when a terrain edit triggers a support check.
-    check_actors: bool,
-}
-
-impl<E: Environment> Environment for Habitat<'_, E> {
-    fn support_valid(&self, support: Option<Support>, cell: [i32; 2]) -> bool {
-        self.cells.support_valid(support, cell)
-    }
-    fn exposure(&self, t: &Tissue) -> Exposure {
-        self.cells.exposure(t)
-    }
-    fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
-        if !self.cells.space_available(cell, role, size) {
-            return false;
-        }
-        if role != Role::Shoot {
-            return true;
-        }
-        if !self
-            .cells
-            .space_available([cell[0], cell[1] - 1], Role::Runner, 1)
-        {
-            return false;
-        }
-        if !self.check_actors {
-            return true;
-        }
-        let soil = self.cells.roots;
-        let half = soil.terrain.cell_size() * 0.5;
-        let height = half * f32::from(size);
-        soil.world.current_cuboid_is_clear(
-            foot(soil, cell) + Vec2::Y * height,
-            0.,
-            Vec2::new(half, height),
-            CollisionGroups::ALL,
-            &[soil.assembly.body().entity],
-        )
-    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize)]
@@ -166,7 +115,8 @@ impl Trial {
             plants: Plants::new(config, duel.seed ^ GRASS_STREAM).unwrap(),
             patches: Vec::new(),
             placement: Placement::default(),
-            ground: None,
+            carriers: Carriers::default(),
+            cut: None,
             light: LightingPublisher::default(),
             last: None,
             refused: 0,
@@ -174,8 +124,8 @@ impl Trial {
             cleanup: Cleanup::default(),
         };
         if let Some(soil) = ground(duel, world) {
-            trial.ground = Some((soil.assembly.plant_support(), soil.terrain.revision()));
             trial.plant(duel, &soil);
+            trial.bind(Land::new(duel, world));
         }
         trial
     }
@@ -187,11 +137,10 @@ impl Trial {
         let stock = plants::grass::established_patch(up);
         let support = soil.assembly.plant_support();
         let env = Habitat {
-            cells: GrassEnvironment {
-                roots: soil,
-                physiology: soil,
-            },
-            check_actors: true,
+            land: Land::new(duel, soil.world),
+            light: None,
+            current: &[],
+            carriers: &self.carriers,
         };
         let mut rng = seeded_rng(duel.seed ^ GRASS_STREAM);
         let width = soil.terrain.width() as i32;
@@ -215,8 +164,8 @@ impl Trial {
                     continue;
                 };
                 let fits = |col| {
-                    env.cells.space_available([col, y], Role::Runner, 1)
-                        && env.cells.space_available([col, y + 1], Role::Shoot, 2)
+                    env.space_available([col, y], Role::Runner, 1)
+                        && env.space_available([col, y + 1], Role::Shoot, 2)
                 };
                 if !((x - 1)..=(x + 1)).all(fits) || !(fits(x - 2) || fits(x + 2)) {
                     self.placement.no_shelf += 1;
@@ -253,76 +202,5 @@ impl Trial {
 
     pub fn observe(&self) -> plants::Observation {
         self.plants.observe()
-    }
-
-    // After the canonical physics step and material commits, before the next
-    // frame. A missing cell is retired here. Fragment transfer belongs to #310.
-    pub(super) fn advance(&mut self, duel: &Duel, world: &PhysicsWorld) {
-        let Some(soil) = ground(duel, world) else {
-            if self.ground.take().is_some() {
-                let ids: Vec<_> = self.observe().tissues.iter().map(|t| t.id).collect();
-                self.plants.remove_many(&ids).unwrap();
-                self.retired += ids.len();
-                self.last = None;
-            }
-            return;
-        };
-        let current = Some((soil.assembly.plant_support(), soil.terrain.revision()));
-        if self.ground != current {
-            let env = Habitat {
-                cells: GrassEnvironment {
-                    roots: &soil,
-                    physiology: &soil,
-                },
-                check_actors: false,
-            };
-            self.retired += detach_invalid(&mut self.plants, &env).unwrap();
-            self.last = None;
-            self.ground = current;
-        }
-        if duel.tick.is_multiple_of(u64::from(FIXED_HZ)) {
-            self.tick(&soil, duel.tick);
-        }
-    }
-
-    fn tick(&mut self, soil: &RootUptake<'_>, tick: u64) {
-        let before = self.observe();
-        let center = |t: &Tissue| {
-            (t.role == Role::Shoot)
-                .then(|| foot(soil, t.cell) + Vec2::Y * (0.5 * soil.terrain.cell_size()))
-        };
-        let Ok(light) = PlantLight::publish_terrain(
-            &mut self.light,
-            tick,
-            full_sun(Vec2::Y),
-            soil,
-            &before.tissues,
-            OPTICAL_NAMESPACE,
-            &center,
-        ) else {
-            // An invalid publication is neither sunlight nor a shade tick.
-            self.last = None;
-            self.refused += 1;
-            return;
-        };
-        let env = Habitat {
-            cells: GrassEnvironment {
-                roots: soil,
-                physiology: light.environment(tick).unwrap(),
-            },
-            check_actors: true,
-        };
-        let mut intents = Vec::new();
-        let mut plans = BTreeMap::new();
-        for (id, policy) in &self.patches {
-            let plan = policy.plan_for(*id, &before, &env);
-            intents.extend_from_slice(&plan.intents);
-            plans.insert(*id, plan);
-        }
-        self.last = Some(inspection::Sample::new(&light, &before, plans));
-        self.plants
-            .tick(before.tick, false, 1, &intents, &env)
-            .expect("one fresh sample per plant tick");
-        self.retired += self.cleanup.advance(&mut self.plants).len();
     }
 }

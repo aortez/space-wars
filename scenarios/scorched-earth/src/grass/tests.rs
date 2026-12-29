@@ -215,13 +215,11 @@ fn the_live_tank_footprint_blocks_a_shoot_without_changing_the_dirt() {
     let cell = [x, y + 1];
     let position = foot(&soil, cell) + Vec2::Y * 0.5;
     let available = |s: &ScorchedState| {
-        let soil = ground(&s.duel, &s.physics).unwrap();
         let env = Habitat {
-            cells: GrassEnvironment {
-                roots: &soil,
-                physiology: &soil,
-            },
-            check_actors: true,
+            land: Land::new(&s.duel, &s.physics),
+            light: None,
+            current: &[],
+            carriers: &s.grass().unwrap().carriers,
         };
         assert!(env.space_available([x, y], Role::Root, 2));
         env.space_available(cell, Role::Shoot, 2)
@@ -314,19 +312,20 @@ fn an_ineligible_hill_stops_uptake_and_fresh_dirt_does_not_plant_itself() {
     assert_eq!(bare.placement.attempts, bare.placement.no_shelf);
     steps(&mut s, 1);
     let o = observed(&s);
-    assert!(o.tissues.is_empty());
+    assert!(!o.tissues.is_empty());
+    assert!(o.tissues.iter().all(|t| t.support.is_none()));
     steps(&mut s, FIXED_HZ - 1);
     let o = observed(&s);
-    assert!(o.ledger.roots.is_empty());
+    assert!(o.ledger.roots.values().all(|r| !r.eligible));
     assert_eq!(o.ledger.intake[0..2], [0, 0]);
     paint(&mut s, &cells, DIRT);
     steps(&mut s, FIXED_HZ * 2);
-    assert!(observed(&s).ledger.roots.is_empty());
+    assert!(observed(&s).ledger.roots.values().all(|r| !r.eligible));
     assert_eq!(s.grass().unwrap().placement.attempts, 3);
 }
 
 #[test]
-fn an_actual_cut_retires_only_tissues_that_lost_their_hill() {
+fn a_crater_carries_its_roots_on_the_released_dirt() {
     let mut s = ScorchedState::grass_trial(GrainShape::Hexagon, 309);
     let initial = observed(&s);
     let center = foot(
@@ -337,11 +336,21 @@ fn an_actual_cut_retires_only_tissues_that_lost_their_hill() {
     steps(&mut s, FIXED_HZ);
     let o = observed(&s);
     assert!(s.impacts > 0);
-    assert!(!o.ledger.roots.contains_key(&initial.tissues[8].id));
-    assert!(o.tissues.iter().all(|t| t.id != initial.tissues[9].id));
+    let root = o
+        .tissues
+        .iter()
+        .find(|t| t.id == initial.tissues[8].id)
+        .unwrap();
+    assert!(o.ledger.roots[&root.id].eligible);
+    assert_ne!(root.support, initial.tissues[8].support);
+    assert!(
+        o.tissues
+            .iter()
+            .any(|t| t.id == initial.tissues[9].id && t.support == root.support)
+    );
     assert!(o.ledger.roots[&initial.tissues[0].id].eligible);
     assert!(o.ledger.roots[&initial.tissues[16].id].eligible);
-    assert!(s.grass().unwrap().retired > 0);
+    assert!(s.grass().unwrap().carriers.released > 0);
 }
 
 #[test]
@@ -371,3 +380,5 @@ fn hill_light_refuses_an_extra_batch_and_a_repeated_step() {
     sample(&mut publisher, &tissues).unwrap();
     assert_eq!(sample(&mut publisher, &tissues), Err(LightingError::Stale));
 }
+
+mod transfers;

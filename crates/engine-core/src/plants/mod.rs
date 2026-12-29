@@ -288,6 +288,17 @@ pub struct Exposure {
 pub trait Environment {
     fn exposure(&self, tissue: &Tissue) -> Exposure;
     fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool;
+    /// A single plant tick may contain growth on several cropped fields
+    /// with the same cell coordinates. Single-field environments need no override.
+    fn space_available_on(
+        &self,
+        _support: Option<Support>,
+        cell: [i32; 2],
+        role: Role,
+        size: u16,
+    ) -> bool {
+        self.space_available(cell, role, size)
+    }
     fn support_valid(&self, support: Option<Support>, cell: [i32; 2]) -> bool;
 }
 impl<E: Environment + ?Sized> Environment for &E {
@@ -296,6 +307,15 @@ impl<E: Environment + ?Sized> Environment for &E {
     }
     fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
         (**self).space_available(cell, role, size)
+    }
+    fn space_available_on(
+        &self,
+        support: Option<Support>,
+        cell: [i32; 2],
+        role: Role,
+        size: u16,
+    ) -> bool {
+        (**self).space_available_on(support, cell, role, size)
     }
     fn support_valid(&self, support: Option<Support>, cell: [i32; 2]) -> bool {
         (**self).support_valid(support, cell)
@@ -668,7 +688,7 @@ impl Plants {
             .tissues
             .values()
             .any(|t| t.cell == cell && t.support == support)
-            || !env.space_available(cell, role, size)
+            || !env.space_available_on(support, cell, role, size)
         {
             return Err(Rejection::Space);
         }
@@ -699,7 +719,7 @@ impl Plants {
                 if !env.support_valid(t.support, t.cell) {
                     return Err(Rejection::Support);
                 }
-                if !env.space_available(t.cell, t.role, t.size + 1) {
+                if !env.space_available_on(t.support, t.cell, t.role, t.size + 1) {
                     return Err(Rejection::Space);
                 }
                 let cost = std::array::from_fn(|i| u64::from(t.development[i] < target[i]));
