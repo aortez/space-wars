@@ -185,14 +185,14 @@ root against real dirt and leaves occupied sites alone. A slope can take
 the trunk foot one extra half-meter cell down.
 
 The placement test samples seeds 0 through 990 in steps of ten, plus 19,
-309 and the maximum unsigned 64-bit seed. On **each** dirt shape, 89 of
-103 fields admitted both trees and 14 admitted one. Try seed **640** to
+309 and the maximum unsigned 64-bit seed. On **each** dirt shape, 86 of
+103 fields admitted both trees and 17 admitted one. Try seed **640** to
 see a skipped site. The terrain, tank state and starting grass and moss
 matched the same hills without trees in all 206 comparisons.
 
 ### What the trial owns
 
-Each pine imports the shared [Garden Lab conifer](plants.md) at age 600
+Each pine imports the shared [Garden Lab conifer](garden-lab.md#the-saved-conifer-229) at age 600
 with 28 roots, 54 wood segments, 36 needle sprays and one cone. It brings
 6,422 nutrient units, 6,326 water and 6,326 energy once. The tree lattice
 has one-meter spacing. Each moving root samples the half-meter hill cell

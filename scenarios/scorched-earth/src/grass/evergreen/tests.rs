@@ -13,7 +13,6 @@ fn grove(s: &ScorchedState) -> &Grove {
 fn ordinary_seed_survey_preserves_the_bed_hills_tanks_and_rng() {
     for shape in [GrainShape::Hexagon, GrainShape::Round] {
         let mut counts = [0; 3];
-        let mut refused = 0;
         for seed in (0..1000).step_by(10).chain([19, 309, u64::MAX]) {
             let plain = ScorchedState::new(
                 ScorchedConfig {
@@ -35,10 +34,10 @@ fn ordinary_seed_survey_preserves_the_bed_hills_tanks_and_rng() {
             assert!(plain.grass().unwrap().grove.is_none());
             let g = grove(&s);
             counts[g.trees.len()] += 1;
-            refused += g.placement.refused;
-            if g.trees.len() != SITES {
-                eprintln!("skip {shape:?} {seed} {:?}", g.placement);
-            }
+            assert_eq!(
+                g.placement.attempts,
+                g.placement.no_shelf + g.placement.refused + g.placement.occupied + g.trees.len()
+            );
             assert_eq!(s.body_count() - plain.body_count(), 55 * g.trees.len());
             assert_eq!(
                 s.physics.joint_count() - plain.physics.joint_count(),
@@ -48,6 +47,23 @@ fn ordinary_seed_survey_preserves_the_bed_hills_tanks_and_rng() {
                 assert!(b.origin.x - a.origin.x >= CLEARANCE * 2.);
             }
             for p in &g.trees {
+                // Check the actual boxes, not just the tissue endpoints.
+                // The first meter of trunk alone may meet the hillside.
+                let own: Vec<_> = p.wood.values().map(|b| b.body.entity).collect();
+                for b in p.wood.values().filter(|b| p.wood.contains_key(&b.parent)) {
+                    let m = s.physics.motion(b.body).unwrap();
+                    assert!(
+                        s.physics.current_cuboid_is_clear(
+                            m.position,
+                            m.angle,
+                            Vec2::new(b.shape.width, b.shape.length) * 0.5,
+                            CollisionGroups::ALL,
+                            &own
+                        ),
+                        "{shape:?} {seed} {:?}",
+                        b.shape.rest
+                    );
+                }
                 for (i, tank) in s.tanks.iter().enumerate() {
                     assert!(
                         (s.physics.motion(tank.body).unwrap().position.x - p.origin.x).abs()
@@ -57,8 +73,7 @@ fn ordinary_seed_survey_preserves_the_bed_hills_tanks_and_rng() {
                 }
             }
         }
-        eprintln!("{shape:?} distribution {counts:?}, refused {refused}");
-        assert_eq!(counts, [0, 14, 89]);
+        assert_eq!(counts, [0, 17, 86], "{shape:?}");
     }
 }
 
@@ -415,4 +430,23 @@ fn no_ground_or_a_blocked_sky_does_not_create_an_empty_plate() {
     let g = Grove::plant(&s.duel, &mut s.physics, s.duel.grass.as_ref().unwrap());
     assert_eq!(g.inspection()["skipped"], 2);
     assert_eq!(s.body_count(), n);
+}
+
+#[test]
+fn losing_the_last_grip_returns_the_trunk_foot_to_ground_contacts() {
+    let mut s = fixture();
+    let pine = &mut s.duel.grass.as_mut().unwrap().grove.as_mut().unwrap().trees[0];
+    let foot = pine.wood.values().next().unwrap().body;
+    assert!(s.physics.passes_through_entity(foot.entity, GROUND));
+    let anchors: Vec<_> = pine.anchors.values().copied().collect();
+    for grip in anchors {
+        pine.separate(&mut s.physics, grip);
+    }
+    assert!(!s.physics.passes_through_entity(foot.entity, GROUND));
+    assert!(pine.plants.observe().tissues.iter().all(|t| t.health == 0));
+    steps(&mut s, 2 * FIXED_HZ);
+    let pine = &grove(&s).trees[0];
+    assert_eq!(pine.plants.observe().ledger.intake, [0; 3]);
+    assert!(pine.anchors.is_empty());
+    assert!(s.physics.contains_body(foot));
 }

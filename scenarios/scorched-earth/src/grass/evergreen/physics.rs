@@ -251,6 +251,11 @@ impl Pine {
             self.anchors.remove(&id);
             self.pulled.insert(id);
             if self.anchors.is_empty() {
+                // An uprooted foot must collide with the hill like any
+                // other falling segment.
+                for branch in self.wood.values() {
+                    world.end_pass_through(branch.body.entity);
+                }
                 let lost: Vec<_> = self
                     .tree
                     .own(&self.plants.observe())

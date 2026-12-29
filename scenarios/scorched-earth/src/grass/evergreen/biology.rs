@@ -73,39 +73,49 @@ impl Environment for Habitat<'_, '_> {
     }
 
     fn space_available(&self, c: [i32; 2], role: Role, size: u16) -> bool {
-        let at = self.frame.point(cell(c));
+        // A conifer's trunk grows up, its branches grow out. Check the
+        // segment between the two cells. A hill can clear the end cell
+        // while still crossing the lower half of the trunk.
         let radius = 0.25 * f32::from(size).sqrt();
-        // Keep the two growing crowns in separate halves of the field.
-        if at.x * self.frame.at.x.signum() < radius
-            || self
-                .bed
-                .poses
-                .values()
-                .any(|p| p.position.distance_to(at) < radius + CELL_SIZE * 0.5)
+        let (center, half) = match role {
+            Role::Root if self.soil(c).is_some() => (cell(c), Vec2::new(radius, radius)),
+            Role::Wood if c[1] > 0 && c[0] == 0 => {
+                (cell(c) - Vec2::Y * 0.5, Vec2::new(radius, 0.5))
+            }
+            Role::Wood if c[1] > 0 => (
+                cell(c) - Vec2::X * (0.5 * c[0].signum() as f32),
+                Vec2::new(0.5, radius),
+            ),
+            Role::Shoot | Role::Cone if c[1] > 0 => (cell(c), Vec2::new(radius, radius)),
+            _ => return false,
+        };
+        let at = self.frame.point(center);
+        // Keep both crowns in their own half. Include the space already
+        // occupied by grass and moss, which have no physical colliders.
+        if at.x * self.frame.at.x.signum() < half.x
+            || self.bed.poses.values().any(|p| {
+                let d = (p.position - at).rotate_radians(-self.frame.angle);
+                d.x.abs() < half.x + CELL_SIZE * 0.5 && d.y.abs() < half.y + CELL_SIZE * 0.5
+            })
         {
             return false;
         }
-        match role {
-            Role::Root => self.soil(c).is_some(),
-            Role::Wood | Role::Shoot | Role::Cone if c[1] > 0 => {
-                // Adjacent boxes belonging to this tree meet at the joint.
-                // Only the first segment can enter dirt, at the trunk foot.
-                let half = Vec2::new(radius, radius.min(0.49));
-                let excluded = if c == [0, 1] && role == Role::Wood {
-                    &[GROUND][..]
-                } else {
-                    &self.own
-                };
-                self.soil.world.current_cuboid_is_clear(
-                    at,
-                    self.frame.angle,
-                    half,
-                    CollisionGroups::ALL,
-                    excluded,
-                )
-            }
-            _ => false,
+        if role == Role::Root {
+            return true;
         }
+        // Overlap within the tree is expected at its hinges. Only the
+        // trunk foot can overlap the hill.
+        let mut excluded = self.own.clone();
+        if c == [0, 1] && role == Role::Wood {
+            excluded.push(GROUND);
+        }
+        self.soil.world.current_cuboid_is_clear(
+            at,
+            self.frame.angle,
+            half,
+            CollisionGroups::ALL,
+            &excluded,
+        )
     }
 }
 
@@ -119,14 +129,14 @@ impl Grove {
     pub(in crate::grass) fn occupies(&self, soil: &RootUptake<'_>, c: [i32; 2]) -> bool {
         let at = world_point(soil, soil.terrain.cell_center(CellCoord::new(c[0], c[1])));
         self.trees.iter().any(|p| {
-            p.roots
-                .iter()
-                .any(|t| p.root_position(soil.world, t).distance_to(at) < 0.5)
-                || p.wood.values().any(|b| {
-                    b.foliage
-                        .iter()
-                        .any(|t| b.tip(soil.world, t).distance_to(at) < 0.65)
-                })
+            p.roots.iter().any(|t| {
+                p.root_position(soil.world, t).distance_to(at)
+                    < CELL_SIZE * 0.5 + 0.25 * f32::from(t.size).sqrt()
+            }) || p.wood.values().any(|b| {
+                b.foliage
+                    .iter()
+                    .any(|t| b.tip(soil.world, t).distance_to(at) < 0.65)
+            })
         })
     }
 
