@@ -2407,10 +2407,19 @@ fn spacewars_ship_curriculum_balances_touchdown_liftoff_and_review_parity() {
         .filter(|pair| pair[0].pattern() == CoursePattern::SpacewarsShip(P::ShipLanding))
         .map(|pair| pair[0].seed())
         .collect();
-    if qual_t2.len() >= 2 {
-        assert!(
-            qual_t2.iter().any(|&s| s % 2 == 0) && qual_t2.iter().any(|&s| s % 2 == 1),
-            "mixed qualification T2 cases must include both touchdown and lift-off (got {qual_t2:?})"
-        );
-    }
+    assert_eq!(qual_t2.len(), 4);
+    let q_td = qual_t2.iter().filter(|&&s| s % 2 == 0).count();
+    let q_gr = qual_t2
+        .iter()
+        .filter(|&&s| s % 2 == 1 && (s >> 1) % 2 == 0)
+        .count();
+    let q_ti = qual_t2
+        .iter()
+        .filter(|&&s| s % 2 == 1 && (s >> 1) % 2 == 1)
+        .count();
+    assert_eq!(
+        (q_td, q_gr, q_ti),
+        (2, 1, 1),
+        "mixed qualification T2 cases must produce a 2/1/1 split (got {qual_t2:?})"
+    );
 }

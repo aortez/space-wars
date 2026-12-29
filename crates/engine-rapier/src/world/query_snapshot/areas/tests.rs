@@ -71,6 +71,21 @@ fn explicit_shape_queries_validate_shapes_and_match_collider_queries() {
         ColliderShape::ConvexPolygon {
             vertices: vec![Vec2::ZERO, Vec2::X],
         },
+        ColliderShape::ConvexPolygon {
+            vertices: vec![Vec2::ZERO; 3],
+        },
+        ColliderShape::ConvexPolygon {
+            vertices: vec![Vec2::ZERO, Vec2::X, Vec2::new(2.0, 0.0)],
+        },
+        ColliderShape::Compound {
+            children: vec![CompoundChild {
+                position: Vec2::ZERO,
+                angle: 0.0,
+                shape: ColliderShape::ConvexPolygon {
+                    vertices: vec![Vec2::ZERO; 3],
+                },
+            }],
+        },
     ];
     for bad in &invalid_shapes {
         assert_eq!(

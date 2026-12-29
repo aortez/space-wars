@@ -5730,7 +5730,26 @@ fn valid_shape(shape: &ColliderShape) -> bool {
                 && *half_height > 0.0
         }
         ColliderShape::ConvexPolygon { vertices } => {
-            vertices.len() >= 3 && vertices.iter().copied().all(finite_vec2)
+            if vertices.len() < 3 || !vertices.iter().copied().all(finite_vec2) {
+                return false;
+            }
+            let a = vertices[0];
+            let mut basis: Option<Vec2> = None;
+            for &p in &vertices[1..] {
+                let d = p - a;
+                if d.length_squared() <= 1e-12 {
+                    continue;
+                }
+                match basis {
+                    None => basis = Some(d),
+                    Some(b) => {
+                        if (b.x * d.y - b.y * d.x).abs() > 1e-6 {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
         }
         ColliderShape::Polyline { vertices } => {
             vertices.len() >= 2 && vertices.iter().copied().all(finite_vec2)
