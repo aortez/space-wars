@@ -253,11 +253,22 @@ fn two_planets_run_independent_stores_and_replay_from_a_clone() {
         ..Default::default()
     };
     SurfaceSortieScenario::step(&mut s, &[exit.encode(P1), exit.encode(P2)], DT);
+    let claim = [P1, P2].map(|p| {
+        SurfaceSortieAction {
+            claim_held: true,
+            ..Default::default()
+        }
+        .encode(p)
+    });
     let controls = [
         SurfaceSortieAction::default().encode(P1),
         SurfaceSortieAction::default().encode(P2),
     ];
-    for _ in 0..480 {
+    SurfaceSortieScenario::step(&mut s, &controls, DT);
+    for _ in 0..240 {
+        SurfaceSortieScenario::step(&mut s, &claim, DT);
+    }
+    for _ in 0..240 {
         SurfaceSortieScenario::step(&mut s, &controls, DT);
     }
     let a = project(&s);
@@ -346,7 +357,7 @@ fn a_fall_while_neutral_needs_both_a_new_claim_and_settled_pads() {
             assert_eq!(now.phase, BasePhase::Neutral);
             settling |= now.support == Some(Support::Settling);
             resting |= now.support == Some(Support::Usable);
-            idle(&mut s, 1);
+            claim_step(&mut s);
         }
         assert!(settling && resting);
         assert!((local(&s) - origin).length() > 0.75);

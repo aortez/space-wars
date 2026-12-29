@@ -40,10 +40,11 @@ impl PlanetClaimStatus {
             Self::Elsewhere => "stand on this planet to claim",
             Self::NeedSupport => "stand on the planet's surface",
             Self::NeedBalance => "recover your balance",
-            Self::NeedSettle | Self::Ready => "stand still to claim",
+            Self::NeedSettle => "stand still to claim",
+            Self::Ready => "hold F / D-pad Up to claim",
             Self::ApproachFlag => "walk to the flag",
-            Self::Lowering => "lowering enemy flag; stay nearby",
-            Self::Raising => "raising your flag; stand still",
+            Self::Lowering => "lowering enemy flag; keep holding",
+            Self::Raising => "raising your flag; keep holding",
             Self::Contested => "contested; flag progress paused",
             Self::OpposingSurfaceForces => "clear opposing surface forces to claim",
             Self::Secured => "your planet",
@@ -87,6 +88,7 @@ struct Claimant {
     planet: Option<usize>,
     status: PlanetClaimStatus,
     anchor: Option<FlagAnchor>,
+    claim_held: bool,
 }
 
 #[derive(Clone)]
@@ -248,10 +250,14 @@ impl SurfacePlanetClaim {
                 owner.is_some_and(|current| same_side(current, candidate.player.index()));
             self.statuses[candidate.player.index()] = if owned_by_side {
                 PlanetClaimStatus::Secured
+            } else if status == PlanetClaimStatus::Ready
+                && !opposition[candidate.player.index()].is_empty()
+            {
+                PlanetClaimStatus::OpposingSurfaceForces
             } else {
                 status
             };
-            if status == PlanetClaimStatus::Ready {
+            if status == PlanetClaimStatus::Ready && candidate.claim_held && !owned_by_side {
                 eligible[count] = Some(*candidate);
                 count += 1;
                 let side = seat_side_in(sides, candidate.player.index());
@@ -420,12 +426,13 @@ impl SurfaceSortieState {
         }
     }
 
-    fn claim_candidate(&self, player: usize) -> Claimant {
+    fn claim_candidate(&self, player: usize, claim_held: bool) -> Claimant {
         let mut candidate = Claimant {
             player: self.pilots[player].owner,
             planet: None,
             status: PlanetClaimStatus::Aboard,
             anchor: None,
+            claim_held,
         };
         if self.pilots[player].vitals.is_some_and(|v| !v.alive()) {
             return candidate;
@@ -487,7 +494,11 @@ impl SurfaceSortieState {
         candidate
     }
 
-    pub(super) fn update_planet_claims(&mut self, match_dt: Duration) {
+    pub(super) fn update_planet_claims(
+        &mut self,
+        match_dt: Duration,
+        claim_held: [bool; MAX_SPACEWARS_SEATS],
+    ) {
         if self.claims.is_empty() {
             return;
         }
@@ -502,13 +513,14 @@ impl SurfaceSortieState {
         // Sample each pilot once from the completed step, not once per planet.
         let candidates: [_; MAX_SPACEWARS_SEATS] = std::array::from_fn(|player| {
             if player < self.player_count() {
-                self.claim_candidate(player)
+                self.claim_candidate(player, claim_held[player])
             } else {
                 Claimant {
                     player: PlayerId::from_index(player).expect("bounded player seat"),
                     planet: None,
                     status: PlanetClaimStatus::Aboard,
                     anchor: None,
+                    claim_held: false,
                 }
             }
         });

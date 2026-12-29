@@ -499,6 +499,7 @@ fn held_inputs_cannot_leak_across_either_transfer() {
         primary_held: true,
         interact_held: true,
         brake_held: false,
+        claim_held: false,
     };
     for _ in 0..180 {
         tick(&mut state, held);
@@ -599,9 +600,42 @@ fn restart_actions_and_observations_are_reproducible_and_malformed_actions_are_r
             SurfaceSortieScenario::observe(&b).payload
         );
     }
-    for payload in [vec![], vec![0; 6], vec![0, 0, 0, 0, 2, 0, 0]] {
+    for payload in [
+        vec![],
+        vec![0; 6],
+        vec![0, 0, 0, 0, 2, 0, 0],
+        vec![0, 0, 0, 0, 0, 0, 0, 0, 2],
+        vec![0; 10],
+    ] {
         assert!(SurfaceSortieAction::decode(&Action::scenario(CONTROL_V2, payload)).is_none());
     }
+    // 9-byte CONTROL_V2 preserves claim_held; legacy 8-byte payloads default claim_held to false.
+    let claim_action = SurfaceSortieAction {
+        horizontal: -0.5,
+        claim_held: true,
+        ..SurfaceSortieAction::default()
+    };
+    let encoded = claim_action.encode(PlayerId::PLAYER_2);
+    assert!(matches!(
+        &encoded,
+        Action::Scenario { payload, .. } if payload.len() == 9
+    ));
+    assert_eq!(
+        SurfaceSortieAction::decode(&encoded),
+        Some((PlayerId::PLAYER_2, claim_action))
+    );
+    let legacy_payload = vec![0, 0, 0, 0, 1, 0, 0, 0];
+    assert_eq!(
+        SurfaceSortieAction::decode(&Action::scenario(CONTROL_V2, legacy_payload)),
+        Some((
+            PlayerId::PLAYER_1,
+            SurfaceSortieAction {
+                primary_held: true,
+                claim_held: false,
+                ..SurfaceSortieAction::default()
+            }
+        ))
+    );
     assert!(
         SurfaceSortieAction::decode(
             &SurfaceSortieAction {

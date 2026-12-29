@@ -65,7 +65,17 @@ fn matched_fields_land_exit_and_claim_on_diagonal_ground() {
                 ..Default::default()
             },
         );
-        idle(&mut state, 240);
+        idle(&mut state, 1);
+        for _ in 0..240 {
+            step(
+                &mut state,
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                },
+            );
+        }
+        idle(&mut state, 1);
         assert_eq!(state.location(0), PilotLocation::OnFoot);
         assert_eq!(
             state.world.planets[0].owner_id,
@@ -94,7 +104,17 @@ fn mining_support_and_replay(surface: TerrainSurface) {
             ..Default::default()
         },
     );
-    idle(&mut state, 240);
+    idle(&mut state, 1);
+    for _ in 0..240 {
+        step(
+            &mut state,
+            SurfaceSortieAction {
+                claim_held: true,
+                ..Default::default()
+            },
+        );
+    }
+    idle(&mut state, 1);
     assert_eq!(state.world.planets[0].owner_id, Some(0));
     let before = state.terrain_diagnostics().occupied_cells;
     let aim = -state.spaceling_snapshot(0).unwrap().up;
@@ -203,7 +223,17 @@ fn flag_reanchoring(surface: TerrainSurface) {
             ..Default::default()
         },
     );
-    idle(&mut state, 240);
+    idle(&mut state, 1);
+    for _ in 0..240 {
+        step(
+            &mut state,
+            SurfaceSortieAction {
+                claim_held: true,
+                ..Default::default()
+            },
+        );
+    }
+    idle(&mut state, 1);
     let flag = state.observation(0).planet_claim.unwrap().flag.unwrap();
     let frame = motion::SurfaceFrame::read(&state.world.physics, 0);
     let t = &state.world.terrain.planets[&0];

@@ -241,8 +241,14 @@ fn two_normal_outposts_pay_for_their_own_guards() {
         let exit = !exited && (0..2).all(|seat| control.vehicle_settled(seat));
         exited |= exit;
         let actions = [P1, P2].map(|p| {
+            let seat = p.index();
+            let home = [0, 2][seat];
             SurfaceSortieAction {
                 interact_held: exit,
+                claim_held: !exit
+                    && control.location(seat) == PilotLocation::OnFoot
+                    && control.pilots[seat].controls_armed
+                    && control.world.planets[home].owner_id != Some(seat),
                 ..Default::default()
             }
             .encode(p)

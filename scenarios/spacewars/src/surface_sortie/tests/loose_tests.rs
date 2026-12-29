@@ -266,7 +266,16 @@ fn deposited_flag_footing_must_be_claimed_again_after_destruction_and_return() {
             .unwrap(),
         );
         state.pilots[0].controls_armed = true;
-        idle(&mut state, 360);
+        for _ in 0..360 {
+            tick(
+                &mut state,
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                },
+            );
+        }
+        idle(&mut state, 1);
         let claim = state.claim_observation(0, 0).unwrap();
         assert_eq!(
             claim.owner,
@@ -355,7 +364,16 @@ fn deposited_flag_footing_must_be_claimed_again_after_destruction_and_return() {
             .set_velocity(body, Vec2::ZERO, 0.0, true);
         idle(&mut state, 60);
         assert_eq!(state.claim_observation(0, 0).unwrap().owner, None);
-        idle(&mut state, 300);
+        for _ in 0..300 {
+            tick(
+                &mut state,
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                },
+            );
+        }
+        idle(&mut state, 1);
         let reclaimed = state.claim_observation(0, 0).unwrap();
         assert_eq!(
             reclaimed.owner,

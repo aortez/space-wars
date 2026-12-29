@@ -37,8 +37,8 @@ fn a_tank_finishing_on_the_last_lowering_step_blocks_the_takeover() {
             s.tank_snapshot(job.id).unwrap().assembly,
             control.tank_snapshot(original.id).unwrap().assembly
         );
-        idle(&mut control, 1);
-        idle(&mut s, 1);
+        claim_step(&mut control);
+        claim_step(&mut s);
         assert_eq!(project(&control).owner, None);
         assert_eq!(
             status(&control),
@@ -132,7 +132,9 @@ fn a_full_job_waiting_for_a_guard_slot_must_survive_neutrality_and_resettle() {
     capture::takeover(&mut s, P1, P2);
     wait_for(&mut s, |s| project(s).owner.is_none());
     s.unregister_ground_surface_force(free);
-    idle(&mut s, 179);
+    for _ in 0..179 {
+        claim_step(&mut s);
+    }
     assert_eq!(
         status(&s),
         TankProduction::Paused {
@@ -142,7 +144,7 @@ fn a_full_job_waiting_for_a_guard_slot_must_survive_neutrality_and_resettle() {
             reason: AssemblyStatus::Neutral
         }
     );
-    idle(&mut s, 1);
+    claim_step(&mut s);
     assert_eq!(project(&s).owner, Some(P2));
     assert_eq!(
         status(&s),
@@ -209,7 +211,7 @@ fn a_registered_tank_frees_capacity_on_the_step_it_dies() {
                 source: None,
             },
         );
-        idle(&mut s, 1);
+        claim_step(&mut s);
         assert_eq!(s.tank_losses()[0].id, other);
         assert_eq!(status(&s), TankProduction::Assigned { job, owner: P1 });
         let claim = s.claim_observation(0, 1).unwrap();

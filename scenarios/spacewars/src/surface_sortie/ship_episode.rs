@@ -82,6 +82,7 @@ pub fn encode_ship_controls(player: PlayerId, controls: ShipControls) -> [Action
             primary_held: controls.thrust_milli > 0,
             interact_held: false,
             brake_held: controls.brake_milli > 0,
+            claim_held: false,
         }
         .encode(player),
         SurfaceFlightAction {

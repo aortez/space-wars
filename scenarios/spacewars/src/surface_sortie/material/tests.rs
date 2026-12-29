@@ -61,6 +61,19 @@ fn claimed() -> SurfaceSortieState {
     claimed_surface(TerrainSurface::Blocks)
 }
 
+fn claim_hold(state: &mut SurfaceSortieState, player: usize, ticks: usize) {
+    let owner = PlayerId::from_index(player).unwrap();
+    let claim = SurfaceSortieAction {
+        claim_held: true,
+        ..Default::default()
+    }
+    .encode(owner);
+    for _ in 0..ticks {
+        step(state, &[claim.clone()]);
+    }
+    idle(state, 1);
+}
+
 fn claimed_surface(surface: TerrainSurface) -> SurfaceSortieState {
     let mut state = parked_surface(1, surface);
     transfer(&mut state, 0);
@@ -70,7 +83,7 @@ fn claimed_surface(surface: TerrainSurface) -> SurfaceSortieState {
         "{:?}",
         state.observation(0)
     );
-    idle(&mut state, 240);
+    claim_hold(&mut state, 0, 240);
     assert_eq!(
         state.world.planets[0].owner_id,
         Some(0),
@@ -136,16 +149,21 @@ fn material_ships_land_without_berths_and_only_the_spaceling_claims() {
             .encode(PlayerId::PLAYER_2)],
         );
     }
+    let claim = SurfaceSortieAction {
+        claim_held: true,
+        ..Default::default()
+    }
+    .encode(PlayerId::PLAYER_1);
     for _ in 0..120 {
         if state.observation(0).planet_claim.unwrap().flag.is_some() {
             break;
         }
-        idle(&mut state, 1);
+        step(&mut state, &[claim.clone()]);
     }
     let initial_flag = state.observation(0).planet_claim.unwrap().flag.unwrap();
     let support = state.spaceling_snapshot(0).unwrap().support.unwrap();
     assert!(initial_flag.position.distance_to(support.position) < 0.1);
-    idle(&mut state, 240);
+    claim_hold(&mut state, 0, 240);
     assert_eq!(
         state.world.planets[0].owner_id,
         Some(0),
@@ -434,11 +452,18 @@ fn match_expiry_scores_a_flag_destroyed_on_the_final_step_as_neutral() {
     for _ in 0..240 {
         step(
             &mut state,
-            &[SurfaceSortieAction {
-                primary_held: true,
-                ..Default::default()
-            }
-            .encode(PlayerId::PLAYER_2)],
+            &[
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_1),
+                SurfaceSortieAction {
+                    primary_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_2),
+            ],
         );
     }
     assert_eq!(state.world.planets[0].owner_id, Some(0));
@@ -999,11 +1024,18 @@ fn two_material_claimants_contest_without_seat_order_ownership() {
     for _ in 0..240 {
         step(
             &mut state,
-            &[SurfaceSortieAction {
-                primary_held: true,
-                ..Default::default()
-            }
-            .encode(PlayerId::PLAYER_2)],
+            &[
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_1),
+                SurfaceSortieAction {
+                    primary_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_2),
+            ],
         );
     }
     assert_eq!(state.world.planets[0].owner_id, Some(0));
@@ -1096,7 +1128,8 @@ fn material_escape_pod_can_land_and_disembark_on(surface: TerrainSurface) {
         state.observation(0)
     );
     assert_eq!(state.observation(0).spaceling, identity);
-    idle(&mut state, 840);
+    claim_hold(&mut state, 0, 240);
+    idle(&mut state, 600);
     assert!(state.vehicle_available(0), "{:?}", state.observation(0));
     assert_eq!(state.observation(0).recovery.unwrap().rebuilds, 1);
 }

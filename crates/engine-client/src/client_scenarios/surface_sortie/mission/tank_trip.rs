@@ -13,6 +13,7 @@ use scenario_spacewars::{
 const DT: Duration = Duration::from_nanos(16_666_667);
 const TRANSFER: [GameKey; 2] = [GameKey::P1Reverse, GameKey::P2Reverse];
 const BRAKE: [GameKey; 2] = [GameKey::P1Brake, GameKey::P2Brake];
+const CLAIM: [GameKey; 2] = [GameKey::SurfaceClaim, GameKey::P2ZoomIn];
 
 fn neutral() -> Pad {
     Pad {
@@ -82,6 +83,18 @@ impl Drivers {
         );
     }
 
+    fn claim(&mut self, game: &mut dyn ClientScenario, ticks: usize) {
+        self.hold(
+            game,
+            ticks,
+            &CLAIM,
+            Pad {
+                dpad_up: true,
+                ..neutral()
+            },
+        );
+    }
+
     fn meet_guards(&mut self, game: &mut dyn ClientScenario) -> [TankJob; 2] {
         let both = |game: &dyn ClientScenario| [0, 1].map(|i| state(game).observation(i));
         for _ in 0..600 {
@@ -99,6 +112,8 @@ impl Drivers {
                 .iter()
                 .all(|p| p.location == PilotLocation::OnFoot)
         );
+        self.wait(game, 1);
+        self.claim(game, 240);
         let production = |game: &dyn ClientScenario| {
             [0, 2].map(|home| state(game).tank_production(home).unwrap())
         };

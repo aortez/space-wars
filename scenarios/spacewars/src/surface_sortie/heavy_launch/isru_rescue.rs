@@ -872,8 +872,16 @@ impl IsruRescueLauncher {
                 // the surgical radius = 0 beam shoots steeply (~50 deg) straight
                 // into the ORE top face without grazing intermediate ROCK.
                 let min_stand = if obs.turret.is_some() { -15.5 } else { -10.8 };
+                let max_stand = obs.foundry.map_or(-6.55_f32, |f| {
+                    let fx = (f.position - pad_origin).dot(pad_right);
+                    if (fx - super::super::foundry::FOUNDRY_X).abs() > 0.35 {
+                        (fx - super::super::foundry::FOUNDRY_HALF.x - 0.20).min(-6.55)
+                    } else {
+                        -6.55
+                    }
+                });
                 let mut stand_x = if obs.foundry.is_some() {
-                    (ore_loc.x + 0.78).clamp(min_stand, -6.55)
+                    (ore_loc.x + 0.78).clamp(min_stand, max_stand)
                 } else {
                     (ore_loc.x + 0.78).clamp(-8.2, -4.65)
                 };
@@ -909,13 +917,17 @@ impl IsruRescueLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
+                let on_foundry = obs.foundry.is_some()
+                    && suit
+                        .support
+                        .is_some_and(|s| s.collider.entity == ids.foundry);
                 let err = stand_x - here.x;
                 let stand_tol = if obs.foundry.is_some() && self.stage_ticks > 350 {
                     0.85
                 } else {
                     0.32
                 };
-                if !suit.grounded() || err.abs() > stand_tol {
+                if !suit.grounded() || on_foundry || err.abs() > stand_tol {
                     let sy = -(here.x * here.x) / (2.0 * surface_radius);
                     if obs.foundry.is_some() && here.y < sy - 0.15 && err.abs() > 0.85 {
                         if suit.grounded() && energy < 0.65 {

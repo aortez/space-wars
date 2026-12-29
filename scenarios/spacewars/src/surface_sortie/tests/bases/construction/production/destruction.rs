@@ -213,8 +213,14 @@ fn a_lost_factory_drops_only_its_own_build_on_both_material_shapes() {
             let exit = !exited && (0..2).all(|seat| s.vehicle_settled(seat));
             exited |= exit;
             let actions = [P1, P2].map(|p| {
+                let seat = p.index();
+                let home = [0, 2][seat];
                 SurfaceSortieAction {
                     interact_held: exit,
+                    claim_held: !exit
+                        && s.location(seat) == PilotLocation::OnFoot
+                        && s.pilots[seat].controls_armed
+                        && s.world.planets[home].owner_id != Some(seat),
                     ..Default::default()
                 }
                 .encode(p)

@@ -31,6 +31,8 @@ use engine_rapier::{navigation::NavigationGoal, spaceling::jetpack::Carry};
 const STAGE_TICKS_LIMIT: u32 = 2_400;
 const MINING_TICKS_LIMIT: u32 = 1_600;
 const SMELT_STAND_X: f32 = -4.05;
+const CLAIM_STAND_X: f32 = 3.70;
+const CLAIM_STAGE_TICKS_LIMIT: u32 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ErectGoal {
@@ -42,6 +44,7 @@ enum ErectGoal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundryStage {
+    ClaimHomeworld,
     AnchorFoundry,
     AnchorLeftSill,
     SalvageWreck(FoundryRecipe),
@@ -148,12 +151,27 @@ impl FoundryLauncher {
             me.isru = Some(isru);
             return Some(me);
         }
+        let claim_homeworld_needed = foundry.anchored
+            && obs.sills[0].is_some()
+            && obs.sills[1].is_some()
+            && obs.piers[0].is_none()
+            && !obs.rival_in_orbit
+            && state
+                .claim_observation(heavy.planet, player)
+                .is_some_and(|c| {
+                    c.owner
+                        .is_none_or(|o| !state.world.same_side(o.index(), player))
+                        && c.flag.is_none()
+                        && c.opposition.is_empty()
+                });
         if !foundry.anchored {
             me.stage = FoundryStage::AnchorFoundry;
         } else if obs.sills[0].is_none() {
             me.stage = FoundryStage::AnchorLeftSill;
         } else if obs.sills[1].is_none() {
             me.enter_erect(ErectGoal::RightSill, ScratchPadStage::AnchorRightSill);
+        } else if claim_homeworld_needed {
+            me.stage = FoundryStage::ClaimHomeworld;
         } else if let Some(fortify) = need_fortify {
             me.stage = fortify;
         } else if obs.piers[0].is_none() {
@@ -512,6 +530,9 @@ impl FoundryLauncher {
             let missing_earlier = match self.stage {
                 FoundryStage::AnchorFoundry => false,
                 FoundryStage::AnchorLeftSill => !foundry.anchored,
+                FoundryStage::ClaimHomeworld => {
+                    !foundry.anchored || obs.sills[0].is_none() || obs.sills[1].is_none()
+                }
                 FoundryStage::Erect(goal) => {
                     !foundry.anchored
                         || obs.sills[0].is_none()
@@ -612,6 +633,9 @@ impl FoundryLauncher {
         let on_left_sill = suit
             .support
             .is_some_and(|s| s.collider.entity == ids.left_sill);
+        let on_right_sill = suit
+            .support
+            .is_some_and(|s| s.collider.entity == ids.right_sill);
         let on_deck = suit
             .support
             .is_some_and(|s| s.collider.entity == ids.gantry_deck);
@@ -635,15 +659,15 @@ impl FoundryLauncher {
                         | engine_rapier::spaceling::SpacelingGetUpResult::Blocked
                 );
             let wiggle = if blocked {
-                // Crawl out of a steep quarry V-notch or tight overhang onto
-                // open flat ground before attempting the next stand-up impulse.
-                let base_dir = if here.x < FOUNDRY_X { 1.0 } else { -1.0 };
-                let flip = if (self.stage_ticks / 75).is_multiple_of(2) {
+                // Crawl steadily clear of a quarry V-notch, hearth edge, or
+                // overhang without creating a sign-flip trap at `FOUNDRY_X`.
+                let base_dir = if here.x < FOUNDRY_X - 1.5 { 1.0 } else { -1.0 };
+                let flip = if (self.stage_ticks / 150).is_multiple_of(2) {
                     1.0
                 } else {
                     -1.0
                 };
-                0.75 * base_dir * flip
+                0.85 * base_dir * flip
             } else if matches!(self.stage, FoundryStage::MountCore)
                 && self.stage_ticks > 120
                 && (self.stage_ticks / 90) % 2 == 1
@@ -682,6 +706,56 @@ impl FoundryLauncher {
         };
 
         match self.stage {
+            FoundryStage::ClaimHomeworld => {
+                let claim = state.claim_observation(heavy.planet, player);
+                let claim_done = claim.as_ref().is_none_or(|c| {
+                    c.owner
+                        .is_some_and(|o| state.world.same_side(o.index(), player))
+                        || !c.opposition.is_empty()
+                        || c.flag.is_some_and(|f| f.player != owner)
+                });
+                if claim_done || obs.rival_in_orbit || self.stage_ticks > CLAIM_STAGE_TICKS_LIMIT {
+                    self.advance_to_next_missing(state);
+                    return Some(neutral());
+                }
+                if holding.is_some() {
+                    return Some(release_grip(self));
+                }
+                let on_clear_rock = !on_foundry
+                    && !on_left_sill
+                    && !on_right_sill
+                    && suit.support.is_some_and(|s| {
+                        physics::is_planet_surface_support(s.collider, heavy.planet)
+                    })
+                    && here.x >= 3.32
+                    && (here.x - CLAIM_STAND_X).abs() <= 0.55;
+                if on_clear_rock
+                    || claim.as_ref().is_some_and(|c| {
+                        matches!(c.status, PlanetClaimStatus::Raising) && here.x >= 3.32
+                    })
+                {
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            claim_held: true,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                let over_booster = here.x > 0.35 && here.x < 2.25 && here.y < 1.95 + half_h;
+                let err = CLAIM_STAND_X - here.x;
+                Some(pack_action(
+                    SurfaceSortieAction {
+                        horizontal: (err * 2.0).clamp(-0.55, 0.55),
+                        primary_held: self.jump_if(over_booster, suit.grounded()),
+                        ..Default::default()
+                    },
+                    false,
+                    SurfaceMiningAction::default(),
+                ))
+            }
+
             FoundryStage::AnchorFoundry => {
                 if foundry.anchored {
                     self.advance_to_next_missing(state);
@@ -830,13 +904,18 @@ impl FoundryLauncher {
                 // Navigate cleanly leftward over the unliftable HeavyBooster on
                 // RIGHT_SILL (just like MineOreFor) when crossing to the left apron.
                 if here.x > 0.35 && wreck_loc.x < 0.0 {
-                    if suit.grounded() && here.x > 2.05 && energy < 0.85 {
+                    if suit.grounded() && here.x > 2.05 && here.x <= 3.15 && energy < 0.85 {
                         return Some(neutral());
                     }
+                    let right_sill_lip = !on_right_sill
+                        && here.x > 3.10
+                        && here.x < 3.65
+                        && here.y < SILL_TOP + half_h + 0.18;
                     let over_booster = here.x > 0.40 && here.x < 2.25;
                     let climbing = over_booster && here.y < 1.75 + half_h && here.x > 1.85;
                     let brake = !suit.grounded() && here.x <= 0.35 && vy < -2.2;
-                    let need_lift = (over_booster && here.y < 1.95 + half_h) || brake;
+                    let need_lift =
+                        right_sill_lip || (over_booster && here.y < 1.95 + half_h) || brake;
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: if climbing { 0.0 } else { -0.56 },
@@ -917,16 +996,21 @@ impl FoundryLauncher {
                 // Navigate cleanly leftward from RIGHT_SILL, gantry deck, or
                 // bolted piers back past FOUNDRY into the golden ORE quarry.
                 if here.x > 0.35 {
-                    if suit.grounded() && here.x > 2.05 && energy < 0.85 {
+                    if suit.grounded() && here.x > 2.05 && here.x <= 3.15 && energy < 0.85 {
                         return Some(neutral());
                     }
+                    let right_sill_lip = !on_right_sill
+                        && here.x > 3.10
+                        && here.x < 3.65
+                        && here.y < SILL_TOP + half_h + 0.18;
                     let over_booster = here.x > 0.40 && here.x < 2.25;
                     let climbing = over_booster && here.y < 1.75 + half_h && here.x > 1.85;
                     let brake = !suit.grounded()
                         && (here.x <= 0.35
                             || (state.combat_enabled() && (windy || shifted_foundry)))
                         && vy < -2.2;
-                    let need_lift = (over_booster && here.y < 1.95 + half_h) || brake;
+                    let need_lift =
+                        right_sill_lip || (over_booster && here.y < 1.95 + half_h) || brake;
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: if climbing { 0.0 } else { -0.56 },
@@ -996,7 +1080,7 @@ impl FoundryLauncher {
                 }
                 let err = stand_x - here.x;
                 let stand_tol = if self.stage_ticks > 350 { 0.85 } else { 0.36 };
-                if !suit.grounded() || err.abs() > stand_tol {
+                if !suit.grounded() || on_foundry || err.abs() > stand_tol {
                     let sy = -(here.x * here.x) / (2.0 * surface_radius);
                     if here.y < sy - 0.15 && err.abs() > 0.85 {
                         if suit.grounded() && energy < 0.65 {
@@ -2235,8 +2319,9 @@ impl FoundryLauncher {
                 }
 
                 // 2. If the core fell off the left side back down to the
-                //    foundry/sill level, return to AirliftCore cleanly.
-                if holding.is_none() && core_loc.x < -3.45 && core_loc.y < gantry_top - 0.15 {
+                //    foundry/sill level, return to AirliftCore cleanly so any
+                //    overhead FoundryCanopy eaves are cleared before climbing.
+                if core_loc.x < -3.45 && core_loc.y < gantry_top - 0.15 {
                     self.enter(FoundryStage::AirliftCore);
                     return Some(neutral());
                 }
@@ -2790,7 +2875,7 @@ impl FoundryLauncher {
             && !on_foundry
             && suit.grounded()
             && suit.energy >= 0.99
-            && suit.relative_speed.abs() > 0.25
+            && (suit.relative_speed.abs() > 0.25 || self.stage_ticks >= 900)
             && self.stage_ticks >= 450
             && self.stage_ticks % 120 == 0
             && self.grip_cooldown == 0

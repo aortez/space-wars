@@ -128,6 +128,7 @@ impl Movement {
                 primary_held: self.thrust,
                 brake_held: self.brake,
                 interact_held: false,
+                claim_held: false,
             }
             .encode(owner),
             SurfaceWingAction { closed: false }.encode(owner),

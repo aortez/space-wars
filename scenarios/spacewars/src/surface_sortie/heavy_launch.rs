@@ -4011,6 +4011,7 @@ impl SurfaceSortieState {
             && pilot.controls_armed
             && !mining
             && !input.interact_held
+            && !input.claim_held
             && !tool
         {
             heavy.tool.interrupt(false);
@@ -4029,7 +4030,12 @@ impl SurfaceSortieState {
             // this player's in-progress bolting or smelting work.
             return;
         }
-        if !pilot.controls_armed || mining || input.interact_held || tool == fire {
+        if !pilot.controls_armed
+            || mining
+            || input.interact_held
+            || input.claim_held
+            || tool == fire
+        {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
             reset_pad_build(heavy);

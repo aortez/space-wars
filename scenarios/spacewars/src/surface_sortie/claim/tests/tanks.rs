@@ -555,7 +555,7 @@ fn clearing_the_last_hostile_tank_lets_the_claim_finish_beside_a_flying_ship() {
     state.world.clear_tanks();
     let mut ticks = 0;
     while state.world.planets[0].owner_id.is_none() {
-        step(&mut state, [NEUTRAL, FLYING]);
+        step(&mut state, [CLAIM, FLYING]);
         ticks += 1;
         assert!(state.claim_observation(0, 0).unwrap().opposition.is_empty());
         assert!(ticks <= 240, "{:?}", state.claim_observation(0, 0));
@@ -592,9 +592,10 @@ fn a_claim_completes_on_the_tick_its_last_defender_dies() {
     let stage = FLAG_STAGE_TIME.as_secs_f32() * 60.0;
     let held = (stage - 1.0) / stage;
     step(&mut state, [INTERACT, NEUTRAL]);
+    idle(&mut state, 1);
     let mut ticks = 0;
     while state.claim_observation(0, 0).unwrap().progress < held - 1.0e-4 {
-        idle(&mut state, 1);
+        step(&mut state, [CLAIM, NEUTRAL]);
         ticks += 1;
         assert!(ticks <= 600, "{:?}", state.claim_observation(0, 0));
     }
@@ -621,7 +622,7 @@ fn a_claim_completes_on_the_tick_its_last_defender_dies() {
     }
     state.world.physics.material_queries_dirty = true;
     for _ in 0..60 {
-        idle(&mut state, 1);
+        step(&mut state, [CLAIM, NEUTRAL]);
         let claim = state.claim_observation(0, 0).unwrap();
         assert_eq!(claim.status, PlanetClaimStatus::OpposingSurfaceForces);
         assert_eq!(claim.opposition.ground_units, 1);
@@ -637,7 +638,7 @@ fn a_claim_completes_on_the_tick_its_last_defender_dies() {
         source: Some(FIRST),
     };
     state.world.physics.tanks.damage(defender, hit);
-    idle(&mut state, 1);
+    step(&mut state, [CLAIM, NEUTRAL]);
     assert!(state.world.tank_snapshot(defender).is_none());
     assert_eq!(state.world.tank_losses.len(), 1);
     assert_eq!(state.world.planets[0].owner_id, Some(0));
@@ -860,7 +861,7 @@ fn a_tank_on_detached_terrain_stops_counting_and_the_capture_leaves_it_intact() 
     let mut detached = 0;
     let mut ticks = 0;
     while state.world.planets[0].owner_id.is_none() {
-        idle(&mut state, 1);
+        step(&mut state, [CLAIM, NEUTRAL]);
         ticks += 1;
         assert!(ticks <= 300, "{:?}", state.claim_observation(0, 0));
         let fragment = wheels_on(&state, tank).is_some_and(|c| {
@@ -906,7 +907,11 @@ fn losing_the_flag_footing_keeps_every_tank_with_its_allegiance_and_damage() {
     };
     let round_dealt = (TANK_HEALTH - 40.0, Some(round));
     step(&mut state, [INTERACT, NEUTRAL]);
-    idle(&mut state, 240);
+    idle(&mut state, 1);
+    for _ in 0..240 {
+        step(&mut state, [CLAIM, NEUTRAL]);
+    }
+    idle(&mut state, 1);
     assert_eq!(
         state.world.planets[0].owner_id,
         Some(0),

@@ -856,6 +856,7 @@ mod tests {
                     primary_held,
                     interact_held: false,
                     brake_held: false,
+                    claim_held: false,
                 }
                 .encode(player)
             })
@@ -1163,7 +1164,16 @@ mod tests {
             &[Standard; 2]
         );
         hold(1, &[GameKey::P1Reverse], board());
-        hold(6568, &[], Pad::default());
+        hold(1, &[], Pad::default());
+        hold(
+            240,
+            &[GameKey::SurfaceClaim],
+            Pad {
+                dpad_up: true,
+                ..Pad::default()
+            },
+        );
+        hold(6327, &[], Pad::default());
         assert_eq!(
             &scenario.worker().published().surface_keys[..2],
             &[OnFoot; 2]

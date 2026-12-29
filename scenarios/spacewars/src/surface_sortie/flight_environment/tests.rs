@@ -279,6 +279,7 @@ fn learned_mode_removes_near_surface_assist_and_preserves_far_actuators() {
                 primary_held: action.thrust == 1.0,
                 brake_held: action.brake == 1.0,
                 interact_held: false,
+                claim_held: false,
             }
             .encode(PlayerId::PLAYER_1)],
             FLIGHT_DT,

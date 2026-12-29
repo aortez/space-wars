@@ -13,6 +13,7 @@ const NEUTRAL: SurfaceSortieAction = SurfaceSortieAction {
     primary_held: false,
     interact_held: false,
     brake_held: false,
+    claim_held: false,
 };
 const PRESS: SurfaceSortieAction = SurfaceSortieAction {
     interact_held: true,

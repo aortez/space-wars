@@ -394,6 +394,7 @@ impl MaterialMissionPilot {
                         brake_held: descent_speed > target_descent + 1.5
                             || lateral_speed.abs() > 2.5,
                         interact_held: false,
+                        claim_held: false,
                     },
                     ..Default::default()
                 },

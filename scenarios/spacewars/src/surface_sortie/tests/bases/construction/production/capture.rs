@@ -78,8 +78,8 @@ fn only_a_committed_claim_gets_the_damaged_build_and_its_paid_progress() {
         // chassis motion on the capture step. Neither copy may gain work.
         let mut withdrawn = s.clone();
         depart(&mut withdrawn, other);
-        idle(&mut withdrawn, 1);
-        idle(&mut s, 1);
+        claim_step(&mut withdrawn);
+        claim_step(&mut s);
         assert_eq!(status(&withdrawn), neutral);
         assert_eq!(project(&s).owner, Some(other));
         let current = s.tank_snapshot(id).unwrap();

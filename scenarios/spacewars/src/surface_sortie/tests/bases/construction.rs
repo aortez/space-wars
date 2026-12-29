@@ -13,12 +13,29 @@ fn project(s: &SurfaceSortieState) -> BaseProject {
     s.base_project(0).unwrap()
 }
 
+fn claim_step(s: &mut SurfaceSortieState) {
+    let actions: Vec<_> = (0..s.player_count())
+        .map(|p| {
+            let owner = PlayerId::from_index(p).unwrap();
+            let claim_held = s.location(p) == PilotLocation::OnFoot
+                && s.pilots[p].controls_armed
+                && s.world.planets[0].owner_id != Some(p);
+            SurfaceSortieAction {
+                claim_held,
+                ..Default::default()
+            }
+            .encode(owner)
+        })
+        .collect();
+    SurfaceSortieScenario::step(s, &actions, DT);
+}
+
 fn wait_for(s: &mut SurfaceSortieState, condition: impl Fn(&SurfaceSortieState) -> bool) {
     for _ in 0..600 {
         if condition(s) {
             return;
         }
-        idle(s, 1);
+        claim_step(s);
     }
     panic!(
         "project {:?} claim {:?} round {:?}",
@@ -255,7 +272,7 @@ fn a_takeover_keeps_the_surviving_frame_and_all_its_work() {
         // for the exact work right through the handoff.
         let mut remaining = s.base(0).unwrap().remaining_work;
         for _ in 0..300 {
-            idle(&mut s, 1);
+            claim_step(&mut s);
             for hit in s.base_damage() {
                 assert_eq!(Some(hit.id), initial.id);
                 remaining -= hit.work;
@@ -501,8 +518,12 @@ fn the_far_side_ship_holds_up_construction_until_takeoff_on_each_surface() {
             primary_held: true,
             ..Default::default()
         };
+        let claim = SurfaceSortieAction {
+            claim_held: true,
+            ..Default::default()
+        };
         for _ in 0..300 {
-            SurfaceSortieScenario::step(&mut s, &[takeoff.encode(P2)], DT);
+            SurfaceSortieScenario::step(&mut s, &[claim.encode(P1), takeoff.encode(P2)], DT);
             let claim = s.claim_observation(0, 0).unwrap();
             assert!(claim.opposition.is_empty());
             if s.base(0).is_some() {

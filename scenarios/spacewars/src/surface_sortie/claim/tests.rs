@@ -12,9 +12,14 @@ const NEUTRAL: SurfaceSortieAction = SurfaceSortieAction {
     primary_held: false,
     interact_held: false,
     brake_held: false,
+    claim_held: false,
 };
 const INTERACT: SurfaceSortieAction = SurfaceSortieAction {
     interact_held: true,
+    ..NEUTRAL
+};
+const CLAIM: SurfaceSortieAction = SurfaceSortieAction {
+    claim_held: true,
     ..NEUTRAL
 };
 
@@ -38,6 +43,7 @@ fn standing(player: PlayerId, x: f32) -> Claimant {
             position: Vec2::new(x, 10.0),
             normal: Vec2::Y,
         }),
+        claim_held: true,
     }
 }
 
@@ -517,9 +523,17 @@ fn landing_disembarking_and_waiting_claims_without_a_terminal_on_moving_planets(
             let colliders = state.world.physics.world.collider_count();
             step(&mut state, [INTERACT, NEUTRAL]);
             assert_eq!(state.location(0), PilotLocation::OnFoot);
+            // Standing still without holding the flag button must stay Ready
+            // and never sprout an accidental flag.
+            idle(&mut state, 60);
+            let waiting = state.claim_observation(0, 0).unwrap();
+            assert_eq!(waiting.phase, PlanetClaimPhase::Idle);
+            assert_eq!(waiting.status, PlanetClaimStatus::Ready);
+            assert!(waiting.flag.is_none());
+            assert_eq!(state.world.planets[0].owner_id, None);
             let mut anchor = None;
             for _ in 0..360 {
-                idle(&mut state, 1);
+                step(&mut state, [CLAIM, NEUTRAL]);
                 let claim = state.claim_observation(0, 0).unwrap();
                 if anchor.is_none() && claim.phase == PlanetClaimPhase::Raising {
                     let frame = motion::SurfaceFrame::read(&state.world.physics, 0);
@@ -579,7 +593,7 @@ fn another_landing_cannot_lower_the_flag_until_the_defender_departs_and_pilot_re
     );
     // Install the original owner's flag as a fixture. Claiming while the
     // opposing landed ship remained here would now correctly be forbidden.
-    let anchor = state.claim_candidate(0).anchor.unwrap();
+    let anchor = state.claim_candidate(0, true).anchor.unwrap();
     state.claims[0].flag = Some(PlanetFlag { player: P1, anchor });
     state.world.planets[0].owner_id = Some(0);
     step(&mut state, [INTERACT, NEUTRAL]);
@@ -625,7 +639,7 @@ fn another_landing_cannot_lower_the_flag_until_the_defender_departs_and_pilot_re
     let mut saw_lowering = false;
     let mut saw_neutral = false;
     for _ in 0..480 {
-        step(&mut state, [departing, NEUTRAL]);
+        step(&mut state, [departing, CLAIM]);
         let claim = state.claim_observation(0, 1).unwrap();
         match claim.phase {
             PlanetClaimPhase::Lowering => {
@@ -658,10 +672,13 @@ fn another_landing_cannot_lower_the_flag_until_the_defender_departs_and_pilot_re
 
 #[test]
 fn walking_jumping_and_knockdown_interrupt_a_physically_started_claim() {
-    for interruption in 0..3 {
+    for interruption in 0..4 {
         let mut state = fixture(SurfaceMotionPreset::Stationary, 0.0, 1);
         step(&mut state, [INTERACT, NEUTRAL]);
-        idle(&mut state, 80);
+        idle(&mut state, 1);
+        for _ in 0..80 {
+            step(&mut state, [CLAIM, NEUTRAL]);
+        }
         let partial = state.claim_observation(0, 0).unwrap();
         assert_eq!(partial.phase, PlanetClaimPhase::Raising);
         assert!(partial.progress > 0.2 && partial.progress < 1.0);
@@ -673,6 +690,7 @@ fn walking_jumping_and_knockdown_interrupt_a_physically_started_claim() {
                         [
                             SurfaceSortieAction {
                                 horizontal: 1.0,
+                                claim_held: true,
                                 ..NEUTRAL
                             },
                             NEUTRAL,
@@ -680,7 +698,7 @@ fn walking_jumping_and_knockdown_interrupt_a_physically_started_claim() {
                     );
                 }
                 assert_eq!(
-                    state.claim_candidate(0).status,
+                    state.claim_candidate(0, true).status,
                     PlanetClaimStatus::NeedSettle
                 );
             }
@@ -690,6 +708,7 @@ fn walking_jumping_and_knockdown_interrupt_a_physically_started_claim() {
                     [
                         SurfaceSortieAction {
                             primary_held: true,
+                            claim_held: true,
                             ..NEUTRAL
                         },
                         NEUTRAL,
@@ -697,7 +716,7 @@ fn walking_jumping_and_knockdown_interrupt_a_physically_started_claim() {
                 );
                 assert!(!state.spaceling_snapshot(0).unwrap().grounded());
             }
-            _ => {
+            2 => {
                 let snapshot = state.spaceling_snapshot(0).unwrap();
                 let body = state.pilots[0].body().unwrap().body();
                 state.world.physics.world.set_velocity(
@@ -706,10 +725,18 @@ fn walking_jumping_and_knockdown_interrupt_a_physically_started_claim() {
                     SurfaceSortieState::spec().balance.knockdown_angular_speed * 1.25,
                     true,
                 );
-                idle(&mut state, 1);
+                step(&mut state, [CLAIM, NEUTRAL]);
                 assert_eq!(
                     state.spaceling_snapshot(0).unwrap().balance,
                     SpacelingBalance::KnockedDown
+                );
+            }
+            _ => {
+                // Releasing the flag button cancels the unfinished raise cleanly.
+                idle(&mut state, 1);
+                assert_eq!(
+                    state.claim_observation(0, 0).unwrap().status,
+                    PlanetClaimStatus::Ready
                 );
             }
         }
@@ -752,18 +779,22 @@ fn standing_on_an_unrelated_platform_is_not_planetary_support() {
         )
         .unwrap(),
     );
-    idle(&mut state, 240);
+    for _ in 0..240 {
+        step(&mut state, [CLAIM, NEUTRAL]);
+    }
     let snapshot = state.spaceling_snapshot(0).unwrap();
     assert!(snapshot.grounded());
     assert_eq!(snapshot.balance, SpacelingBalance::Balanced);
     assert_eq!(
-        state.claim_candidate(0).status,
+        state.claim_candidate(0, true).status,
         PlanetClaimStatus::NeedSupport
     );
     assert_eq!(state.world.planets[0].owner_id, None);
     assert!(state.claims[0].flag.is_none());
     state.world.physics.world.remove_entity(platform);
-    idle(&mut state, 300);
+    for _ in 0..300 {
+        step(&mut state, [CLAIM, NEUTRAL]);
+    }
     assert_eq!(
         state.world.planets[0].owner_id,
         Some(0),
@@ -822,6 +853,7 @@ fn a_capture_during_grass_recovery_changes_only_the_flag_and_ownership() {
                 planet: Some(2),
                 status: PlanetClaimStatus::Ready,
                 anchor: Some(anchor),
+                claim_held: true,
             }],
             [SurfaceOpposition::default(); SPACEWARS_PLAYER_COUNT],
             Duration::from_secs(3),

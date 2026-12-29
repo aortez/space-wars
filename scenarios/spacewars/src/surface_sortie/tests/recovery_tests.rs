@@ -142,7 +142,14 @@ fn recover_and_depart(mut state: SurfaceSortieState) {
     );
     disembark(&mut state);
     for _ in 0..900 {
-        idle(&mut state, 1);
+        let claim_held = state.world.planets[0].owner_id != Some(0);
+        tick(
+            &mut state,
+            SurfaceSortieAction {
+                claim_held,
+                ..Default::default()
+            },
+        );
         if state.vehicle_available(0) {
             break;
         }
@@ -288,6 +295,16 @@ fn pods_land_and_transfer_at_multiple_bearings_on_moving_terrain() {
 fn stranded() -> SurfaceSortieState {
     let mut state = expedition();
     disembark(&mut state);
+    for _ in 0..240 {
+        tick(
+            &mut state,
+            SurfaceSortieAction {
+                claim_held: true,
+                ..Default::default()
+            },
+        );
+    }
+    idle(&mut state, 1);
     scuttle(&mut state);
     assert!(state.world.ships[0].dead);
     assert_eq!(state.world.planets[0].owner_id, Some(0));
@@ -503,9 +520,18 @@ fn two_seat_rebuilds_replay_independently_without_duplicate_actors() {
             },
             reverse,
         );
+        step(state, SurfaceSortieAction::default(), reverse);
         for _ in 0..240 {
-            step(state, SurfaceSortieAction::default(), reverse);
+            step(
+                state,
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                },
+                reverse,
+            );
         }
+        step(state, SurfaceSortieAction::default(), reverse);
         for player in 0..2 {
             assert_eq!(state.location(player), PilotLocation::OnFoot);
             assert_eq!(state.world.planets[player].owner_id, Some(player));

@@ -302,11 +302,18 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
     let mut secured = super::super::SurfaceSortieClientScenario::new(opposition.state.clone());
     for _ in 0..241 {
         secured.step(
-            &[SurfaceSortieAction {
-                primary_held: true,
-                ..Default::default()
-            }
-            .encode(PlayerId::PLAYER_2)],
+            &[
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_1),
+                SurfaceSortieAction {
+                    primary_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_2),
+            ],
             dt,
         );
     }
@@ -435,7 +442,10 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
 /// Ordinary match production runs without a build action from the pilot.
 fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios::ClientScenario)) {
     use super::super::mission::base_trip::{keyboard, pause, start, state};
-    use crate::{client_scenarios::ClientScenario, input::GameKey::P1Reverse as Transfer};
+    use crate::{
+        client_scenarios::ClientScenario,
+        input::GameKey::{P1Reverse as Transfer, SurfaceClaim as Claim},
+    };
     use engine_common::{DirtMode, Settings};
     use scenario_spacewars::{
         surface_sortie::{LandingPhase, PilotLocation, TankProduction, TankRecipe},
@@ -453,8 +463,24 @@ fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios:
     let mut saving = false;
     for _ in 0..6000 {
         let exit = !exited && state(client).observation(0).landing.phase == LandingPhase::Landed;
+        let claim = exited
+            && state(client).observation(0).controls_armed
+            && state(client)
+                .observation(0)
+                .planet_claim
+                .is_some_and(|c| c.owner.is_none());
         exited |= exit;
-        hold(client, 1, if exit { &[Transfer] } else { &[] });
+        hold(
+            client,
+            1,
+            if exit {
+                &[Transfer]
+            } else if claim {
+                &[Claim]
+            } else {
+                &[]
+            },
+        );
         let production = state(client).tank_production(0).unwrap();
         if !saving
             && state(client)

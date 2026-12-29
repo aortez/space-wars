@@ -956,6 +956,7 @@ impl RecoverShipTask {
             primary_held: thrust,
             brake_held: true,
             interact_held: false,
+            claim_held: false,
         }
     }
 
@@ -1278,6 +1279,7 @@ impl RecoverShipTask {
                 p.landing.altitude < 14.0 && aligned > 0.85 && !self.stabilized
             },
             interact_held: false,
+            claim_held: false,
         }
     }
 }

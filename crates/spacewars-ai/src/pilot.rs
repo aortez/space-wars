@@ -235,6 +235,22 @@ impl RulePilotV1 {
                     self.blocked("enemy flag is beyond this bot's route", o.tick);
                 } else {
                     self.goal(PilotGoal::Claim, o.tick);
+                    if o.balanced
+                        && o.supported_planet == Some(o.planet.index)
+                        && o.planet.claim.as_ref().is_some_and(|c| {
+                            matches!(
+                                c.status,
+                                PlanetClaimStatus::NeedSettle
+                                    | PlanetClaimStatus::Ready
+                                    | PlanetClaimStatus::Lowering
+                                    | PlanetClaimStatus::Raising
+                                    | PlanetClaimStatus::Contested
+                                    | PlanetClaimStatus::OpposingSurfaceForces
+                            )
+                        })
+                    {
+                        action.claim_held = true;
+                    }
                 }
                 if let Some(claim) = &o.planet.claim {
                     if claim.progress > 0.0
@@ -460,6 +476,7 @@ impl RulePilotV1 {
             primary_held: thrust,
             brake_held: true,
             interact_held: false,
+            claim_held: false,
         }
     }
 }

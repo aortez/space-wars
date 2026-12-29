@@ -1559,6 +1559,22 @@ impl SurfaceSortieState {
         let base_up = self
             .base(planet)
             .map(|b| (b.motion.position - frame.position).normalized());
+        let landed_ship_ups: [Option<Vec2>; MAX_SPACEWARS_SEATS] = std::array::from_fn(|seat| {
+            let pilot = self.pilots.get(seat)?;
+            if pilot.planet != planet
+                || pilot.landing.phase != LandingPhase::Landed
+                || self.world.ships.get(pilot.vehicle.0).is_none_or(|s| s.dead)
+            {
+                return None;
+            }
+            let pos = self
+                .world
+                .physics
+                .world
+                .motion(self.world.physics.ship_body(pilot.vehicle.0))?
+                .position;
+            Some((pos - frame.position).normalized())
+        });
         let arc_dist_between =
             |a: Vec2, b: Vec2| libm::atan2f(a.x * b.y - a.y * b.x, a.dot(b)).abs() * surface_radius;
         let mut best: Option<(f32, Vec2)> = None;
@@ -1567,8 +1583,9 @@ impl SurfaceSortieState {
             let up = Vec2::new(libm::cosf(theta), libm::sinf(theta));
             // Protect the full vertical bedrock column beneath any friendly or
             // hostile ForwardOutpost hearth, anchored DefenseTurret, live
-            // planet claim Flag, or planetary Base so mining never undermines
-            // footings or aims through steel structures at buried ore below.
+            // planet claim Flag, landed starship, or planetary Base so mining
+            // never undermines footings or aims through steel structures at
+            // buried ore below.
             if self.world.terrain.forward_outposts.iter().any(|o| {
                 o.planet == planet
                     && (self
@@ -1594,6 +1611,10 @@ impl SurfaceSortieState {
                         }))
             }) || flag_up.is_some_and(|f_up| arc_dist_between(f_up, up) < 2.5)
                 || base_up.is_some_and(|b_up| arc_dist_between(b_up, up) < bases::WIDTH * 0.5 + 1.8)
+                || landed_ship_ups
+                    .iter()
+                    .flatten()
+                    .any(|&s_up| arc_dist_between(s_up, up) < 2.6)
             {
                 return;
             }
@@ -1621,8 +1642,20 @@ impl SurfaceSortieState {
                     continue;
                 }
                 // Prefer shallow surface bench quarrying across the wide ORE
-                // shelf rather than tunneling straight down into an overhang.
-                let score = arc_dist + (depth as f32) * 16.0 + pit_depth * 18.0;
+                // shelf rather than tunneling straight down into an overhang
+                // or crossing a parked starship hull between hearth and ore.
+                let signed_arc = |a: Vec2, b: Vec2| {
+                    libm::atan2f(a.x * b.y - a.y * b.x, a.dot(b)) * surface_radius
+                };
+                let ref_to_up = signed_arc(ref_up, up);
+                let ship_in_path = landed_ship_ups.iter().flatten().any(|&s_up| {
+                    let ref_to_ship = signed_arc(ref_up, s_up);
+                    ref_to_up.abs() > 0.5
+                        && ref_to_ship.signum() == ref_to_up.signum()
+                        && ref_to_ship.abs() < ref_to_up.abs() + 2.0
+                });
+                let ship_penalty = if ship_in_path { 120.0 } else { 0.0 };
+                let score = arc_dist + (depth as f32) * 16.0 + pit_depth * 18.0 + ship_penalty;
                 if best.is_none_or(|(b, _)| score < b) {
                     *best = Some((score, world_pos));
                 }
@@ -1873,6 +1906,7 @@ impl ForwardOutpostBuilder {
         let rem = self.hop_ticks;
         let elapsed = total.saturating_sub(rem);
         self.hop_ticks = rem.saturating_sub(1);
+        let climb_end = if total >= 30 { 16 } else { 10 };
         if elapsed == 0 {
             action.primary_held = true;
             action.horizontal = 0.0;
@@ -1881,7 +1915,7 @@ impl ForwardOutpostBuilder {
             action.horizontal = 0.0;
         } else {
             action.primary_held = true;
-            action.horizontal = if elapsed <= 10 { 0.0 } else { dir };
+            action.horizontal = if elapsed <= climb_end { 0.0 } else { dir };
         }
         action
     }
@@ -2923,6 +2957,10 @@ impl ForwardOutpostBuilder {
                 self.mine_stall_ticks = 0;
             }
             if dist > 2.4 {
+                if self.hop_ticks > 0 {
+                    action = self.step_jetpack_hop(arc_dx.signum() * 0.85, 32);
+                    return (action, fasten_held, mining);
+                }
                 action.horizontal = arc_dx.signum() * 0.95;
                 if (arc_dx - self.last_x).abs() < 0.01 {
                     self.stuck_ticks = self.stuck_ticks.saturating_add(1);
@@ -2930,11 +2968,10 @@ impl ForwardOutpostBuilder {
                     self.stuck_ticks = 0;
                 }
                 self.last_x = arc_dx;
-                if self.stuck_ticks > 15 {
-                    action.primary_held = true;
-                    if self.stuck_ticks > 65 {
-                        self.stuck_ticks = 0;
-                    }
+                if self.stuck_ticks > 15 && suit.grounded() && jetpack_charge >= 0.65 {
+                    self.hop_ticks = 32;
+                    self.stuck_ticks = 0;
+                    action = self.step_jetpack_hop(arc_dx.signum() * 0.85, 32);
                 }
             } else {
                 self.mine_stall_ticks = self.mine_stall_ticks.saturating_add(1);

@@ -190,14 +190,22 @@ fn resting_walking_jumping_and_rebuilding_do_not_reset_or_drain_pilot_health() {
     for _ in 0..180 {
         SurfaceSortieScenario::step(
             &mut state,
-            &[SurfaceSortieAction {
-                primary_held: true,
-                ..Default::default()
-            }
-            .encode(PlayerId::PLAYER_2)],
+            &[
+                SurfaceSortieAction {
+                    claim_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_1),
+                SurfaceSortieAction {
+                    primary_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_2),
+            ],
             Duration::from_nanos(16_666_667),
         );
     }
+    idle(&mut state, 1);
     assert_eq!(state.world.planets[0].owner_id, Some(0));
     for _ in 0..30 {
         tick(
@@ -245,7 +253,16 @@ fn ship_recovery_keeps_its_clock_and_clearance_checks_beside_a_scaffold() {
                 idle(&mut state, 1);
             }
             disembark(&mut state);
-            idle(&mut state, 300);
+            for _ in 0..240 {
+                tick(
+                    &mut state,
+                    SurfaceSortieAction {
+                        claim_held: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            idle(&mut state, 60);
             let scaffold = state.base_project(0);
             let max_life = state.world.ships[0].life_max;
             state.world.ships[0].translate_life(-max_life);
@@ -318,6 +335,7 @@ fn pilot_death_is_final_despite_owned_planets_and_freezes_actions() {
                     interact_held: true,
                     horizontal: 1.0,
                     brake_held: true,
+                    claim_held: false,
                 },
             );
         }

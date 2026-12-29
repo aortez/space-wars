@@ -1340,6 +1340,11 @@ impl MaterialMissionPilot {
                 .filter(|planet| {
                     !owned(planet)
                         && !defended(planet)
+                        && (o.launch_sites.is_empty()
+                            || !planet
+                                .claim
+                                .as_ref()
+                                .is_some_and(|c| c.opposition.pilots > 0))
                         && !self
                             .deferred
                             .iter()
@@ -2284,6 +2289,7 @@ impl MaterialMissionPilot {
                     primary_held: thrust,
                     brake_held: brake,
                     interact_held: false,
+                    claim_held: false,
                 },
                 ..Default::default()
             },

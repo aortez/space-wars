@@ -301,6 +301,7 @@ impl MaterialMissionPilot {
                         primary_held: false,
                         brake_held: true,
                         interact_held: false,
+                        claim_held: false,
                     },
                     ..Default::default()
                 },
@@ -457,8 +458,10 @@ fn signed_angle(from: Vec2, to: Vec2) -> f32 {
     libm::atan2f(from.x * to.y - from.y * to.x, from.dot(to))
 }
 
-/// The planet and hostile tank to attack: the nearest hostile tank on a
-/// planet that the pilot doesn't own and whose claim counts ground units.
+/// The planet and hostile tank to attack: prefer hostile tanks on planets
+/// without an opposing pilot already holding `OpposingSurfaceForces` on foot
+/// so destroying the tank actually opens the planet for capture, breaking ties
+/// by distance from the ship.
 fn assault_target(o: &MissionObservationV1) -> Option<(usize, TankId)> {
     let p = &o.local.combat.recovery.flight.pilot;
     o.planets
@@ -471,16 +474,21 @@ fn assault_target(o: &MissionObservationV1) -> Option<(usize, TankId)> {
                     .is_none_or(|claim| claim.owner != Some(p.owner))
         })
         .flat_map(|planet| {
+            let pilot_opposed = planet
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.opposition.pilots > 0);
             o.tanks
                 .iter()
                 .filter(move |tank| tank.hostile && tank.planet == Some(planet.index))
-                .map(move |tank| (planet.index, tank))
+                .map(move |tank| (planet.index, pilot_opposed, tank))
         })
         .min_by(|a, b| {
             let distance = |tank: &MissionTank| tank.motion.position.distance_to(p.ship.position);
-            distance(a.1).total_cmp(&distance(b.1))
+            a.1.cmp(&b.1)
+                .then_with(|| distance(a.2).total_cmp(&distance(b.2)))
         })
-        .map(|(planet, tank)| (planet, tank.id))
+        .map(|(planet, _, tank)| (planet, tank.id))
 }
 
 #[cfg(test)]

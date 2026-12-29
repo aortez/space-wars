@@ -144,7 +144,7 @@ fn a_landed_enemy_on_the_far_side_blocks_and_real_takeoff_clears_it() {
             "takeoff clears at this step"
         );
         for _ in 0..240 {
-            step(&mut state, [NEUTRAL, flying]);
+            step(&mut state, [CLAIM, flying]);
         }
         assert_eq!(state.world.planets[0].owner_id, Some(0));
         assert!(state.ship_support_planet(1).is_none());
@@ -185,7 +185,10 @@ fn disembarked_defender_counts_when_unbalanced_and_boarding_does_not_change_ship
         death_tick: Some(state.world.tick),
         ..Default::default()
     });
-    state.update_planet_claims(Duration::from_secs_f32(1.0 / 60.0));
+    state.update_planet_claims(
+        Duration::from_secs_f32(1.0 / 60.0),
+        [false; MAX_SPACEWARS_SEATS],
+    );
     assert_eq!(
         state.claim_observation(0, 0).unwrap().opposition,
         SurfaceOpposition {
@@ -194,7 +197,7 @@ fn disembarked_defender_counts_when_unbalanced_and_boarding_does_not_change_ship
         }
     );
     assert!(state.world.physics.world.motion(actor).is_some());
-    assert!(state.claim_candidate(1).anchor.is_none());
+    assert!(state.claim_candidate(1, false).anchor.is_none());
 
     let mut boarded = fixture(SurfaceMotionPreset::Stationary, 0.0, 2);
     step(&mut boarded, [INTERACT, INTERACT]);
@@ -345,7 +348,7 @@ fn registered_native_government_force_blocks_without_a_player_seat_and_retires_w
     state.unregister_ground_surface_force(force.body.entity);
     assert!(state.world.physics.world.motion(force.body).is_some());
     for _ in 0..240 {
-        step_force(&mut state, &force);
+        step(&mut state, [CLAIM, NEUTRAL]);
     }
     assert_eq!(state.world.planets[0].owner_id, Some(0));
     assert_eq!(
@@ -374,7 +377,11 @@ fn destroying_flag_footing_keeps_the_hostile_force_and_clone_replays_for_both_di
             .unwrap();
         idle(&mut state, 240);
         step(&mut state, [INTERACT, NEUTRAL]);
-        idle(&mut state, 240);
+        idle(&mut state, 1);
+        for _ in 0..240 {
+            step(&mut state, [CLAIM, NEUTRAL]);
+        }
+        idle(&mut state, 1);
         assert_eq!(state.world.planets[0].owner_id, Some(0));
         let cell = state.claims[0].flag.unwrap().anchor.footing.unwrap();
         let force = add_ground_force(&mut state, 0);
@@ -462,7 +469,7 @@ fn ground_registrations_are_bounded_idempotent_and_pruned_with_native_bodies() {
             .world
             .remove_entity(PhysicsId::new(70_000 + i as u64));
     }
-    state.update_planet_claims(Duration::ZERO);
+    state.update_planet_claims(Duration::ZERO, [false; MAX_SPACEWARS_SEATS]);
     let replacement = add_ground_force(&mut state, 101);
     assert!(state.register_ground_surface_force(replacement));
     assert!(
