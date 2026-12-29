@@ -33,6 +33,7 @@ mod driving;
 pub mod driving_lab;
 mod drop_test;
 mod duel;
+pub mod grass;
 mod hillside;
 pub mod host;
 mod material;
@@ -247,6 +248,7 @@ pub struct Duel {
 pub struct ScorchedState {
     physics: PhysicsWorld,
     duel: Duel,
+    grass: Option<Box<grass::Trial>>,
 }
 
 impl std::ops::Deref for ScorchedState {
@@ -310,7 +312,11 @@ impl ScorchedState {
         duel.driving = std::array::from_fn(|i| {
             driving::TankDrive::new(physics.motion(duel.tanks[i].body).unwrap().position)
         });
-        let mut state = Self { physics, duel };
+        let mut state = Self {
+            physics,
+            duel,
+            grass: None,
+        };
         if state.config.course == Some(DrivingCourse::Rubble) {
             state.release_course_rubble();
         }
@@ -345,7 +351,11 @@ impl ScorchedState {
     }
     fn rebuild_preserving_labels(&mut self) {
         let labels = std::mem::take(&mut self.duel.seat_labels);
-        *self = Self::new(self.config, self.seed);
+        *self = if self.grass.is_some() {
+            Self::grass_trial(self.config.shape, self.seed)
+        } else {
+            Self::new(self.config, self.seed)
+        };
         self.duel.seat_labels = labels;
     }
     fn advance(&mut self, drive: f32) {
@@ -361,6 +371,9 @@ impl ScorchedState {
             &mut armor::NoRecipients,
             &mut armor::contacts::NoSurfaces,
         );
+        if let Some(grass) = &mut self.grass {
+            grass.advance(&self.duel, &self.physics);
+        }
     }
     fn advance_with_drive_override(
         &mut self,
@@ -401,6 +414,18 @@ impl ScorchedState {
         self.physics.collider_count()
     }
     pub fn command(&mut self, command: Command) {
+        if self.grass.is_some()
+            && !matches!(
+                command,
+                Command::Select
+                    | Command::Reset
+                    | Command::Shape
+                    | Command::DriveLeft
+                    | Command::DriveRight
+            )
+        {
+            return;
+        }
         if self.response.is_some() && self.trial_command(command) {
             return;
         }
@@ -659,7 +684,9 @@ impl Scenario for ScorchedScenario {
             }
             if let Action::Pointer(p) = action {
                 let at = Vec2::new(p.position.x, p.position.y);
-                let command = if let Some(trial) = &state.response {
+                let command = if state.grass.is_some() {
+                    render::grass_button(at)
+                } else if let Some(trial) = &state.response {
                     render::response_button(at, trial.scene)
                 } else {
                     render::button_at(at)
@@ -797,7 +824,9 @@ impl Scenario for ScorchedScenario {
         StepResult::default()
     }
     fn observe(state: &Self::State) -> Observation {
-        state.duel.observe(&state.physics)
+        state
+            .duel
+            .observe_with_grass(&state.physics, state.grass.as_deref())
     }
     fn render_frame(state: &Self::State) -> RenderFrame {
         render::frame(state)

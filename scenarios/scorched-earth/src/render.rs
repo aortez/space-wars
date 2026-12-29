@@ -129,7 +129,9 @@ impl TerrainArtCache {
 }
 
 const INK: RenderColor = RenderColor::rgb(0.91, 0.94, 0.89);
+mod grass_trial;
 mod moon;
+pub(super) use grass_trial::grass_button;
 mod response;
 pub(super) use response::response_button;
 const TEAMS: [RenderColor; 2] = [
@@ -401,7 +403,9 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
             }
             continue;
         }
-        let label = if state.config.course.is_some() && i == 1 {
+        let label = if (state.config.course.is_some() && i == 1)
+            || (state.grass().is_some() && i != state.selected)
+        {
             "PARKED"
         } else if state.is_cpu_controlled(i) {
             "CPU"
@@ -465,6 +469,10 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 )),
             }),
         );
+    }
+    if let Some(grass) = state.grass() {
+        grass_trial::draw(&mut frame, state, grass);
+        return frame;
     }
     if let Some(trial) = &state.response {
         moon::project(&mut frame, state);

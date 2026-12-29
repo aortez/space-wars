@@ -44,6 +44,67 @@ a ravine and drive the other tank over it.
 In [Demolition](quarry-demolition.md), take out a post beneath six
 levels of stone. See whether the rubble leaves room for the other tank.
 
+## Living hills trial (#309)
+
+Start a quiet hill field with working tanks and three small patches of grass.
+Both tanks hold fire. Ordinary duels are unchanged.
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=grass-angular cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 309 --config-dir "$(mktemp -d)"
+```
+
+Watch the gold runners spread between pale roots in the three enlarged views.
+Drive the first tank left for about 1½ seconds with **A**, **Left**, the
+D-pad or **Drive left**. Park above the grass until a shoot turns amber,
+then back away. Each shoot tracks its own light deficit even when its
+neighbors feed it. **Switch tank** or a tap of **Tab** transfers control.
+**Reset** repeats the seed. **Dirt shape** switches between Angular and
+Round. To start on Round hills, set
+`SPACEWARS_SCORCHED_TRIAL=grass-round`.
+
+### What the trial measures
+
+The trial uses the [shared grass policy](plants.md#grass-policy-211) and the
+same established patch as Spacewars. The ordinary hills, gravity and tanks
+are already in place when a separate seeded stream picks one starting column
+in each third of the field. The search checks each interior column at most
+once. It needs a three-cell dirt shelf with air above, one open side for
+spread, and a center at least 4 m horizontally from either hull center and
+3 m from either muzzle. A failed search leaves that part of the hill bare.
+
+- Each patch starts 1.5 m across with three 1 m shoots, three roots and
+  two runners on the existing 0.5 m grid. It brings 84 units each of
+  nutrients, water and energy once. The maximum spread is four cells from
+  the origin on each axis, with 64 tissues across the field.
+- After each physics step and terrain commit, a changed hill retires tissues
+  that lost their support. Every 60 steps (one simulated second), roots in
+  registered Scorched dirt offer up to 16 nutrients and 16 water each.
+  World-up sunlight supplies up to eight energy per unit of shoot size.
+  Each living shoot receives one fresh visibility query against the hill,
+  tanks and opaque plant footprints. Pauses, rendering and inspection
+  advance neither the sample nor the ledger.
+- Each second, a root or runner pays one unit of each resource per size.
+  Shoots pay one nutrient, two water and two energy per size. Each patch
+  can propose one growth action. A runner costs two of each resource,
+  a size-two root six and a new size-one shoot four. Occupied space blocks
+  new shoots. Shade has a 60-second grace period, then costs the affected
+  shoot one health per second. Moving the blocker lets it recover.
+
+The `scorched_grass` entry in `spacewars-cli status` reports placement
+attempts and refusals, patch origins, tissue cells, root contact and uptake,
+sunlight and first blocker, reserves, health, growth decisions and costs.
+On both shapes, seeds 0, 1, 7, 17, 42, 309 and 991 each placed all three
+patches. Seed 309 grew three runners on the first tick. With both tanks
+parked, both shapes reached 25 absorbing roots and 17 sunlit shoots at
+second 16. In the single-shoot cover test, lifting the cover after
+61 seconds restored full health at second 62. Keeping it in place killed
+that shoot at second 160 while its lit neighbors survived.
+
+Terrain cuts currently discard unsupported tissue. Keeping grass on detached
+fragments belongs to #310, followed by weapon damage (#311), duel options
+(#312), qualification (#313) and rooting loose clippings (#353).
+
 ## Controls
 
 | Action | Keyboard | Controller |

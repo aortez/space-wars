@@ -40,14 +40,21 @@ fn create(
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    if let Ok(choice) = std::env::var("SPACEWARS_SCORCHED_TRIAL")
-        && let Some(scene) = Landscape::ALL
-            .into_iter()
-            .find(|s| s.label().eq_ignore_ascii_case(&choice))
-    {
-        return Ok(Box::new(ScorchedClient {
-            state: ScorchedState::terrain_trial(scene, seed),
-        }));
+    if let Ok(choice) = std::env::var("SPACEWARS_SCORCHED_TRIAL") {
+        use engine_rapier::terrain::GrainShape;
+        let trial = match choice.to_ascii_lowercase().as_str() {
+            "grass-round" => Some(ScorchedState::grass_trial(GrainShape::Round, seed)),
+            "grass" | "grass-angular" => {
+                Some(ScorchedState::grass_trial(GrainShape::Hexagon, seed))
+            }
+            _ => Landscape::ALL
+                .into_iter()
+                .find(|s| s.label().eq_ignore_ascii_case(&choice))
+                .map(|scene| ScorchedState::terrain_trial(scene, seed)),
+        };
+        if let Some(state) = trial {
+            return Ok(Box::new(ScorchedClient { state }));
+        }
     }
     Ok(Box::new(ScorchedClient {
         state: ScorchedScenario::init(
@@ -72,7 +79,16 @@ impl ClientScenario for ScorchedClient {
         ScorchedScenario::step(&mut self.state, actions, dt)
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
-        let mut actions = vec![ScorchedAction::Controls(controls(input)).encode()];
+        let mut primary = controls(input);
+        if self.state.grass().is_some() {
+            // The observation trial holds fire. Let the D-pad drive the
+            // shading tank directly, including on a single-stick cabinet.
+            if primary.drive == 0.0 {
+                primary.drive = primary.aim;
+            }
+            primary.aim = 0.0;
+        }
+        let mut actions = vec![ScorchedAction::Controls(primary).encode()];
         if self.state.config.two_player || input.is_gamepad_seat_connected(1) {
             actions.push(
                 ScorchedAction::SeatControls {
@@ -123,10 +139,14 @@ impl ClientScenario for ScorchedClient {
     fn runtime_diagnostics(&self) -> String {
         let (hp1, elev1, _, shots1) = self.state.tank_summary(0);
         let (hp2, elev2, _, shots2) = self.state.tank_summary(1);
-        format!(
+        let mut status = format!(
             "scorched_two_player={}\nscorched_t1_hp={hp1:.0}\nscorched_t2_hp={hp2:.0}\nscorched_t1_elev_deg={elev1:.1}\nscorched_t2_elev_deg={elev2:.1}\nscorched_t1_shots={shots1}\nscorched_t2_shots={shots2}",
             self.state.config.two_player
-        )
+        );
+        if let Some(trial) = self.state.grass() {
+            status.push_str(&format!("\nscorched_grass={}", trial.inspection()));
+        }
+        status
     }
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
@@ -268,6 +288,20 @@ mod tests {
         assert_eq!(controls(&keyboard), controls(&pad));
         keyboard.clear();
         assert_eq!(controls(&keyboard), Controls::default());
+    }
+
+    #[test]
+    fn grass_trial_drives_with_the_d_pad_alone() {
+        let mut keyboard = ClientInput::default();
+        keyboard.press(GameKey::NesLeft);
+        let scene = ScorchedClient {
+            state: ScorchedState::grass_trial(engine_rapier::terrain::GrainShape::Round, 309),
+        };
+        let actions = scene.map_input(&mut keyboard, false);
+        let Some(ScorchedAction::Controls(c)) = ScorchedAction::decode(&actions[0]) else {
+            panic!("expected tank controls");
+        };
+        assert_eq!((c.drive, c.aim), (-1., 0.));
     }
 
     #[test]
