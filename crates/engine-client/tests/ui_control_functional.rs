@@ -768,6 +768,7 @@ fn launch(
         .env(
             "SPACEWARS_CLOCK_GRASS_INSPECT",
             if test_name.starts_with("clock-grass-progress")
+                || test_name == "clock-grass-recovery"
                 || test_name.starts_with("clock-grass-shortage")
             {
                 "1"
@@ -777,7 +778,9 @@ fn launch(
         )
         .env(
             "SPACEWARS_CLOCK_GRASS_FIXTURE",
-            if test_name.starts_with("clock-grass-progress") {
+            if test_name == "clock-grass-recovery" {
+                "recovery-v1"
+            } else if test_name.starts_with("clock-grass-progress") {
                 "favorable-v1"
             } else if test_name.starts_with("clock-grass-shortage") {
                 "shortage-v1"

@@ -138,6 +138,10 @@
       "reason": "Full normal-speed resource shortage, dieback and retirement sequence; default-room admission/pause/disable/restart smoke stays on PRs."
     },
     {
+      "test": "clock::grass_recovery_keeps_the_original_clock_resident",
+      "reason": "The full suite follows the same clipping from launch to payment in both renderers. Clock grass controls and the headless recovery cases stay on PRs."
+    },
+    {
       "test": "clock::marquee_recipes_preview_pause_persist_and_restore_live_clock",
       "reason": "Repeated random recipes and complete lifecycle matrix; one preview/settings/recovery smoke and validation/save-failure checks stay on PRs."
     },

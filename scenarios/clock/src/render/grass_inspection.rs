@@ -89,6 +89,50 @@ pub(super) fn render(frame: &mut RenderFrame, view: &ClockGrassInspection, layou
             )),
         );
     }
+    // The proposed root is not a tissue until the clipping pays for it.
+    let attempt = view
+        .rooting
+        .iter()
+        .max_by_key(|a| (a.settled_ms, a.growth_ms));
+    for a in &view.rooting {
+        let Some(t) = view.tissues.iter().find(|t| t.id == a.parent) else {
+            continue;
+        };
+        let start = center(t.cell);
+        let end = center(a.tip);
+        for i in 1..=4 {
+            if a.growth_ms < i * 200 {
+                break;
+            }
+            let dot = start + (end - start) * (i as f32 * 0.2 + 0.2);
+            frame.push_primitive(
+                LAYER + 2,
+                RenderPrimitive::Circle(RenderCircle::filled(
+                    RenderPoint::new(dot.x, dot.y),
+                    scale * 0.095,
+                    RenderColor::rgb(1., 0.76, 0.18),
+                )),
+            );
+        }
+    }
+    if let Some(a) = attempt {
+        let (portion, color) = if a.settled_ms < 500 {
+            (a.settled_ms as f32 / 500., RenderColor::rgb(0.35, 0.8, 1.))
+        } else {
+            (a.growth_ms as f32 / 1000., RenderColor::rgb(1., 0.76, 0.18))
+        };
+        if portion > 0. {
+            frame.push_primitive(
+                LAYER + 2,
+                rectangle(
+                    RenderPoint::new(min.x, bottom),
+                    RenderPoint::new(min.x + width * portion.min(1.), bottom + 2. * unit),
+                    color,
+                    None,
+                ),
+            );
+        }
+    }
     for t in &view.tissues {
         let c = center(t.cell);
         let progress = t.development[0] as f32 / view.development_per_size[0].max(1) as f32;
@@ -123,6 +167,14 @@ pub(super) fn render(frame: &mut RenderFrame, view: &ClockGrassInspection, layou
                 // needs its own legend rather than the root/runner key.
                 Some(id) if view.tissues.iter().all(|t| t.role == "moss") => {
                     format!("Moss mat (teal) - {id}")
+                }
+                Some(id) if let Some(a) = attempt => match a.phase.as_str() {
+                    "Settling" => format!("Settling - {id}"),
+                    "Growing" => format!("Growing a root - {id}"),
+                    _ => format!("Waiting for a root - {id}"),
+                },
+                Some(id) if view.tissues.iter().any(|t| t.support.is_none()) => {
+                    format!("Loose grass - {id}")
                 }
                 Some(id) => format!("Roots (white) / runners (gold) - {id}"),
                 None => "Grass cutaway - no living patch".into(),

@@ -41,6 +41,7 @@ impl HostOptics {
         let mut polygons = crate::grass::residents::optical_polygons(quads);
         if let Some(soil) = state.soil.as_ref().filter(|_| tissue) {
             polygons.extend(crate::grass::residents::tissue_polygons(
+                &state.plants,
                 &state.plants.plants.observe(),
                 soil,
             ));

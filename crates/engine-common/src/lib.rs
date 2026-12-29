@@ -1507,6 +1507,14 @@ pub struct ClockPresentsState {
 /// Persistent Clock habitat and paid plant diagnostics, including between events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockGrassState {
+    #[serde(default)]
+    pub loose_tissues: usize,
+    #[serde(default)]
+    pub active_contacts: usize,
+    #[serde(default)]
+    pub recovered: u64,
+    #[serde(default)]
+    pub growth: [u64; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling_optics: Option<ClockCeilingOptics>,
     #[serde(default)]
@@ -1600,6 +1608,8 @@ pub struct ClockCeilingSample {
 /// Bounded read-only view of one retained organism, in stable material cells.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockGrassInspection {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooting: Vec<ClockRootAttempt>,
     pub organism: Option<u64>,
     pub tissues: Vec<ClockGrassTissue>,
     pub connections: Vec<[u64; 2]>,
@@ -1608,7 +1618,18 @@ pub struct ClockGrassInspection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockRootAttempt {
+    pub parent: u64,
+    pub tip: [i32; 2],
+    pub settled_ms: u64,
+    pub growth_ms: u64,
+    pub phase: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockGrassTissue {
+    #[serde(default)]
+    pub stores: [u64; 3],
     pub id: u64,
     pub cell: [i32; 2],
     pub role: String,

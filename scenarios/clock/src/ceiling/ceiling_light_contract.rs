@@ -293,7 +293,7 @@ fn ceiling_light_contract_shoot_geometry_is_shared_with_beam_queries() {
     seconds(&mut s, 60);
     let soil = s.soil.as_ref().unwrap();
     let o = s.plants.plants.observe();
-    let polygons = tissue_polygons(&o, soil);
+    let polygons = tissue_polygons(&s.plants, &o, soil);
     assert!(!polygons.is_empty());
     let (id, polygon) = &polygons[0];
     let id = *id;

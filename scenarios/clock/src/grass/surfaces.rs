@@ -20,6 +20,9 @@ impl Surface {
     pub fn map(self, point: Vec2) -> Vec2 {
         self.position + (point - self.reference).rotate_radians(self.angle)
     }
+    pub fn unmap(self, point: Vec2) -> Vec2 {
+        self.reference + (point - self.position).rotate_radians(-self.angle)
+    }
     pub fn covers(self, left: f32, right: f32) -> bool {
         self.left <= left + SOIL_EDGE_SLACK && right <= self.right + SOIL_EDGE_SLACK
     }
