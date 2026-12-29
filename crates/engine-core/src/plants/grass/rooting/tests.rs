@@ -313,3 +313,57 @@ fn uproot_partway_through_a_tick_does_not_renew_or_forget_root_supply() {
     assert_eq!(s.plants.ledger.roots[&1].accepted, [2, 2, 0]);
     assert_eq!(s.plants.total(&[1]), [3, 3, 11]);
 }
+
+#[test]
+fn loose_intake_and_ordinary_growth_use_the_specified_soil_frame() {
+    struct Island;
+    impl Environment for Island {
+        fn exposure(&self, t: &Tissue) -> Exposure {
+            Soil.exposure(t)
+        }
+        fn support_valid(&self, support: Option<Support>, _: [i32; 2]) -> bool {
+            support == Some(GROUND)
+        }
+        fn space_available(&self, _: [i32; 2], _: Role, _: u16) -> bool {
+            false
+        }
+        fn space_available_on(
+            &self,
+            support: Option<Support>,
+            _: [i32; 2],
+            _: Role,
+            _: u16,
+        ) -> bool {
+            support == Some(GROUND)
+        }
+    }
+
+    let mut s = Trial::new(Role::Root, [2, 2, 10]);
+    let parent = s
+        .plants
+        .seed(POLICY, Role::Root, 1, [0, 0], Some(GROUND), [10; 3], &Soil)
+        .unwrap();
+    let second = Duration::from_secs(1);
+    s.recovery
+        .advance_on(&s.plants, &s.traits, |_| Island, &s.points, second, second)
+        .unwrap();
+    let intent = Intent::Grow {
+        parent,
+        role: Role::Shoot,
+        size: 1,
+        cell: [0, 1],
+        support: Some(GROUND),
+    };
+    s.recovery
+        .tick_on(
+            &mut s.plants,
+            &s.traits,
+            &[intent],
+            &Island,
+            &s.points,
+            None,
+        )
+        .unwrap();
+    assert_eq!(s.plants.ledger.roots[&1].accepted, [8, 8, 0]);
+    assert_eq!(s.plants.tissues[&3].support, Some(GROUND));
+}

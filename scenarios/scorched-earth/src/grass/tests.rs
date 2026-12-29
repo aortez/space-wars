@@ -3,8 +3,13 @@ use super::*;
 const SHAPES: [GrainShape; 2] = [GrainShape::Round, GrainShape::Hexagon];
 
 fn client(seed: u64) -> ScorchedState {
+    client_with(seed, Preset::Recovering)
+}
+
+fn client_with(seed: u64, grass: Preset) -> ScorchedState {
     ScorchedScenario::init(
         ScorchedConfig {
+            grass,
             cpu_footing: [true; 2],
             cpu_policy: [CpuPolicy::Reactive; 2],
             course_goal_driving: true,
@@ -432,4 +437,5 @@ fn hill_light_refuses_an_extra_batch_and_a_repeated_step() {
 mod combat;
 mod duel;
 mod qualification;
+mod recovery;
 mod transfers;

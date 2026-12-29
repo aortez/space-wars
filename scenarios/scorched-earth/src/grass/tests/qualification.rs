@@ -106,7 +106,7 @@ fn manual_shot_keeps_its_solid_hit_on_both_suspensions() {
 }
 
 #[derive(Default, Serialize)]
-struct Balance {
+pub(super) struct Balance {
     intake: plants::Resources,
     upkeep: plants::Resources,
     spent: plants::Resources,
@@ -114,7 +114,7 @@ struct Balance {
 }
 
 impl Balance {
-    fn check(&mut self, g: &Trial, o: &plants::Observation) {
+    pub(super) fn check(&mut self, g: &Trial, o: &plants::Observation) {
         let remaining = total(o);
         let damage = g.damage_stats().unwrap();
         // Each one-second ledger is new. Mechanical and transfer losses
@@ -143,7 +143,7 @@ impl Balance {
 #[ignore = "two ten-minute simulation runs for Scorched qualification"]
 fn ten_minutes_of_combat_and_aftermath() {
     for (seed, winner) in [(19, Some(0)), (91, None)] {
-        let mut s = client(seed);
+        let mut s = client_with(seed, Preset::Sparse);
         s.command(Command::Demo);
         s.command(Command::Reset);
         let fresh = s.observation_hash();
