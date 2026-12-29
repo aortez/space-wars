@@ -530,12 +530,20 @@ fn label(
         return;
     }
     let size = size.min(width / (text.chars().count() as f32 * 0.63).max(1.0));
-    // Two tiny glyph draws, no blurred panels or full-screen shadow pass.
-    for (offset, color) in [(1.0, SHADOW), (0.0, color)] {
+    // Crisp 1 px outline + drop shadow in SHADOW keeps HUD labels sharp over
+    // bright planetary terrain and glowing atmospheres without adding panels.
+    for (dx, dy, color) in [
+        (-1.0, 0.0, SHADOW),
+        (1.0, 0.0, SHADOW),
+        (0.0, -1.0, SHADOW),
+        (0.0, 1.0, SHADOW),
+        (1.0, 1.0, SHADOW),
+        (0.0, 0.0, color),
+    ] {
         frame.push_primitive(
             20,
             RenderPrimitive::Text(RenderText {
-                position: RenderPoint::new(x + offset, -y - offset),
+                position: RenderPoint::new(x + dx, -y - dy),
                 text: text.into(),
                 color,
                 size,

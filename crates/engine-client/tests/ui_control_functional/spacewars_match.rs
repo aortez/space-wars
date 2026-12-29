@@ -551,10 +551,12 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = harness.press_guarded(UiAction::Right, &state);
         assert_eq!(control_value(&state, storms), Some("Off"));
         let plants = "launcher.settings.match.plants.next";
-        assert_eq!(control_value(&state, plants), Some("Off"));
+        assert_eq!(control_value(&state, plants), Some("On"));
         state = harness.press_guarded(UiAction::Down, &state);
         state = harness.press_guarded(UiAction::Down, &state);
         assert_eq!(selected_control(&state), "launcher.settings.match.plants");
+        state = harness.press_guarded(UiAction::Right, &state);
+        assert_eq!(control_value(&state, plants), Some("Off"));
         state = harness.press_guarded(UiAction::Right, &state);
         assert_eq!(control_value(&state, plants), Some("On"));
         harness.capture_screenshot("plants-next-match.png");

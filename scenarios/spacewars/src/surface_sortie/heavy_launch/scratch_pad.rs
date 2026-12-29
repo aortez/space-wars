@@ -61,6 +61,7 @@ pub struct ScratchPadLauncher {
     carry: Option<Carry>,
     stage_ticks: u32,
     settle_ticks: u16,
+    deck_stall_ticks: u16,
     grip_cooldown: u8,
     prev_jump: bool,
 }
@@ -78,6 +79,7 @@ impl ScratchPadLauncher {
             carry: None,
             stage_ticks: 0,
             settle_ticks: 0,
+            deck_stall_ticks: 0,
             grip_cooldown: 0,
             prev_jump: false,
         }
@@ -95,6 +97,7 @@ impl ScratchPadLauncher {
             carry: None,
             stage_ticks: 0,
             settle_ticks: 0,
+            deck_stall_ticks: 0,
             grip_cooldown: 0,
             prev_jump: false,
         };
@@ -126,6 +129,7 @@ impl ScratchPadLauncher {
         self.carry = None;
         self.stage_ticks = 0;
         self.settle_ticks = 0;
+        self.deck_stall_ticks = 0;
         self.prev_jump = false;
     }
 
@@ -1178,18 +1182,31 @@ impl ScratchPadLauncher {
         }
 
         // Phase 1: drag rightward across bare rock and step onto LEFT_SILL up
-        // to the rear pier's left side.
+        // to the rear pier's left side. Only after 0.75 s of continuous
+        // zero-speed stall (`Load stalled` on a tilted Foundry/sill lip) do we
+        // jetpack-lift the snagged truss end cleanly onto LEFT_SILL.
         if here.x < takeoff_x {
             let at_sill_lip = !on_left_sill
                 && here.x > LEFT_SILL_EDGE_X - 0.55
                 && here.x < LEFT_SILL_EDGE_X + 0.25;
-            let need_lift = at_sill_lip && here.y < SILL_TOP + half_h + 0.35;
+            if suit.grounded()
+                && suit.relative_speed.abs() < 0.04
+                && here.x > LEFT_SILL_EDGE_X - 0.85
+            {
+                self.deck_stall_ticks = self.deck_stall_ticks.saturating_add(1);
+            } else if !suit.grounded() || suit.relative_speed.abs() >= 0.08 {
+                self.deck_stall_ticks = 0;
+            }
+            let snagged_on_lip = self.deck_stall_ticks >= 120 && energy > 0.35;
+            let need_lift = (at_sill_lip && here.y < SILL_TOP + half_h + 0.35)
+                || (snagged_on_lip && here.y < SILL_TOP + half_h + 0.55);
             return pack_action(SurfaceSortieAction {
                 horizontal: 0.58,
                 primary_held: self.jump_if(need_lift, suit.grounded()),
                 ..Default::default()
             });
         }
+        self.deck_stall_ticks = 0;
 
         // Phase 2: hop UP and RIGHT over the rear pier (`-2.88 m`, top 0.76 m)
         // carrying the truss deck's right tip onto the rear pier, landing in

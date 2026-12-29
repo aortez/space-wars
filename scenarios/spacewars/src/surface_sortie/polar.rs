@@ -56,7 +56,7 @@ impl SurfaceSortieState {
         {
             return goal(OUTPOST + i as u64, outpost.position(planet));
         }
-        if let Some(claim) = self.claim_observation(player, planet_index) {
+        if let Some(claim) = self.claim_observation(planet_index, player) {
             if let Some(flag) = claim.flag
                 && claim.owner != Some(pilot.owner)
             {
@@ -194,5 +194,47 @@ impl SurfaceSortieState {
             0.0,
         ];
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pilot_on_foot_goal_handles_fifth_planet_in_four_seat_planetary_start() {
+        let mut state = SurfaceSortieScenario::init_material_match_roster(
+            42,
+            match_rules::MatchRoster::free_for_all(4),
+        );
+        assert!(
+            state.world.planets.len() >= 5,
+            "4P FFA match on seed 42 should have at least 5 planets"
+        );
+        assert!(state.enable_planetary_start());
+        // Query every on-foot seat, including any seat standing on planet index >= 4.
+        for seat in 0..state.player_count() {
+            assert!(
+                state.pilot_on_foot_goal(seat).is_some(),
+                "seat {seat} on planet {} must produce a valid on-foot goal without panicking",
+                state.pilots[seat].planet
+            );
+        }
+        // Explicitly test seat 0 standing on planet index 4 with an enemy flag.
+        SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        state.pilots[0].planet = 4;
+        SurfaceSortieScenario::place_capture_trial_flag(&mut state, 4, PlayerId::PLAYER_2, 0.0);
+        let goal = state
+            .pilot_on_foot_goal(0)
+            .expect("goal on planet 4 for seat 0");
+        let flag_pos = state
+            .claim_observation(4, 0)
+            .and_then(|c| c.flag)
+            .expect("enemy flag on planet 4")
+            .position;
+        assert!(
+            goal.position.distance_to(flag_pos) < 1e-3,
+            "pilot_on_foot_goal must inspect planet_index (4), not player index (0)"
+        );
     }
 }

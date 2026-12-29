@@ -34,7 +34,7 @@ impl Default for MatchSettings {
             atmospheres: true,
             wind: true,
             storms: true,
-            plants: false,
+            plants: true,
             wildlife: true,
             climate: MatchClimate::default(),
             start: MatchStart::default(),
@@ -141,7 +141,7 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     assert!(old.atmospheres);
     assert!(old.wind);
     assert!(old.storms);
-    assert!(!old.plants);
+    assert!(old.plants);
     assert!(old.wildlife);
     assert_eq!(old.climate, MatchClimate::Varied);
     let unknown: MatchSettings = toml::from_str("climate = 'future-climate'").unwrap();
@@ -156,10 +156,10 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
             settings
         );
     }
-    assert!(!MatchSettings::default().plants);
+    assert!(MatchSettings::default().plants);
     assert_eq!(
         old,
-        toml::from_str("time_limit_seconds = 60\nplants = false").unwrap()
+        toml::from_str("time_limit_seconds = 60\nplants = true").unwrap()
     );
     assert_eq!(old.start, MatchStart::Ships);
     let planetary: MatchSettings = toml::from_str("start = 'planetary'\nplants = true").unwrap();
