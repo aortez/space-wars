@@ -295,6 +295,8 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
     assert_eq!(smb::classify_metatile(0x6e), SmbTileKind::Empty);
     assert_eq!(smb::classify_metatile(0xc2), SmbTileKind::Coin);
     assert_eq!(smb::classify_metatile(0xc3), SmbTileKind::Coin);
+    assert_eq!(smb::classify_metatile(0x1f), SmbTileKind::ExitPipe);
+    assert_eq!(smb::classify_metatile(0x6c), SmbTileKind::ExitPipe);
     assert_eq!(smb::classify_metatile(0x24), SmbTileKind::Goal);
     assert_eq!(smb::classify_metatile(0xc5), SmbTileKind::Goal);
 
@@ -571,20 +573,66 @@ fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_norm
     );
 
     // Normal 1-2 exit pipe transitions loaded area `$074E/$074F` from 0x40 -> 0x25
-    // (overworld flagpole area at x=2864..3156) and clears cleanly.
+    // (overworld flagpole area at x=2872..3161), credits the exit-room transition,
+    // and clears cleanly.
     let mut normal_ram = make_ram(0, 1, 0xc0, 40);
     let mut normal = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
     normal.reset_from_ram(&normal_ram);
     normal_ram[0x0750] = 0x25;
-    normal_ram[0x006d] = (2656 >> 8) as u8;
-    normal_ram[0x0086] = (2656 & 0xff) as u8;
-    assert_eq!(normal.update_from_ram(&normal_ram, 100).outcome, None);
+    normal_ram[0x006d] = (2640 >> 8) as u8;
+    normal_ram[0x0086] = (2640 & 0xff) as u8;
+    let at_mouth = normal.update_from_ram(&normal_ram, 100);
+    assert_eq!(at_mouth.outcome, None);
+    // Jumping onto the pipe top (`x=2674`) must NOT outscore walking/sprinting up to the mouth (`x=2640`).
+    assert_eq!(
+        (
+            at_exit_pipe.crossings,
+            at_exit_pipe.crossing_cleared,
+            at_exit_pipe.gap_reached,
+            at_exit_pipe.crossing_milli,
+        ),
+        (
+            at_mouth.crossings,
+            at_mouth.crossing_cleared,
+            at_mouth.gap_reached,
+            at_mouth.crossing_milli,
+        ),
+        "jumping onto top of 1-2 horizontal pipe must earn zero extra progress over floor mouth"
+    );
     set_loaded_area(&mut normal_ram, 0x25); // Overworld exit area (1-1 flagpole room on page 11..12)
-    normal_ram[0x006d] = (2864 >> 8) as u8;
-    normal_ram[0x0086] = (2864 & 0xff) as u8;
-    assert_eq!(normal.update_from_ram(&normal_ram, 140).outcome, None);
-    normal_ram[0x006d] = (3156 >> 8) as u8;
-    normal_ram[0x0086] = (3156 & 0xff) as u8;
+    normal_ram[0x006d] = (2872 >> 8) as u8;
+    normal_ram[0x0086] = (2872 & 0xff) as u8;
+    let in_exit_room = normal.update_from_ram(&normal_ram, 140);
+    assert_eq!(in_exit_room.outcome, None);
+    assert!(
+        (
+            in_exit_room.crossings,
+            in_exit_room.crossing_cleared,
+            in_exit_room.crossing_milli
+        ) > (
+            at_mouth.crossings,
+            at_mouth.crossing_cleared,
+            at_mouth.crossing_milli
+        ),
+        "entering 1-2 overworld exit room must strictly outscore staying in underground"
+    );
+    normal_ram[0x006d] = (3000 >> 8) as u8;
+    normal_ram[0x0086] = (3000 & 0xff) as u8;
+    let mid_exit_room = normal.update_from_ram(&normal_ram, 170);
+    assert!(
+        (
+            mid_exit_room.crossings,
+            mid_exit_room.crossing_cleared,
+            mid_exit_room.crossing_milli
+        ) > (
+            in_exit_room.crossings,
+            in_exit_room.crossing_cleared,
+            in_exit_room.crossing_milli
+        ),
+        "advancing across 1-2 overworld exit room toward flagpole must increase progress"
+    );
+    normal_ram[0x006d] = (3161 >> 8) as u8;
+    normal_ram[0x0086] = (3161 & 0xff) as u8;
     normal_ram[0x000e] = 0x04; // Flagpole grab
     assert_eq!(
         normal.update_from_ram(&normal_ram, 200).outcome,
@@ -597,17 +645,26 @@ fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_norm
     let mut runner42 = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
     runner42.reset_from_ram(&ram42);
     ram42[0x0750] = 0x25;
-    ram42[0x006d] = (3020 >> 8) as u8;
-    ram42[0x0086] = (3020 & 0xff) as u8;
-    assert_eq!(runner42.update_from_ram(&ram42, 100).outcome, None);
+    ram42[0x006d] = (2976 >> 8) as u8;
+    ram42[0x0086] = (2976 & 0xff) as u8;
+    let mouth42 = runner42.update_from_ram(&ram42, 100);
+    assert_eq!(mouth42.outcome, None);
+    ram42[0x006d] = (3010 >> 8) as u8;
+    ram42[0x0086] = (3010 & 0xff) as u8;
+    let pipe_top42 = runner42.update_from_ram(&ram42, 101);
+    assert_eq!(
+        (pipe_top42.crossings, pipe_top42.crossing_milli),
+        (mouth42.crossings, mouth42.crossing_milli),
+        "4-2 pipe-top jump must earn zero extra progress over floor mouth"
+    );
     ram42[0x006d] = (3056 >> 8) as u8;
     ram42[0x0086] = (3056 & 0xff) as u8;
     assert_eq!(
-        runner42.update_from_ram(&ram42, 101).outcome,
+        runner42.update_from_ram(&ram42, 102).outcome,
         Some(ClockDuckOutcome::Fell)
     );
 
-    // 4-2 cloud Warp Zone (`0x2F`) platform at x>=768 fails cleanly.
+    // 4-2 Cloud Warp Zone (`0x2F`) platform at x>=768 fails cleanly.
     let mut ram_cloud = make_ram(3, 1, 0x2f, 64);
     let mut cloud = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
     cloud.reset_from_ram(&ram_cloud);
@@ -616,6 +673,344 @@ fn smb_ceiling_warp_zone_corridors_clamp_progress_and_fail_without_blocking_norm
     assert_eq!(
         cloud.update_from_ram(&ram_cloud, 50).outcome,
         Some(ClockDuckOutcome::Fell)
+    );
+}
+
+#[test]
+fn smb_exit_pipe_sensing_keeps_solid_collision_and_directs_goal_to_mouth() {
+    use super::polar::NES_SENSOR_RANGE_PX;
+
+    let set_tile = |ram: &mut [u8; 0x800], col: usize, row: usize, tile: u8| {
+        let page = (col / 16) & 1;
+        let c = col % 16;
+        ram[0x0500 + page * (16 * 13) + row * 16 + c] = tile;
+    };
+
+    // Build authentic 1-2 exit pipe geometry at cam_x = 2496 (left_col = 156):
+    // raised brick floor at r08..r10 (`cols 160..171`), horizontal pipe `1C 1D 1E` at r06
+    // and `1F 20 21` at r07 (`cols 166..168`), vertical shaft `14 15` at `cols 168..169`.
+    let mut ram = [0_u8; 0x800];
+    ram[0x000e] = 0x08;
+    ram[0x00b5] = 1;
+    ram[0x071a] = (2496 >> 8) as u8;
+    ram[0x071c] = (2496 & 0xff) as u8;
+    ram[0x074e] = 2; // underground
+    ram[0x074f] = 0; // 0x40
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+    for col in 160..172 {
+        for row in 8..13 {
+            set_tile(&mut ram, col, row, 0x52);
+        }
+    }
+    for row in 0..8 {
+        set_tile(&mut ram, 168, row, 0x14);
+        set_tile(&mut ram, 169, row, 0x15);
+    }
+    set_tile(&mut ram, 166, 6, 0x1c);
+    set_tile(&mut ram, 167, 6, 0x1d);
+    set_tile(&mut ram, 168, 6, 0x1e);
+    set_tile(&mut ram, 166, 7, 0x1f);
+    set_tile(&mut ram, 167, 7, 0x20);
+    set_tile(&mut ram, 168, 7, 0x21);
+
+    let adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
+    let mut obs_floor = CreatureObservation::default();
+    // 1. Small Mario approaching on raised brick floor r08 (`y=128`, center world_y=88) at x=2608.
+    ram[0x006d] = (2608 >> 8) as u8;
+    ram[0x0086] = (2608 & 0xff) as u8;
+    ram[0x00ce] = 128;
+    adapter
+        .encode_ram_into(&ram, 10, CreatureControls::default(), &mut obs_floor)
+        .unwrap();
+
+    // `0x1F` at col 166 (`x=2656..2672`, center 2664, world_y=88) must emit `ClockExit`
+    // and set `goal` right at `(2664 - 2616, 88 - 88) = (+48, 0)` (not the +192 fallback).
+    let expected_floor_dx = 48.0 / NES_SENSOR_RANGE_PX;
+    assert!(
+        (obs_floor.self_goal[0] - expected_floor_dx).abs() < 1e-4
+            && obs_floor.self_goal[1].abs() < 1e-4,
+        "floor approach goal should point straight to 0x1F mouth (+48, 0), got ({}, {})",
+        obs_floor.self_goal[0] * NES_SENSOR_RANGE_PX,
+        obs_floor.self_goal[1] * NES_SENSOR_RANGE_PX
+    );
+    assert!(
+        obs_floor
+            .objects
+            .iter()
+            .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+        "0x1F exit pipe must emit ObjectKind::ClockExit"
+    );
+    // And `0x1F` must remain SOLID to forward rays (ray 0 points right at +0° -> hits x=2656, dist=40 px).
+    assert!(
+        obs_floor.geometry.rays[0][0] > 0.5
+            && (obs_floor.geometry.rays[0][1] * NES_SENSOR_RANGE_PX - 40.0).abs() < 2.0,
+        "0x1F exit pipe must remain solid in polar rays, got hit={} dist={} px",
+        obs_floor.geometry.rays[0][0],
+        obs_floor.geometry.rays[0][1] * NES_SENSOR_RANGE_PX
+    );
+
+    // 2. Small Mario jumping ON TOP of the horizontal pipe against the shaft (`x=2674, y=96` -> world_y=120):
+    // `goal` must point BACK-LEFT (`-18 px`) and DOWN (`-32 px`) toward the floor mouth!
+    ram[0x006d] = (2674 >> 8) as u8;
+    ram[0x0086] = (2674 & 0xff) as u8;
+    ram[0x00ce] = 96;
+    let mut obs_top = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 11, CreatureControls::default(), &mut obs_top)
+        .unwrap();
+    assert!(
+        (obs_top.self_goal[0] * NES_SENSOR_RANGE_PX - (-18.0)).abs() < 0.5
+            && (obs_top.self_goal[1] * NES_SENSOR_RANGE_PX - (-32.0)).abs() < 0.5,
+        "pipe-top goal must point back-left and down (-18, -32) to 0x1F mouth, got ({}, {})",
+        obs_top.self_goal[0] * NES_SENSOR_RANGE_PX,
+        obs_top.self_goal[1] * NES_SENSOR_RANGE_PX
+    );
+
+    // 3. Underwater `0x6C` exit pipe at r06 col 168 pulls Mario UP-and-RIGHT from the ocean floor.
+    let mut water_ram = [0_u8; 0x800];
+    water_ram[0x000e] = 0x08;
+    water_ram[0x00b5] = 1;
+    water_ram[0x0704] = 1; // underwater
+    water_ram[0x071a] = (2816 >> 8) as u8;
+    water_ram[0x071c] = 0;
+    water_ram[0x0770] = 1;
+    water_ram[0x0772] = 3;
+    set_tile(&mut water_ram, 189, 5, 0x6b);
+    set_tile(&mut water_ram, 189, 6, 0x6c);
+    set_tile(&mut water_ram, 188, 7, 0x69);
+    set_tile(&mut water_ram, 189, 7, 0x69);
+    // Mario swimming near the ocean floor at x=2960, y=176 (center world_y=40) vs 0x6C at (3032, 104).
+    water_ram[0x006d] = (2960 >> 8) as u8;
+    water_ram[0x0086] = (2960 & 0xff) as u8;
+    water_ram[0x00ce] = 176;
+    let mut obs_water = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&water_ram, 12, CreatureControls::default(), &mut obs_water)
+        .unwrap();
+    assert!(
+        (obs_water.self_goal[0] * NES_SENSOR_RANGE_PX - 64.0).abs() < 0.5
+            && (obs_water.self_goal[1] * NES_SENSOR_RANGE_PX - 64.0).abs() < 0.5,
+        "underwater 0x6C goal should point up-right (+64, +64), got ({}, {})",
+        obs_water.self_goal[0] * NES_SENSOR_RANGE_PX,
+        obs_water.self_goal[1] * NES_SENSOR_RANGE_PX
+    );
+
+    // 4. Flagpole (`0x24`) takes priority over `ExitPipe` if both are ever visible.
+    set_tile(&mut ram, 171, 0, 0x24);
+    let mut obs_flag = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 13, CreatureControls::default(), &mut obs_flag)
+        .unwrap();
+    assert!(
+        obs_flag.self_goal[1] > 0.0,
+        "flagpole orb at r00 (world_y=200) must take priority over lower 0x1F exit pipe"
+    );
+}
+
+#[test]
+fn smb_exit_pipe_scoring_blocks_stall_extension_and_credits_all_overworld_exit_rooms() {
+    let make_ram = |world: u8, level: u8, area_id: u8, x: u16| {
+        let mut ram = [0_u8; 0x800];
+        ram[0x000e] = 0x08;
+        ram[0x00b5] = 1;
+        ram[0x074e] = (area_id >> 5) & 0x03;
+        ram[0x074f] = area_id & 0x1f;
+        ram[0x075a] = 2;
+        ram[0x075f] = world;
+        ram[0x075c] = level;
+        ram[0x0760] = 2;
+        ram[0x0770] = 1;
+        ram[0x0772] = 3;
+        ram[0x006d] = (x >> 8) as u8;
+        ram[0x0086] = (x & 0xff) as u8;
+        ram
+    };
+    let set_x = |ram: &mut [u8; 0x800], x: u16| {
+        ram[0x006d] = (x >> 8) as u8;
+        ram[0x0086] = (x & 0xff) as u8;
+    };
+    let set_area = |ram: &mut [u8; 0x800], area_id: u8| {
+        ram[0x074e] = (area_id >> 5) & 0x03;
+        ram[0x074f] = area_id & 0x1f;
+    };
+
+    // 1. In 1-2 (`0x40`), creeping on top of the pipe (`2640 -> 2674`) must NOT reset
+    // the 300-tick stall timer (`area_stall_anchor_x` is clamped at `max_valid_x = 2640`).
+    let mut ram = make_ram(0, 1, 0x40, 40);
+    let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
+    adapter.reset_from_ram(&ram);
+    set_x(&mut ram, 2640);
+    assert_eq!(adapter.update_from_ram(&ram, 100).outcome, None);
+    let mut stalled_tick = None;
+    for step in 1..=305_u64 {
+        // Slowly creep +1 px every 8 frames across pipe top (2641..2674).
+        let top_x = (2640 + (step / 8) as u16).min(2674);
+        set_x(&mut ram, top_x);
+        if adapter.update_from_ram(&ram, 100 + step).outcome == Some(ClockDuckOutcome::TimedOut) {
+            stalled_tick = Some(step);
+            break;
+        }
+    }
+    assert_eq!(
+        stalled_tick,
+        Some(NesSmbCoursePattern::Smb1_2.stall_ticks()),
+        "creeping on top of 1-2 exit pipe past x=2640 must not extend stall timeout"
+    );
+
+    // 2. Both 4-2 (`0x41`, mouth clamp 2976) and 2-2 (`0x01`, mouth clamp 3008) spawn in overworld
+    // exit room `0x25` at `x=2872` (behind mouth X!). Realistic multi-frame transition
+    // (`sub=0x02 -> task=1 x=0 -> sub=0x07 x=2872 -> sub=0x08 x=2872`) must still strictly
+    // outscore the pre-pipe position and climb monotonically to flagpole at x=3161.
+    for (label, pattern, world, level, src_area, mouth_x, over_x) in [
+        (
+            "4-2",
+            NesSmbCoursePattern::SmbMidGame,
+            3,
+            1,
+            0x41_u8,
+            2976_u16,
+            3010_u16,
+        ),
+        (
+            "2-2",
+            NesSmbCoursePattern::SmbWater,
+            1,
+            1,
+            0x01_u8,
+            3008_u16,
+            3026_u16,
+        ),
+    ] {
+        let mut r = make_ram(world, level, src_area, 40);
+        let mut a = SmbAdapter::new(pattern);
+        a.reset_from_ram(&r);
+        set_x(&mut r, mouth_x);
+        let p_mouth = a.update_from_ram(&r, 100);
+        set_x(&mut r, over_x);
+        let p_over = a.update_from_ram(&r, 101);
+        assert_eq!(
+            (
+                p_over.crossings,
+                p_over.crossing_cleared,
+                p_over.crossing_milli
+            ),
+            (
+                p_mouth.crossings,
+                p_mouth.crossing_cleared,
+                p_mouth.crossing_milli
+            ),
+            "{label}: jumping/swimming past exit pipe ({over_x}) must not beat mouth ({mouth_x})"
+        );
+
+        // Pipe slide (`sub=0x02`) -> area load (`0x25`, `task=1`, `x=0`) -> pipe rise (`sub=0x07`, `x=2872`) -> active (`sub=0x08`, `x=2872`).
+        r[0x000e] = 0x02;
+        assert_eq!(a.update_from_ram(&r, 110).outcome, None);
+        set_area(&mut r, 0x25);
+        r[0x000e] = 0x00;
+        r[0x0772] = 1;
+        set_x(&mut r, 0);
+        let p_loading = a.update_from_ram(&r, 120);
+        assert_eq!(p_loading.outcome, None);
+        r[0x000e] = 0x07;
+        r[0x0772] = 3;
+        set_x(&mut r, 2872);
+        assert_eq!(a.update_from_ram(&r, 130).outcome, None);
+        r[0x000e] = 0x08;
+        let p_emerge = a.update_from_ram(&r, 140);
+        assert!(
+            (
+                p_emerge.crossings,
+                p_emerge.crossing_cleared,
+                p_emerge.crossing_milli
+            ) > (
+                p_mouth.crossings,
+                p_mouth.crossing_cleared,
+                p_mouth.crossing_milli
+            ),
+            "{label}: emerging in 0x25 at x=2872 must strictly outscore mouth ({mouth_x})"
+        );
+        // Must NOT add bogus 2872 px from loading-frame x=0!
+        assert!(
+            p_emerge.crossings <= p_mouth.crossings + 1,
+            "{label}: exit-room spawn must not count loading x=0..2872 as distance (got {} vs {})",
+            p_emerge.crossings,
+            p_mouth.crossings
+        );
+        set_x(&mut r, 3000);
+        let p_walk = a.update_from_ram(&r, 180);
+        assert!(
+            (
+                p_walk.crossings,
+                p_walk.crossing_cleared,
+                p_walk.crossing_milli
+            ) > (
+                p_emerge.crossings,
+                p_emerge.crossing_cleared,
+                p_emerge.crossing_milli
+            ),
+            "{label}: walking from 2872 -> 3000 in 0x25 must increase progress monotonically"
+        );
+        set_x(&mut r, 3161);
+        r[0x000e] = 0x04;
+        assert_eq!(
+            a.update_from_ram(&r, 220).outcome,
+            Some(ClockDuckOutcome::Exited)
+        );
+    }
+
+    // 3. Bonus room exits (`0x42 -> 0x25` in 1-1 and `0x42 -> 0x40` in 1-2) must NOT
+    // receive exit-room bonus credit.
+    let mut b11 = make_ram(0, 0, 0x25, 40);
+    b11[0x0760] = 0;
+    let mut a11 = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+    a11.reset_from_ram(&b11);
+    set_x(&mut b11, 920);
+    let _ = a11.update_from_ram(&b11, 50);
+    set_area(&mut b11, 0x42);
+    set_x(&mut b11, 24);
+    let _ = a11.update_from_ram(&b11, 60);
+    set_area(&mut b11, 0x25);
+    set_x(&mut b11, 2616);
+    let p_ret = a11.update_from_ram(&b11, 100);
+    // Exact real distance `2616 - 40 = 2576` -> 5 crossings (`5 * 512 = 2560`), `crossing_cleared = 0`.
+    assert_eq!((p_ret.crossings, p_ret.crossing_cleared), (5, 0));
+
+    // 4. SmbWorld1 gauntlet (`1-1 -> 1-2` via `0x40 -> 0x25` -> `1-3`) must keep level
+    // floor aligned to `levels_cleared * 3200` without double-adding `stage_offset_px`.
+    let mut w1 = make_ram(0, 0, 0x25, 40);
+    w1[0x0760] = 0;
+    let mut aw1 = SmbAdapter::new(NesSmbCoursePattern::SmbWorld1);
+    aw1.reset_from_ram(&w1);
+    set_x(&mut w1, 3160);
+    let _ = aw1.update_from_ram(&w1, 100);
+    w1[0x000e] = 0x04;
+    assert_eq!(aw1.update_from_ram(&w1, 110).outcome, None);
+    // Advance to 1-2 underground (`0x40`).
+    w1[0x075c] = 1;
+    w1[0x0760] = 2;
+    set_area(&mut w1, 0x40);
+    w1[0x000e] = 0x08;
+    set_x(&mut w1, 40);
+    assert_eq!(aw1.update_from_ram(&w1, 150).crossings, 6);
+    // Walk to 1-2 exit pipe -> enter 0x25 -> flagpole -> advance to 1-3 (`0x26`).
+    set_x(&mut w1, 2642);
+    let _ = aw1.update_from_ram(&w1, 200);
+    set_area(&mut w1, 0x25);
+    set_x(&mut w1, 2872);
+    let _ = aw1.update_from_ram(&w1, 220);
+    set_x(&mut w1, 3161);
+    w1[0x000e] = 0x04;
+    assert_eq!(aw1.update_from_ram(&w1, 250).outcome, None);
+    w1[0x075c] = 2;
+    w1[0x0760] = 3;
+    set_area(&mut w1, 0x26);
+    w1[0x000e] = 0x08;
+    set_x(&mut w1, 40);
+    let p_1_3 = aw1.update_from_ram(&w1, 280);
+    assert_eq!(
+        p_1_3.crossings, 12,
+        "1-3 start after 1-2 exit-room transition should sit at 2*3200=6400 (12 crossings), not 17+"
     );
 }
 
@@ -7123,5 +7518,344 @@ fn smb2_and_smb3_adapters_preserve_hazards_under_tile_crowding_and_smb3_vertical
                 "vertical stage from mario_x={mario_x} must see left wall at col 0 (-x ray)"
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "requires local NTSC SMB1 ROM (SPACEWARS_NES_SMB_ROM or roms/smb.nes)"]
+fn smb_real_rom_exit_pipes_sense_script_and_score_end_to_end() {
+    use super::NesGameAdapter;
+    use super::polar::NES_SENSOR_RANGE_PX;
+    use engine_nes::{
+        AudioOutput, ControllerButtons, FrameInput, MachineConfig, NesMachine, VideoOutput,
+    };
+
+    let rom = smb::resolve_rom().expect("local smb.nes required");
+    let make_machine = || {
+        NesMachine::power_on(
+            (*rom).clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        )
+    };
+    let step_btn = |m: &mut NesMachine, seq: &mut u64, btn: ControllerButtons| {
+        m.run_frame_with_input(FrameInput::new(*seq, [btn, ControllerButtons::NONE]))
+            .unwrap();
+        *seq += 1;
+    };
+    let scroll_to = |m: &mut NesMachine, seq: &mut u64, target_cam_x: u16| {
+        for _ in 0..4000 {
+            let cam_x = {
+                let ram = m.bus().ram();
+                (u16::from(ram[0x071a]) << 8) | u16::from(ram[0x071c])
+            };
+            if cam_x >= target_cam_x {
+                break;
+            }
+            {
+                let ram = m.bus_mut().ram_mut();
+                ram[0x079e] = 20;
+                ram[0x00b5] = 0;
+                ram[0x00ce] = 224;
+                ram[0x009f] = 0;
+                ram[0x001d] = 0;
+                for s in 0..5 {
+                    ram[0x000f + s] = 0;
+                }
+                let next = cam_x.saturating_add(128);
+                ram[0x006d] = (next >> 8) as u8;
+                ram[0x0086] = (next & 0xff) as u8;
+                ram[0x0057] = 0x20;
+            }
+            step_btn(m, seq, ControllerButtons::RIGHT);
+        }
+    };
+
+    // 1. World 1-2 (Small and Big Mario): verify live `0x1F` sensing, `tick_sample` goal
+    // parity, pipe-top goal pointing left+down, scripted entry without jumping over the pipe,
+    // pipe-top clamp parity, and monotonic exit-room scoring to flagpole clear.
+    for (label, player_status) in [("1-2 small", 0_u8), ("1-2 big", 1_u8)] {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
+        adapter.boot_to_gameplay(&mut m, 1, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        scroll_to(&mut m, &mut seq, 2544);
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x0756] = player_status;
+            ram[0x006d] = (2608 >> 8) as u8;
+            ram[0x0086] = (2608 & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 128;
+            ram[0x0057] = 0;
+            ram[0x009f] = 0;
+            ram[0x001d] = 0;
+        }
+        step_btn(&mut m, &mut seq, ControllerButtons::NONE);
+
+        // Floor observation sees `ClockExit` at col 166 r07 (2664, 88) and matches `tick_sample`.
+        let mut obs = CreatureObservation::default();
+        adapter
+            .observe_into(&m, 10, CreatureAction::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+            "{label}: live 1-2 exit pipe must emit ClockExit"
+        );
+        let sample = adapter.tick_sample(&m).unwrap();
+        let obs_goal_dx = obs.self_goal[0] * NES_SENSOR_RANGE_PX;
+        let obs_goal_dy = obs.self_goal[1] * NES_SENSOR_RANGE_PX;
+        assert!(
+            ((sample.goal.x - sample.position.x) - obs_goal_dx).abs() < 0.5
+                && ((sample.goal.y - sample.position.y) - obs_goal_dy).abs() < 0.5,
+            "{label}: tick_sample goal delta must match observation self_goal"
+        );
+
+        // Pipe-top observation (against vertical shaft at x=2674, y=96): goal points LEFT & DOWN.
+        let mut m_top = m.clone();
+        let mut seq_top = seq;
+        {
+            let ram = m_top.bus_mut().ram_mut();
+            ram[0x006d] = (2674 >> 8) as u8;
+            ram[0x0086] = (2674 & 0xff) as u8;
+            ram[0x00ce] = 96;
+            ram[0x001d] = 0;
+        }
+        let mut obs_top = CreatureObservation::default();
+        adapter
+            .observe_into(&m_top, 11, CreatureAction::default(), &mut obs_top)
+            .unwrap();
+        assert!(
+            obs_top.self_goal[0] < 0.0 && obs_top.self_goal[1] < 0.0,
+            "{label}: standing on top of 1-2 pipe must pull goal LEFT and DOWN, got ({}, {})",
+            obs_top.self_goal[0] * NES_SENSOR_RANGE_PX,
+            obs_top.self_goal[1] * NES_SENSOR_RANGE_PX
+        );
+
+        // Pipe-top score must NOT beat floor-mouth score.
+        let mut top_adapter = adapter.clone();
+        let p_top = top_adapter.update_after_step(&m_top, 50, CreatureAction::default());
+        let mut m_script = m.clone();
+        let mut seq_script = seq;
+
+        // `scripted_controls` must walk straight into 1-2's horizontal pipe without jumping over it.
+        let mut entered_pipe = false;
+        let mut best_underground = (0_u32, 0_u32, 0_u32);
+        let mut emerged_score = None;
+        let mut cleared = false;
+        for f in 1..=700_u64 {
+            let action = adapter.scripted_controls(&m_script);
+            let btn = adapter.controls_to_buttons(action);
+            step_btn(&mut m_script, &mut seq_script, btn);
+            let p = adapter.update_after_step(&m_script, 100 + f, action);
+            let ram = m_script.bus().ram();
+            let area_id = ((ram[0x074e] & 3) << 5) | (ram[0x074f] & 0x1f);
+            if area_id == 0x40 && ram[0x000e] == 0x08 {
+                let s = (p.crossings, p.crossing_cleared, p.crossing_milli);
+                if s > best_underground {
+                    best_underground = s;
+                }
+            }
+            if ram[0x000e] == 0x02 {
+                entered_pipe = true;
+            }
+            if area_id == 0x25 && ram[0x000e] == 0x08 && emerged_score.is_none() {
+                emerged_score = Some((p.crossings, p.crossing_cleared, p.crossing_milli));
+            }
+            if p.outcome == Some(ClockDuckOutcome::Exited) {
+                cleared = true;
+                break;
+            }
+        }
+        assert!(
+            entered_pipe,
+            "{label}: scripted_controls must enter 1-2 exit pipe"
+        );
+        assert_eq!(
+            (
+                p_top.crossings,
+                p_top.crossing_cleared,
+                p_top.crossing_milli
+            ),
+            best_underground,
+            "{label}: jumping onto pipe top must score identically to floor mouth"
+        );
+        let emerged = emerged_score.expect("must emerge into 0x25 overworld exit room");
+        assert!(
+            emerged > best_underground,
+            "{label}: emerging in 0x25 ({emerged:?}) must strictly outscore underground ({best_underground:?})"
+        );
+        assert!(
+            cleared,
+            "{label}: scripted_controls must finish 1-2 exit room to flagpole"
+        );
+        // Keep m_top used cleanly.
+        step_btn(&mut m_top, &mut seq_top, ControllerButtons::RIGHT);
+    }
+
+    // 2. World 4-2 (`0x41 -> 0x25`) and World 2-2 (`0x01 -> 0x25`): both spawn at x=2872
+    // (behind mouth X 2978 / 3010) and must strictly gain progress upon entering 0x25.
+    for (label, pattern, target_lvl, cam_x, start_x, start_y) in [
+        (
+            "4-2",
+            NesSmbCoursePattern::SmbMidGame,
+            (4_u8, 2_u8),
+            2880_u16,
+            2964_u16,
+            128_u8,
+        ),
+        (
+            "2-2",
+            NesSmbCoursePattern::SmbWater,
+            (2_u8, 2_u8),
+            2896_u16,
+            3004_u16,
+            112_u8,
+        ),
+    ] {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(pattern);
+        let seed = (0..1000_u64)
+            .find(|&s| pattern.start_level(s) == target_lvl)
+            .unwrap();
+        adapter.boot_to_gameplay(&mut m, seed, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        scroll_to(&mut m, &mut seq, cam_x);
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (start_x >> 8) as u8;
+            ram[0x0086] = (start_x & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = start_y;
+            ram[0x0057] = 0;
+            ram[0x009f] = 0;
+            ram[0x001d] = 0;
+        }
+        step_btn(&mut m, &mut seq, ControllerButtons::NONE);
+        let mut obs = CreatureObservation::default();
+        adapter
+            .observe_into(&m, 10, CreatureAction::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+            "{label}: exit pipe must emit ClockExit"
+        );
+        let mut best_before = (0_u32, 0_u32, 0_u32);
+        let mut emerged = None;
+        let mut after_walk = None;
+        let mut cleared = false;
+        for f in 1..=700_u64 {
+            let area_now = ((m.bus().ram()[0x074e] & 3) << 5) | (m.bus().ram()[0x074f] & 0x1f);
+            let (action, btn) = if area_now == 0x25 {
+                let a = adapter.scripted_controls(&m);
+                (a, adapter.controls_to_buttons(a))
+            } else {
+                (CreatureAction::default(), ControllerButtons::RIGHT)
+            };
+            step_btn(&mut m, &mut seq, btn);
+            let p = adapter.update_after_step(&m, 100 + f, action);
+            let ram = m.bus().ram();
+            let area_id = ((ram[0x074e] & 3) << 5) | (ram[0x074f] & 0x1f);
+            let s = (p.crossings, p.crossing_cleared, p.crossing_milli);
+            if area_id != 0x25 && ram[0x000e] == 0x08 && s > best_before {
+                best_before = s;
+            }
+            if area_id == 0x25 && ram[0x000e] == 0x08 {
+                if emerged.is_none() {
+                    emerged = Some(s);
+                } else if after_walk.is_none() && SmbAdapter::mario_world_x_u16(ram) >= 2960 {
+                    after_walk = Some(s);
+                }
+            }
+            if p.outcome == Some(ClockDuckOutcome::Exited) {
+                cleared = true;
+                break;
+            }
+        }
+        let emerged = emerged.unwrap_or_else(|| panic!("{label}: did not emerge in 0x25"));
+        let after_walk = after_walk.unwrap_or_else(|| panic!("{label}: did not walk in 0x25"));
+        assert!(
+            emerged > best_before,
+            "{label}: 0x25 exit spawn ({emerged:?}) must outscore pre-pipe ({best_before:?})"
+        );
+        assert!(
+            after_walk > emerged,
+            "{label}: walking in 0x25 ({after_walk:?}) must increase over spawn ({emerged:?})"
+        );
+        assert!(cleared, "{label}: must clear 0x25 flagpole room");
+    }
+
+    // 3. World 1-1 bonus room (`0x25 -> 0x42 -> 0x25`): `0x1F` emits ClockExit inside bonus
+    // room and returning to 1-1 does NOT falsely trigger exit-room bonus credit.
+    {
+        let mut m = make_machine();
+        let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+        adapter.boot_to_gameplay(&mut m, 1, 0).unwrap();
+        adapter.reset_episode_tracker(&m);
+        let mut seq = m.last_applied_input().sequence_id + 1;
+        scroll_to(&mut m, &mut seq, 800);
+        {
+            let ram = m.bus_mut().ram_mut();
+            ram[0x006d] = (920 >> 8) as u8;
+            ram[0x0086] = (920 & 0xff) as u8;
+            ram[0x00b5] = 1;
+            ram[0x00ce] = 112;
+            ram[0x0057] = 0;
+            ram[0x009f] = 0;
+            ram[0x001d] = 0;
+        }
+        let mut saw_bonus_clock_exit = false;
+        let mut placed_at_exit = false;
+        let mut returned_progress = None;
+        for f in 1..=450_u64 {
+            let area_now = ((m.bus().ram()[0x074e] & 3) << 5) | (m.bus().ram()[0x074f] & 0x1f);
+            let sub_now = m.bus().ram()[0x000e];
+            if area_now == 0x42 && sub_now == 0x08 && !placed_at_exit {
+                let mut obs = CreatureObservation::default();
+                adapter
+                    .observe_into(&m, f, CreatureAction::default(), &mut obs)
+                    .unwrap();
+                saw_bonus_clock_exit = obs
+                    .objects
+                    .iter()
+                    .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5);
+                let ram = m.bus_mut().ram_mut();
+                ram[0x006d] = 0;
+                ram[0x0086] = 184;
+                ram[0x00ce] = 176;
+                ram[0x001d] = 0;
+                placed_at_exit = true;
+            }
+            let btn = if area_now == 0x25 && f < 80 {
+                ControllerButtons::DOWN
+            } else {
+                ControllerButtons::RIGHT
+            };
+            step_btn(&mut m, &mut seq, btn);
+            let p = adapter.update_after_step(&m, f, CreatureAction::default());
+            let area_after = ((m.bus().ram()[0x074e] & 3) << 5) | (m.bus().ram()[0x074f] & 0x1f);
+            if placed_at_exit && area_after == 0x25 && m.bus().ram()[0x000e] == 0x08 {
+                returned_progress = Some((p.crossings, p.crossing_cleared));
+                break;
+            }
+        }
+        assert!(
+            saw_bonus_clock_exit,
+            "1-1 bonus exit pipe must emit ClockExit"
+        );
+        assert_eq!(
+            returned_progress,
+            Some((5, 0)),
+            "1-1 bonus return at x=2616 must score exact distance (2616-40=2576 -> 5 zones, 0 gaps)"
+        );
     }
 }
