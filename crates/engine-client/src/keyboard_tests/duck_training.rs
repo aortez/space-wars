@@ -2229,6 +2229,10 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
         &|| {
             viewer.get_duck_split_view()
                 && viewer.get_duck_active_chips().row_count() == 2
+                && viewer
+                    .get_duck_active_chips()
+                    .row_data(0)
+                    .is_some_and(|c| c.is_live && c.is_selected)
                 && viewer.get_duck_best_source_label() == "All active"
                 && viewer.get_duck_best_can_next()
                 && viewer.get_duck_current_frame().size().width > 0
@@ -2303,7 +2307,7 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
     let seed_row = all_items.row_data(seed_all_idx).unwrap();
     assert_eq!(seed_row.status_label, "DONE");
     assert!(seed_row.can_resume);
-    assert_eq!(seed_row.resume_label, "+2k g");
+    assert_eq!(seed_row.resume_label, "Extend +2k g");
     assert!(seed_row.can_race);
     assert!(seed_row.can_pin_best);
 

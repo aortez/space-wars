@@ -1096,6 +1096,7 @@ export component MainWindow inherits Window {
     in property <string> duck-queue-summary;
     in property <[DuckQueueItemRow]> duck-queue-items;
     in property <string> duck-queue-draft-recipe: "Clock Tank";
+    in property <string> duck-queue-draft-recipe-short: "Tank";
     in property <string> duck-queue-draft-gens: "2,000g";
     in property <string> duck-queue-draft-budget: "No limit";
     in property <bool> duck-queue-draft-analyze: true;
@@ -4507,6 +4508,7 @@ export component MainWindow inherits Window {
             queue-summary: root.duck-queue-summary;
             queue-items: root.duck-queue-items;
             queue-draft-recipe: root.duck-queue-draft-recipe;
+            queue-draft-recipe-short: root.duck-queue-draft-recipe-short;
             queue-draft-gens: root.duck-queue-draft-gens;
             queue-draft-budget: root.duck-queue-draft-budget;
             queue-draft-analyze: root.duck-queue-draft-analyze;

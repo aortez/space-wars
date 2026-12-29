@@ -11,7 +11,7 @@ use engine_agent::{
         RemoteHandle, RemoteRunState, RunCardSummary, RunCatalog, continuous_progress_percent,
         format_share_percent, format_slice_duration,
     },
-    trainer::{GenerationSummary, Trainer, TrainerConfig},
+    trainer::{GenerationSummary, MAX_GENERATIONS, Trainer, TrainerConfig},
 };
 use engine_common::CreatureTask;
 use slint::{Color, ComponentHandle, Image, ModelRc, VecModel};
@@ -430,10 +430,9 @@ impl RunsDashboardState {
             stop.stagnation_limit = None;
         }
         let (target_generations, add_generations) =
-            if row.target_generations > 0 && row.completed < row.target_generations {
-                (Some(row.target_generations), None)
-            } else {
-                (None, Some(self.draft_gens()))
+            match resume_action_for(row.completed, row.target_generations, self.draft_gens())? {
+                ResumeAction::Continue(target) => (Some(target), None),
+                ResumeAction::Extend(add) => (None, Some(add)),
             };
         Some((
             row.label.clone(),
@@ -928,6 +927,7 @@ impl RunsDashboardState {
         w.set_duck_queue_slice_label(slice_label.clone().into());
         let task = QUEUE_DRAFT_TASKS[self.draft_recipe_idx % QUEUE_DRAFT_TASKS.len()];
         w.set_duck_queue_draft_recipe(task.label().into());
+        w.set_duck_queue_draft_recipe_short(task.short_label().into());
         let gens = QUEUE_DRAFT_GENS[self.draft_gens_idx % QUEUE_DRAFT_GENS.len()];
         w.set_duck_queue_draft_gens(format_gens_compact(gens).into());
         let budget = QUEUE_DRAFT_BUDGETS_MIN[self.draft_budget_idx % QUEUE_DRAFT_BUDGETS_MIN.len()];
@@ -997,7 +997,7 @@ impl RunsDashboardState {
                 ),
                 None if active_total == 0 && self.queue_available => {
                     format!(
-                        "Idle · Top {slots} · {slice_label} slices · Enqueue runs above or click +Q on a run card"
+                        "Idle · Top {slots} · {slice_label} slices · Enqueue runs above or click Resume / Extend on a saved run"
                     )
                 }
                 None if active_total == 0 => "Queue requires a managed remote trainer".into(),
@@ -1025,7 +1025,8 @@ impl RunsDashboardState {
                 }
                 (Some(name), q, false) => format!("Active: {name} · {q} queued · Auto-next ON"),
                 (None, 0, _) if self.queue_available => {
-                    "Idle · Enqueue fresh runs above or click +Q on any saved run card".into()
+                    "Idle · Enqueue fresh runs above or click Resume / Extend on any saved run"
+                        .into()
                 }
                 (None, 0, _) => "Queue requires a managed remote trainer".into(),
                 (None, _, _) if !has_runnable_peers => {
@@ -1343,6 +1344,7 @@ impl RunsDashboardState {
                 can_compare,
                 can_resume: false,
                 resume_label: "".into(),
+                compact_resume_label: "".into(),
                 end_armed: is_active && end_armed_now,
             });
         }
@@ -1418,17 +1420,15 @@ impl RunsDashboardState {
             let can_compare = matched_card
                 .as_ref()
                 .is_some_and(|c| c.completed > 0 && self.compare_loading.is_none());
-            let can_resume = self.queue_can_edit
+            let resume_eligible = self.queue_can_edit
                 && matched_card
                     .as_ref()
                     .is_some_and(|c| !active_run_names.contains(&c.name));
-            let resume_label = if !can_resume {
-                String::new()
-            } else if target > 0 && completed < target {
-                "Resume".to_string()
-            } else {
-                format!("+{}", format_gens_compact(draft_gens))
-            };
+            let resume_action = resume_eligible
+                .then(|| resume_action_for(completed, target, draft_gens))
+                .flatten();
+            let can_resume = resume_action.is_some();
+            let (resume_label, compact_resume_label) = resume_labels_for(resume_action.as_ref());
             let (race_slot, race_color, compare_role) = race_and_compare_meta(
                 resolved_run_name.as_deref(),
                 &self.race_selected,
@@ -1458,23 +1458,13 @@ impl RunsDashboardState {
                 .map(format_stats_line)
                 .unwrap_or_default();
 
-            let mut details = Vec::new();
-            let stop_str = item.stop.summary();
-            if !stop_str.is_empty() {
-                details.push(stop_str);
-            }
-            if let Some(reason) = &item.reason {
-                details.push(reason.clone());
-            } else if let Some(dir) = &item.run_dir_name {
-                if matched_card.is_none() {
-                    details.push(format!("{dir} (files removed)"));
-                } else {
-                    details.push(dir.clone());
-                }
-            }
-            if let Some(report) = &item.report_path {
-                details.push(report.clone());
-            }
+            let detail_line = format_terminal_details(
+                &item.stop.summary(),
+                item.reason.as_deref(),
+                item.run_dir_name.as_deref(),
+                matched_card.is_some(),
+                item.report_path.as_deref(),
+            );
 
             let (sparkline, has_sparkline) = cached_card_sparkline(
                 &mut self.sparkline_cache,
@@ -1514,7 +1504,7 @@ impl RunsDashboardState {
                 },
                 has_progress: false,
                 stats_line: stats_line.into(),
-                detail_line: details.join(" · ").into(),
+                detail_line: detail_line.into(),
                 sparkline,
                 has_sparkline,
                 is_active: false,
@@ -1538,6 +1528,7 @@ impl RunsDashboardState {
                 can_compare,
                 can_resume,
                 resume_label: resume_label.into(),
+                compact_resume_label: compact_resume_label.into(),
                 end_armed: false,
             });
         }
@@ -1579,14 +1570,12 @@ impl RunsDashboardState {
                 &self.race_selected,
                 self.compare_a.as_deref(),
             );
-            let can_resume = self.queue_can_edit && !active_run_names.contains(&card.name);
-            let resume_label = if !can_resume {
-                String::new()
-            } else if card.generations > 0 && card.completed < card.generations {
-                "Resume".to_string()
-            } else {
-                format!("+{}", format_gens_compact(draft_gens))
-            };
+            let resume_eligible = self.queue_can_edit && !active_run_names.contains(&card.name);
+            let resume_action = resume_eligible
+                .then(|| resume_action_for(card.completed, card.generations, draft_gens))
+                .flatten();
+            let can_resume = resume_action.is_some();
+            let (resume_label, compact_resume_label) = resume_labels_for(resume_action.as_ref());
             let progress_frac = if card.generations > 0 {
                 (card.completed as f32 / card.generations as f32).clamp(0.0, 1.0)
             } else {
@@ -1657,6 +1646,7 @@ impl RunsDashboardState {
                 can_compare: card.completed > 0 && self.compare_loading.is_none(),
                 can_resume,
                 resume_label: resume_label.into(),
+                compact_resume_label: compact_resume_label.into(),
                 end_armed: false,
             });
         }
@@ -1973,6 +1963,63 @@ fn format_stats_line(card: &RunCardSummary) -> String {
     parts.join(" · ")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResumeAction {
+    Continue(u32),
+    Extend(u32),
+}
+
+fn resume_action_for(completed: u32, target: u32, draft_gens: u32) -> Option<ResumeAction> {
+    if target > 0 && completed < target {
+        Some(ResumeAction::Continue(target.min(MAX_GENERATIONS)))
+    } else {
+        let add = draft_gens.min(MAX_GENERATIONS.saturating_sub(completed));
+        (add > 0).then_some(ResumeAction::Extend(add))
+    }
+}
+
+fn resume_labels_for(action: Option<&ResumeAction>) -> (String, String) {
+    match action {
+        None => (String::new(), String::new()),
+        Some(ResumeAction::Continue(_)) => ("Resume".to_string(), "Resume".to_string()),
+        Some(ResumeAction::Extend(add)) => {
+            let compact = format_gens_compact(*add);
+            (format!("Extend +{compact}"), format!("+{compact}"))
+        }
+    }
+}
+
+fn format_terminal_details(
+    stop_summary: &str,
+    reason: Option<&str>,
+    run_dir_name: Option<&str>,
+    has_checkpoint: bool,
+    report_path: Option<&str>,
+) -> String {
+    let mut details = Vec::new();
+    if !stop_summary.is_empty() {
+        details.push(stop_summary.to_string());
+    }
+    if let Some(reason) = reason {
+        details.push(reason.to_string());
+    }
+    if !has_checkpoint {
+        if let Some(dir) = run_dir_name {
+            details.push(format!("{dir} (checkpoint unavailable)"));
+        } else if reason.is_none() {
+            details.push("checkpoint unavailable".to_string());
+        }
+    } else if reason.is_none()
+        && let Some(dir) = run_dir_name
+    {
+        details.push(dir.to_string());
+    }
+    if let Some(report) = report_path {
+        details.push(report.to_string());
+    }
+    details.join(" · ")
+}
+
 fn format_gens_compact(g: u32) -> String {
     if g >= 1_000 && g.is_multiple_of(1_000) {
         format!("{}k g", g / 1_000)
@@ -2229,6 +2276,74 @@ mod tests {
         assert_eq!(
             short_chip_label("very-long-custom-experiment"),
             "very-long-cus…"
+        );
+    }
+
+    #[test]
+    fn terminal_details_report_unavailable_checkpoint_even_when_reason_is_set() {
+        let missing = format_terminal_details(
+            "",
+            Some("Reached 6000 generations"),
+            Some("run-ship-v6-1798509518"),
+            false,
+            Some("reports/ship-v6-q36.md"),
+        );
+        assert_eq!(
+            missing,
+            "Reached 6000 generations · run-ship-v6-1798509518 (checkpoint unavailable) · reports/ship-v6-q36.md"
+        );
+
+        let external = format_terminal_details(
+            "",
+            Some("Reached 1 generations"),
+            Some("external-run"),
+            false,
+            None,
+        );
+        assert_eq!(
+            external,
+            "Reached 1 generations · external-run (checkpoint unavailable)"
+        );
+
+        let present = format_terminal_details(
+            "",
+            Some("Reached 6000 generations"),
+            Some("run-ship-v6-1798509518"),
+            true,
+            Some("reports/ship-v6-q36.md"),
+        );
+        assert_eq!(present, "Reached 6000 generations · reports/ship-v6-q36.md");
+    }
+
+    #[test]
+    fn resume_action_and_labels_respect_max_generations_cap() {
+        let unfinished = resume_action_for(1_200, 6_000, 2_000);
+        assert_eq!(unfinished, Some(ResumeAction::Continue(6_000)));
+        assert_eq!(
+            resume_labels_for(unfinished.as_ref()),
+            ("Resume".to_string(), "Resume".to_string())
+        );
+
+        let normal_extend = resume_action_for(25_000, 25_000, 2_000);
+        assert_eq!(normal_extend, Some(ResumeAction::Extend(2_000)));
+        assert_eq!(
+            resume_labels_for(normal_extend.as_ref()),
+            ("Extend +2k g".to_string(), "+2k g".to_string())
+        );
+
+        let capped_extend =
+            resume_action_for(MAX_GENERATIONS - 1_000, MAX_GENERATIONS - 1_000, 2_000);
+        assert_eq!(capped_extend, Some(ResumeAction::Extend(1_000)));
+        assert_eq!(
+            resume_labels_for(capped_extend.as_ref()),
+            ("Extend +1k g".to_string(), "+1k g".to_string())
+        );
+
+        let at_cap = resume_action_for(MAX_GENERATIONS, MAX_GENERATIONS, 2_000);
+        assert_eq!(at_cap, None);
+        assert_eq!(
+            resume_labels_for(at_cap.as_ref()),
+            (String::new(), String::new())
         );
     }
 }

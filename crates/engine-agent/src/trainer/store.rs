@@ -464,13 +464,110 @@ impl Checkpoint {
         retention::prune(self, dir)
     }
 }
+const MAX_DIAGNOSTIC_VALUE_CHARS: usize = 96;
+
+#[derive(Deserialize)]
+struct VersionHeader {
+    version: u32,
+}
+
+fn sanitize_diagnostic_value(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in raw.chars() {
+        for esc in ch.escape_default() {
+            if count >= MAX_DIAGNOSTIC_VALUE_CHARS {
+                truncated = true;
+                break;
+            }
+            out.push(esc);
+            count += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+fn contract_mismatch_fields(saved: &Contract, expected: &Contract) -> Vec<String> {
+    let mut diffs = Vec::new();
+    let mut push_str = |name: &str, a: &str, b: &str| {
+        if a != b {
+            diffs.push(format!(
+                "{name} '{}' != '{}'",
+                sanitize_diagnostic_value(a),
+                sanitize_diagnostic_value(b)
+            ));
+        }
+    };
+    push_str("recipe", &saved.recipe, &expected.recipe);
+    push_str("scoring", &saved.scoring, &expected.scoring);
+    push_str("senses", &saved.senses, &expected.senses);
+    push_str("profile", &saved.profile, &expected.profile);
+    push_str("architecture", &saved.architecture, &expected.architecture);
+    push_str("selection", &saved.selection, &expected.selection);
+    if saved.decision_ticks != expected.decision_ticks {
+        diffs.push(format!(
+            "decision_ticks {} != {}",
+            saved.decision_ticks, expected.decision_ticks
+        ));
+    }
+    diffs
+}
+
+/// Returns `None` when `dir` holds a valid checkpoint matching the current
+/// format version, task contract, and compatibility epoch; otherwise returns
+/// a concise single-line diagnostic explaining why the run will be rolled
+/// forward.
+pub(super) fn incompatibility_reason(dir: &Path) -> Option<String> {
+    let state = match Checkpoint::load(dir) {
+        Ok(state) => state,
+        Err(err) => {
+            let manifest = dir.join(MANIFEST);
+            if let Ok(header) = read::<VersionHeader>(&manifest, MANIFEST_LIMIT)
+                && header.version != CHECKPOINT_VERSION
+            {
+                return Some(format!(
+                    "checkpoint version {} != expected {CHECKPOINT_VERSION}",
+                    header.version
+                ));
+            }
+            if let Ok(raw) = read::<Checkpoint>(&manifest, MANIFEST_LIMIT) {
+                let expected = Contract::for_task(raw.config.task);
+                if raw.contract != expected {
+                    let diffs = contract_mismatch_fields(&raw.contract, &expected);
+                    return Some(format!(
+                        "{} contract mismatch ({})",
+                        raw.config.task.label(),
+                        diffs.join(", "),
+                    ));
+                }
+            }
+            return Some(sanitize_diagnostic_value(&err));
+        }
+    };
+    let expected = compatibility_stamp(state.config.task);
+    if state.runtime != expected {
+        return Some(format!(
+            "{} runtime stamp '{}' != expected '{expected}'",
+            state.config.task.label(),
+            sanitize_diagnostic_value(&state.runtime),
+        ));
+    }
+    None
+}
+
 /// Returns whether `dir` contains a valid checkpoint matching the current
 /// format version, task contract, and compatibility epoch.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(super) fn is_compatible(dir: &Path) -> bool {
-    let Ok(state) = Checkpoint::load(dir) else {
-        return false;
-    };
-    state.runtime == compatibility_stamp(state.config.task)
+    incompatibility_reason(dir).is_none()
 }
 pub(super) fn restore_history(dir: &Path, length: u64) -> Result<File, String> {
     let f = OpenOptions::new()

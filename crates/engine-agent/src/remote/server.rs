@@ -4387,8 +4387,15 @@ fn delete_stale_runs(root: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
-            let _ = Trainer::delete_if_stale(&entry.path());
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with("run-")
+            && path.is_dir()
+            && let Ok(Some(why)) = Trainer::delete_if_stale_with_reason(&path)
+        {
+            eprintln!(
+                "Removed stale run '{}' during roll-forward startup: {why}",
+                entry.file_name().to_string_lossy().escape_default()
+            );
         }
     }
 }

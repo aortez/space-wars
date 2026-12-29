@@ -45,6 +45,7 @@ export struct DuckQueueItemRow {
     can-compare: bool,
     can-resume: bool,
     resume-label: string,
+    compact-resume-label: string,
     end-armed: bool,
 }
 
@@ -64,6 +65,7 @@ component RunsActionButton inherits Rectangle {
     border-width: root.selected ? 2px : 1px;
     background: !root.enabled ? #14212e : root.selected ? #1f4860 : root.warn ? #543218 : root.primary ? #1a4754 : #172b3d;
     border-color: !root.enabled ? #253646 : root.selected ? #80d8ff : root.warn ? #e29b4f : root.primary ? #4ca3b8 : #335068;
+    clip: true;
     HorizontalLayout {
         padding-left: 6px; padding-right: 6px; spacing: 5px;
         alignment: center;
@@ -80,6 +82,7 @@ component RunsActionButton inherits Rectangle {
             color: !root.enabled ? #6e8596 : root.warn ? #ffe6be : #eaf3f7;
             font-size: 11px; font-weight: 600;
             vertical-alignment: center;
+            overflow: elide;
         }
     }
     TouchArea {
@@ -259,10 +262,15 @@ component ManagerItemCard inherits Rectangle {
                     activated => { root.compare-clicked(); }
                 }
                 if root.item.can-resume: RunsActionButton {
-                    width: root.compact ? 56px : 64px; height: 24px;
-                    text: root.item.resume-label != "" ? root.item.resume-label : "Resume";
+                    width: root.item.resume-label == "Resume" ? 60px : (root.compact ? 58px : 100px);
+                    height: 24px;
+                    text: root.compact
+                        ? (root.item.compact-resume-label != "" ? root.item.compact-resume-label : "Resume")
+                        : (root.item.resume-label != "" ? root.item.resume-label : "Resume");
                     primary: true;
-                    tip: "Re-queue this run from its saved checkpoint to continue or extend training";
+                    tip: root.item.resume-label == "Resume"
+                        ? "Re-queue this unfinished run from its saved checkpoint"
+                        : "Re-queue this completed run to extend it by the generations selected in the top bar (capped at 100k total)";
                     selected: root.focus-index == 1000 + root.row-index * 10 + 4;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.resume-clicked(); }
@@ -368,6 +376,7 @@ export component DuckRunsPanel inherits Rectangle {
     in property <string> queue-summary;
     in property <[DuckQueueItemRow]> queue-items;
     in property <string> queue-draft-recipe: "Clock Tank";
+    in property <string> queue-draft-recipe-short: "Tank";
     in property <string> queue-draft-gens: "2,000g";
     in property <string> queue-draft-budget: "No limit";
     in property <bool> queue-draft-analyze: true;
@@ -406,6 +415,8 @@ export component DuckRunsPanel inherits Rectangle {
     callback close();
 
     private property <bool> wide: self.width >= 760px;
+    private property <length> content-w: min(self.width, 1200px);
+    private property <length> content-x: (self.width - self.content-w) / 2;
     private property <length> body-y: 52px;
     private property <length> body-h: max(80px, self.height - self.body-y - 2px);
     private property <length> race-h: root.race-chart-open ? (self.wide ? clamp(self.body-h * 0.34, 168px, 232px) : 140px) : 0px;
@@ -415,7 +426,7 @@ export component DuckRunsPanel inherits Rectangle {
     private property <length> queue-ctrl-gap: root.queue-available ? 8px : 0px;
     private property <length> queue-list-y: self.queue-ctrl-y + self.queue-ctrl-h + self.queue-ctrl-gap;
     private property <length> queue-list-h: max(60px, self.height - self.queue-list-y - 2px);
-    private property <length> scroll-w: self.width - 8px;
+    private property <length> scroll-w: self.content-w - 8px;
 
     changed focus-index => {
         if (root.focus-index >= 1000) {
@@ -437,7 +448,7 @@ export component DuckRunsPanel inherits Rectangle {
 
     // Header row
     HorizontalLayout {
-        x: 0px; y: 0px; width: parent.width; height: 28px; spacing: 8px;
+        x: root.content-x; y: 0px; width: root.content-w; height: 28px; spacing: 8px;
         Text {
             horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
             text: (root.queue-available ? "Training Manager" : "Saved Runs") + (root.host-label != "" ? " · " + root.host-label : "");
@@ -492,7 +503,7 @@ export component DuckRunsPanel inherits Rectangle {
 
     // Subtitle / status / error line
     Text {
-        x: 0px; y: 31px; width: parent.width; height: 18px;
+        x: root.content-x; y: 31px; width: root.content-w; height: 18px;
         vertical-alignment: center; overflow: elide;
         text: root.error-text != ""
             ? root.error-text
@@ -507,7 +518,7 @@ export component DuckRunsPanel inherits Rectangle {
 
     // Collapsible Overlay Race Chart Card
     if root.race-chart-open: Rectangle {
-        x: 0px; y: root.body-y; width: parent.width; height: root.race-h;
+        x: root.content-x; y: root.body-y; width: root.content-w; height: root.race-h;
         background: #101e2b; border-radius: 6px; border-width: 1px; border-color: #203445; clip: true;
 
         HorizontalLayout {
@@ -593,7 +604,7 @@ export component DuckRunsPanel inherits Rectangle {
 
     // Queue Controls & Quick-Enqueue Card (when managed remote queue is available)
     if root.queue-available: Rectangle {
-        x: 0px; y: root.queue-ctrl-y; width: parent.width; height: root.queue-ctrl-h;
+        x: root.content-x; y: root.queue-ctrl-y; width: root.content-w; height: root.queue-ctrl-h;
         background: #101e2b; border-radius: 6px; border-width: 1px; border-color: #203445; clip: true;
 
         VerticalLayout {
@@ -684,25 +695,28 @@ export component DuckRunsPanel inherits Rectangle {
             HorizontalLayout {
                 height: 26px; spacing: 6px;
                 RunsActionButton {
-                    horizontal-stretch: 1; height: 24px;
-                    text: root.queue-draft-recipe + " ›";
+                    horizontal-stretch: root.wide ? 0 : 1;
+                    min-width: root.wide ? 210px : 56px;
+                    max-width: root.wide ? 210px : 9999px;
+                    height: 24px;
+                    text: (root.wide ? root.queue-draft-recipe : root.queue-draft-recipe-short) + " ›";
                     enabled: root.queue-can-edit;
-                    tip: "Choose which organism recipe to enqueue";
+                    tip: "Choose which organism recipe to enqueue (" + root.queue-draft-recipe + ")";
                     selected: root.focus-index == 74;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-recipe(); }
                 }
                 RunsActionButton {
-                    width: root.wide ? 84px : 66px; height: 24px;
+                    width: root.wide ? 84px : 62px; height: 24px;
                     text: root.queue-draft-gens + " ›";
                     enabled: root.queue-can-edit;
-                    tip: "Target generations for a new job (also used when extending a Done run)";
+                    tip: "Target generations for a new job (also sets the amount added by Extend on Done runs)";
                     selected: root.focus-index == 75;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-gens(); }
                 }
                 RunsActionButton {
-                    width: root.wide ? 92px : 72px; height: 24px;
+                    width: root.wide ? 92px : 68px; height: 24px;
                     text: root.queue-draft-budget + " ›";
                     enabled: root.queue-can-edit;
                     tip: "Optional active wall-clock time cap for the new job";
@@ -720,8 +734,9 @@ export component DuckRunsPanel inherits Rectangle {
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-toggle-analyze(); }
                 }
+                if root.wide: Rectangle { horizontal-stretch: 1; }
                 RunsActionButton {
-                    width: root.wide ? 86px : 66px; height: 24px;
+                    width: root.wide ? 86px : 64px; height: 24px;
                     text: "+ Enqueue";
                     primary: true;
                     enabled: root.queue-can-edit;
@@ -731,7 +746,7 @@ export component DuckRunsPanel inherits Rectangle {
                     activated => { root.queue-add-train(); }
                 }
                 RunsActionButton {
-                    width: root.wide ? 78px : 62px; height: 24px;
+                    width: root.wide ? 78px : 60px; height: 24px;
                     text: "+ Custom…";
                     enabled: root.queue-can-edit;
                     tip: "Open the full New Run form to customize population, seed, and course mix";
@@ -745,7 +760,7 @@ export component DuckRunsPanel inherits Rectangle {
 
     // Unified Scrollable Training List (Active Rotation · Backlog · Completed & Archive)
     queue-scroll := Flickable {
-        x: 0px; y: root.queue-list-y; width: root.scroll-w; height: root.queue-list-h;
+        x: root.content-x; y: root.queue-list-y; width: root.scroll-w; height: root.queue-list-h;
         viewport-width: self.width;
         viewport-height: max(self.height, queue-stack.preferred-height);
 
@@ -808,7 +823,7 @@ export component DuckRunsPanel inherits Rectangle {
     }
 
     if queue-scroll.viewport-height > queue-scroll.height: Rectangle {
-        x: parent.width - 4px; y: root.queue-list-y; width: 3px; height: root.queue-list-h;
+        x: root.content-x + root.content-w - 4px; y: root.queue-list-y; width: 3px; height: root.queue-list-h;
         background: #1b2c3d; border-radius: 1.5px;
         Rectangle {
             width: parent.width;
