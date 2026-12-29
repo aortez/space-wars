@@ -411,6 +411,8 @@ impl ScorchedState {
     pub fn command(&mut self, command: Command) {
         if let Some(trial) = self.grass_experiment() {
             match command {
+                Command::Barrage if trial.grove.is_some() => {}
+                Command::Collapse if trial.grove.is_some() => return,
                 Command::Barrage => return self.duel.arm_grass(),
                 Command::Collapse if !trial.armed() => {
                     return self.duel.cut_hills(&mut self.physics);

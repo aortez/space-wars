@@ -1,0 +1,253 @@
+//! Two established conifers on the ordinary hills. Each has its own meter
+//! lattice and plant ledger. The duel owns every body and steps them once.
+use super::*;
+use engine_core::plants::{
+    Admitted, Established, Intent,
+    tree::{self, Conifer, Senses, Tree},
+};
+use engine_rapier::{
+    plant_light::TerrainCanopy,
+    tree as structure,
+    world::{JointId, JointRole},
+};
+use std::collections::BTreeSet;
+use transfer::vector as cell;
+
+mod biology;
+mod physics;
+#[cfg(test)]
+mod tests;
+
+pub(crate) const SITES: usize = 2;
+const MAX_WOOD: usize = 96;
+const MAX_ROOTS: usize = 35;
+const MAX_FOLIAGE: usize = 64;
+const STREAM: u64 = 0x5343_5049_4e45_5301;
+// Standalone only, far above the duel's sequential round and grain IDs.
+const FIRST_PLATE: u64 = 1 << 40;
+const CLEARANCE: f32 = 7.5;
+
+pub(crate) fn needle_radius(t: &Tissue) -> f32 {
+    0.4 * f32::from(t.size).sqrt()
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Grove {
+    pub(crate) trees: Vec<Pine>,
+    placement: Placement,
+}
+
+#[derive(Clone)]
+pub(crate) struct Pine {
+    pub(crate) origin: Vec2,
+    plate: BodyId,
+    plants: Plants,
+    tree: Tree,
+    brain: Conifer,
+    imported: Admitted,
+    pub(crate) wood: BTreeMap<u64, Branch>,
+    pub(crate) roots: Vec<Tissue>,
+    pub(crate) root_links: Vec<(u64, u64)>,
+    pub(crate) anchors: BTreeMap<u64, JointId>,
+    pulled: BTreeSet<u64>,
+    pub(crate) balance: tree::Balance,
+    pub(crate) shaded: usize,
+    queries: usize,
+    deferred: u64,
+    breaks: u64,
+    pub(crate) spent: plants::Resources,
+}
+
+#[derive(Clone)]
+pub(crate) struct Branch {
+    pub(crate) body: BodyId,
+    parent: u64,
+    pub(crate) shape: structure::Shape,
+    pub(crate) foliage: Vec<Tissue>,
+    pub(crate) alive: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    at: Vec2,
+    angle: f32,
+}
+
+impl Frame {
+    fn of(world: &PhysicsWorld, body: BodyId) -> Self {
+        let m = world.motion(body).expect("owned tree or hill");
+        Self {
+            at: m.position,
+            angle: m.angle,
+        }
+    }
+    fn point(self, v: Vec2) -> Vec2 {
+        self.at + v.rotate_radians(self.angle)
+    }
+    fn local(self, v: Vec2) -> Vec2 {
+        (v - self.at).rotate_radians(-self.angle)
+    }
+}
+
+impl Grove {
+    pub(super) fn plant(duel: &Duel, world: &mut PhysicsWorld, grass: &Trial) -> Self {
+        let mut grove = Self::default();
+        let Some(soil) = ground(duel, world) else {
+            return grove;
+        };
+        let stock = tree::grown_conifer();
+        let mut rng = seeded_rng(duel.seed ^ STREAM);
+        let width = soil.terrain.width() as i32;
+        let half = width / 2;
+        let bed = grass.observe();
+        for slot in 0..SITES {
+            let start = (random_unit_f32(&mut rng) * half as f32) as i32;
+            // One search per half. Prefer an existing blade under the outer
+            // crown, then try every other column in the same seeded order.
+            let mut columns: Vec<_> = (0..half)
+                .map(|n| {
+                    let offset = 1 + (start + n) % half;
+                    half + if slot == 0 { -offset } else { offset }
+                })
+                .collect();
+            columns.sort_by_key(|x| {
+                !bed.tissues
+                    .iter()
+                    .any(|t| t.role == Role::Shoot && (7..=11).contains(&(t.cell[0] - x).abs()))
+            });
+            'search: for x in columns {
+                grove.placement.attempts += 1;
+                let local_x = soil.terrain.cell_center(CellCoord::new(x, 0)).x;
+                if local_x.abs() < CLEARANCE
+                    || local_x.abs() > half as f32 * CELL_SIZE - CLEARANCE
+                    || duel.tanks.iter().enumerate().any(|(i, tank)| {
+                        (world.motion(tank.body).unwrap().position.x - local_x).abs()
+                            < CLEARANCE + 2.
+                            || (duel.barrel(world, i).muzzle.x - local_x).abs() < CLEARANCE
+                    })
+                {
+                    grove.placement.occupied += 1;
+                    continue;
+                }
+                let Some(y) = (0..soil.terrain.height() as i32)
+                    .rev()
+                    .find(|&y| soil.soil([x, y]).is_some())
+                else {
+                    grove.placement.no_shelf += 1;
+                    continue;
+                };
+                // The heel may be one extra dirt cell deep on a slope.
+                for depth in [0, 1] {
+                    let origin = world_point(
+                        &soil,
+                        soil.terrain.cell_center(CellCoord::new(x, y - depth)),
+                    );
+                    let env = biology::Habitat::new(
+                        &soil,
+                        Frame {
+                            at: origin,
+                            angle: 0.,
+                        },
+                        &grass.carriers,
+                    );
+                    if !stock
+                        .tissues
+                        .iter()
+                        .filter(|t| t.role == Role::Root)
+                        .all(|t| env.soil(t.cell).is_some())
+                    {
+                        continue;
+                    }
+                    if let Some(pine) = Pine::admit(slot, &env, &stock) {
+                        grove.trees.push(pine);
+                        break 'search;
+                    }
+                    grove.placement.refused += 1;
+                    continue 'search;
+                }
+                grove.placement.no_shelf += 1;
+            }
+        }
+        grove.sync(world);
+        grove
+    }
+
+    pub(super) fn inspection(&self) -> serde_json::Value {
+        use serde_json::json;
+        let trees: Vec<_> = self.trees.iter().map(|p| {
+            let o = p.plants.observe();
+            let stores: plants::Resources = std::array::from_fn(|i| o.tissues.iter().map(|t| t.stores[i]).sum());
+            json!({
+                "origin":[p.origin.x,p.origin.y], "age": tree::GROWN_TICK + o.tick, "tick":o.tick,
+                "initial_stores":p.imported.reserves,"stores":stores,"intake":o.ledger.intake,
+                "maintenance":o.ledger.maintenance,"growth":o.ledger.growth,"spent":p.spent,
+                "loss":o.ledger.loss,"wood":p.wood.len(), "roots":p.roots.len(), "foliage":p.foliage_count(),
+                "live_wood":p.wood.values().filter(|b| b.alive).count(),
+                "anchors":p.anchors.len(),"pulled":p.pulled.len(),"breaks":p.breaks,
+                "mass_kg":p.balance.mass,"lean_mrad":p.balance.lean,
+                "hinge_load":p.balance.hinge_load,"root_load":p.balance.anchor_load,
+                "shaded":p.shaded,"queries":p.queries,"deferred":p.deferred,
+            })
+        }).collect();
+        json!({"target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
+            "limits_per_tree":{"wood":MAX_WOOD,"roots":MAX_ROOTS,"foliage":MAX_FOLIAGE,
+                "queries":MAX_FOLIAGE + tree::MAX_PROBES,"organisms":MAX_WOOD+1}})
+    }
+}
+
+impl Pine {
+    fn plate_id(slot: usize) -> BodyId {
+        BodyId::new(
+            PhysicsId::new(FIRST_PLATE + (slot * (MAX_WOOD + 1)) as u64),
+            BodyRole::PRIMARY,
+        )
+    }
+
+    fn admit(slot: usize, env: &biology::Habitat<'_, '_>, stock: &Established) -> Option<Self> {
+        let count = |role| stock.tissues.iter().filter(|t| t.role == role).count();
+        if stock.policy != tree::POLICY
+            || count(Role::Root) > MAX_ROOTS
+            || count(Role::Wood) > MAX_WOOD
+            || count(Role::Shoot) + count(Role::Cone) > MAX_FOLIAGE
+        {
+            return None;
+        }
+        let support = env.soil.assembly.plant_support();
+        let tree = Tree::new(Default::default(), [0, 0], [0, 1], support).ok()?;
+        let config = plants::Config {
+            max_tissues: MAX_ROOTS + MAX_WOOD + MAX_FOLIAGE,
+            // Every hinge can break, including at the wood cap.
+            max_organisms: MAX_WOOD + 1,
+            ..plants::grass::physiology()
+        };
+        let mut plants = Plants::new(config, tree::GROWN_SEED).ok()?;
+        let imported = plants.admit(stock, [0, 0], Some(support), env).ok()?;
+        Some(Self {
+            origin: env.frame.at,
+            plate: Self::plate_id(slot),
+            plants,
+            tree,
+            imported,
+            brain: Conifer::default(),
+            wood: BTreeMap::new(),
+            root_links: Vec::new(),
+            roots: Vec::new(),
+            anchors: BTreeMap::new(),
+            pulled: BTreeSet::new(),
+            balance: Default::default(),
+            shaded: 0,
+            queries: 0,
+            deferred: 0,
+            breaks: 0,
+            spent: [0; 3],
+        })
+    }
+
+    fn foliage_count(&self) -> usize {
+        self.wood.values().map(|b| b.foliage.len()).sum()
+    }
+
+    pub(crate) fn root_position(&self, world: &PhysicsWorld, t: &Tissue) -> Vec2 {
+        Frame::of(world, self.plate).point(cell(t.cell))
+    }
+}

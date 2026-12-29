@@ -1,0 +1,190 @@
+//! A live section through the hill, with one mark per real root grip.
+use super::*;
+use engine_core::plants::{Observation as Bed, Role};
+use grass::evergreen::{Grove, Pine, SITES};
+
+const MINT: RenderColor = RenderColor::rgb(0.49, 0.87, 0.67);
+const AMBER: RenderColor = RenderColor::rgb(1., 0.77, 0.4);
+
+fn rgb(value: u32) -> RenderColor {
+    let component = |shift: u32| ((value >> shift) & 255) as f32 / 255.;
+    RenderColor::rgb(component(16), component(8), component(0))
+}
+
+fn pine(frame: &mut RenderFrame, world: &PhysicsWorld, tree: &Pine) {
+    let roots: BTreeMap<_, _> = tree
+        .roots
+        .iter()
+        .map(|t| (t.id, tree.root_position(world, t)))
+        .collect();
+    for &(parent, id) in &tree.root_links {
+        line(
+            frame,
+            roots[&parent],
+            roots[&id],
+            RenderColor::rgb(0.82, 0.55, 0.3),
+            2.,
+        );
+    }
+    for (id, at) in roots {
+        circle(
+            frame,
+            at,
+            0.16,
+            if tree.anchors.contains_key(&id) {
+                AMBER
+            } else {
+                TERRAIN_COLOR
+            },
+        );
+    }
+    for b in tree.wood.values() {
+        let m = world.motion(b.body).expect("retained wood");
+        let along = Vec2::Y.rotate_radians(m.angle);
+        let end = m.position + along * (b.shape.length * 0.5);
+        let start = m.position - along * (b.shape.length * 0.5);
+        let across = Vec2::X.rotate_radians(m.angle) * (b.shape.width * 0.5);
+        polygon(
+            frame,
+            1,
+            [start - across, start + across, end + across, end - across],
+            RenderColor::rgb(0.39, 0.21, 0.13),
+        );
+        polygon(
+            frame,
+            2,
+            [
+                start - across * 0.8,
+                start + across * 0.24,
+                end + across * 0.24,
+                end - across * 0.8,
+            ],
+            if b.alive {
+                RenderColor::rgb(0.77, 0.48, 0.25)
+            } else {
+                RenderColor::rgb(0.56, 0.45, 0.33)
+            },
+        );
+        for t in &b.foliage {
+            let center = b.tip(world, t);
+            let axis = (center - end).normalized();
+            let side = Vec2::new(axis.y, -axis.x);
+            if t.role == Role::Cone {
+                let top = end + axis * (b.shape.width * 0.5);
+                let r =
+                    engine_rapier::tree::cone_radii(t, &engine_core::plants::grass::physiology());
+                let mid = top + axis * r.y;
+                polygon(
+                    frame,
+                    4,
+                    [top, mid + side * r.x, mid + axis * r.y, mid - side * r.x],
+                    AMBER,
+                );
+                continue;
+            }
+            let (dark, green, light) = if !b.alive || t.health == 0 {
+                (0x714927, 0xa36a39, 0xc79754)
+            } else if t.shade_ticks > 0 {
+                (0x0c3b37, 0x14634a, 0x418656)
+            } else {
+                (0x0c493d, 0x17805a, 0x6dca80)
+            };
+            // Each spray hangs outward from its branch, with a lighter tip
+            // on the sunward edge. The leader has a spray on either side.
+            let r = grass::evergreen::needle_radius(t);
+            for sign in [-1, 1] {
+                if t.cell[0] != 0 && t.cell[0].signum() != sign {
+                    continue;
+                }
+                let out = side * (r * sign as f32);
+                let tip = center + axis * r - out * 0.46;
+                let lower = end - axis * (r * 0.45);
+                polygon(
+                    frame,
+                    3,
+                    [tip, lower - out * 0.9, lower + out * 1.45],
+                    rgb(dark),
+                );
+                polygon(
+                    frame,
+                    3,
+                    [center - out * 0.76, tip, lower + out * 1.8],
+                    rgb(green),
+                );
+                polygon(
+                    frame,
+                    3,
+                    [tip, center + out * 1.05, center - out * 0.35],
+                    rgb(green),
+                );
+                polygon(
+                    frame,
+                    4,
+                    [tip, center + out * 0.85, center + out * 0.16],
+                    rgb(light),
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn draw(
+    frame: &mut RenderFrame,
+    state: &ScorchedState,
+    grove: &Grove,
+    trial: &grass::Trial,
+    bed: &Bed,
+    shape: &str,
+) {
+    for tree in &grove.trees {
+        pine(frame, &state.physics, tree);
+    }
+    let n = grove.trees.len();
+    text(
+        frame,
+        Vec2::new(0., 28.),
+        "SCORCHED EARTH   /   EVERGREENS",
+        21.,
+        INK,
+    );
+    let sites = if n == SITES {
+        format!("{n} trees")
+    } else {
+        format!("{n} of {SITES} trees   ·   Skipped {}", SITES - n)
+    };
+    text(
+        frame,
+        Vec2::new(0., 24.),
+        format!("{shape} dirt   ·   {sites}   ·   {} s", bed.tick),
+        16.,
+        if n == SITES { MINT } else { AMBER },
+    );
+    let grips = grove.trees.iter().map(|p| p.anchors.len()).sum::<usize>();
+    let peak = grove
+        .trees
+        .iter()
+        .map(|p| p.balance.hinge_load)
+        .max()
+        .unwrap_or(0);
+    let shaded = bed
+        .tissues
+        .iter()
+        .filter(|t| trial.sunlight(t.id).is_some_and(|s| s.intensity < 1000.))
+        .count();
+    let spent = grove.trees.iter().map(|p| p.spent[2]).sum::<u64>();
+    rect(
+        frame,
+        15,
+        Vec2::new(-45.5, -24.),
+        Vec2::new(45.5, -18.),
+        RenderColor::rgb(0.16, 0.14, 0.12),
+    );
+    for (x, caption, tint) in [
+        (-33., format!("{grips} root grips"), AMBER),
+        (-11., format!("Limb load {:.0}%", peak as f32 * 0.1), INK),
+        (11., format!("Growth energy {spent}"), MINT),
+        (33., format!("Bed in shade {shaded}"), INK),
+    ] {
+        text(frame, Vec2::new(x, -21.), caption, 16., tint);
+    }
+}

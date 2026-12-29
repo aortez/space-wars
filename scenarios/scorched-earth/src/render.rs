@@ -129,6 +129,7 @@ impl TerrainArtCache {
 }
 
 const INK: RenderColor = RenderColor::rgb(0.91, 0.94, 0.89);
+mod evergreen;
 mod grass_trial;
 mod moon;
 pub(super) use grass_trial::grass_button;

@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 mod cuts;
 mod damage;
+pub(crate) mod evergreen;
 mod inspection;
 mod moss;
 mod physiology;
@@ -49,6 +50,8 @@ pub enum Preset {
     Trial,
     /// Mixed grass and moss habitat with enlarged views, cuts and live fire.
     Moss,
+    /// Ordinary mixed hills with parked guns and two established tree sites.
+    Evergreen,
 }
 
 const PATCHES: usize = 3;
@@ -68,6 +71,7 @@ fn traits() -> Traits {
 #[derive(Clone)]
 pub struct Trial {
     plants: Plants,
+    pub(crate) grove: Option<evergreen::Grove>,
     moss: Option<moss::Bed>,
     flowering: bool,
     patches: Vec<(plants::OrganismId, Grass)>,
@@ -94,6 +98,10 @@ impl ScorchedState {
     /// Add small surface mats after the same grass has been planted.
     pub fn moss_trial(shape: GrainShape, seed: u64) -> Self {
         Self::plant_trial(shape, seed, Preset::Moss)
+    }
+
+    pub fn evergreen_trial(shape: GrainShape, seed: u64) -> Self {
+        Self::plant_trial(shape, seed, Preset::Evergreen)
     }
 
     fn plant_trial(shape: GrainShape, seed: u64, grass: Preset) -> Self {
@@ -124,7 +132,14 @@ impl ScorchedState {
         }
         self.duel.loose.track_release_origins(true);
         let mut grass = Trial::new(&self.duel, &self.physics);
-        if matches!(c.grass, Preset::Trial | Preset::Moss) {
+        if c.grass == Preset::Evergreen {
+            self.duel.firing = false;
+            grass.grove = Some(evergreen::Grove::plant(
+                &self.duel,
+                &mut self.physics,
+                &grass,
+            ));
+        } else if matches!(c.grass, Preset::Trial | Preset::Moss) {
             self.duel.firing = false;
         } else {
             grass.enable_damage();
@@ -139,9 +154,12 @@ impl ScorchedState {
 
 impl Duel {
     pub(crate) fn grass_experiment(&self) -> Option<&Trial> {
-        self.grass
-            .as_deref()
-            .filter(|_| matches!(self.config.grass, Preset::Trial | Preset::Moss))
+        self.grass.as_deref().filter(|_| {
+            matches!(
+                self.config.grass,
+                Preset::Trial | Preset::Moss | Preset::Evergreen
+            )
+        })
     }
 }
 
@@ -216,8 +234,14 @@ impl Trial {
     }
 
     fn new(duel: &Duel, world: &PhysicsWorld) -> Self {
-        let flowering = matches!(duel.config.grass, Preset::Living | Preset::GrassOnly);
-        let mixed = matches!(duel.config.grass, Preset::Living | Preset::Moss);
+        let flowering = matches!(
+            duel.config.grass,
+            Preset::Living | Preset::GrassOnly | Preset::Evergreen
+        );
+        let mixed = matches!(
+            duel.config.grass,
+            Preset::Living | Preset::Moss | Preset::Evergreen
+        );
         let config = plants::Config {
             max_organisms: PATCHES
                 + usize::from(mixed) * PATCHES
@@ -232,6 +256,7 @@ impl Trial {
         };
         let mut trial = Self {
             plants: Plants::new(config, duel.seed ^ GRASS_STREAM).unwrap(),
+            grove: None,
             moss: None,
             patches: Vec::new(),
             placement: Placement::default(),

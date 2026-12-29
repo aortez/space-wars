@@ -11,6 +11,7 @@ pub(super) struct Habitat<'a, 'b, 'w> {
     light: Option<&'a PlantLight<'b, 'w>>,
     current: &'a [Tissue],
     pub carriers: &'a Carriers,
+    pub(super) grove: Option<&'a evergreen::Grove>,
 }
 
 impl<'a, 'w> Habitat<'a, '_, 'w> {
@@ -19,6 +20,7 @@ impl<'a, 'w> Habitat<'a, '_, 'w> {
             land,
             hill: None,
             carriers,
+            grove: None,
             light: None,
             current: &[],
             landing_up: None,
@@ -137,6 +139,11 @@ impl Environment for Habitat<'_, '_, '_> {
     ) -> bool {
         let Some(s) = support else { return false };
         let field = self.land.field(s.body);
+        if let (Some(grove), Some(r)) = (self.grove, field.as_ref())
+            && grove.occupies(r, cell)
+        {
+            return false;
+        }
         if role == Role::Moss {
             return size == plants::moss::TISSUE_SIZE
                 && self.hill.is_some_and(|hill| {
@@ -218,7 +225,12 @@ impl Trial {
         let _span = engine_rapier::profile::span("grass_biology");
         let before = self.observe();
         let light_span = engine_rapier::profile::span("grass_light");
-        let Ok(light) = PlantLight::publish_terrain(
+        let (canopy, requests) = self
+            .grove
+            .as_ref()
+            .map(|g| g.canopy(soil, &self.carriers))
+            .unwrap_or_default();
+        let Ok(light) = PlantLight::publish_terrain_with_canopy(
             &mut self.light,
             tick,
             full_sun(Vec2::Y),
@@ -226,6 +238,7 @@ impl Trial {
             &before.tissues,
             OPTICAL_NAMESPACE,
             &|t| self.carriers.poses.get(&t.id).map(|p| p.position),
+            &canopy,
         ) else {
             self.last = None;
             self.refused += 1;
@@ -239,6 +252,7 @@ impl Trial {
             light: Some(&light),
             hill: self.moss.as_ref().map(|m| m.hill),
             current: &before.tissues,
+            grove: self.grove.as_ref(),
             ..Habitat::new(land, &self.carriers)
         };
         let mut intents = Vec::new();
@@ -376,6 +390,11 @@ impl Trial {
         }
         self.retired += self.cleanup.advance(&mut self.plants).len();
         self.bind(land);
+        if let Some(grove) = &mut self.grove {
+            // The bed has first claim on new space. Both layers paid using
+            // the same light from before either one grew.
+            grove.tick(soil, &self.carriers, requests, &light);
+        }
     }
 }
 
@@ -383,6 +402,9 @@ impl Duel {
     pub(crate) fn advance_grass(&mut self, world: &mut PhysicsWorld) {
         self.chip_slice(world);
         let Some(g) = &mut self.grass else { return };
+        if let Some(grove) = &mut g.grove {
+            grove.after_step(world);
+        }
         if self.config.grass == Preset::Moss
             && let Some(bed) = &mut g.moss
         {
@@ -415,6 +437,9 @@ impl Duel {
             && let Some(soil) = soil
         {
             g.tick(land, self.tick, &soil);
+            if let Some(grove) = &mut g.grove {
+                grove.sync(world);
+            }
         }
     }
 }

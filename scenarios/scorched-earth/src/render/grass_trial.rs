@@ -11,6 +11,14 @@ const BUTTONS: [(Command, &str); 7] = [
     (Command::Reset, "Reset"),
 ];
 
+const GROVE: [(Command, &str); 5] = [
+    (Command::DriveLeft, "Drive left"),
+    (Command::DriveRight, "Drive right"),
+    (Command::Select, "Switch tank"),
+    (Command::Shape, "Dirt shape"),
+    (Command::Reset, "Reset"),
+];
+
 const RANGE: [(Command, &str); 9] = [
     (Command::DriveLeft, "Left"),
     (Command::DriveRight, "Right"),
@@ -24,7 +32,13 @@ const RANGE: [(Command, &str); 9] = [
 ];
 
 fn buttons(trial: &grass::Trial) -> impl Iterator<Item = (Command, &'static str, Vec2, Vec2)> {
-    let buttons: &[_] = if trial.armed() { &RANGE } else { &BUTTONS };
+    let buttons: &[_] = if trial.grove.is_some() {
+        &GROVE
+    } else if trial.armed() {
+        &RANGE
+    } else {
+        &BUTTONS
+    };
     let span = 91. / buttons.len() as f32;
     buttons.iter().enumerate().map(move |(i, &(cmd, label))| {
         let at = Vec2::new((i as f32 + 0.5) * span - 45.5, -28.);
@@ -358,6 +372,11 @@ pub(super) fn panels(
     } else {
         "Angular"
     };
+    if let Some(grove) = &trial.grove {
+        evergreen::draw(frame, state, grove, trial, o, shape);
+        draw_buttons(frame, trial);
+        return;
+    }
     let mut focus = None;
     if trial.mixed() {
         text(
@@ -574,6 +593,10 @@ pub(super) fn panels(
         };
         text(frame, base + Vec2::Y * 5.55, label, 13., INK);
     }
+    draw_buttons(frame, trial);
+}
+
+fn draw_buttons(frame: &mut RenderFrame, trial: &grass::Trial) {
     for (command, label, at, half) in buttons(trial) {
         let tint = match command {
             Command::Fire => RenderColor::rgb(0.69, 0.23, 0.13),
