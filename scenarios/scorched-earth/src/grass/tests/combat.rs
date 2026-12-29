@@ -38,14 +38,6 @@ fn bare(s: &ScorchedState) -> ScorchedState {
     bare
 }
 
-fn live_shoots(s: &ScorchedState, patch: u64) -> usize {
-    observed(s)
-        .tissues
-        .iter()
-        .filter(|t| t.organism == patch && t.health > 0 && t.role == Role::Shoot)
-        .count()
-}
-
 fn hit(s: &mut ScorchedState) -> host::Impact {
     for _ in 0..300 {
         steps(s, 1);
@@ -338,11 +330,9 @@ fn simultaneous_shells_cannot_spend_the_same_tissue_twice() {
     }
 }
 
-#[test]
-fn a_shot_that_kills_the_last_root_cannot_restart_the_patch() {
-    let mut s = range(GrainShape::Round, WheelTuning::default(), 16);
+fn kill_last_root(s: &mut ScorchedState) {
     // Isolate the center shoot and its root. The other two patches stay intact.
-    let before = observed(&s);
+    let before = observed(s);
     let keep = [before.tissues[8].id, before.tissues[9].id];
     let omit = before
         .tissues
@@ -355,8 +345,54 @@ fn a_shot_that_kills_the_last_root_cannot_restart_the_patch() {
     g.bind(Land::new(&s.duel, &s.physics));
     s.duel.grass = Some(g);
     s.command(Command::Fire);
-    hit(&mut s);
+    hit(s);
     assert!(keep.iter().all(|&id| s.grass().unwrap().broken(id)));
+}
+
+#[test]
+fn manual_fire_can_end_a_patch_for_the_rest_of_a_duel_and_its_aftermath() {
+    let mut s = ScorchedState::new(
+        ScorchedConfig {
+            shape: GrainShape::Round,
+            two_player: true,
+            ..Default::default()
+        },
+        309,
+    );
+    steps(&mut s, 16 * FIXED_HZ);
+    s.duel.tanks[0].elevation = 22_f32.to_radians();
+    s.duel.tanks[0].speed = 36.;
+    kill_last_root(&mut s);
+    assert_eq!(s.shots, 1);
+    assert_eq!(stats(&s).failures, 2);
+
+    s.set_two_player(false);
+    play_to_result(&mut s);
+    let shots = s.shots;
+    for _ in 0..180 {
+        steps(&mut s, FIXED_HZ);
+        let g = s.grass().unwrap();
+        let o = g.observe();
+        assert!(o.tissues.iter().all(|t| t.organism != 2));
+        assert!(o.tissues.len() <= CAPACITY);
+        assert!(g.carriers.attached.len() <= CAPACITY);
+        assert!(g.carriers.clips.len() <= CAPACITY);
+        assert!(g.carriers.moves.0.len() <= CAPACITY);
+        assert!(g.carriers.poses.len() <= CAPACITY);
+        assert_eq!(g.refused, 0);
+    }
+    assert_eq!(s.shots, shots);
+    assert_eq!(stats(&s).rejected_contacts, 0);
+    assert_eq!(stats(&s).rejected_rays, 0);
+    assert!(live_shoots(&s, 1) + live_shoots(&s, 3) > 0);
+    s.command(Command::Reset);
+    assert_eq!(live_shoots(&s, 2), 3);
+}
+
+#[test]
+fn a_shot_that_kills_the_last_root_cannot_restart_the_patch() {
+    let mut s = range(GrainShape::Round, WheelTuning::default(), 16);
+    kill_last_root(&mut s);
     steps(&mut s, 15 * FIXED_HZ);
     let alive = observed(&s);
     assert!(alive.tissues.iter().all(|t| t.organism != 2));

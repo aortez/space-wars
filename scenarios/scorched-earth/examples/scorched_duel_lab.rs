@@ -44,6 +44,7 @@ fn sample(state: &ScorchedState) -> Value {
 fn run(args: &Args) -> (Value, Vec<u8>) {
     let mut state = ScorchedScenario::init(
         ScorchedConfig {
+            grass: scenario_scorched_earth::grass::Preset::Bare,
             shape: if args.shape == "round" {
                 GrainShape::Round
             } else {

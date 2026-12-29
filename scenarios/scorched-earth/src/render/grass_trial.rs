@@ -1,5 +1,5 @@
 use super::*;
-use engine_core::plants::{Role, Tissue};
+use engine_core::plants::{Observation as Plants, Role, Tissue};
 
 const BUTTONS: [(Command, &str); 7] = [
     (Command::DriveLeft, "Drive left"),
@@ -69,27 +69,36 @@ fn color(trial: &grass::Trial, t: &Tissue) -> RenderColor {
     }
 }
 
-pub(super) fn draw(frame: &mut RenderFrame, state: &ScorchedState, trial: &grass::Trial) {
-    let o = trial.observe();
-    let length = |t: &Tissue| {
-        if trial.broken(t.id) {
-            return 0.35;
-        }
-        f32::from(t.size) + t.development[0] as f32 / o.config.development_per_size[0] as f32
-    };
+fn length(field: &grass::Trial, o: &Plants, t: &Tissue) -> f32 {
+    if field.broken(t.id) {
+        return 0.35;
+    }
+    f32::from(t.size) + t.development[0] as f32 / o.config.development_per_size[0] as f32
+}
+
+/// The same world-space shoots in a duel and in the enlarged inspection view.
+pub(super) fn shoots(frame: &mut RenderFrame, trial: &grass::Trial, o: &Plants) {
     for t in o.tissues.iter().filter(|t| t.role == Role::Shoot) {
         if let Some(p) = trial.pose(t.id) {
             blade(
                 frame,
                 p.position - p.up * (CELL_SIZE * 0.5),
                 p.up,
-                length(t) * CELL_SIZE,
+                length(trial, o, t) * CELL_SIZE,
                 CELL_SIZE,
                 color(trial, t),
                 -2,
             );
         }
     }
+}
+
+pub(super) fn panels(
+    frame: &mut RenderFrame,
+    state: &ScorchedState,
+    trial: &grass::Trial,
+    o: &Plants,
+) {
     let shape = if state.config.shape == GrainShape::Round {
         "Round"
     } else {
@@ -188,7 +197,7 @@ pub(super) fn draw(frame: &mut RenderFrame, state: &ScorchedState, trial: &grass
             RenderColor::rgb(0.055, 0.11, 0.14),
         );
         if trial.cut_started() || trial.armed() {
-            moving_patch(frame, trial, base, i, id, &o);
+            moving_patch(frame, trial, base, i, id, o);
             continue;
         }
         rect(
@@ -212,7 +221,7 @@ pub(super) fn draw(frame: &mut RenderFrame, state: &ScorchedState, trial: &grass
                     frame,
                     at - Vec2::Y * (unit * 0.5),
                     Vec2::Y,
-                    length(t) * unit,
+                    length(trial, o, t) * unit,
                     unit,
                     color(trial, t),
                     15,
@@ -270,7 +279,7 @@ fn moving_patch(
     base: Vec2,
     index: usize,
     id: u64,
-    o: &engine_core::plants::Observation,
+    o: &Plants,
 ) {
     let loose = index == 2 && trial.chipped();
     let cells: Vec<_> = o
@@ -337,13 +346,7 @@ fn moving_patch(
     }
     let mut low = cells[0].1.position;
     let mut high = low;
-    let size = |t: &Tissue| {
-        if trial.broken(t.id) {
-            return 0.35 * CELL_SIZE;
-        }
-        (f32::from(t.size) + t.development[0] as f32 / o.config.development_per_size[0] as f32)
-            * CELL_SIZE
-    };
+    let size = |t: &Tissue| length(trial, o, t) * CELL_SIZE;
     for (t, p) in &cells {
         let extent = if t.role == Role::Shoot {
             size(t)
