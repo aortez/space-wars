@@ -229,6 +229,9 @@ python3 -B -m unittest discover -s tools/tests -p 'test_scorched_grass_summary.p
 ```
 
 For an interactive run, use the [seed 19 walkthrough](../scorched-earth.md#living-hills-in-ordinary-duels-312).
+On builds with [automatic rooting](scorched-grass-rooting.md), set
+`SPACEWARS_SCORCHED_TRIAL=established` to reproduce this planted case.
+The seed 19 capture presets select the original behavior for you.
 Set `SPACEWARS_SCORCHED_PROFILE=1` to add `scorched_profile` to
 `spacewars-cli status`. Pick `SLINT_BACKEND=winit-femtovg` or
 `winit-software` before launch. Save numbered polls as `status-0.txt`,
