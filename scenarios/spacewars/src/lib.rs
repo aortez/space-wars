@@ -1748,6 +1748,7 @@ impl SpacewarsScenario {
         terrain::queue_cannon_hits(state);
         shots::settle(state, surface_pilots, shots, dt);
         surface_sortie::heavy_launch::defense::apply_surface_defense_damage(state);
+        surface_sortie::evergreen::apply_evergreen_damage(state);
         surface_sortie::match_rules::apply_blasts(state, surface_pilots);
         let contacts = state
             .physics
@@ -3113,6 +3114,7 @@ fn apply_world_gravity_with_pilots(
                 .iter()
                 .flat_map(|trial| trial.dust.packets.iter().map(|p| p.grain.body())),
         )
+        .chain(terrain.evergreens.non_offcut_bodies(&physics.world))
     {
         gravity_participants.push(GravityParticipant::target(
             tagged_gravity_id(GRAVITY_TERRAIN_FRAGMENT_TAG, body.entity.value()),

@@ -143,6 +143,9 @@ pub(crate) fn apply_drag(
     for wood in state.terrain.wood.values() {
         apply(wood.body, depth);
     }
+    for body in state.terrain.evergreens.all_branch_bodies() {
+        apply(body, depth);
+    }
 
     cache.retain(|_, participant| std::mem::take(&mut participant.seen));
     stats.elapsed = start.elapsed();

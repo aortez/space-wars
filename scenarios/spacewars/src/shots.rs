@@ -380,6 +380,13 @@ pub(super) fn settle(
         ) {
             defense_direct.insert(source, entity);
         }
+        let _ = surface_sortie::evergreen::record_evergreen_hit(
+            &mut state.terrain,
+            entity,
+            surface_sortie::evergreen::EVERGREEN_SHELL_DAMAGE,
+            point,
+            velocity,
+        );
     }
     for (&source, &center) in &centers {
         surface_sortie::heavy_launch::defense::record_defense_blast(
@@ -387,6 +394,11 @@ pub(super) fn settle(
             &state.physics.world,
             center,
             defense_direct.get(&source).copied(),
+        );
+        surface_sortie::evergreen::record_evergreen_blast(
+            &mut state.terrain,
+            center,
+            cannon::BLAST.radius,
         );
     }
     if let Some(strikes) = strikes {

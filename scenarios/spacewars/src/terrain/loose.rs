@@ -159,6 +159,56 @@ pub(crate) fn render_loose(
             );
             continue;
         }
+        if state.terrain.evergreens.is_offcut(wood.body.entity) {
+            let (angle, half) = if wood.half.x < wood.half.y {
+                (
+                    pose.angle + std::f32::consts::FRAC_PI_2,
+                    Vec2::new(wood.half.y, wood.half.x),
+                )
+            } else {
+                (pose.angle, wood.half)
+            };
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(angle));
+            let hx = half.x;
+            let hy = half.y;
+            let block = [
+                Vec2::new(-hx, -hy),
+                Vec2::new(hx, -hy),
+                Vec2::new(hx, hy),
+                Vec2::new(-hx, hy),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: block.into_iter().map(to_world).collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.67, 0.41, 0.20))),
+                    stroke: Some(Stroke::new(RenderColor::rgb(0.45, 0.25, 0.12), 1.3)),
+                }),
+            );
+            // Freshly crosscut end-grain face distinguishing renewable timber fuel.
+            let cut_face = [
+                Vec2::new(hx - 0.07, -hy),
+                Vec2::new(hx, -hy),
+                Vec2::new(hx, hy),
+                Vec2::new(hx - 0.07, hy),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon::filled(
+                    cut_face.into_iter().map(to_world).collect(),
+                    RenderColor::rgb(0.97, 0.75, 0.40),
+                )),
+            );
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Line(engine_common::RenderLine::new(
+                    to_world(Vec2::new(-hx * 0.72, 0.0)),
+                    to_world(Vec2::new(hx * 0.55, 0.0)),
+                    Stroke::new(RenderColor::rgb(0.84, 0.56, 0.28), 1.2),
+                )),
+            );
+            continue;
+        }
         let is_ore = state
             .terrain
             .heavy_launches

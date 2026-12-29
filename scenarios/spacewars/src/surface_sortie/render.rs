@@ -158,6 +158,7 @@ pub(super) fn frame_with_storage(
         );
     }
     terrain::render_loose(&mut frame, &state.world, view);
+    draw_evergreens(&mut frame, state, view);
     // `viewport` is an optional culling rect only (`None` renders the unculled
     // reference frame), so water LOD and rim stroke width must depend only on
     // `camera` and not on whether culling is enabled.
@@ -263,6 +264,11 @@ pub(super) fn frame_with_storage(
             && (salvage.cutting || (seat == player && salvage.ready_to_cut))
         {
             draw_salvage_torch(&mut frame, salvage, state.tick());
+        }
+        if let Some(cut) = state.evergreen_cut_observation(seat)
+            && (cut.cutting || (seat == player && cut.ready_to_cut))
+        {
+            draw_evergreen_saw(&mut frame, state, cut, state.tick());
         }
     }
     for outpost in state.forward_outpost_observations() {
@@ -2339,6 +2345,179 @@ fn draw_salvage_torch(
             p + Vec2::new(r, r * 0.45),
             col,
             1.5,
+        );
+    }
+}
+
+/// Draw all living and felled planetary Evergreen trees (soil collar, hinged
+/// bark trunks/boughs, layered pine needle sprays, and amber cones).
+fn draw_evergreens(
+    frame: &mut RenderFrame,
+    state: &SurfaceSortieState,
+    view: Option<engine_common::RenderRect>,
+) {
+    if state.world.terrain.evergreens.is_empty() {
+        return;
+    }
+    let world = &state.world.physics.world;
+    let push_poly = |frame: &mut RenderFrame, layer: i32, pts: &[Vec2], color: RenderColor| {
+        frame.push_primitive(
+            layer,
+            RenderPrimitive::Polygon(RenderPolygon::filled(
+                pts.iter().copied().map(render_point).collect(),
+                color,
+            )),
+        );
+    };
+    let in_view = |p: Vec2, pad: f32| {
+        view.is_none_or(|r| {
+            p.x + pad >= r.min.x
+                && p.x - pad <= r.max.x
+                && p.y + pad >= r.min.y
+                && p.y - pad <= r.max.y
+        })
+    };
+
+    for tree in &state.world.terrain.evergreens.trees {
+        let Some(plate) = world.motion(tree.plate()) else {
+            continue;
+        };
+        if !in_view(plate.position, 24.0) {
+            continue;
+        }
+        // Low soil root mound anchored to the root plate so it travels and tips
+        // honestly with the tree if cratering uproots the root ball.
+        let mound = [
+            Vec2::new(-1.35, -0.35),
+            Vec2::new(1.35, -0.35),
+            Vec2::new(0.88, 0.22),
+            Vec2::new(0.32, 0.36),
+            Vec2::new(-0.52, 0.36),
+            Vec2::new(-1.02, 0.0),
+        ]
+        .map(|p| plate.position + p.rotate_radians(plate.angle));
+        push_poly(
+            frame,
+            PLANET_LAYER + 1,
+            &mound,
+            RenderColor::rgb(0.38, 0.24, 0.14),
+        );
+
+        // Hinged bark trunk and branch segments.
+        for b in tree.wood.values() {
+            let Some(pose) = world.motion(b.body) else {
+                continue;
+            };
+            let hx = b.shape.width * 0.5;
+            let hy = b.shape.length * 0.5;
+            let pts = [
+                Vec2::new(-hx, -hy),
+                Vec2::new(hx, -hy),
+                Vec2::new(hx, hy),
+                Vec2::new(-hx, hy),
+            ]
+            .map(|p| pose.position + p.rotate_radians(pose.angle));
+            let color = if b.alive {
+                if b.char_damage > 1.0 {
+                    RenderColor::rgb(0.34, 0.22, 0.14)
+                } else {
+                    RenderColor::rgb(0.56, 0.34, 0.17)
+                }
+            } else {
+                RenderColor::rgb(0.41, 0.39, 0.35)
+            };
+            push_poly(frame, PLANET_LAYER + 1, &pts, color);
+        }
+
+        // Pine needle sprays and hanging amber cones following each live bough.
+        for b in tree.wood.values() {
+            for t in &b.foliage {
+                let Some(poly) = super::evergreen::spray_polygon(b, world, t) else {
+                    continue;
+                };
+                let color = if !b.alive || t.health == 0 {
+                    RenderColor::rgb(0.44, 0.38, 0.28)
+                } else if t.role == engine_core::plants::Role::Cone {
+                    RenderColor::rgb(0.84, 0.48, 0.18)
+                } else {
+                    RenderColor::rgb(0.09, 0.43 + 0.09 * f32::from(t.size), 0.33)
+                };
+                push_poly(frame, PLANET_LAYER + 2, &poly, color);
+            }
+        }
+    }
+}
+
+/// Draw the live reciprocating steel handsaw blade + exposed wood kerf while
+/// pruning a live bough or crosscutting a fallen log, or a warm timber cue
+/// bracket when standing ready beside a cuttable branch/log.
+fn draw_evergreen_saw(
+    frame: &mut RenderFrame,
+    state: &SurfaceSortieState,
+    cut: super::evergreen::EvergreenCutObservation,
+    tick: u64,
+) {
+    const CUT_FACE: RenderColor = RenderColor::rgb(0.97, 0.75, 0.40);
+    if cut.cutting
+        && let (Some(hand), Some(seam)) = (cut.hand, cut.seam)
+    {
+        let width = cut
+            .target_entity
+            .and_then(|id| {
+                let entity = PhysicsId::new(id);
+                state.world.terrain.evergreens.trees.iter().find_map(|t| {
+                    t.wood
+                        .values()
+                        .find(|b| b.body.entity == entity)
+                        .map(|b| (b.shape.width, state.world.physics.world.motion(b.body)))
+                })
+            })
+            .unwrap_or((0.50, None));
+        let (kerf_w, log_angle) = (width.0, width.1.map_or(0.0, |m| m.angle));
+        let across = Vec2::X.rotate_radians(log_angle);
+        let edge = seam + across * (kerf_w * 0.5);
+        let tip = edge - across * (kerf_w * cut.progress);
+        line(frame, 8, edge, tip, CUT_FACE, 3.0);
+
+        let reach = tip - hand;
+        let dir = reach.normalized();
+        let stroke = 0.08 + 0.06 * libm::sinf(cut.progress * 5.0 * core::f32::consts::TAU);
+        let blade_end = tip + dir * stroke;
+        line(
+            frame,
+            8,
+            hand,
+            blade_end,
+            RenderColor::rgb(0.82, 0.89, 0.94),
+            2.4,
+        );
+        {
+            let mut layer = engine_core::canvas::Layer(frame, 8);
+            use engine_core::canvas::Canvas;
+            layer.disc(tip, 0.055, CUT_FACE);
+        }
+        return;
+    }
+    if cut.ready_to_cut {
+        let p = cut.seam.unwrap_or(cut.target_position);
+        let pulse = 0.55 + 0.30 * libm::sinf((tick as f32) * 0.12).abs();
+        let col = RenderColor::rgba(0.97, 0.75, 0.40, pulse);
+        let r = 0.34;
+        line(
+            frame,
+            8,
+            p + Vec2::new(-r, 0.0),
+            p + Vec2::new(r, 0.0),
+            col,
+            1.8,
+        );
+        line(
+            frame,
+            8,
+            p + Vec2::new(0.0, -r * 0.55),
+            p + Vec2::new(0.0, r * 0.55),
+            col,
+            1.4,
         );
     }
 }

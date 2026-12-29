@@ -1034,9 +1034,14 @@ impl IsruRescueLauncher {
                 // boulder #1 rightward into the upright heavy tank.
                 if obs.foundry.is_some() && obs.ore_on_gantry >= 1 && state.combat_enabled() {
                     let held_entity = holding.map(|g| g.collider.entity);
+                    let timber_fuel = state.world.terrain.evergreens.fuel_offcuts(
+                        &state.world.physics.world,
+                        super::super::evergreen::EVERGREEN_FUEL_MIN_MASS,
+                    );
                     if let Some(existing_max_x) = heavy
                         .feedstock
                         .iter()
+                        .chain(timber_fuel.iter())
                         .filter(|p| Some(p.body.entity) != held_entity)
                         .filter_map(|p| {
                             let m = state.world.physics.world.motion(p.body)?;
@@ -1052,7 +1057,17 @@ impl IsruRescueLauncher {
                     }
                 }
                 if let Some(g) = holding {
-                    let is_ore = heavy.feedstock.iter().any(|p| solid(*p) == g.collider);
+                    let is_ore = heavy.feedstock.iter().any(|p| solid(*p) == g.collider)
+                        || state
+                            .world
+                            .terrain
+                            .evergreens
+                            .fuel_offcuts(
+                                &state.world.physics.world,
+                                super::super::evergreen::EVERGREEN_FUEL_MIN_MASS,
+                            )
+                            .into_iter()
+                            .any(|p| solid(p) == g.collider);
                     if !is_ore {
                         return Some(release_wrong_grip(self));
                     }
@@ -2077,16 +2092,23 @@ impl IsruRescueLauncher {
     }
 }
 
-/// Return the nearest live mined mineral ore boulder resting off `GANTRY_DECK`
-/// (on bare planetary rock or `LEFT_SILL`) ready to be airlifted onto the deck.
+/// Return the nearest live mined mineral ore boulder or harvested 75 kg
+/// Evergreen timber fuel block resting off `GANTRY_DECK` (on bare planetary
+/// rock or `LEFT_SILL`) ready to be airlifted onto the deck.
 fn ground_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(LooseWood, Vec2)> {
     let heavy = state.world.terrain.heavy_launch(player)?;
     let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player)?;
     let gantry_top = state.heavy_gantry_top();
     let world = &state.world.physics.world;
+    let timber_fuel = state
+        .world
+        .terrain
+        .evergreens
+        .fuel_offcuts(world, super::super::evergreen::EVERGREEN_FUEL_MIN_MASS);
     heavy
         .feedstock
         .iter()
+        .chain(timber_fuel.iter())
         .filter_map(|&piece| {
             let pos = world.motion(piece.body)?.position;
             let d = pos - pad_origin;
