@@ -35,8 +35,10 @@ mod tests;
 /// Ordinary play and the inspection trial share the same sparse habitat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    /// Ordinary hills. Grass can spread, flower and re-root.
+    /// Ordinary hills. Grass can flower and re-root alongside moss.
     Living,
+    /// The same duel and grass lifecycle without the three starter mats.
+    GrassOnly,
     /// The clipping recovery comparison, before seed dispersal.
     Recovering,
     /// The original three patches without clipping recovery, for comparisons.
@@ -214,8 +216,8 @@ impl Trial {
     }
 
     fn new(duel: &Duel, world: &PhysicsWorld) -> Self {
-        let flowering = duel.config.grass == Preset::Living;
-        let mixed = duel.config.grass == Preset::Moss;
+        let flowering = matches!(duel.config.grass, Preset::Living | Preset::GrassOnly);
+        let mixed = matches!(duel.config.grass, Preset::Living | Preset::Moss);
         let config = plants::Config {
             max_organisms: PATCHES
                 + usize::from(mixed) * PATCHES

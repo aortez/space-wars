@@ -48,13 +48,17 @@ levels of stone. See whether the rubble leaves room for the other tank.
 
 ## Living hills in ordinary duels (#312)
 
-Play either tank or turn on **Demo**. Three small patches start on the
-hills wherever the dirt can support them. Watch the wheels flatten grass
-or a shell tear it away. After a win or draw, loose dirt still falls,
-wrecks still press down on shoots and surviving roots keep feeding the
-plant. The field shares three growth actions per simulated second. Each
-patch can use one. Rooting a clipping or germinating a seed also counts
-toward the field limit.
+Play either tank or turn on **Demo**. Look for the short, dark green
+strips beside the upright grass. Each of the three starting grass patches
+gets a pair of moss cushions if there's room on exposed ground. Watch
+the wheels flatten a patch or a shell tear it away. After a win or draw,
+loose dirt still falls, wrecks still press down and surviving plants keep
+growing.
+
+Grass shares three growth actions per simulated second across the field,
+including rooting clippings and germinating seeds. Moss has one chance
+to spread every four seconds. Both species share space, light and a limit
+of 64 plant tissues.
 
 To see a damaged patch recover, start with Angular dirt and the default
 controls. Press **V** for **Demo**, then **R** to start both CPUs together.
@@ -64,11 +68,18 @@ cargo run --locked -p engine-client -- \
   --scenario scorched-earth --seed 19 --config-dir "$(mktemp -d)"
 ```
 
-On seed 19 the teal tank crushes five shoots on the left. Look just left
-of the orange tank. At 16 seconds the middle patch has six shoots. A blast
-leaves two. Tank 1 wins with 55 health, then the same patch grows two new
-shoots by second 27. The left patch is still bare at second 30. Switching
-dirt shapes can change the fight.
+### The last patch of moss (#318)
+
+On seed **19**, watch the teal tank roll over the first mat. A grass
+seed sprouts near the middle ridge ten seconds in. A blast wipes out
+the middle mat, but some grass survives. Teal wins with 55 health.
+Keep watching the right hill. At second 25 the surviving strip grows
+one cushion longer. The two destroyed mats stay gone. Switching dirt
+shapes can change the fight.
+
+On seed **455** both tanks die. The last mat still spreads at second 45.
+See the [duel screenshots and measurements](design/scorched-moss-qualification.md)
+for both outcomes and the grass-only comparison.
 
 Pause freezes the field. Selecting a tank or toggling **Demo** on the hills
 keeps the current plants. **Reset**, **R** and the pause menu restart
@@ -76,22 +87,25 @@ restore the original dirt and starting stores for the current setup.
 The firing ranges, driving courses and other terrain experiments use
 their own layouts. Returning to the duel plants fresh hills.
 
-Both dirt shapes placed all three patches on seeds 0 through 63, 309
-and the largest 64-bit seed. In a controlled Round duel on seed 309,
-we isolated the middle patch's last root and shoot before firing. The
-shot killed both, along with a root, shoot and runner from its new
-seedling. The parent patch stayed empty through the rest of the duel
-and three more simulated minutes, while other grass survived. The field
-stayed within its 64-tissue limit. Only Reset brought that patch back.
-See the [combat, endurance and display checks](design/scorched-grass-qualification.md) for the fixtures, limits and Pi results.
+In a controlled Round duel on seed 309, we isolated the middle patch's
+last grass root and shoot before firing. The shot killed both, along with
+the seedling's root and three moss cushions. Without moss the seedling
+had already grown a shoot and runner, which also died. In both cases
+the parent patch stayed empty for three simulated minutes after the
+fight while other grass survived. Only Reset brought that patch back.
+The [original grass checks](design/scorched-grass-qualification.md)
+use the earlier preset without clipping recovery, seeds or moss.
 
 ### Grass seeds under fire
 
-Start an ordinary duel on seed **12**, press **V** for **Demo**, then **R**.
-Watch the far right patch. Round and Angular dirt both work.
+On seed **12**, press **V** for **Demo**, then **R**. Watch the far right
+patch. With Angular dirt, a grass seed starts soaking at second 8. At
+second 9 moss grows across the opening the new blade needs. Soaking
+stops. Try the same shot sequence without moss to see that seed sprout.
+The comparison works on both Round and Angular dirt.
 
 ```sh
-cargo run --locked -p engine-client -- \
+SPACEWARS_SCORCHED_TRIAL=grass-only cargo run --locked -p engine-client -- \
   --scenario scorched-earth --seed 12 --config-dir "$(mktemp -d)"
 ```
 
@@ -162,8 +176,8 @@ The guns stay parked until you choose **Live fire**. **Cut hills** lifts
 two planted slabs and breaks one apart in flight. The bottom views follow
 the plants. The field count includes moss on individual grains and moss
 buried under dirt. A loose cushion has lost its supporting material.
-Use **Reset** between experiments. Ordinary duels keep their grass,
-clippings and seeds.
+Use **Reset** between experiments. The trial isolates surface growth.
+In an ordinary duel, grass can also flower and clippings can take root.
 
 ### Moss on the crater rim (#317)
 

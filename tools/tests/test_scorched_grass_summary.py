@@ -112,3 +112,35 @@ class ScorchedSummary(unittest.TestCase):
         control[21][1]["recovery"]["last"]["parent"] = 59
         with self.assertRaises(ValueError):
             check(mode, control, 455)
+
+    def test_mixed_duel_requires_the_survivor_before_and_after_spread(self):
+        check = summary["check_capture"]
+        mode = {"preset": "scorched-grass-only", "backend": "linuxkms-femtovg"}
+        rows = [sample(t) for t in range(54)]
+        for second, (p, g, _) in enumerate(rows):
+            g.update(recovery={}, seeds={"sprouted": int(second >= 10)})
+            g["tissues"] = [{"role": "Shoot"}] * 64
+            p["spans"]["grass_rooting"] = {"calls": p["tick"], "total_ms": second}
+        check(mode, rows)
+        window(rows, "aftermath", True)
+        for second, (_, g, _) in enumerate(rows):
+            g["moss"] = {"target": 3, "skipped": 0}
+            g["hits"]["blast"] = 9
+            g["damage"]["failures"] = 17
+            for i in range(3 + int(second >= 25)):
+                g["tissues"][i] = {"role": "Moss", "health": 100, "organism": 6,
+                                    "cell": [185 + i, 46], "support": [1, 0]}
+        with self.assertRaises(ValueError):
+            check(mode, rows)
+        mode["preset"] = "scorched-mixed"
+        check(mode, rows)
+        window(rows, "aftermath", True)
+        with self.assertRaises(ValueError):
+            check(mode, rows[:23] + rows[25:])
+        rows[25][1]["tissues"][3]["support"] = None
+        with self.assertRaises(ValueError):
+            check(mode, rows)
+        rows[25][1]["tissues"][3]["support"] = [1, 0]
+        rows[10][1]["seeds"]["sprouted"] = 0
+        with self.assertRaises(ValueError):
+            check(mode, rows)

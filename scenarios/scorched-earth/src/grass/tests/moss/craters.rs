@@ -201,3 +201,34 @@ fn wheels_require_contact_and_cannot_kill_the_same_cushion_twice() {
         }
     }
 }
+
+#[test]
+fn a_tank_can_coast_over_moss_after_the_win_without_power_or_new_shots() {
+    let mut s = ScorchedState::new(
+        ScorchedConfig {
+            two_player: true,
+            ..Default::default()
+        },
+        21,
+    );
+    steps(&mut s, 8 * FIXED_HZ + FIXED_HZ / 2);
+    drive(&mut s, 1., FIXED_HZ);
+    assert_eq!(stats(&s).failures, 0);
+    let tank = &mut s.duel.tanks[1];
+    tank.absorb(tank.armor.remaining());
+    assert_eq!(s.winner(), Some(0));
+    let mut coast = s.clone();
+    s.command(Command::Fire);
+    drive(&mut s, -1., FIXED_HZ);
+    steps(&mut coast, FIXED_HZ);
+    assert_eq!(s.shots, 0);
+    assert_eq!(s.winner(), Some(0));
+    for body in s.running_gear[0].bodies() {
+        assert_eq!(s.physics.motion(body), coast.physics.motion(body));
+    }
+    assert_eq!(observed(&s), observed(&coast));
+    assert!(stats(&s).crush_work > 0.);
+    let g = s.grass().unwrap();
+    let left = g.moss.as_ref().unwrap().patches[0].organism;
+    assert!(cushions(&g.observe()).any(|t| t.organism == left && t.health == 0));
+}

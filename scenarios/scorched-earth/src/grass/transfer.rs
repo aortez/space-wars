@@ -282,7 +282,9 @@ impl Trial {
         change: &ReleaseCommit,
         loose: &LooseTerrain,
     ) {
+        // Only the enlarged inspection view draws the last crater.
         if source == GROUND
+            && !self.flowering
             && self.armed()
             && let Some(bed) = &mut self.moss
         {

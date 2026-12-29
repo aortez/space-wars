@@ -1,11 +1,12 @@
-//! Seed 12 has a clear landing just left of the flowering blade on the
-//! right hill. Both shapes get there through the ordinary CPU duel.
+//! Seed 12 lands just left of the flowering blade on the right hill.
+//! Use the grass-only control for an uninterrupted landing. In ordinary
+//! play a neighboring mat occupies the future shoot's cell during soaking.
 use super::*;
 use engine_common::{RenderColor, RenderPrimitive};
 use qualification::Balance;
 
 fn duel(shape: GrainShape) -> ScorchedState {
-    let mut s = client(12);
+    let mut s = client_with(12, Preset::GrassOnly);
     s.config.shape = shape;
     s.command(Command::Demo);
     s.command(Command::Reset);
@@ -17,11 +18,9 @@ fn a_ripe_head_sheds_a_paid_seed_that_grows_a_new_patch_under_fire() {
     for shape in SHAPES {
         let mut s = duel(shape);
         let initial = observed(&s);
-        let mut balance = Balance::default();
+        let mut balance = Balance::new(&s);
         let mut advance = |s: &mut ScorchedState| {
-            steps(s, FIXED_HZ);
-            let o = observed(s);
-            balance.check(s.grass().unwrap(), &o);
+            let o = balance.advance(s);
             assert!(o.tissues.len() <= CAPACITY);
             assert!(o.ledger.results.len() <= PATCHES);
             assert!(s.grass().unwrap().patches.len() <= PATCHES + plants::grass::MAX_OFFSPRING);
@@ -168,4 +167,36 @@ fn losing_the_landing_interrupts_soaking_and_eventually_costs_the_seed() {
     assert_eq!(expired.grass_seeds.expired, 1);
     assert!(expired.grass_seeds.pending.is_none() && expired.parents.is_empty());
     assert!(expired.ledger.loss.iter().all(|&v| v >= 18));
+}
+
+#[test]
+fn a_new_cushion_can_claim_a_gap_while_a_seed_is_soaking() {
+    let mut game = client(12);
+    game.command(Command::Demo);
+    game.command(Command::Reset);
+    let mut control = duel(game.config.shape);
+    for s in [&mut game, &mut control] {
+        steps(s, 8 * FIXED_HZ);
+    }
+    let seed = observed(&game).grass_seeds.pending.unwrap();
+    assert_eq!(seed.moist_ticks, 1);
+    assert_eq!(
+        observed(&control).grass_seeds.pending.unwrap().grass.origin,
+        seed.grass.origin
+    );
+    let [x, y] = seed.grass.origin;
+    let gap = [x, y + 1];
+    assert!(observed(&game).tissues.iter().all(|t| t.cell != gap));
+    for s in [&mut game, &mut control] {
+        steps(s, 2 * FIXED_HZ);
+    }
+    let o = observed(&game);
+    assert!(
+        o.tissues.iter().any(|t| t.cell == gap
+            && t.role == Role::Moss
+            && t.support == Some(seed.grass.support))
+    );
+    assert_eq!(o.grass_seeds.pending.unwrap().moist_ticks, 0);
+    assert_eq!(o.grass_seeds.sprouted, 0);
+    assert_eq!(observed(&control).grass_seeds.sprouted, 1);
 }

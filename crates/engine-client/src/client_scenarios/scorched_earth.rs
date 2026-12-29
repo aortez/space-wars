@@ -57,6 +57,10 @@ fn create(
                 config.grass = Preset::Bare;
                 None
             }
+            "grass-only" => {
+                config.grass = Preset::GrassOnly;
+                None
+            }
             "rooting" => {
                 config.grass = Preset::Recovering;
                 None
@@ -293,6 +297,7 @@ mod tests {
             Preset::Bare,
             Preset::Sparse,
             Preset::Recovering,
+            Preset::GrassOnly,
             Preset::Living,
         ] {
             let mut client = ScorchedClient {
@@ -322,7 +327,11 @@ mod tests {
             if let Some(data) = plants {
                 let g: serde_json::Value = serde_json::from_str(data).unwrap();
                 assert_eq!(g["recovery"].is_object(), grass != Preset::Sparse);
-                assert_eq!(g["seeds"].is_object(), grass == Preset::Living);
+                assert_eq!(
+                    g["seeds"].is_object(),
+                    matches!(grass, Preset::Living | Preset::GrassOnly)
+                );
+                assert_eq!(g["moss"].is_object(), grass == Preset::Living);
             }
             let (_, json) = report.rsplit_once("scorched_profile=").unwrap();
             let profile: serde_json::Value = serde_json::from_str(json).unwrap();
@@ -528,6 +537,49 @@ mod tests {
                     "both physical tank hulls must be visible"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn all_three_mats_change_the_hill_pixels_at_kiosk_resolution() {
+        use crate::raster::{RasterOptions, RasterRenderer};
+        for viewport in [Viewport::new(800., 480.), Viewport::new(1024., 768.)] {
+            let raster = |grass| {
+                let scene = ScorchedClient {
+                    profile: None,
+                    state: ScorchedScenario::init(
+                        ScorchedConfig {
+                            grass,
+                            ..Default::default()
+                        },
+                        19,
+                    ),
+                };
+                RasterRenderer::new()
+                    .image_from_frames_with_layout(
+                        &scene.render_frames(viewport),
+                        viewport,
+                        scene.frame_layout(),
+                        RasterOptions::default(),
+                    )
+                    .to_rgb8()
+                    .unwrap()
+            };
+            let control = raster(Preset::GrassOnly);
+            let mixed = raster(Preset::Living);
+            // Compare with the same grass and terrain. Look for a distinct
+            // patch of green in each third, even at the smaller resolution.
+            let mut changed = [0; 3];
+            let width = mixed.width() as usize;
+            for (i, (a, b)) in control.as_slice().iter().zip(mixed.as_slice()).enumerate() {
+                if a != b && b.g > b.r && b.g > b.b {
+                    changed[3 * (i % width) / width] += 1;
+                }
+            }
+            assert!(
+                changed.iter().all(|n| *n >= 2),
+                "{changed:?} at {viewport:?}"
+            );
         }
     }
 

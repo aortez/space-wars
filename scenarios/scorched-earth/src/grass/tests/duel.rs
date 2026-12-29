@@ -19,7 +19,9 @@ fn ordinary_seeds_start_sparse_and_leave_initial_tanks_and_dirt_alone() {
             let field = s.grass().unwrap();
             assert!(field.armed() && s.grass_experiment().is_none());
             assert_eq!(field.patches.len(), PATCHES, "{shape:?} {seed}");
-            assert_eq!(total(&observed(&s)), [252; 3]);
+            let bed = field.moss.as_ref().unwrap();
+            assert_eq!(bed.patches.len(), PATCHES, "{shape:?} {seed}");
+            assert_eq!(total(&observed(&s)), [324; 3]);
             assert_eq!(
                 s.duel.observe(s.world()).payload,
                 bare.duel.observe(bare.world()).payload
@@ -133,7 +135,12 @@ fn a_late_shell_turns_a_win_into_a_draw_and_wreckage_crushes_grass_before_regrow
 }
 
 fn assert_fresh(s: &ScorchedState) {
-    let fresh = ScorchedState::new(s.config, s.seed);
+    let mut fresh = ScorchedState::new(s.config, s.seed);
+    fresh.set_seat_labels(s.seat_labels.clone());
+    assert_eq!(
+        ScorchedScenario::render_frame(s),
+        ScorchedScenario::render_frame(&fresh)
+    );
     assert_eq!(s.tick, 0);
     assert_eq!(s.observation_hash(), fresh.observation_hash());
     assert_eq!(
@@ -228,4 +235,122 @@ fn labs_use_their_own_terrain_and_return_to_a_fresh_duel() {
     }
     let lab = ScorchedState::terrain_trial(Landscape::Quarry, 42);
     assert!(lab.grass().is_none());
+}
+
+#[test]
+fn after_a_win_or_draw_only_the_surviving_mat_can_spread() {
+    for (seed, result, purchase) in [(19, Some(0), 25), (455, None, 45)] {
+        let mut s = client(seed);
+        s.command(Command::Demo);
+        s.command(Command::Reset);
+        let mut balance = qualification::Balance::new(&s);
+        for _ in 1..purchase {
+            balance.advance(&mut s);
+        }
+        assert!(!s.fighting());
+        assert_eq!(s.winner(), result);
+        let shots = s.shots;
+        let before = observed(&s);
+        let field = s.grass().unwrap();
+        let bed = field.moss.as_ref().unwrap();
+        let survivor = bed.patches[2].organism;
+        let live = |t: &&Tissue| t.role == Role::Moss && t.health > 0;
+        assert!(
+            before
+                .tissues
+                .iter()
+                .filter(live)
+                .all(|t| t.organism == survivor)
+        );
+        if seed == 19 {
+            assert_eq!(before.grass_seeds.sprouted, 1);
+        }
+        let frozen = field.inspection();
+        let frame = ScorchedScenario::render_frame(&s);
+        ScorchedScenario::step(&mut s, &[], Duration::ZERO);
+        assert_eq!(s.grass().unwrap().inspection(), frozen);
+        assert_eq!(ScorchedScenario::render_frame(&s), frame);
+        let mut replay = s.clone();
+        let after = balance.advance(&mut s);
+        let bed = s.grass().unwrap().moss.as_ref().unwrap();
+        let decision = bed.last.decisions.last().unwrap();
+        let parent = transfers::cell(&before, decision.parent);
+        assert_eq!(parent.organism, survivor);
+        assert!(parent.health > 0 && parent.support.is_some());
+        let child = after
+            .tissues
+            .iter()
+            .filter(live)
+            .find(|t| t.cell == decision.cell && t.support == parent.support)
+            .unwrap();
+        assert_eq!(child.organism, survivor);
+        assert!(!before.tissues.iter().any(|t| t.id == child.id));
+        assert!(after.connections.contains(&(parent.id, child.id)));
+        assert_eq!(decision.cost, [20; 3]);
+        assert!(after.ledger.growth.iter().all(|n| *n >= 20));
+        for _ in 0..8 {
+            let o = balance.advance(&mut s);
+            assert!(
+                o.tissues
+                    .iter()
+                    .filter(live)
+                    .all(|t| t.organism == survivor)
+            );
+        }
+        steps(&mut replay, 9 * FIXED_HZ);
+        assert_eq!(observed(&s), observed(&replay));
+        assert_eq!(
+            s.grass().unwrap().inspection(),
+            replay.grass().unwrap().inspection()
+        );
+        assert_eq!(
+            ScorchedScenario::render_frame(&s),
+            ScorchedScenario::render_frame(&replay)
+        );
+        assert_eq!((s.winner(), s.shots), (result, shots));
+    }
+}
+
+#[test]
+fn a_live_cushion_follows_the_crater_dirt_even_when_its_neighbors_die() {
+    let mut s = client(54);
+    s.command(Command::Demo);
+    s.command(Command::Reset);
+    let mut shade = false;
+    for _ in 0..17 {
+        steps(&mut s, FIXED_HZ);
+        let g = s.grass().unwrap();
+        shade |= g.observe().tissues.iter().any(|t| {
+            t.role == Role::Moss
+                && t.shade_ticks > 0
+                && g.sunlight(t.id)
+                    .is_some_and(|sun| sun.first_blocker.is_some())
+        });
+    }
+    assert!(shade);
+    let g = s.grass().unwrap();
+    let o = g.observe();
+    let mat = &g.moss.as_ref().unwrap().patches[1];
+    let survivor = o
+        .tissues
+        .iter()
+        .find(|t| t.organism == mat.organism && t.health > 0)
+        .unwrap();
+    assert!(
+        survivor
+            .support
+            .is_some_and(|soil| soil.body != GROUND.value())
+    );
+    assert!(g.carriers.mats[&survivor.id].loose);
+    assert!(o.ledger.surfaces[&survivor.id].eligible);
+    for id in &mat.tissues {
+        assert_eq!(transfers::cell(&o, *id).health, 0);
+    }
+    let snapshot = g.inspection();
+    for command in [Command::Select, Command::Demo, Command::CpuDrive] {
+        s.command(command);
+        assert_eq!(s.grass().unwrap().inspection(), snapshot);
+    }
+    s.command(Command::Reset);
+    assert_fresh(&s);
 }

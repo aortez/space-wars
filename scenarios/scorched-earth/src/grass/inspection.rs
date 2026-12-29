@@ -115,6 +115,7 @@ impl Trial {
             let i = Role::Moss.index();
             let decisions = &bed.last.decisions;
             report["moss"] = json!({
+                "target":PATCHES, "skipped":PATCHES-bed.patches.len(),
                 "placement":bed.placement, "patches":bed.patches, "simultaneous":bed.simultaneous,
                 "interval":bed.policy.as_ref().map(|p|p.traits.growth_interval_ticks),
                 "limit":bed.policy.as_ref().map(|p|p.traits.max_tissues),

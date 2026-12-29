@@ -38,6 +38,8 @@
 # duel at seed 19. They use temporary settings and run through the aftermath.
 # scorched-recover and scorched-recover-round follow a real release on seed
 # 455. scorched-established repeats the same Angular duel without rooting.
+# Seed 19 also compares today's flowering grass alone (scorched-grass-only)
+# with the ordinary duel (scorched-mixed, or scorched-mixed-round).
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -59,7 +61,7 @@ if [[ -n "$preset" ]]; then
   setting=match_atmospheres
   expected=${preset##*-}
   case "$preset" in
-    scorched-bare|scorched-grass|scorched-round)
+    scorched-bare|scorched-grass|scorched-round|scorched-grass-only|scorched-mixed|scorched-mixed-round)
       [[ "$seed" == 19 && "$simulation" == direct ]]
       scenario=scorched-earth ;;
     scorched-established|scorched-recover|scorched-recover-round)
@@ -174,6 +176,7 @@ install -d -m 0755 "$dropin_dir"
     echo "Environment=SPACEWARS_SCORCHED_PROFILE=1"
     case "$preset" in
       scorched-bare) echo "Environment=SPACEWARS_SCORCHED_TRIAL=bare" ;;
+      scorched-grass-only) echo "Environment=SPACEWARS_SCORCHED_TRIAL=grass-only" ;;
       scorched-recover|scorched-recover-round)
         echo "Environment=SPACEWARS_SCORCHED_TRIAL=rooting" ;;
       scorched-established|scorched-grass|scorched-round)
@@ -218,6 +221,14 @@ if [[ "$scenario" == scorched-earth ]]; then
   grep -q '^scorched_profile=' "$out/manual.txt"
   if [[ "$preset" == scorched-bare ]]; then
     if grep -q '^scorched_grass=' "$out/manual.txt"; then exit 1; fi
+  elif [[ "$preset" == scorched-mixed* || "$preset" == scorched-grass-only ]]; then
+    grep -q '^scorched_grass=.*"seeds":' "$out/manual.txt"
+    grep -q '^scorched_grass=.*"recovery":' "$out/manual.txt"
+    if [[ "$preset" == scorched-mixed* ]]; then
+      grep -q '^scorched_grass=.*"moss":' "$out/manual.txt"
+    elif grep -q '^scorched_grass=.*"moss":' "$out/manual.txt"; then
+      exit 1
+    fi
   else
     grep -q '^scorched_grass=' "$out/manual.txt"
     # Both historical comparisons isolate growth without seed dispersal.

@@ -351,9 +351,19 @@ fn kill_last_root(s: &mut ScorchedState) {
 
 #[test]
 fn manual_fire_can_end_a_patch_for_the_rest_of_a_duel_and_its_aftermath() {
+    shoot_last_root(
+        Preset::GrassOnly,
+        &[Role::Root, Role::Shoot, Role::Runner],
+        0,
+    );
+    shoot_last_root(Preset::Living, &[Role::Root], 3);
+}
+
+fn shoot_last_root(grass: Preset, child_losses: &[Role], moss_losses: usize) {
     let mut s = ScorchedState::new(
         ScorchedConfig {
             shape: GrainShape::Round,
+            grass,
             two_player: true,
             ..Default::default()
         },
@@ -375,8 +385,14 @@ fn manual_fire_can_end_a_patch_for_the_rest_of_a_duel_and_its_aftermath() {
         .filter(|t| t.organism == child && s.grass().unwrap().broken(t.id))
         .map(|t| t.role)
         .collect();
-    assert_eq!(killed, [Role::Root, Role::Shoot, Role::Runner]);
-    assert_eq!(stats(&s).failures, 2 + killed.len() as u64);
+    assert_eq!(killed, child_losses);
+    let mats = before
+        .tissues
+        .iter()
+        .filter(|t| t.role == Role::Moss && s.grass().unwrap().broken(t.id))
+        .count();
+    assert_eq!(mats, moss_losses);
+    assert_eq!(stats(&s).failures, (2 + killed.len() + mats) as u64);
 
     s.set_two_player(false);
     play_to_result(&mut s);
