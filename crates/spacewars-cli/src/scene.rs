@@ -645,6 +645,9 @@ fn execute_live_beat(
             text,
             ttl_ms,
             style,
+            wait,
+            hold_seconds,
+            ..
         } => {
             let mut req = SceneSayRequest::new(actor.clone(), text.clone(), *ttl_ms);
             req.style = *style;
@@ -655,6 +658,12 @@ fn execute_live_beat(
                     capped_deadline(Duration::from_secs(3), overall_deadline)?,
                 )
                 .map_err(|e| control_error(e, json))?;
+            if *wait {
+                let dur = hold_seconds
+                    .map(Duration::from_secs_f32)
+                    .unwrap_or_else(|| Duration::from_millis(u64::from(*ttl_ms)));
+                sleep_checking_revision(client, revision, dur, overall_deadline, json)?;
+            }
             Ok(())
         }
         StageBeat::Clear { actor } => {

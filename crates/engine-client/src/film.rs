@@ -3,8 +3,9 @@
 //! Steps any supported Spacewars scenario deterministically at 60 Hz in-process
 //! without Xvfb or desktop display servers, composites full-window title cards
 //! and bottom narrator subtitles through Slint's `MinimalSoftwareWindow`, mixes
-//! `espeak-ng` narration audio on an exact-duration 22,050 Hz PCM16 timeline,
-//! and writes an atomic H.264/AAC MP4 outside Git repositories.
+//! Piper neural or `espeak-ng` narration and voiced character audio on an
+//! exact-duration 22,050 Hz PCM16 timeline, and writes an atomic H.264/AAC MP4
+//! outside Git repositories.
 
 use std::env;
 use std::fs;
@@ -43,9 +44,21 @@ pub(crate) struct Options {
     #[arg(long, value_name = "FPS", requires = "film", value_parser = parse_film_fps)]
     pub film_fps: Option<u32>,
 
-    /// Disable spoken espeak-ng narration (retaining subtitle bar & readable holds).
+    /// Disable spoken TTS narration & character voice audio (retaining subtitle bar & holds).
     #[arg(long, requires = "film")]
     pub film_no_narration: bool,
+
+    /// Offline TTS backend for narration & voiced speech bubbles (auto, piper, or espeak-ng).
+    #[arg(long, value_name = "BACKEND", value_parser = parse_film_tts)]
+    pub film_tts: Option<audio::FilmTtsBackend>,
+
+    /// Explicit path to a Piper TTS executable (overrides SPACEWARS_PIPER_BIN).
+    #[arg(long, value_name = "PATH")]
+    pub film_piper_bin: Option<PathBuf>,
+
+    /// Explicit path to a Piper `.onnx` voice model (overrides SPACEWARS_PIPER_MODEL).
+    #[arg(long, value_name = "ONNX")]
+    pub film_piper_model: Option<PathBuf>,
 
     /// Allow overwriting an existing file passed to --film-output.
     #[arg(long, requires = "film")]
@@ -92,9 +105,43 @@ fn parse_film_fps(raw: &str) -> Result<u32, String> {
     }
 }
 
+fn parse_film_tts(raw: &str) -> Result<audio::FilmTtsBackend, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(audio::FilmTtsBackend::Auto),
+        "piper" => Ok(audio::FilmTtsBackend::Piper),
+        "espeak" | "espeak-ng" => Ok(audio::FilmTtsBackend::Espeak),
+        other => Err(format!(
+            "unsupported --film-tts {other:?}; choose from auto, piper, or espeak-ng"
+        )),
+    }
+}
+
+fn build_film_schema_json(options: &Options) -> serde_json::Value {
+    let mut guide = StagePlayScript::schema_guide();
+    let tts_cfg = audio::TtsConfig::from_env_and_args(
+        options.film_tts.unwrap_or_default(),
+        options.film_piper_bin.clone(),
+        options.film_piper_model.clone(),
+    );
+    let avail = audio::discover_tts(&tts_cfg);
+    let piper_voices: Vec<&str> = avail.piper_voices.iter().map(|m| m.name.as_str()).collect();
+    if let Some(obj) = guide.as_object_mut() {
+        obj.insert(
+            "available_tts".into(),
+            serde_json::json!({
+                "default_backend": avail.default_backend,
+                "piper_available": avail.piper_binary.is_some() && !piper_voices.is_empty(),
+                "piper_voices": piper_voices,
+                "espeak_prefix_example": "espeak:en-us+f3",
+            }),
+        );
+    }
+    guide
+}
+
 pub(crate) fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if options.film_schema {
-        let guide = StagePlayScript::schema_guide();
+        let guide = build_film_schema_json(options);
         println!("{}", serde_json::to_string_pretty(&guide)?);
         return Ok(());
     }
@@ -172,6 +219,24 @@ fn run_film_pipeline(
     )
     .map_err(FilmPipelineError::Early)?;
 
+    let tts_cfg = audio::TtsConfig::from_env_and_args(
+        options.film_tts.unwrap_or_default(),
+        options.film_piper_bin.clone(),
+        options.film_piper_model.clone(),
+    );
+    let mut narrator = if script.narration.enabled {
+        audio::SystemNarrator::new(resolved.temp_dir.path(), tts_cfg)
+            .map_err(FilmPipelineError::Early)?
+    } else {
+        audio::SystemNarrator::new(
+            resolved.temp_dir.path(),
+            audio::TtsConfig {
+                backend: audio::FilmTtsBackend::Espeak,
+                ..Default::default()
+            },
+        )
+        .map_err(FilmPipelineError::Early)?
+    };
     let encoder = encode::VideoEncoder::spawn(
         script.width,
         script.height,
@@ -181,7 +246,6 @@ fn run_film_pipeline(
     .map_err(FilmPipelineError::Early)?;
     let mut sink = runner::SlintFilmSink::new(script.width, script.height, encoder)
         .map_err(FilmPipelineError::Early)?;
-    let mut narrator = audio::EspeakNarrator::new(resolved.temp_dir.path());
 
     let mut outcome = runner::run_stage_script(&script, &mut sink, &mut narrator)
         .map_err(FilmPipelineError::Early)?;
@@ -324,4 +388,24 @@ fn print_outcome(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn film_schema_includes_available_tts_and_pacing_rules() {
+        let opts = Options {
+            film_tts: Some(audio::FilmTtsBackend::Espeak),
+            ..Default::default()
+        };
+        let schema = build_film_schema_json(&opts);
+        assert!(schema["pacing_rules"].is_array());
+        let tts = &schema["available_tts"];
+        assert_eq!(tts["default_backend"], "espeak-ng");
+        assert!(tts["piper_available"].is_boolean());
+        assert!(tts["piper_voices"].is_array());
+        assert_eq!(tts["espeak_prefix_example"], "espeak:en-us+f3");
+    }
 }

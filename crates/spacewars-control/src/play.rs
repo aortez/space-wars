@@ -607,8 +607,24 @@ fn validate_voice_name(raw: &str, field: &str) -> Result<(), ProtocolError> {
             "{field} must be 1..={STAGE_MAX_VOICE_CHARS} characters"
         )));
     }
-    if trimmed.starts_with('-')
-        || !trimmed
+    let name = if let Some((prefix, rest)) = trimmed.split_once(':') {
+        if !matches!(prefix, "piper" | "espeak") {
+            return Err(ProtocolError::InvalidInput(format!(
+                "{field} {raw:?} has unsupported voice prefix {prefix:?} (expected 'piper:' or 'espeak:')"
+            )));
+        }
+        if rest.is_empty() {
+            return Err(ProtocolError::InvalidInput(format!(
+                "{field} {raw:?} must include a voice name after '{prefix}:'"
+            )));
+        }
+        rest
+    } else {
+        trimmed
+    };
+    if name.starts_with('-')
+        || name.contains("..")
+        || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'.'))
     {
@@ -1181,7 +1197,8 @@ pub enum StageBeat {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         save_lease_as: Option<String>,
     },
-    /// Attach (or clear when `text` is empty) an in-world speech bubble above an actor.
+    /// Attach (or clear when `text` is empty) an in-world speech bubble above an
+    /// actor, with optional spoken character voice and blocking turn pacing.
     Say {
         actor: String,
         text: String,
@@ -1189,6 +1206,14 @@ pub enum StageBeat {
         ttl_ms: u32,
         #[serde(default)]
         style: SpeechBubbleStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rate_wpm: Option<u16>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hold_seconds: Option<f32>,
     },
     /// Clear one actor's lease or all active leases (`actor = None`).
     Clear {
@@ -1298,6 +1323,9 @@ impl StagePlayScript {
         }
         if self.narration.enabled {
             features.push("spoken narration audio");
+            if self.beats.iter().any(beat_has_character_voice) {
+                features.push("spoken character dialogue audio");
+            }
         }
         features
     }
@@ -1574,6 +1602,10 @@ impl StagePlayScript {
                 text,
                 ttl_ms,
                 style: _,
+                voice,
+                rate_wpm,
+                wait,
+                hold_seconds,
             } => {
                 if !capabilities.say {
                     return Err(ProtocolError::InvalidInput(format!(
@@ -1586,17 +1618,62 @@ impl StagePlayScript {
                         "beat {index}: say actor must not be empty"
                     )));
                 }
+                if in_parallel && (*wait || hold_seconds.is_some()) {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: say beat inside parallel cannot set wait or hold_seconds; place a hold beat after parallel instead"
+                    )));
+                }
                 let trimmed = text.trim();
+                if text.contains('\0') {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: say text must not contain NUL characters"
+                    )));
+                }
                 if trimmed.chars().count() > SPEECH_MAX_CHARS {
                     return Err(ProtocolError::InvalidInput(format!(
                         "beat {index}: say text exceeds {SPEECH_MAX_CHARS} characters"
                     )));
                 }
-                if !trimmed.is_empty() && !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(ttl_ms)
-                {
+                if trimmed.is_empty() {
+                    if voice.is_some() || rate_wpm.is_some() || *wait || hold_seconds.is_some() {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "beat {index}: empty say beat (bubble clear) cannot set voice, rate_wpm, wait, or hold_seconds"
+                        )));
+                    }
+                } else if !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(ttl_ms) {
                     return Err(ProtocolError::InvalidInput(format!(
                         "beat {index}: say ttl_ms {ttl_ms} out of range ({SPEECH_MIN_TTL_MS}..={SPEECH_MAX_TTL_MS})"
                     )));
+                }
+                if let Some(voice_name) = voice {
+                    validate_voice_name(voice_name, &format!("beat {index}: say voice"))?;
+                }
+                if let Some(rate) = rate_wpm {
+                    if voice.is_none() {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "beat {index}: say rate_wpm requires say voice"
+                        )));
+                    }
+                    if !(STAGE_NARRATION_MIN_WPM..=STAGE_NARRATION_MAX_WPM).contains(rate) {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "beat {index}: say rate_wpm {rate} out of range ({STAGE_NARRATION_MIN_WPM}..={STAGE_NARRATION_MAX_WPM})"
+                        )));
+                    }
+                }
+                if let Some(hold) = hold_seconds {
+                    if !*wait {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "beat {index}: say hold_seconds requires wait=true"
+                        )));
+                    }
+                    if !hold.is_finite()
+                        || !(STAGE_MIN_CAPTION_HOLD_SECONDS..=STAGE_MAX_CAPTION_HOLD_SECONDS)
+                            .contains(hold)
+                    {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "beat {index}: say hold_seconds {hold} out of range ({STAGE_MIN_CAPTION_HOLD_SECONDS}..={STAGE_MAX_CAPTION_HOLD_SECONDS})"
+                        )));
+                    }
                 }
             }
             StageBeat::Clear { actor } => {
@@ -1680,6 +1757,7 @@ impl StagePlayScript {
                 let mut lease_actors: Vec<Option<&str>> = Vec::new();
                 let mut clear_actors: Vec<Option<&str>> = Vec::new();
                 let mut say_actors: Vec<&str> = Vec::new();
+                let mut voiced_say_count = 0usize;
                 let mut brain_actors: Vec<&str> = Vec::new();
                 let mut trigger_events: BTreeSet<&'static str> = BTreeSet::new();
 
@@ -1728,7 +1806,7 @@ impl StagePlayScript {
                             lease_actors.push(actor.as_deref());
                             clear_actors.push(actor.as_deref());
                         }
-                        StageBeat::Say { actor, .. } => {
+                        StageBeat::Say { actor, voice, .. } => {
                             let clear_conflict =
                                 clear_actors.iter().any(|existing| match existing {
                                     None => true,
@@ -1740,6 +1818,14 @@ impl StagePlayScript {
                                 return Err(ProtocolError::InvalidInput(format!(
                                     "beat {index}: conflicting say/clear beat for actor {actor:?} inside parallel"
                                 )));
+                            }
+                            if voice.is_some() {
+                                voiced_say_count += 1;
+                                if voiced_say_count > 1 {
+                                    return Err(ProtocolError::InvalidInput(format!(
+                                        "beat {index}: at most one voiced say beat is allowed inside parallel; serialize turns with say.wait=true or hold beats"
+                                    )));
+                                }
                             }
                             say_actors.push(actor);
                         }
@@ -1962,6 +2048,10 @@ impl StagePlayScript {
                             text: "Good evening, Crow! Ready for the show?".into(),
                             ttl_ms: 3_500,
                             style: SpeechBubbleStyle::Speech,
+                            voice: None,
+                            rate_wpm: None,
+                            wait: false,
+                            hold_seconds: None,
                         },
                     ],
                 },
@@ -1985,6 +2075,10 @@ impl StagePlayScript {
                             text: "Always! Best seat in the house!".into(),
                             ttl_ms: 3_200,
                             style: SpeechBubbleStyle::Shout,
+                            voice: None,
+                            rate_wpm: None,
+                            wait: false,
+                            hold_seconds: None,
                         },
                     ],
                 },
@@ -2055,12 +2149,18 @@ impl StagePlayScript {
                 "caption: { type, text, voice?, rate_wpm?, wait?=true, hold_seconds? }",
                 "trigger: { type, event, crow_count?(1..=4), flat_stage?(duck), entry_side?(left|right, duck) }",
                 "direct: { type, actor, goal: { directive, target, ttl_ms?, weapons_free?, arrival_radius?, stand_off?, face?, emote?, narrow?, brightness? }, save_lease_as? }",
-                "say: { type, actor, text, ttl_ms?=4000, style?=\"speech\"|\"thought\"|\"shout\" }",
+                "say: { type, actor, text, ttl_ms?=4000, style?=\"speech\"|\"thought\"|\"shout\", voice?, rate_wpm?, wait?=false, hold_seconds? }",
                 "clear: { type, actor? }",
                 "brain: { type, actor, brain }",
                 "wait: { type, condition: { all?, any?, actor?, actor_present?, actor_absent?, lease_ref?, lease_status?, posture?, controller?, brain?, event_kind?, event_idle?, clock_lifecycle?, clock_phase?, planet_id?, planet_owner?, match_over? }, timeout_seconds?=20.0, label? }",
                 "hold: { type, seconds }",
                 "parallel: { type, beats: [trigger|direct|say|clear|brain] }"
+            ],
+            "pacing_rules": [
+                "Never put sequential dialogue turns back-to-back without pacing: set wait=true on standalone say beats (which holds for the turn and clears that bubble cleanly before the next speaker), or place a hold beat (typically 2.0-3.5s) after a parallel { direct + say } beat before the next speaker replies.",
+                "Use parallel with two silent say beats only when deliberate simultaneous crosstalk is intended.",
+                "Keep actor leases alive across multi-beat acts (long ttl_ms or renewed perch/hold leases) so native autonomy does not wander actors off their marks mid-scene.",
+                "Optional say.voice speaks character bubbles aloud (accepts installed Piper voice names or 'espeak:<voice>' such as 'espeak:en-us+f3') without replacing the bottom narrator subtitle bar, synchronizing bubble visibility with the spoken audio interval."
             ],
             "director_targets": [
                 "{ kind: \"point\", pos: [x, y] }",
@@ -2080,8 +2180,9 @@ impl StagePlayScript {
                     "scale": "Aspect-dependent arena (roughly x in -68..68 m at 16:9; digits span roughly y in -18..18 m). Inspect arena_bounds, floor_y, and digits in live scene state for exact bounds.",
                     "tips": [
                         "Co-stage duck + crow with parallel trigger beats (flat_stage: true on duck) and wait on actor_present.",
-                        "Use floor(x) for grounded duck marks, digit(0..3) for crow perches, exit(left|right|auto) for departures, and clock.lamp:left|right with follow/narrow/brightness for spotlights.",
-                        "Keep goal.ttl_ms >= wait.timeout_seconds * 1000 (with margin) whenever waiting on lease_status='arrived'."
+                        "Use floor(x) for grounded duck marks AND to land crows right on the floor beside the duck, digit(0..3) for crow perches, exit(left|right|auto) for departures, and clock.lamp:left|right with follow/narrow/brightness for spotlights.",
+                        "For synchronized dances, combine floor(x) marks (arrival_radius ~1.0-1.5 m), face flips, emote beats (hop, dive, flap, look), and aerial crow cross-overs between floor(x) and digit(0..3).",
+                        "Keep goal.ttl_ms >= wait.timeout_seconds * 1000 (with margin) whenever waiting on lease_status='arrived', and keep perch/hold TTLs long enough across dialogue beats so actors stay on mark."
                     ]
                 },
                 "spacewars": {
@@ -2140,6 +2241,8 @@ pub struct FilmResult {
     pub height: u32,
     pub fps: u32,
     pub narrated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narration_backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narration_voice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2223,6 +2326,14 @@ fn validate_alias(alias: &str, beat_index: usize) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+fn beat_has_character_voice(beat: &StageBeat) -> bool {
+    match beat {
+        StageBeat::Say { voice, .. } => voice.is_some(),
+        StageBeat::Parallel { beats } => beats.iter().any(beat_has_character_voice),
+        _ => false,
+    }
+}
+
 fn validate_display_text(
     raw: &str,
     field: &str,
@@ -2279,6 +2390,11 @@ mod tests {
         assert!(guide["scenario_guides"]["clock"]["actors"].is_array());
         assert!(guide["scenario_guides"]["spacewars"]["tips"].is_array());
         assert!(guide["scenario_guides"]["spaceling-lab"]["actors"].is_array());
+        assert!(
+            guide["pacing_rules"]
+                .as_array()
+                .is_some_and(|rules| rules.len() >= 3)
+        );
         let example_json = serde_json::to_string(&guide["example"]).unwrap();
         assert!(
             !example_json.contains("\"event_idle\":false"),
@@ -2573,6 +2689,10 @@ mod tests {
             text: "Hi".into(),
             ttl_ms: 1000,
             style: SpeechBubbleStyle::Speech,
+            voice: None,
+            rate_wpm: None,
+            wait: false,
+            hold_seconds: None,
         });
         assert!(pizza.validate().is_err());
 
@@ -2597,6 +2717,10 @@ mod tests {
                     text: "Engaging!".into(),
                     ttl_ms: 2000,
                     style: SpeechBubbleStyle::Shout,
+                    voice: None,
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: None,
                 },
                 StageBeat::Wait {
                     condition: Box::new(StageWaitCondition {
@@ -2919,6 +3043,10 @@ mod tests {
                     text: "Hello!".into(),
                     ttl_ms: 2000,
                     style: SpeechBubbleStyle::Speech,
+                    voice: None,
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: None,
                 },
                 StageBeat::Clear { actor: None },
             ],
@@ -2935,6 +3063,10 @@ mod tests {
                     text: "Caw!".into(),
                     ttl_ms: 2000,
                     style: SpeechBubbleStyle::Shout,
+                    voice: None,
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: None,
                 },
             ],
         }];
@@ -3010,5 +3142,141 @@ mod tests {
             }
             .matches(&state, &bindings)
         );
+    }
+
+    #[test]
+    fn say_voice_wait_and_prefix_validation_rules() {
+        let mut play = StagePlayScript::example_clock_play();
+        play.beats = vec![
+            StageBeat::Say {
+                actor: "clock.duck".into(),
+                text: "Quack!".into(),
+                ttl_ms: 2500,
+                style: SpeechBubbleStyle::Speech,
+                voice: Some("espeak:en-us+f3".into()),
+                rate_wpm: Some(150),
+                wait: true,
+                hold_seconds: Some(2.0),
+            },
+            StageBeat::Say {
+                actor: "clock.crow:0".into(),
+                text: "Caw!".into(),
+                ttl_ms: 2500,
+                style: SpeechBubbleStyle::Shout,
+                voice: Some("piper:en_GB-northern_english_male-medium".into()),
+                rate_wpm: None,
+                wait: true,
+                hold_seconds: None,
+            },
+        ];
+        play.validate().expect("valid voiced blocking say turns");
+
+        // Invalid voice prefix and path traversal rejected.
+        for bad_voice in ["unknown:en-us", "piper:", "piper:-w", "en_US..evil", "-x"] {
+            let mut bad = play.clone();
+            bad.beats = vec![StageBeat::Say {
+                actor: "clock.duck".into(),
+                text: "Hi".into(),
+                ttl_ms: 2000,
+                style: SpeechBubbleStyle::Speech,
+                voice: Some(bad_voice.into()),
+                rate_wpm: None,
+                wait: false,
+                hold_seconds: None,
+            }];
+            assert!(bad.validate().is_err(), "should reject voice {bad_voice:?}");
+        }
+
+        // wait=true inside Parallel rejected.
+        let mut par_wait = play.clone();
+        par_wait.beats = vec![StageBeat::Parallel {
+            beats: vec![StageBeat::Say {
+                actor: "clock.duck".into(),
+                text: "Hi".into(),
+                ttl_ms: 2000,
+                style: SpeechBubbleStyle::Speech,
+                voice: None,
+                rate_wpm: None,
+                wait: true,
+                hold_seconds: None,
+            }],
+        }];
+        assert!(par_wait.validate().is_err());
+
+        // Two voiced say beats inside one Parallel rejected.
+        let mut par_two_voiced = play.clone();
+        par_two_voiced.beats = vec![StageBeat::Parallel {
+            beats: vec![
+                StageBeat::Say {
+                    actor: "clock.duck".into(),
+                    text: "One".into(),
+                    ttl_ms: 2000,
+                    style: SpeechBubbleStyle::Speech,
+                    voice: Some("espeak:en-us".into()),
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: None,
+                },
+                StageBeat::Say {
+                    actor: "clock.crow:0".into(),
+                    text: "Two".into(),
+                    ttl_ms: 2000,
+                    style: SpeechBubbleStyle::Speech,
+                    voice: Some("espeak:en-gb".into()),
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: None,
+                },
+            ],
+        }];
+        assert!(par_two_voiced.validate().is_err());
+
+        // rate_wpm without voice, hold_seconds without wait, or wait on bubble-clear rejected.
+        for invalid_say in [
+            StageBeat::Say {
+                actor: "clock.duck".into(),
+                text: "Hi".into(),
+                ttl_ms: 2000,
+                style: SpeechBubbleStyle::Speech,
+                voice: None,
+                rate_wpm: Some(150),
+                wait: false,
+                hold_seconds: None,
+            },
+            StageBeat::Say {
+                actor: "clock.duck".into(),
+                text: "Hi".into(),
+                ttl_ms: 2000,
+                style: SpeechBubbleStyle::Speech,
+                voice: None,
+                rate_wpm: None,
+                wait: false,
+                hold_seconds: Some(1.5),
+            },
+            StageBeat::Say {
+                actor: "clock.duck".into(),
+                text: "bad\0text".into(),
+                ttl_ms: 2000,
+                style: SpeechBubbleStyle::Speech,
+                voice: Some("espeak:en-us".into()),
+                rate_wpm: None,
+                wait: false,
+                hold_seconds: None,
+            },
+            StageBeat::Say {
+                actor: "clock.duck".into(),
+                text: String::new(),
+                ttl_ms: 2000,
+                style: SpeechBubbleStyle::Speech,
+                voice: None,
+                rate_wpm: None,
+                wait: true,
+                hold_seconds: None,
+            },
+        ] {
+            let mut bad = play.clone();
+            bad.beats = vec![invalid_say];
+            assert!(bad.validate().is_err());
+        }
     }
 }
