@@ -1,6 +1,8 @@
 use super::*;
 use crate::grass::tests::{steps, total};
 
+mod cuts;
+
 fn fixture() -> ScorchedState {
     ScorchedState::evergreen_trial(GrainShape::Hexagon, 320)
 }
@@ -100,7 +102,8 @@ fn both_specimens_bring_the_captured_tissue_and_pay_for_their_next_thirty_ticks(
             .sum::<f32>();
         assert!((s.physics.body_mass(p.plate).unwrap() - plate_mass).abs() < 0.001);
         let env = biology::Habitat::new(
-            &hill,
+            Land::new(&s.duel, s.world()),
+            p.plate,
             Frame::of(&s.physics, p.plate),
             &s.grass().unwrap().carriers,
         );
@@ -238,7 +241,12 @@ fn both_layers_claim_space_and_share_light() {
     if at.x == 0. {
         at.x += 0.01;
     }
-    let e = biology::Habitat::new(&hill, Frame { at, angle: 0. }, &bed.carriers);
+    let e = biology::Habitat::new(
+        Land::new(&s.duel, s.world()),
+        p.plate,
+        Frame { at, angle: 0. },
+        &bed.carriers,
+    );
     assert!(e.soil([0, 0]).is_some());
     assert!(!e.space_available([0, 0], Role::Root, 1));
     for role in [Role::Shoot, Role::Moss] {
@@ -260,7 +268,7 @@ fn both_layers_claim_space_and_share_light() {
         );
     }
     // Probe the edge of a needle fan, clear of the opaque wood.
-    let (mut crown, _) = g.canopy(&hill, &bed.carriers);
+    let (mut crown, _) = g.canopy(Land::new(&s.duel, s.world()), &bed.carriers);
     let highest = crown
         .disks
         .iter()

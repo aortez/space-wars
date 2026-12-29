@@ -6,6 +6,7 @@ use engine_core::plants::{
     tree::{self, Conifer, Senses, Tree},
 };
 use engine_rapier::{
+    grass::transfer::{Sample, Transfers},
     plant_light::TerrainCanopy,
     tree as structure,
     world::{JointId, JointRole},
@@ -15,6 +16,7 @@ use transfer::vector as cell;
 
 mod biology;
 mod physics;
+mod support;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +37,7 @@ pub(crate) fn needle_radius(t: &Tissue) -> f32 {
 pub(crate) struct Grove {
     pub(crate) trees: Vec<Pine>,
     placement: Placement,
+    pub(crate) cuts: u8,
 }
 
 #[derive(Clone)]
@@ -49,6 +52,7 @@ pub(crate) struct Pine {
     pub(crate) roots: Vec<Tissue>,
     pub(crate) root_links: Vec<(u64, u64)>,
     pub(crate) anchors: BTreeMap<u64, JointId>,
+    trace: Transfers,
     pulled: BTreeSet<u64>,
     pub(crate) balance: tree::Balance,
     pub(crate) shaded: usize,
@@ -143,7 +147,8 @@ impl Grove {
                         soil.terrain.cell_center(CellCoord::new(x, y - depth)),
                     );
                     let env = biology::Habitat::new(
-                        &soil,
+                        Land::new(duel, world),
+                        Pine::plate_id(slot),
                         Frame {
                             at: origin,
                             angle: 0.,
@@ -176,6 +181,7 @@ impl Grove {
         use serde_json::json;
         let trees: Vec<_> = self.trees.iter().map(|p| {
             let o = p.plants.observe();
+            let [hill, pieces, loose] = p.support_counts();
             let stores: plants::Resources = std::array::from_fn(|i| o.tissues.iter().map(|t| t.stores[i]).sum());
             json!({
                 "origin":[p.origin.x,p.origin.y], "age": tree::GROWN_TICK + o.tick, "tick":o.tick,
@@ -183,13 +189,14 @@ impl Grove {
                 "maintenance":o.ledger.maintenance,"growth":o.ledger.growth,"spent":p.spent,
                 "loss":o.ledger.loss,"wood":p.wood.len(), "roots":p.roots.len(), "foliage":p.foliage_count(),
                 "live_wood":p.wood.values().filter(|b| b.alive).count(),
+                "hill":hill, "pieces":pieces, "loose":loose,
                 "anchors":p.anchors.len(),"pulled":p.pulled.len(),"breaks":p.breaks,
                 "mass_kg":p.balance.mass,"lean_mrad":p.balance.lean,
                 "hinge_load":p.balance.hinge_load,"root_load":p.balance.anchor_load,
                 "shaded":p.shaded,"queries":p.queries,"deferred":p.deferred,
             })
         }).collect();
-        json!({"target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
+        json!({"cuts":self.cuts, "target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
             "limits_per_tree":{"wood":MAX_WOOD,"roots":MAX_ROOTS,"foliage":MAX_FOLIAGE,
                 "queries":MAX_FOLIAGE + tree::MAX_PROBES,"organisms":MAX_WOOD+1}})
     }
@@ -212,7 +219,9 @@ impl Pine {
         {
             return None;
         }
-        let support = env.soil.assembly.plant_support();
+        // All tissue cells share the plate's lifetime and meter lattice.
+        // Only the individually traced grips refer to external bodies.
+        let support = env.support;
         let tree = Tree::new(Default::default(), [0, 0], [0, 1], support).ok()?;
         let config = plants::Config {
             max_tissues: MAX_ROOTS + MAX_WOOD + MAX_FOLIAGE,
@@ -222,7 +231,7 @@ impl Pine {
         };
         let mut plants = Plants::new(config, tree::GROWN_SEED).ok()?;
         let imported = plants.admit(stock, [0, 0], Some(support), env).ok()?;
-        Some(Self {
+        let mut pine = Self {
             origin: env.frame.at,
             plate: Self::plate_id(slot),
             plants,
@@ -233,6 +242,7 @@ impl Pine {
             root_links: Vec::new(),
             roots: Vec::new(),
             anchors: BTreeMap::new(),
+            trace: Transfers::default(),
             pulled: BTreeSet::new(),
             balance: Default::default(),
             shaded: 0,
@@ -240,7 +250,28 @@ impl Pine {
             deferred: 0,
             breaks: 0,
             spent: [0; 3],
-        })
+        };
+        pine.trace_growth(env, &pine.plants.observe());
+        Some(pine)
+    }
+
+    pub(crate) fn support_counts(&self) -> [usize; 3] {
+        let mut counts = [0; 3];
+        for s in &self.trace.0 {
+            counts[if s.loose {
+                2
+            } else {
+                usize::from(s.body != GROUND)
+            }] += 1;
+        }
+        counts
+    }
+
+    pub(crate) fn pulled(&self) -> usize {
+        self.pulled.len()
+    }
+    pub(crate) fn breaks(&self) -> u64 {
+        self.breaks
     }
 
     fn foliage_count(&self) -> usize {

@@ -278,6 +278,7 @@ impl Trial {
 
     pub(crate) fn release(
         &mut self,
+        world: &mut PhysicsWorld,
         source: PhysicsId,
         change: &ReleaseCommit,
         loose: &LooseTerrain,
@@ -292,13 +293,26 @@ impl Trial {
                 .extend(change.parent_offsets.iter().skip(change.fragments.len()));
         }
         let grains = || loose.iter().skip(loose.len() - change.new_grains);
+        if let Some(grove) = &mut self.grove {
+            grove.handoff(world, false, |trace| {
+                trace.release(source, change, grains())
+            });
+        }
         self.carriers.moves.release(source, change, grains());
         if let Some(roots) = &mut self.recovery {
             roots.trace.release(source, change, grains());
         }
     }
 
-    pub(crate) fn deposit(&mut self, change: &DepositCommit, field: &Terrain) {
+    pub(crate) fn deposit(
+        &mut self,
+        world: &mut PhysicsWorld,
+        change: &DepositCommit,
+        field: &Terrain,
+    ) {
+        if let Some(grove) = &mut self.grove {
+            grove.handoff(world, true, |trace| trace.deposit(change, field));
+        }
         self.carriers.moves.deposit(change, field);
         if let Some(roots) = &mut self.recovery {
             roots.trace.deposit(change, field);

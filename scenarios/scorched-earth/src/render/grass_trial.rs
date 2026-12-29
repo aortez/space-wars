@@ -11,10 +11,11 @@ const BUTTONS: [(Command, &str); 7] = [
     (Command::Reset, "Reset"),
 ];
 
-const GROVE: [(Command, &str); 5] = [
+const GROVE: [(Command, &str); 6] = [
     (Command::DriveLeft, "Drive left"),
     (Command::DriveRight, "Drive right"),
     (Command::Select, "Switch tank"),
+    (Command::Collapse, "Cut bank"),
     (Command::Shape, "Dirt shape"),
     (Command::Reset, "Reset"),
 ];
@@ -598,7 +599,9 @@ pub(super) fn panels(
 
 fn draw_buttons(frame: &mut RenderFrame, trial: &grass::Trial) {
     for (command, label, at, half) in buttons(trial) {
+        let cuts = trial.grove.as_ref().map(|g| g.cuts);
         let tint = match command {
+            Command::Collapse if cuts == Some(2) => RenderColor::rgb(0.11, 0.16, 0.17),
             Command::Fire => RenderColor::rgb(0.69, 0.23, 0.13),
             Command::Collapse | Command::Barrage if trial.cut_started() => {
                 RenderColor::rgb(0.11, 0.16, 0.17)
@@ -609,7 +612,11 @@ fn draw_buttons(frame: &mut RenderFrame, trial: &grass::Trial) {
         };
         rect(frame, 18, at - half, at + half, tint);
         let caption = match command {
-            Command::Collapse if trial.cut_started() => "Cut done",
+            Command::Collapse if cuts == Some(1) => "Undercut",
+            Command::Collapse if trial.grove.as_ref().is_some_and(|g| g.trees.is_empty()) => {
+                "No trees"
+            }
+            Command::Collapse if trial.cut_started() || cuts == Some(2) => "Cut done",
             Command::Barrage if trial.cut_started() => "Reset first",
             _ => label,
         };

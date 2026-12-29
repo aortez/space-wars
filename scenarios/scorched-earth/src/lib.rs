@@ -367,6 +367,10 @@ impl ScorchedState {
     // Combat and aftermath share one fixed step, including diagnostic forks.
     fn solve(&mut self, drives: &[engine_rapier::world::SurfaceDrive]) {
         self.duel.last_physics = self.physics.step_with_surface_drives(DT, drives);
+        // Retire exhausted grips before any of their carriers can change.
+        if let Some(grove) = self.duel.grass.as_mut().and_then(|g| g.grove.as_mut()) {
+            grove.after_step(&mut self.physics);
+        }
         self.duel.move_grass(&self.physics);
         self.duel.finish_step(
             &mut self.physics,
@@ -412,7 +416,9 @@ impl ScorchedState {
         if let Some(trial) = self.grass_experiment() {
             match command {
                 Command::Barrage if trial.grove.is_some() => {}
-                Command::Collapse if trial.grove.is_some() => return,
+                Command::Collapse if trial.grove.is_some() => {
+                    return self.duel.undermine(&mut self.physics);
+                }
                 Command::Barrage => return self.duel.arm_grass(),
                 Command::Collapse if !trial.armed() => {
                     return self.duel.cut_hills(&mut self.physics);
