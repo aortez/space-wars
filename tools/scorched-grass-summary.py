@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Summarize seed 19 Angular Scorched captures from match-live-capture.sh.
+"""Summarize Angular Scorched captures from match-live-capture.sh.
 
-Give a directory per run. Output is JSON on stdout. Use a separate folder
+Seed 19 compares bare and planted hills. Seed 455 compares the same plants
+with and without re-rooting. Give a directory per run. Use a separate folder
 outside the repository for status logs and reports. All spans are inclusive.
 """
 
@@ -15,7 +16,10 @@ match = runpy.run_path(str(Path(__file__).with_name("match-live-summary.py")))
 read_status = match["read_status"]
 quantiles = match["quantiles"]
 HZ = 60
-WINDOWS = {"combat": (4, 20), "aftermath": (32, 50)}
+WINDOWS = {
+    19: {"combat": (4, 20), "aftermath": (32, 50)},
+    455: {"combat": (4, 16), "rooting": (16, 26), "aftermath": (50, 60)},
+}
 
 
 def spans_between(first, last):
@@ -39,8 +43,8 @@ def spans_between(first, last):
     return result
 
 
-def summarize_window(rows, phase, planted):
-    start, end = WINDOWS[phase]
+def summarize_window(rows, phase, planted, seed=19):
+    start, end = WINDOWS[seed][phase]
     samples = [(p, g, s) for p, g, s in rows if start * HZ <= p["tick"] <= end * HZ]
     if len(samples) < 5 or samples[-1][0]["tick"] - samples[0][0]["tick"] < (end - start - 4) * HZ:
         raise ValueError(f"incomplete {phase} capture")
@@ -48,6 +52,9 @@ def summarize_window(rows, phase, planted):
     ticks = [p["tick"] for p in profiles]
     times = spans_between(profiles[0], profiles[-1])
     steps = ticks[-1] - ticks[0]
+    recovering = "recovery" in fields[0]
+    if times.get("grass_rooting", {}).get("calls", 0) != (steps if recovering else 0):
+        raise ValueError(f"unexpected grass_rooting count in {phase}")
     for name in ("grass_motion", "grass_damage"):
         if times.get(name, {}).get("calls", 0) != (steps if planted else 0):
             raise ValueError(f"unexpected {name} count in {phase}")
@@ -57,13 +64,17 @@ def summarize_window(rows, phase, planted):
             raise ValueError(f"unexpected {name} count in {phase}")
     counts = [len(g.get("tissues", [])) for g in fields]
     if phase == "aftermath":
+        result, dirt, damage, work = {
+            19: (("55", "0", 9), (28, 213, 0, 0), (7, 12), "crush_work"),
+            455: (("0", "0", 17), (20, 446, 0, 0), (26, 27), "projectile_work"),
+        }[seed]
         for p, g, s in samples:
-            if (s["scorched_t1_hp"], s["scorched_t2_hp"], p["impacts"]) != ("55", "0", 9):
+            if (s["scorched_t1_hp"], s["scorched_t2_hp"], p["impacts"]) != result:
                 raise ValueError("wrong seed, shape, controls or outcome")
-            if (p["loose"], p["deposited"], p["rejected"], p["fragments"]) != (28, 213, 0, 0):
+            if (p["loose"], p["deposited"], p["rejected"], p["fragments"]) != dirt:
                 raise ValueError("different terrain in the aftermath")
-            if planted and (len(g["tissues"]) != 64 or g["hits"]["blast"] != 7
-                            or g["damage"]["failures"] != 12 or not g["damage"]["crush_work"]):
+            if planted and (len(g["tissues"]) != 64 or not g["damage"][work]
+                            or (g["hits"]["blast"], g["damage"]["failures"]) != damage):
                 raise ValueError("missing damaged capped aftermath")
 
     def measurements(key):
@@ -85,16 +96,51 @@ def summarize_window(rows, phase, planted):
     }
 
 
-def check_capture(mode, rows):
+def check_runner(rows, recovering):
+    """Require the actual release and payment, even with a matching preset label."""
+    landed = False
+    site = {"second": 21, "parent": 35, "support": [1, 0], "cell": [123, 46], "root": [123, 45]}
+    for p, g, _ in rows:
+        paid = recovering and p["tick"] >= 21 * HZ
+        if recovering:
+            r = g["recovery"]
+            if r["committed"] != int(paid) or r["last"] != (site if paid else None):
+                raise ValueError("unexpected root purchase")
+        if not 19 * HZ <= p["tick"] < 26 * HZ:
+            continue
+        runner = next((t for t in g["tissues"] if t["id"] == 35), None)
+        if not runner or runner["role"] != "Runner" or runner["organism"] != 2:
+            raise ValueError("lost runner 35")
+        if paid:
+            if runner["cell"] != site["cell"] or runner["support"] != site["support"]:
+                raise ValueError("purchase did not attach runner 35")
+        elif runner["support"] is not None or not runner["landed"]:
+            raise ValueError("runner 35 should be loose on the ground")
+        elif p["tick"] < 21 * HZ:
+            landed = True
+    if not landed:
+        raise ValueError("missed the landing of runner 35")
+
+
+def check_capture(mode, rows, seed=19):
     """The Pi preset is independent of the scenario's actual diagnostics."""
     if not rows or len({bool(g) for _, g, _ in rows}) != 1:
         raise ValueError("missing or inconsistent grass reports")
     if (len({s["scenario_revision"] for _, _, s in rows}) != 1
             or any(a[0]["tick"] > b[0]["tick"] for a, b in zip(rows, rows[1:]))):
         raise ValueError("round restarted inside the capture")
+    recovering = "recovery" in rows[0][1]
+    if any(("recovery" in g) != recovering for _, g, _ in rows):
+        raise ValueError("recovery mode changed during capture")
+    if seed == 455:
+        check_runner(rows, recovering)
+        expected = "scorched-recover" if recovering else "scorched-established"
+    elif recovering:
+        raise ValueError("seed 19 qualification uses established plants only")
+    else:
+        expected = "scorched-grass" if rows[-1][1] else "scorched-bare"
     if mode is None:
         return  # Desktop, with no KMS counters.
-    expected = "scorched-grass" if rows[-1][1] else "scorched-bare"
     if mode.get("preset") != expected:
         raise ValueError(f"expected Angular {expected} data")
     for _, _, status in rows:
@@ -104,7 +150,7 @@ def check_capture(mode, rows):
             raise ValueError("display completion read error")
 
 
-def summarize(path):
+def summarize(path, seed=19):
     if (path / "errors.txt").exists():
         raise ValueError(f"{path} contains capture errors")
     files = sorted((int(p.stem[7:]), p) for p in path.glob("status-*.txt")
@@ -121,14 +167,16 @@ def summarize(path):
             raise ValueError(f"missing plant work in {file}")
         rows.append((p, g, s))
     mode = path / "capture-mode.txt"
-    check_capture(read_status(mode) if mode.exists() else None, rows)
+    check_capture(read_status(mode) if mode.exists() else None, rows, seed)
     _, field, status = rows[-1]
     result = {
         "path": path.name, "planted": bool(field),
         "viewport": [int(status[f"host_viewport_{key}"]) for key in ("width", "height")],
         "backend": status.get("kms_renderer"), "end_tick": rows[-1][0]["tick"],
-        **{name: summarize_window(rows, name, bool(field)) for name in WINDOWS},
+        **{name: summarize_window(rows, name, bool(field), seed) for name in WINDOWS[seed]},
     }
+    if seed == 455:
+        result["recovery"] = "recovery" in field
     if (path / "cpu.txt").exists():
         samples = match["read_cpu"](path / "cpu.txt")
         if len({s["pid"] for s in samples}) != 1:
@@ -149,12 +197,13 @@ def summarize(path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, choices=WINDOWS, default=19)
     parser.add_argument("runs", nargs="+", type=Path)
     args = parser.parse_args()
     results = []
     for path in args.runs:
         try:
-            results.append(summarize(path))
+            results.append(summarize(path, args.seed))
         except (ValueError, KeyError, OSError) as error:
             parser.error(f"{path}: {error}")
     print(json.dumps(results, indent=2))

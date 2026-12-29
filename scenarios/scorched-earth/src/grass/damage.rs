@@ -156,7 +156,15 @@ impl Duel {
                 }
             }
         }
-        if !damage.apply_failures(&mut g.plants).is_empty() {
+        let failed = damage.apply_failures(&mut g.plants);
+        if !failed.is_empty() {
+            if let Some(roots) = &mut g.recovery {
+                for clip in &g.carriers.clips {
+                    if clip.members.iter().any(|id| failed.contains(id)) {
+                        roots.interrupt(clip);
+                    }
+                }
+            }
             // Removing the only living root can release a group even when
             // the accompanying crater is refused for lack of grain capacity.
             g.reconcile(Land {

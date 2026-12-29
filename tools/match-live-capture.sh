@@ -36,6 +36,8 @@
 # excavates one cell on the first step of the same seed.
 # scorched-bare, scorched-grass and scorched-round exercise the standalone
 # duel at seed 19. They use temporary settings and run through the aftermath.
+# scorched-recover and scorched-recover-round follow a real release on seed
+# 455. scorched-established repeats the same Angular duel without rooting.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -59,6 +61,9 @@ if [[ -n "$preset" ]]; then
   case "$preset" in
     scorched-bare|scorched-grass|scorched-round)
       [[ "$seed" == 19 && "$simulation" == direct ]]
+      scenario=scorched-earth ;;
+    scorched-established|scorched-recover|scorched-recover-round)
+      [[ "$seed" == 455 && "$simulation" == direct ]]
       scenario=scorched-earth ;;
     match-on|match-grass|match-off|match-missing)
       [[ "$seed" == 7 ]]
@@ -106,7 +111,7 @@ if [[ -e "$dropin" || -e "$renderer_env" ]]; then
 fi
 install -d -o spacewars -g spacewars -m 0750 "$out" "$out/config"
 if [[ "$scenario" == scorched-earth ]]; then
-  cat > "$out/settings.toml.new" <<'SETTINGS'
+  cat > "$out/settings.toml.new" <<SETTINGS
 last_scenario = "scorched-earth"
 [audio]
 muted = true
@@ -114,7 +119,7 @@ muted = true
 enabled = false
 [launch]
 scenario = "scorched-earth"
-seed = 19
+seed = $seed
 SETTINGS
 elif [[ -n "$preset" ]]; then
   cp "$root/$preset.toml" "$out/settings.toml.new"
@@ -167,7 +172,11 @@ install -d -m 0755 "$dropin_dir"
   if [[ "$simulation" == free ]]; then echo "Environment=SPACEWARS_WORKER_DISPLAY_PHASE=0"; fi
   if [[ "$scenario" == scorched-earth ]]; then
     echo "Environment=SPACEWARS_SCORCHED_PROFILE=1"
-    if [[ "$preset" == scorched-bare ]]; then echo "Environment=SPACEWARS_SCORCHED_TRIAL=bare"; fi
+    case "$preset" in
+      scorched-bare) echo "Environment=SPACEWARS_SCORCHED_TRIAL=bare" ;;
+      scorched-established|scorched-grass|scorched-round)
+        echo "Environment=SPACEWARS_SCORCHED_TRIAL=established" ;;
+    esac
   elif [[ -n "$preset" ]]; then
     echo "Environment=SPACEWARS_AIR_PROFILE=1"
     if [[ "$preset" == *-grass ]]; then echo "Environment=SPACEWARS_PLANT_GRASS_ONLY=1"; fi
@@ -198,7 +207,7 @@ if [[ "$scenario" == scorched-earth ]]; then
   pad() {
     "${cli[@]}" --socket "$socket" input press "$1" --expect-screen gameplay --json > "$out/$1.json"
   }
-  if [[ "$preset" == scorched-round ]]; then pad north; sleep 0.4; fi
+  if [[ "$preset" == *-round ]]; then pad north; sleep 0.4; fi
   pad south
   sleep 2
   "${cli[@]}" --socket "$socket" status > "$out/manual.txt"
@@ -209,6 +218,11 @@ if [[ "$scenario" == scorched-earth ]]; then
     if grep -q '^scorched_grass=' "$out/manual.txt"; then exit 1; fi
   else
     grep -q '^scorched_grass=' "$out/manual.txt"
+    if [[ "$preset" == scorched-recover* ]]; then
+      grep -q '^scorched_grass=.*"recovery":' "$out/manual.txt"
+    elif grep -q '^scorched_grass=.*"recovery":' "$out/manual.txt"; then
+      exit 1
+    fi
   fi
   pad right-shoulder
   sleep 0.5

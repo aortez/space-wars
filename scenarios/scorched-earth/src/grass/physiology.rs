@@ -157,6 +157,9 @@ impl Trial {
         ) else {
             self.last = None;
             self.refused += 1;
+            if let Some(roots) = &mut self.recovery {
+                roots.policy = Default::default();
+            }
             return;
         };
         drop(light_span);
@@ -168,39 +171,94 @@ impl Trial {
         };
         let mut intents = Vec::new();
         let mut plans = BTreeMap::new();
+        let traits = traits();
+        let mut ready = self
+            .recovery
+            .as_ref()
+            .and_then(|r| r.policy.ready(&traits, before.tick / 2))
+            .and_then(|(parent, _)| {
+                let t = before.tissues.iter().find(|t| t.id == parent)?;
+                Some((parent, t.organism))
+            });
         for (id, founder) in &self.patches {
             // Rotate the first opportunity among surviving supports. Splitting
             // a patch never increases its one-action-per-second budget.
             let mut seen = std::collections::BTreeSet::new();
-            let roots: Vec<_> = before
+            let mut roots: Vec<_> = before
                 .tissues
                 .iter()
                 .filter(|t| t.organism == *id && t.health > 0 && t.role == Role::Root)
                 .filter_map(|t| Some((t.support?, t.cell)))
                 .filter(|(s, _)| seen.insert(s.body))
+                .map(|(s, cell)| {
+                    (
+                        s,
+                        if s == founder.support {
+                            founder.origin
+                        } else {
+                            cell
+                        },
+                    )
+                })
                 .collect();
-            for i in 0..roots.len() {
-                let (s, cell) = roots[(before.tick as usize + i) % roots.len()];
-                let mut policy = founder.clone();
-                if s != policy.support {
-                    policy.support = s;
-                    policy.origin = cell;
+            if let Some(r) = &self.recovery {
+                // A clipping may settle beyond its founder's reach, even
+                // on the same hill. Its paid foothold is a new local origin.
+                for t in before.tissues.iter().filter(|t| {
+                    t.organism == *id
+                        && t.health > 0
+                        && t.role != Role::Shoot
+                        && r.offsets.contains_key(&t.id)
+                }) {
+                    if let Some(s) = t.support {
+                        roots.push((s, t.cell));
+                    }
                 }
+            }
+            for i in 0..roots.len() {
+                let (s, origin) = roots[(before.tick as usize + i) % roots.len()];
+                let mut policy = founder.clone();
+                policy.support = s;
+                policy.origin = origin;
                 let Some(up) = env.up(s) else { continue };
                 policy.up = up;
                 let plan = policy.plan_for(*id, &before, &env);
-                let ready = !plan.intents.is_empty();
+                let proposed = !plan.intents.is_empty();
+                if proposed && ready.is_some_and(|(_, owner)| owner == *id) {
+                    // Share this patch's single turn with the ready clipping.
+                    if before.tick.is_multiple_of(2) {
+                        break;
+                    }
+                    ready = None;
+                }
                 intents.extend_from_slice(&plan.intents);
                 plans.insert(*id, plan);
-                if ready {
+                if proposed {
                     break;
                 }
             }
         }
         self.last = Some(inspection::Sample::new(&light, &before, plans));
-        self.plants
-            .tick(before.tick, false, 1, &intents, &env)
-            .expect("one fresh sample per plant tick");
+        if let Some(r) = &mut self.recovery {
+            let chosen = ready.map(|(parent, _)| parent);
+            let groups = r
+                .policy
+                .tick_on(&mut self.plants, &traits, &intents, &env, &r.points, chosen)
+                .expect("one complete contact interval and light batch");
+            for group in groups {
+                r.attach(
+                    land,
+                    &mut self.carriers,
+                    &group,
+                    chosen.unwrap(),
+                    before.tick + 1,
+                );
+            }
+        } else {
+            self.plants
+                .tick(before.tick, false, 1, &intents, &env)
+                .expect("one fresh sample per plant tick");
+        }
         self.retired += self.cleanup.advance(&mut self.plants).len();
         self.bind(land);
     }
@@ -221,6 +279,9 @@ impl Duel {
             .map(|r| (r.assembly.plant_support(), r.terrain.revision()));
         if current != g.carriers.ground {
             g.reconcile(land);
+        }
+        if let Some(roots) = &mut g.recovery {
+            roots.advance(land, &g.carriers, &g.plants, self.tick);
         }
         if self.tick.is_multiple_of(u64::from(FIXED_HZ))
             && let Some(soil) = soil

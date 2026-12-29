@@ -77,3 +77,38 @@ class ScorchedSummary(unittest.TestCase):
         rows[27][2]["kms_flip_read_errors_total"] = "1"
         with self.assertRaises(ValueError):
             check(mode, rows)
+
+    def test_rooting_comparison_requires_the_same_runner_on_the_expected_dirt(self):
+        check = summary["check_capture"]
+        control = [sample(t) for t in range(61)]
+        for p, g, s in control:
+            sec = p["tick"] // 60
+            p.update(impacts=17, loose=20, deposited=446)
+            s["scorched_t1_hp"] = "0"
+            g["hits"]["blast"] = 26
+            g["damage"].update(failures=27, projectile_work=0.03, crush_work=0)
+            g["tissues"][0] = {"id": 35, "role": "Runner", "organism": 2,
+                               "support": None, "landed": sec >= 19}
+        mode = {"preset": "scorched-established", "backend": "linuxkms-femtovg"}
+        check(mode, control, 455)
+        self.assertNotIn("grass_rooting", window(control, "rooting", True, 455)["timings"])
+        for p, g, _ in control:
+            paid = p["tick"] >= 21 * 60
+            site = {"second": 21, "parent": 35, "support": [1, 0],
+                    "cell": [123, 46], "root": [123, 45]}
+            g["recovery"] = {"committed": int(paid), "last": site if paid else None}
+            if paid:
+                g["tissues"][0].update(support=[1, 0], cell=[123, 46], landed=False)
+            p["spans"]["grass_rooting"] = {"calls": p["tick"], "total_ms": p["tick"] / 1000}
+        with self.assertRaises(ValueError):
+            check(mode, control, 455)
+        mode["preset"] = "scorched-recover"
+        check(mode, control, 455)
+        window(control, "aftermath", True, 455)
+        self.assertEqual(window(control, "rooting", True, 455)["timings"]["grass_rooting"]["calls"], 600)
+        control[26][0]["spans"]["grass_rooting"]["calls"] -= 1
+        with self.assertRaises(ValueError):
+            window(control, "rooting", True, 455)
+        control[21][1]["recovery"]["last"]["parent"] = 59
+        with self.assertRaises(ValueError):
+            check(mode, control, 455)

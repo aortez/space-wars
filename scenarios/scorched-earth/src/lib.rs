@@ -125,7 +125,7 @@ impl Default for ScorchedConfig {
     fn default() -> Self {
         Self {
             shape: GrainShape::Hexagon,
-            grass: grass::Preset::Sparse,
+            grass: grass::Preset::Recovering,
             max_grains: 192,
             demo: false,
             two_player: false,

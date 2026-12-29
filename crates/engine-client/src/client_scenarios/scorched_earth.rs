@@ -57,6 +57,10 @@ fn create(
                 config.grass = Preset::Bare;
                 None
             }
+            "established" => {
+                config.grass = Preset::Sparse;
+                None
+            }
             "grass-round" => Some(ScorchedState::grass_trial(GrainShape::Round, seed)),
             "grass" | "grass-angular" => {
                 Some(ScorchedState::grass_trial(GrainShape::Hexagon, seed))
