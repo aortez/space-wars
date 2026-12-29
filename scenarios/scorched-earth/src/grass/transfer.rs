@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 pub(super) struct Attachment {
     pub support: Support,
     local: Vec2,
+    up: Vec2,
     pub offset: [i32; 2],
 }
 
@@ -154,6 +155,13 @@ impl Trial {
             clip.members.retain(|id| c.poses.contains_key(id));
         }
         c.clips.retain(|clip| !clip.members.is_empty());
+        if let Some(roots) = &mut self.recovery {
+            roots
+                .offsets
+                .retain(|id, _| o.tissues.iter().any(|t| t.id == *id && t.support.is_some()));
+            roots.points.retain(|id, _| c.poses.contains_key(id));
+            roots.trace.0.retain(|s| c.poses.contains_key(&s.tissue));
+        }
         for t in &o.tissues {
             let Some(s) = t.support else { continue };
             let axis = old.get(&t.id).map_or_else(|| offset(t, &o), |a| a.offset);
@@ -174,11 +182,20 @@ impl Trial {
                     local = surface + up * (CELL_SIZE * 0.5);
                 }
             }
+            let (local, up) = self
+                .recovery
+                .as_ref()
+                .and_then(|r| r.offsets.get(&t.id))
+                .map_or(
+                    (local, if axis == [0, 0] { Vec2::Y } else { up }),
+                    |&(delta, up)| (origin + vector(axis) * CELL_SIZE + delta, up),
+                );
             c.attached.insert(
                 t.id,
                 Attachment {
                     support: s,
                     local,
+                    up,
                     offset: axis,
                 },
             );
@@ -199,16 +216,11 @@ impl Trial {
             let b = body(a.support);
             let Some(m) = world.motion(b) else { continue };
             let position = m.position + a.local.rotate_radians(m.angle);
-            let axis = if a.offset == [0, 0] {
-                Vec2::Y
-            } else {
-                vector(a.offset)
-            };
             self.carriers.poses.insert(
                 id,
                 Pose {
                     position,
-                    up: axis.rotate_radians(m.angle),
+                    up: a.up.rotate_radians(m.angle),
                     velocity: world.velocity_at_point(b, position).unwrap(),
                     spin: m.angular_velocity,
                 },
@@ -222,20 +234,26 @@ impl Trial {
         change: &ReleaseCommit,
         loose: &LooseTerrain,
     ) {
-        self.carriers.moves.release(
-            source,
-            change,
-            loose.iter().skip(loose.len() - change.new_grains),
-        );
+        let grains = || loose.iter().skip(loose.len() - change.new_grains);
+        self.carriers.moves.release(source, change, grains());
+        if let Some(roots) = &mut self.recovery {
+            roots.trace.release(source, change, grains());
+        }
     }
 
     pub(crate) fn deposit(&mut self, change: &DepositCommit, field: &Terrain) {
         self.carriers.moves.deposit(change, field);
+        if let Some(roots) = &mut self.recovery {
+            roots.trace.deposit(change, field);
+        }
     }
 
     pub(crate) fn reconcile(&mut self, land: Land<'_>) {
         let _span = engine_rapier::profile::span("grass_transfer");
         let c = &mut self.carriers;
+        if let Some(roots) = &mut self.recovery {
+            roots.reconcile(land, &mut c.clips);
+        }
         let before = self.plants.observe();
         let mut arrivals = BTreeSet::new();
         let result = self.plants.transfer_ground_plants(|t| {
@@ -277,6 +295,11 @@ impl Trial {
             // The last post-step point velocity includes the carrier's spin.
             // New clippings start integrating on the next world step.
             c.released += group.len();
+            if let Some(roots) = &mut self.recovery {
+                for t in before.tissues.iter().filter(|t| group.contains(&t.id)) {
+                    roots.policy.release(t, [1000; 2]);
+                }
+            }
             c.clips.push(Clipping::new(group, None));
         }
         self.last = None;
@@ -312,7 +335,7 @@ impl Duel {
                 &mut g.carriers.poses,
                 DT,
                 0.,
-                false,
+                g.recovery.is_some(),
                 |_| world.gravity(),
             );
         }

@@ -22,6 +22,7 @@ mod cuts;
 mod damage;
 mod inspection;
 mod physiology;
+mod recovery;
 mod transfer;
 use physiology::Habitat;
 use transfer::Carriers;
@@ -32,7 +33,9 @@ mod tests;
 /// Ordinary play and the inspection trial share the same sparse habitat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    /// Three established patches. Combat starts with the normal tank settings.
+    /// Ordinary hills. A loose runner or root can buy a new foothold.
+    Recovering,
+    /// The original three patches without clipping recovery, for comparisons.
     Sparse,
     /// Bare hills for controlled physics and aiming comparisons.
     Bare,
@@ -46,12 +49,21 @@ const CAPACITY: usize = engine_core::lighting::MAX_RECEIVERS;
 const GRASS_STREAM: u64 = 0x5343_4752_4153_5301;
 const OPTICAL_NAMESPACE: u64 = u64::MAX - 309;
 
+fn traits() -> Traits {
+    Traits {
+        radius: RADIUS,
+        max_tissues: CAPACITY,
+        ..Traits::default()
+    }
+}
+
 #[derive(Clone)]
 pub struct Trial {
     plants: Plants,
     patches: Vec<(plants::OrganismId, Grass)>,
     placement: Placement,
     carriers: Carriers,
+    recovery: Option<recovery::Rooting>,
     pub(super) damage: Option<engine_rapier::grass::damage::Damage>,
     hits: damage::Hits,
     cut: Option<cuts::Cut>,
@@ -147,6 +159,14 @@ struct Placement {
 }
 
 impl Trial {
+    pub(crate) fn exposed_runner(&self, t: &Tissue) -> bool {
+        t.role == Role::Runner
+            && self
+                .recovery
+                .as_ref()
+                .is_some_and(|r| t.support.is_none() || r.offsets.contains_key(&t.id))
+    }
+
     fn new(duel: &Duel, world: &PhysicsWorld) -> Self {
         let config = plants::Config {
             max_organisms: PATCHES,
@@ -159,6 +179,7 @@ impl Trial {
             patches: Vec::new(),
             placement: Placement::default(),
             carriers: Carriers::default(),
+            recovery: (duel.config.grass == Preset::Recovering).then(Default::default),
             damage: None,
             hits: Default::default(),
             cut: None,
@@ -225,12 +246,7 @@ impl Trial {
                     self.placement.occupied += 1;
                     continue;
                 }
-                let traits = Traits {
-                    radius: RADIUS,
-                    max_tissues: CAPACITY,
-                    ..Traits::default()
-                };
-                let policy = Grass::new(traits, [x, y], up, support).unwrap();
+                let policy = Grass::new(traits(), [x, y], up, support).unwrap();
                 match self
                     .plants
                     .admit(&stock, policy.origin, Some(support), &env)

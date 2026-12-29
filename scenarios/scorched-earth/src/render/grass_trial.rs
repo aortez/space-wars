@@ -78,6 +78,27 @@ fn length(field: &grass::Trial, o: &Plants, t: &Tissue) -> f32 {
 
 /// The same world-space shoots in a duel and in the enlarged inspection view.
 pub(super) fn shoots(frame: &mut RenderFrame, trial: &grass::Trial, o: &Plants) {
+    // A clipping can consist of just the horizontal stem. Show its node
+    // where it lands even if it has no energy left to produce a blade.
+    for t in o.tissues.iter().filter(|t| trial.exposed_runner(t)) {
+        let Some(p) = trial.pose(t.id) else { continue };
+        let side = Vec2::new(p.up.y, -p.up.x) * (0.45 * CELL_SIZE);
+        let node = p.position;
+        let tip = p.up * (0.23 * CELL_SIZE);
+        let tint = if t.health < 100 {
+            color(trial, t)
+        } else if t.support.is_some() {
+            RenderColor::rgb(0.54, 0.89, 0.35)
+        } else {
+            RenderColor::rgb(0.91, 0.68, 0.26)
+        };
+        polygon(
+            frame,
+            -2,
+            [node - side, node - tip, node + side, node + tip],
+            tint,
+        );
+    }
     for t in o.tissues.iter().filter(|t| t.role == Role::Shoot) {
         if let Some(p) = trial.pose(t.id) {
             blade(
