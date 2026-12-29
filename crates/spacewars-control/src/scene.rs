@@ -1302,7 +1302,7 @@ impl SceneStatePredicate {
     }
 }
 
-pub(crate) fn actor_id_matches(actor_id: &str, pattern: &str) -> bool {
+pub fn actor_id_matches(actor_id: &str, pattern: &str) -> bool {
     actor_id == pattern
         || actor_id
             .strip_prefix(pattern)

@@ -51,9 +51,245 @@ impl TempFilmDir {
         ))
     }
 
+    pub fn create_private_session_dir() -> Result<Self, String> {
+        let base = std::env::temp_dir();
+        let canonical_base = fs::canonicalize(&base).map_err(|error| {
+            format!(
+                "failed to canonicalize temporary directory {}: {error}",
+                base.display()
+            )
+        })?;
+        ensure_canonical_outside_git_repo(&canonical_base)?;
+        let pid = std::process::id();
+        for _ in 0..32 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = canonical_base.join(format!("spacewars-stage-session-{pid}-{seq}"));
+            let res = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    fs::DirBuilder::new().mode(0o700).create(&candidate)
+                }
+                #[cfg(not(unix))]
+                {
+                    fs::create_dir(&candidate)
+                }
+            };
+            match res {
+                Ok(()) => return Ok(Self { path: candidate }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "failed to create private stage session dir in {}: {error}",
+                        canonical_base.display()
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "failed to allocate unique private stage session dir in {}",
+            canonical_base.display()
+        ))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// Rejects any destination path that lies inside `forbidden_root` (e.g. saving
+/// a permanent MP4 or exported script inside a session's ephemeral temp dir).
+pub fn ensure_outside_dir(
+    destination: &Path,
+    forbidden_root: &Path,
+    label: &str,
+) -> Result<(), String> {
+    let canonical_root =
+        fs::canonicalize(forbidden_root).unwrap_or_else(|_| forbidden_root.to_path_buf());
+    let candidate = if let Some(parent) = destination.parent() {
+        let canonical_parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        match destination.file_name() {
+            Some(name) => canonical_parent.join(name),
+            None => canonical_parent,
+        }
+    } else {
+        destination.to_path_buf()
+    };
+    if candidate.starts_with(&canonical_root) {
+        return Err(format!(
+            "refusing to write permanent {label} {} inside ephemeral session temp directory {} (it would be deleted on close)",
+            destination.display(),
+            canonical_root.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Re-verifies that `dir` is still outside any Git repository and atomically
+/// creates a unique, non-symlink PNG file via `create_new(true)` so snapshots
+/// can never follow pre-existing symlinks or overwrite earlier sessions' PNGs.
+pub fn create_exclusive_png_in_dir(
+    dir: &Path,
+    sim_tick: u64,
+) -> Result<(PathBuf, fs::File), String> {
+    let canonical_dir = fs::canonicalize(dir).map_err(|error| {
+        format!(
+            "failed to canonicalize snapshot directory {}: {error}",
+            dir.display()
+        )
+    })?;
+    ensure_canonical_outside_git_repo(&canonical_dir)?;
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = canonical_dir.join(format!("snap-{pid}-{seq:04}-t{sim_tick:06}.png"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "failed creating snapshot PNG {}: {error}",
+                    candidate.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "failed allocating unique snapshot PNG filename in {}",
+        canonical_dir.display()
+    ))
+}
+
+/// Atomically writes `bytes` to `destination` via a same-filesystem sibling
+/// staging file, re-verifying Git-repo exclusion and refusing to follow
+/// symlinks or overwrite existing destinations when `overwrite` is `false`.
+pub fn write_file_atomic_outside_git(
+    destination: &Path,
+    bytes: &[u8],
+    overwrite: bool,
+) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("invalid destination parent for {}", destination.display()))?;
+    let canonical_parent = fs::canonicalize(parent).map_err(|error| {
+        format!(
+            "failed to canonicalize destination directory {}: {error}",
+            parent.display()
+        )
+    })?;
+    ensure_canonical_outside_git_repo(&canonical_parent)?;
+    let file_name = destination
+        .file_name()
+        .ok_or_else(|| format!("destination {} must name a file", destination.display()))?;
+    let final_path = canonical_parent.join(file_name);
+
+    let pid = std::process::id();
+    let mut staged_path = None;
+    for _ in 0..64 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = canonical_parent.join(format!(".spacewars-stage-tmp-{pid}-{seq}.json"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!(
+                        "failed writing staged file {}: {error}",
+                        candidate.display()
+                    ));
+                }
+                staged_path = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "failed creating staged file in {}: {error}",
+                    canonical_parent.display()
+                ));
+            }
+        }
+    }
+    let Some(staged) = staged_path else {
+        return Err(format!(
+            "failed allocating unique staging filename in {}",
+            canonical_parent.display()
+        ));
+    };
+
+    let publish_res = publish_mp4(&staged, &final_path, overwrite);
+    if publish_res.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    publish_res
+}
+
+/// Validates and creates a directory strictly outside any Git repository (e.g.
+/// for interactive stage-session PNG snapshots).
+pub fn resolve_outside_git_dir(dir: &Path, label: &str) -> Result<PathBuf, String> {
+    if dir.as_os_str().is_empty() {
+        return Err(format!("{label} directory must not be empty"));
+    }
+    let abs = absolutize(dir)?;
+    let normalized = validate_path_before_mkdir(&abs)?;
+    fs::create_dir_all(&normalized).map_err(|error| {
+        format!(
+            "failed to create {label} directory {}: {error}",
+            normalized.display()
+        )
+    })?;
+    let canonical = fs::canonicalize(&normalized).map_err(|error| {
+        format!(
+            "failed to canonicalize {label} directory {}: {error}",
+            normalized.display()
+        )
+    })?;
+    ensure_canonical_outside_git_repo(&canonical)?;
+    Ok(canonical)
+}
+
+/// Validates a file destination strictly outside any Git repository (e.g. for
+/// saving an exported stage-play script JSON), refusing to clobber existing
+/// files unless `overwrite` is set.
+pub fn resolve_outside_git_file(
+    path: &Path,
+    label: &str,
+    overwrite: bool,
+) -> Result<PathBuf, String> {
+    validate_file_path_syntax(path, label)?;
+    let abs = absolutize(path)?;
+    let normalized = validate_path_before_mkdir(&abs)?;
+    let file_name = normalized
+        .file_name()
+        .ok_or_else(|| format!("{label} {} must name a file", path.display()))?;
+    let parent = normalized
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("invalid parent for {label} {}", normalized.display()))?;
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "failed to create parent directory {}: {error}",
+            parent.display()
+        )
+    })?;
+    let canonical_parent = fs::canonicalize(parent).map_err(|error| {
+        format!(
+            "failed to canonicalize parent directory {}: {error}",
+            parent.display()
+        )
+    })?;
+    ensure_canonical_outside_git_repo(&canonical_parent)?;
+    let candidate = canonical_parent.join(file_name);
+    check_destination_clobber(&candidate, overwrite)?;
+    Ok(candidate)
 }
 
 impl Drop for TempFilmDir {
@@ -831,5 +1067,43 @@ mod tests {
             !repo.join("newdir").exists(),
             "rejected traversal path must never create directories inside a Git checkout"
         );
+
+        // Snapshot directory & exported script file guards also refuse Git checkouts.
+        let snap_in_repo = repo.join("snaps");
+        assert!(resolve_outside_git_dir(&snap_in_repo, "snapshot_dir").is_err());
+        assert!(!snap_in_repo.exists());
+        let script_in_repo = repo.join("exported.play.json");
+        assert!(resolve_outside_git_file(&script_in_repo, "save_script", false).is_err());
+        let ok_snap = root.path().join("ok-snaps");
+        let resolved_snap = resolve_outside_git_dir(&ok_snap, "snapshot_dir").unwrap();
+        let (p1, _f1) = create_exclusive_png_in_dir(&resolved_snap, 0).unwrap();
+        let (p2, _f2) = create_exclusive_png_in_dir(&resolved_snap, 0).unwrap();
+        assert_ne!(p1, p2, "consecutive snapshots must never collide");
+        // Snapshot directory acquiring a `.git` marker post-startup must be rejected.
+        fs::create_dir_all(resolved_snap.join(".git")).unwrap();
+        assert!(create_exclusive_png_in_dir(&resolved_snap, 1).is_err());
+
+        // Atomic script write with overwrite=true replaces symlink instead of following into Git repo.
+        #[cfg(unix)]
+        {
+            let target_inside_repo = repo.join("escaped.json");
+            let link = root.path().join("dangling-script.json");
+            std::os::unix::fs::symlink(&target_inside_repo, &link).unwrap();
+            write_file_atomic_outside_git(&link, b"{\"ok\":true}", true).unwrap();
+            assert!(
+                !target_inside_repo.exists(),
+                "atomic publish must replace symlink rather than following it into a Git repo"
+            );
+            assert_eq!(fs::read(&link).unwrap(), b"{\"ok\":true}");
+        }
+
+        // Permanent outputs inside an ephemeral session directory must be refused.
+        let session_tmp = root.path().join("ephemeral-session");
+        fs::create_dir_all(&session_tmp).unwrap();
+        assert!(ensure_outside_dir(&session_tmp.join("out.mp4"), &session_tmp, "MP4").is_err());
+        assert!(ensure_outside_dir(&root.path().join("out.mp4"), &session_tmp, "MP4").is_ok());
+
+        let ok_script = root.path().join("ok.play.json");
+        assert!(resolve_outside_git_file(&ok_script, "save_script", false).is_ok());
     }
 }

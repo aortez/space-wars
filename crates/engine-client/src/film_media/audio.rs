@@ -3,13 +3,13 @@
 //! and resampling to 22,050 Hz mono PCM16, and unified subtitle/audio timeline
 //! scheduling.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -293,6 +293,15 @@ pub(crate) fn readable_caption_hold_seconds(text: &str) -> f32 {
     (words / 3.0).max(1.5)
 }
 
+/// Immutable synthesized audio clip pinned directly to a surviving stage
+/// session timeline entry so deterministic rewinds and final renders never
+/// suffer cache eviction or re-synthesis drift.
+#[derive(Debug, Clone)]
+pub struct PinnedClip {
+    pub pcm: Arc<[i16]>,
+    pub backend: Option<&'static str>,
+}
+
 /// Pluggable speech synthesizer so tests can exercise the full caption/audio
 /// timeline deterministically without invoking external subprocesses.
 pub trait Narrator {
@@ -304,26 +313,363 @@ pub trait Narrator {
         clip_index: usize,
     ) -> Result<Vec<i16>, String>;
 
+    /// Shared-buffer synthesis avoiding copies when backed by [`CachingNarrator`]
+    /// or [`ReplayNarrator`].
+    fn synthesize_shared(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Arc<[i16]>, String> {
+        self.synthesize(text, voice, rate_wpm, clip_index)
+            .map(Arc::from)
+    }
+
     /// Human-readable label of the TTS backend(s) actually used (e.g. `"piper"`,
     /// `"espeak-ng"`, or `"piper+espeak-ng"`).
     fn backend_label(&self) -> Option<String> {
         None
     }
+
+    /// Backend identifier (`"piper"` or `"espeak-ng"`) used by the most recent
+    /// non-empty [`Self::synthesize`] call, if known.
+    fn last_clip_backend(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Resets per-pass backend usage counters (used before replaying a rewound
+    /// or final-render pass so discarded takes never pollute `narration_backend`).
+    fn reset_usage_tracking(&mut self) {}
+}
+
+impl Narrator for Box<dyn Narrator> {
+    fn synthesize(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Vec<i16>, String> {
+        (**self).synthesize(text, voice, rate_wpm, clip_index)
+    }
+
+    fn synthesize_shared(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Arc<[i16]>, String> {
+        (**self).synthesize_shared(text, voice, rate_wpm, clip_index)
+    }
+
+    fn backend_label(&self) -> Option<String> {
+        (**self).backend_label()
+    }
+
+    fn last_clip_backend(&self) -> Option<&'static str> {
+        (**self).last_clip_backend()
+    }
+
+    fn reset_usage_tracking(&mut self) {
+        (**self).reset_usage_tracking()
+    }
+}
+
+/// Captures every synthesized clip produced during a single `Cue` beat so the
+/// resulting [`PinnedClip`] buffers can be stored directly on the recorded
+/// timeline entry.
+pub struct RecordingNarrator<'a, N: Narrator + ?Sized> {
+    inner: &'a mut N,
+    captured: Vec<PinnedClip>,
+}
+
+impl<'a, N: Narrator + ?Sized> RecordingNarrator<'a, N> {
+    pub fn new(inner: &'a mut N) -> Self {
+        Self {
+            inner,
+            captured: Vec::new(),
+        }
+    }
+
+    pub fn into_captured(self) -> Vec<PinnedClip> {
+        self.captured
+    }
+}
+
+impl<N: Narrator + ?Sized> Narrator for RecordingNarrator<'_, N> {
+    fn synthesize(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Vec<i16>, String> {
+        let shared = self.synthesize_shared(text, voice, rate_wpm, clip_index)?;
+        Ok(shared.to_vec())
+    }
+
+    fn synthesize_shared(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Arc<[i16]>, String> {
+        let pcm = self
+            .inner
+            .synthesize_shared(text, voice, rate_wpm, clip_index)?;
+        let backend = if pcm.is_empty() {
+            None
+        } else {
+            self.inner.last_clip_backend()
+        };
+        self.captured.push(PinnedClip {
+            pcm: Arc::clone(&pcm),
+            backend,
+        });
+        Ok(pcm)
+    }
+
+    fn backend_label(&self) -> Option<String> {
+        self.inner.backend_label()
+    }
+
+    fn last_clip_backend(&self) -> Option<&'static str> {
+        self.inner.last_clip_backend()
+    }
+}
+
+/// Zero-latency replay narrator serving [`PinnedClip`] buffers previously
+/// captured for surviving timeline entries, accurately tracking per-pass
+/// `backend_label` without invoking external TTS or risking cache eviction.
+#[derive(Default)]
+pub struct ReplayNarrator {
+    clips: VecDeque<PinnedClip>,
+    used_piper: bool,
+    used_espeak: bool,
+    last_backend: Option<&'static str>,
+}
+
+impl ReplayNarrator {
+    pub fn load_clips(&mut self, clips: &[PinnedClip]) {
+        self.clips.clear();
+        self.clips.extend(clips.iter().cloned());
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.clips.len()
+    }
+}
+
+impl Narrator for ReplayNarrator {
+    fn synthesize(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Vec<i16>, String> {
+        self.synthesize_shared(text, voice, rate_wpm, clip_index)
+            .map(|arc| arc.to_vec())
+    }
+
+    fn synthesize_shared(
+        &mut self,
+        _text: &str,
+        _voice: &str,
+        _rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Arc<[i16]>, String> {
+        let clip = self
+            .clips
+            .pop_front()
+            .ok_or_else(|| format!("replay divergence: missing pinned audio clip #{clip_index}"))?;
+        self.last_backend = if clip.pcm.is_empty() {
+            None
+        } else {
+            clip.backend
+        };
+        if !clip.pcm.is_empty() {
+            match clip.backend {
+                Some("piper") => self.used_piper = true,
+                Some("espeak-ng") => self.used_espeak = true,
+                _ => {}
+            }
+        }
+        Ok(clip.pcm)
+    }
+
+    fn backend_label(&self) -> Option<String> {
+        match (self.used_piper, self.used_espeak) {
+            (true, true) => Some("piper+espeak-ng".into()),
+            (true, false) => Some("piper".into()),
+            (false, true) => Some("espeak-ng".into()),
+            (false, false) => None,
+        }
+    }
+
+    fn last_clip_backend(&self) -> Option<&'static str> {
+        self.last_backend
+    }
+
+    fn reset_usage_tracking(&mut self) {
+        self.used_piper = false;
+        self.used_espeak = false;
+        self.last_backend = None;
+    }
+}
+
+const MAX_CACHED_CLIPS: usize = 256;
+const MAX_CACHED_PCM_BYTES: usize = 128 * 1024 * 1024;
+
+type ClipCacheKey = (String, String, u16);
+
+/// Bounded FIFO caching wrapper around any [`Narrator`] so interactive
+/// retakes reusing identical lines skip redundant TTS synthesis while sharing
+/// immutable [`Arc<[i16]>`] buffers with zero copy overhead.
+pub struct CachingNarrator<N> {
+    inner: N,
+    entries: HashMap<ClipCacheKey, PinnedClip>,
+    order: VecDeque<ClipCacheKey>,
+    cached_bytes: usize,
+    used_piper: bool,
+    used_espeak: bool,
+    last_backend: Option<&'static str>,
+}
+
+impl<N: Narrator> CachingNarrator<N> {
+    pub fn new(inner: N) -> Self {
+        Self {
+            inner,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            cached_bytes: 0,
+            used_piper: false,
+            used_espeak: false,
+            last_backend: None,
+        }
+    }
+
+    fn note_backend(&mut self, backend: Option<&'static str>, non_empty: bool) {
+        self.last_backend = if non_empty { backend } else { None };
+        if non_empty {
+            match backend {
+                Some("piper") => self.used_piper = true,
+                Some("espeak-ng") => self.used_espeak = true,
+                _ => {}
+            }
+        }
+    }
+
+    fn insert_cache(&mut self, key: ClipCacheKey, clip: PinnedClip) {
+        let clip_bytes = clip.pcm.len().saturating_mul(std::mem::size_of::<i16>());
+        if clip_bytes > MAX_CACHED_PCM_BYTES {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.cached_bytes = self
+                .cached_bytes
+                .saturating_sub(old.pcm.len().saturating_mul(std::mem::size_of::<i16>()));
+            self.order.retain(|k| k != &key);
+        }
+        while self.entries.len() >= MAX_CACHED_CLIPS
+            || self.cached_bytes.saturating_add(clip_bytes) > MAX_CACHED_PCM_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.cached_bytes = self
+                    .cached_bytes
+                    .saturating_sub(removed.pcm.len().saturating_mul(std::mem::size_of::<i16>()));
+            }
+        }
+        self.cached_bytes = self.cached_bytes.saturating_add(clip_bytes);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, clip);
+    }
+}
+
+impl<N: Narrator> Narrator for CachingNarrator<N> {
+    fn synthesize(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Vec<i16>, String> {
+        self.synthesize_shared(text, voice, rate_wpm, clip_index)
+            .map(|arc| arc.to_vec())
+    }
+
+    fn synthesize_shared(
+        &mut self,
+        text: &str,
+        voice: &str,
+        rate_wpm: u16,
+        clip_index: usize,
+    ) -> Result<Arc<[i16]>, String> {
+        let key = (text.trim().to_owned(), voice.trim().to_owned(), rate_wpm);
+        if let Some(hit) = self.entries.get(&key).cloned() {
+            self.note_backend(hit.backend, !hit.pcm.is_empty());
+            return Ok(hit.pcm);
+        }
+        let pcm = self
+            .inner
+            .synthesize_shared(text, voice, rate_wpm, clip_index)?;
+        let backend = if pcm.is_empty() {
+            None
+        } else {
+            self.inner.last_clip_backend()
+        };
+        self.note_backend(backend, !pcm.is_empty());
+        self.insert_cache(
+            key,
+            PinnedClip {
+                pcm: Arc::clone(&pcm),
+                backend,
+            },
+        );
+        Ok(pcm)
+    }
+
+    fn backend_label(&self) -> Option<String> {
+        match (self.used_piper, self.used_espeak) {
+            (true, true) => Some("piper+espeak-ng".into()),
+            (true, false) => Some("piper".into()),
+            (false, true) => Some("espeak-ng".into()),
+            (false, false) => None,
+        }
+    }
+
+    fn last_clip_backend(&self) -> Option<&'static str> {
+        self.last_backend
+    }
+
+    fn reset_usage_tracking(&mut self) {
+        self.used_piper = false;
+        self.used_espeak = false;
+        self.last_backend = None;
+        self.inner.reset_usage_tracking();
+    }
 }
 
 /// Production narrator routing between locally installed Piper neural TTS and
 /// `espeak-ng` inside a scoped temporary directory.
-pub struct SystemNarrator<'a> {
-    temp_dir: &'a Path,
+pub struct SystemNarrator {
+    temp_dir: PathBuf,
     backend: FilmTtsBackend,
     availability: TtsAvailability,
     used_piper: bool,
     used_espeak: bool,
+    last_backend: Option<&'static str>,
     timeout_override: Option<Duration>,
 }
 
-impl<'a> SystemNarrator<'a> {
-    pub fn new(temp_dir: &'a Path, config: TtsConfig) -> Result<Self, String> {
+impl SystemNarrator {
+    pub fn new(temp_dir: impl AsRef<Path>, config: TtsConfig) -> Result<Self, String> {
         if config.backend != FilmTtsBackend::Espeak {
             if let Some(bin) = &config.piper_bin
                 && !is_executable_file(bin)
@@ -358,11 +704,12 @@ impl<'a> SystemNarrator<'a> {
             }
         }
         Ok(Self {
-            temp_dir,
+            temp_dir: temp_dir.as_ref().to_path_buf(),
             backend: config.backend,
             availability,
             used_piper: false,
             used_espeak: false,
+            last_backend: None,
             timeout_override: None,
         })
     }
@@ -443,7 +790,7 @@ enum VoiceRoute<'a> {
     Espeak(String),
 }
 
-impl Narrator for SystemNarrator<'_> {
+impl Narrator for SystemNarrator {
     fn synthesize(
         &mut self,
         text: &str,
@@ -459,12 +806,15 @@ impl Narrator for SystemNarrator<'_> {
                     &model.path,
                     text,
                     rate_wpm,
-                    self.temp_dir,
+                    &self.temp_dir,
                     clip_index,
                     self.timeout_override.unwrap_or(PIPER_TIMEOUT),
                 )?;
                 if !pcm.is_empty() {
                     self.used_piper = true;
+                    self.last_backend = Some("piper");
+                } else {
+                    self.last_backend = None;
                 }
                 Ok(pcm)
             }
@@ -473,12 +823,15 @@ impl Narrator for SystemNarrator<'_> {
                     text,
                     &espeak_voice,
                     rate_wpm,
-                    self.temp_dir,
+                    &self.temp_dir,
                     clip_index,
                     self.timeout_override.unwrap_or(ESPEAK_TIMEOUT),
                 )?;
                 if !pcm.is_empty() {
                     self.used_espeak = true;
+                    self.last_backend = Some("espeak-ng");
+                } else {
+                    self.last_backend = None;
                 }
                 Ok(pcm)
             }
@@ -492,6 +845,16 @@ impl Narrator for SystemNarrator<'_> {
             (false, true) => Some("espeak-ng".into()),
             (false, false) => None,
         }
+    }
+
+    fn last_clip_backend(&self) -> Option<&'static str> {
+        self.last_backend
+    }
+
+    fn reset_usage_tracking(&mut self) {
+        self.used_piper = false;
+        self.used_espeak = false;
+        self.last_backend = None;
     }
 }
 
@@ -1120,7 +1483,7 @@ struct CaptionEvent {
     subtitle: Option<String>,
     start_video_tick: u64,
     subtitle_end_video_tick: u64,
-    pcm: Option<Vec<i16>>,
+    pcm: Option<Arc<[i16]>>,
 }
 
 /// Unified subtitle + narration/dialogue audio scheduler operating in 60 Hz
@@ -1148,6 +1511,50 @@ impl CaptionTimeline {
         self.next_free_tick
     }
 
+    /// Computes the `(start_tick, end_tick)` that [`Self::schedule_shared`]
+    /// would occupy without mutating the timeline (used to enforce film
+    /// duration budgets upfront before committing non-blocking captions).
+    pub fn project_caption_end(
+        &self,
+        now_video_tick: u64,
+        text: &str,
+        sample_count: Option<usize>,
+        pad_seconds: f32,
+        explicit_hold_seconds: Option<f32>,
+    ) -> u64 {
+        let start_tick = now_video_tick.max(self.next_free_tick);
+        let pad_ticks = seconds_to_sim_ticks(pad_seconds);
+        let hold_ticks = explicit_hold_seconds.map(seconds_to_sim_ticks);
+        let total = if let Some(samples) = sample_count.filter(|&n| n > 0) {
+            let clip_ticks = samples_to_sim_ticks_ceil(samples).max(1);
+            let narrated_total = clip_ticks.saturating_add(pad_ticks);
+            hold_ticks.map_or(narrated_total, |min_hold| narrated_total.max(min_hold))
+        } else {
+            let readable = seconds_to_sim_ticks(readable_caption_hold_seconds(text)).max(1);
+            hold_ticks.unwrap_or(readable)
+        };
+        start_tick.saturating_add(total)
+    }
+
+    /// Computes the `(start_tick, end_tick)` that [`Self::schedule_dialogue_shared`]
+    /// would occupy without mutating the timeline.
+    pub fn project_dialogue_interval(
+        &self,
+        now_video_tick: u64,
+        sample_count: usize,
+        pad_seconds: f32,
+        explicit_hold_seconds: Option<f32>,
+    ) -> (u64, u64) {
+        let start_tick = now_video_tick.max(self.next_free_tick);
+        let pad_ticks = seconds_to_sim_ticks(pad_seconds);
+        let clip_ticks = samples_to_sim_ticks_ceil(sample_count).max(1);
+        let narrated_total = clip_ticks.saturating_add(pad_ticks);
+        let total = explicit_hold_seconds
+            .map(seconds_to_sim_ticks)
+            .map_or(narrated_total, |min_hold| narrated_total.max(min_hold));
+        (start_tick, start_tick.saturating_add(total))
+    }
+
     /// Schedules a narrated or silent narrator caption starting at
     /// `now_video_tick` (or immediately after any still-playing prior clip so
     /// lines never collide), returning the 60 Hz video tick when this caption's
@@ -1158,6 +1565,23 @@ impl CaptionTimeline {
         now_video_tick: u64,
         text: String,
         pcm: Option<Vec<i16>>,
+        pad_seconds: f32,
+        explicit_hold_seconds: Option<f32>,
+    ) -> u64 {
+        self.schedule_shared(
+            now_video_tick,
+            text,
+            pcm.map(Arc::from),
+            pad_seconds,
+            explicit_hold_seconds,
+        )
+    }
+
+    pub fn schedule_shared(
+        &mut self,
+        now_video_tick: u64,
+        text: String,
+        pcm: Option<Arc<[i16]>>,
         pad_seconds: f32,
         explicit_hold_seconds: Option<f32>,
     ) -> u64 {
@@ -1207,14 +1631,27 @@ impl CaptionTimeline {
         pad_seconds: f32,
         explicit_hold_seconds: Option<f32>,
     ) -> (u64, u64) {
-        let start_tick = now_video_tick.max(self.next_free_tick);
-        let pad_ticks = seconds_to_sim_ticks(pad_seconds);
-        let clip_ticks = samples_to_sim_ticks_ceil(pcm.len()).max(1);
-        let narrated_total = clip_ticks.saturating_add(pad_ticks);
-        let total = explicit_hold_seconds
-            .map(seconds_to_sim_ticks)
-            .map_or(narrated_total, |min_hold| narrated_total.max(min_hold));
-        let end_tick = start_tick.saturating_add(total);
+        self.schedule_dialogue_shared(
+            now_video_tick,
+            Arc::from(pcm),
+            pad_seconds,
+            explicit_hold_seconds,
+        )
+    }
+
+    pub fn schedule_dialogue_shared(
+        &mut self,
+        now_video_tick: u64,
+        pcm: Arc<[i16]>,
+        pad_seconds: f32,
+        explicit_hold_seconds: Option<f32>,
+    ) -> (u64, u64) {
+        let (start_tick, end_tick) = self.project_dialogue_interval(
+            now_video_tick,
+            pcm.len(),
+            pad_seconds,
+            explicit_hold_seconds,
+        );
 
         self.events.push(CaptionEvent {
             subtitle: None,
@@ -1540,5 +1977,61 @@ mod tests {
         assert_eq!(tick_to_sample(120), 44_100);
         assert_eq!(samples_for_video_frames(30, 30), 22_050);
         assert_eq!(samples_for_video_frames(60, 60), 22_050);
+        // Exact tick recovery for `Hold { seconds: t as f32 / 60.0 }` across 180s.
+        for ticks in 1..=10_800u64 {
+            assert_eq!(seconds_to_sim_ticks(ticks as f32 / 60.0), ticks);
+        }
+    }
+
+    #[test]
+    fn caching_narrator_reuses_pcm_and_tracks_backend_label_per_pass() {
+        struct CountingNarrator {
+            calls: usize,
+            last: Option<&'static str>,
+        }
+        impl Narrator for CountingNarrator {
+            fn synthesize(
+                &mut self,
+                _text: &str,
+                voice: &str,
+                _rate_wpm: u16,
+                _clip_index: usize,
+            ) -> Result<Vec<i16>, String> {
+                self.calls += 1;
+                self.last = if voice.starts_with("espeak:") {
+                    Some("espeak-ng")
+                } else {
+                    Some("piper")
+                };
+                Ok(vec![42i16; 100])
+            }
+            fn last_clip_backend(&self) -> Option<&'static str> {
+                self.last
+            }
+        }
+
+        let mut cached = CachingNarrator::new(CountingNarrator {
+            calls: 0,
+            last: None,
+        });
+        // Take 1 uses both Piper and espeak-ng.
+        let p1 = cached.synthesize("Hello", "en-gb", 175, 0).unwrap();
+        let e1 = cached
+            .synthesize("Quack", "espeak:en-us+f3", 175, 1)
+            .unwrap();
+        assert_eq!(p1.len(), 100);
+        assert_eq!(e1.len(), 100);
+        assert_eq!(cached.inner.calls, 2);
+        assert_eq!(cached.backend_label().as_deref(), Some("piper+espeak-ng"));
+
+        // Take 2 (after rewind dropping espeak line) hits cache and reports only "piper".
+        cached.reset_usage_tracking();
+        let p2 = cached.synthesize("Hello", "en-gb", 175, 0).unwrap();
+        assert_eq!(p2, p1);
+        assert_eq!(
+            cached.inner.calls, 2,
+            "expected zero re-synthesis on cache hit"
+        );
+        assert_eq!(cached.backend_label().as_deref(), Some("piper"));
     }
 }

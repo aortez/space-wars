@@ -14,11 +14,13 @@ use std::path::PathBuf;
 use clap::Args;
 use spacewars_control::{
     FilmBeatFailure, FilmResult, STAGE_PLAY_SCHEMA_VERSION, STAGE_SUPPORTED_FPS, StagePlayScript,
+    StageSessionRequest,
 };
 
 use engine_client::film_media::{audio, encode};
 
 mod runner;
+mod session;
 
 #[derive(Args, Debug, Clone, Default)]
 #[group(id = "film_options")]
@@ -37,7 +39,7 @@ pub(crate) struct Options {
     pub film_output: Option<PathBuf>,
 
     /// Output directory for auto-named MP4 files (overrides SPACEWARS_FILM_DIR).
-    #[arg(long, value_name = "DIR", requires = "film")]
+    #[arg(long, value_name = "DIR")]
     pub film_dir: Option<PathBuf>,
 
     /// Override the script's export framerate (15, 20, 30, or 60).
@@ -45,7 +47,7 @@ pub(crate) struct Options {
     pub film_fps: Option<u32>,
 
     /// Disable spoken TTS narration & character voice audio (retaining subtitle bar & holds).
-    #[arg(long, requires = "film")]
+    #[arg(long)]
     pub film_no_narration: bool,
 
     /// Offline TTS backend for narration & voiced speech bubbles (auto, piper, or espeak-ng).
@@ -76,18 +78,39 @@ pub(crate) struct Options {
     #[arg(
         long,
         value_name = "PLAY.JSON",
-        conflicts_with_all = ["film", "film_schema"]
+        conflicts_with_all = ["film", "film_schema", "stage_session", "stage_session_schema"]
     )]
     pub film_validate: Option<PathBuf>,
 
     /// Print the stage-play v1 JSON schema guide and reference example.
-    #[arg(long, conflicts_with_all = ["film", "film_validate"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["film", "film_validate", "stage_session", "stage_session_schema"]
+    )]
     pub film_schema: bool,
+
+    /// Run an interactive headless freeze-think-step & time-travel stage session over JSON-lines stdio.
+    #[arg(
+        long,
+        conflicts_with_all = ["film", "film_validate", "film_schema", "stage_session_schema"]
+    )]
+    pub stage_session: bool,
+
+    /// Print the interactive `--stage-session` v1 JSON-lines protocol schema guide.
+    #[arg(
+        long,
+        conflicts_with_all = ["film", "film_validate", "film_schema", "stage_session"]
+    )]
+    pub stage_session_schema: bool,
 }
 
 impl Options {
     pub(crate) fn is_active(&self) -> bool {
-        self.film.is_some() || self.film_validate.is_some() || self.film_schema
+        self.film.is_some()
+            || self.film_validate.is_some()
+            || self.film_schema
+            || self.stage_session
+            || self.stage_session_schema
     }
 }
 
@@ -139,11 +162,37 @@ fn build_film_schema_json(options: &Options) -> serde_json::Value {
     guide
 }
 
+fn build_stage_session_schema_json(options: &Options) -> serde_json::Value {
+    let mut guide = StageSessionRequest::schema_guide();
+    let film_guide = build_film_schema_json(options);
+    if let Some(obj) = guide.as_object_mut() {
+        obj.insert("available_tts".into(), film_guide["available_tts"].clone());
+        obj.insert("beats".into(), film_guide["beats"].clone());
+        obj.insert("pacing_rules".into(), film_guide["pacing_rules"].clone());
+    }
+    guide
+}
+
 pub(crate) fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if options.film_schema {
         let guide = build_film_schema_json(options);
         println!("{}", serde_json::to_string_pretty(&guide)?);
         return Ok(());
+    }
+
+    if options.stage_session_schema {
+        let guide = build_stage_session_schema_json(options);
+        println!("{}", serde_json::to_string_pretty(&guide)?);
+        return Ok(());
+    }
+
+    if options.stage_session {
+        let tts_cfg = audio::TtsConfig::from_env_and_args(
+            options.film_tts.unwrap_or_default(),
+            options.film_piper_bin.clone(),
+            options.film_piper_model.clone(),
+        );
+        return session::run_stdio(tts_cfg, options.film_no_narration, options.film_dir.clone());
     }
 
     if let Some(path) = &options.film_validate {

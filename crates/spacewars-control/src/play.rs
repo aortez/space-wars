@@ -61,7 +61,7 @@ const STAGE_MAX_SUBTITLE_CHARS: usize = 180;
 const STAGE_MAX_ALIAS_CHARS: usize = 64;
 const STAGE_MAX_VOICE_CHARS: usize = 64;
 const STAGE_MAX_WAIT_DEPTH: usize = 8;
-const STAGE_MIN_HOLD_SECONDS: f32 = 0.05;
+const STAGE_MIN_HOLD_SECONDS: f32 = 0.015;
 const STAGE_MAX_HOLD_SECONDS: f32 = 120.0;
 const STAGE_MIN_CAPTION_HOLD_SECONDS: f32 = 0.1;
 const STAGE_MAX_CAPTION_HOLD_SECONDS: f32 = 60.0;
@@ -1456,6 +1456,37 @@ impl StagePlayScript {
         }
 
         Ok(())
+    }
+
+    /// Validates a single beat for an interactive stage session against the
+    /// scenario's capabilities and currently known lease aliases, updating
+    /// `declared_leases` with any newly saved aliases.
+    pub fn validate_interactive_beat(
+        &self,
+        beat: &StageBeat,
+        capabilities: StageScenarioCapabilities,
+        declared_leases: &mut BTreeSet<String>,
+    ) -> Result<(), ProtocolError> {
+        let mut total_beats = 0usize;
+        self.validate_beat(
+            beat,
+            0,
+            capabilities,
+            false,
+            &mut total_beats,
+            declared_leases,
+        )
+    }
+
+    /// Validates a standalone wait condition for an interactive `step(until=...)`
+    /// call against the scenario's capabilities and currently known lease aliases.
+    pub fn validate_interactive_wait(
+        &self,
+        condition: &StageWaitCondition,
+        capabilities: StageScenarioCapabilities,
+        declared_leases: &BTreeSet<String>,
+    ) -> Result<(), ProtocolError> {
+        condition.validate(capabilities, &self.scenario, declared_leases, 0)
     }
 
     fn validate_beat(

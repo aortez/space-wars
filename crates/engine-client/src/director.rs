@@ -99,6 +99,10 @@ pub(crate) struct ActiveLease {
     pub visit_id: Option<u64>,
     /// Bitmask of flock members observed active under this lease.
     pub seen_members_mask: u8,
+    /// Latched when a definitive terminal failure (e.g. a departing visitor
+    /// ending without reaching the exit) has been recorded so the lease stops
+    /// executing and cannot accidentally direct a subsequent visit.
+    pub terminal_failed: bool,
 }
 
 impl ActiveLease {
@@ -120,6 +124,7 @@ impl ActiveLease {
             emote_dispatched_mask: 0,
             visit_id: None,
             seen_members_mask: 0,
+            terminal_failed: false,
         }
     }
 
@@ -138,12 +143,16 @@ impl ActiveLease {
     }
 
     /// True for one-shot transition directives (`exit_ship`, `board_ship`,
-    /// `exit`) once completed so they never re-trigger or drive a later visit.
+    /// `exit`) once completed or definitively failed so they never re-trigger
+    /// or drive a later visit.
     pub(crate) fn is_terminal_complete(&self) -> bool {
-        matches!(
-            self.goal.directive,
-            DirectorDirective::ExitShip | DirectorDirective::BoardShip | DirectorDirective::Exit
-        ) && self.status == LeaseEvalStatus::Arrived
+        self.terminal_failed
+            || (matches!(
+                self.goal.directive,
+                DirectorDirective::ExitShip
+                    | DirectorDirective::BoardShip
+                    | DirectorDirective::Exit
+            ) && self.status == LeaseEvalStatus::Arrived)
     }
 
     /// True while this lease is actively allowed to issue 60 Hz controls.
@@ -266,9 +275,12 @@ impl LeaseTable {
         status: LeaseEvalStatus,
         current_tick: u64,
     ) {
-        let Some(lease) = self.leases.get(actor) else {
+        let Some(lease) = self.leases.get_mut(actor) else {
             return;
         };
+        if status == LeaseEvalStatus::Blocked {
+            lease.terminal_failed = true;
+        }
         let entry = SceneCompletedLease {
             lease_id: lease.lease_id,
             actor: actor.to_owned(),
@@ -286,8 +298,12 @@ impl LeaseTable {
             .iter_mut()
             .find(|prev| prev.lease_id == entry.lease_id)
         {
-            if existing.status != LeaseEvalStatus::Arrived.as_str()
-                || entry.status == LeaseEvalStatus::Arrived.as_str()
+            // Preserve the original completion tick when the same terminal
+            // status is reported again, while still allowing a later `Arrived`
+            // outcome to supersede an earlier non-arrived entry.
+            if existing.status != entry.status
+                && (existing.status != LeaseEvalStatus::Arrived.as_str()
+                    || entry.status == LeaseEvalStatus::Arrived.as_str())
             {
                 existing.status = entry.status;
                 existing.completed_tick = entry.completed_tick;
@@ -1839,5 +1855,44 @@ mod tests {
                 < estimate_speech_line_width("WWWWWWWWWW", 16.0) * 0.5,
             "narrow glyphs should size bubbles noticeably tighter than wide glyphs"
         );
+    }
+
+    #[test]
+    fn blocked_completed_lease_latches_terminal_failed_and_preserves_tick() {
+        let mut table = LeaseTable::default();
+        let status = table.set(
+            "clock.crow:0",
+            DirectorGoal::new(
+                DirectorDirective::Exit,
+                spacewars_control::DirectorTarget::Exit {
+                    side: spacewars_control::DirectorExitSide::Right,
+                },
+                5_000,
+            ),
+            Some([0.0, 2.0]),
+        );
+        assert!(table.get("clock.crow:0").unwrap().is_executing());
+        assert!(!table.get("clock.crow:0").unwrap().is_terminal_complete());
+
+        table.record_completed_lease("clock.crow:0", LeaseEvalStatus::Blocked, 120);
+        let lease = table.get("clock.crow:0").unwrap();
+        assert!(lease.terminal_failed);
+        assert!(lease.is_terminal_complete());
+        assert!(!lease.is_executing());
+        let completed = table.completed_leases();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].lease_id, status.lease_id);
+        assert_eq!(completed[0].status, "blocked");
+        assert_eq!(completed[0].completed_tick, 120);
+
+        // Repeated Blocked reports preserve the first completion tick.
+        table.record_completed_lease("clock.crow:0", LeaseEvalStatus::Blocked, 240);
+        assert_eq!(table.completed_leases()[0].completed_tick, 120);
+
+        // A later definitive Arrived outcome still supersedes Blocked.
+        table.record_completed_lease("clock.crow:0", LeaseEvalStatus::Arrived, 260);
+        let updated = table.completed_leases();
+        assert_eq!(updated[0].status, "arrived");
+        assert_eq!(updated[0].completed_tick, 260);
     }
 }

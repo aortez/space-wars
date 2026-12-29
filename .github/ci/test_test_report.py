@@ -11,10 +11,17 @@ from test_report import PHASES, seconds, summarize
 class ReportTests(unittest.TestCase):
     def test_gpu_unit_test_command_includes_the_binary_only_client(self):
         workflow = Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
-        command = re.search(r"cargo test [^\n]*-p engine-client[^\n]*\\\n[^\n]*", workflow.read_text())
-        self.assertIsNotNone(command)
-        self.assertIn("--bins", command.group())
-        self.assertIn("--lib", command.group())
+        commands = [
+            match.group()
+            for match in re.finditer(
+                r"cargo test [^\n]*-p engine-client[^\n]*\\\n[^\n]*",
+                workflow.read_text(),
+            )
+            if "--no-run" not in match.group()
+        ]
+        self.assertEqual(len(commands), 1)
+        self.assertIn("--bins", commands[0])
+        self.assertIn("--lib", commands[0])
 
     def test_all_literal_workflow_phase_names_are_supported(self):
         workflows = Path(__file__).resolve().parents[1] / "workflows"
