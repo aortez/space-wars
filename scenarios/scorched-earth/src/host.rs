@@ -136,13 +136,13 @@ pub struct Placement {
     pub origin: Vec2,
     /// Host physical units per Scorched unit; time and angles are unchanged.
     pub scale: f32,
+    /// Level dirt for the introductory artillery range. Seeded hills everywhere else.
+    pub level_range: bool,
     /// Number of half-unit columns. The hill profile stretches to this width;
     /// tank dimensions, cell size and physical units remain unchanged.
     pub terrain_width: u32,
     /// Native horizontal landing positions on the generated hill.
     pub spawn_x: [f32; 2],
-    /// Level dirt for the introductory artillery range. Seeded hills everywhere else.
-    pub level_range: bool,
     /// Shell retirement bounds, relative to `origin`, enclosing the hill field.
     pub bounds: Bounds,
     pub available: Budget,
@@ -156,9 +156,9 @@ impl Placement {
             ids,
             origin: Vec2::ZERO,
             scale: 1.0,
+            level_range: false,
             terrain_width: FIELD_WIDTH,
             spawn_x: [-27.0, 27.0],
-            level_range: false,
             bounds: Bounds {
                 min: Vec2::new(-100.0, -50.0),
                 max: Vec2::new(100.0, f32::MAX),
