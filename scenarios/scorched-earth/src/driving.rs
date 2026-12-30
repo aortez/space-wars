@@ -437,7 +437,7 @@ impl Duel {
                 // Single-player input always comes from manual[0], even
                 // when a neural pilot owns the first tank after a swap.
                 if let Some(seat) = self.external_seats[player] {
-                    if self.config.cpu_driving || !self.config.demo {
+                    if self.config.cpu_driving || !self.bot_seat(player) {
                         seat.drive.clamp(-1.0, 1.0)
                     } else {
                         0.0

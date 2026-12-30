@@ -32,6 +32,9 @@ impl TankPilots {
         seed: u64,
         directory: Option<&Path>,
     ) -> Option<Box<Self>> {
+        if !state.supports_pilots() {
+            return None;
+        }
         let roster = resolve_tank_roster(
             directory,
             settings.creature_brains.clock_tank_brain.as_deref(),
@@ -75,7 +78,14 @@ impl TankPilots {
                 return None;
             }
             let mixed = state.pilot_mode() == Some(ClockTankBrainMode::Mix);
-            let pick = self.roster.select_with_mix(self.seed, slot as u64, mixed)?;
+            let Some(pick) = self.roster.select_with_mix(self.seed, slot as u64, mixed) else {
+                self.seats[slot] = None;
+                return None;
+            };
+            // Keep the pilots on the results screen without another inference.
+            if !state.fighting() {
+                return self.seats[slot].as_ref().map(|_| TankControls::default());
+            }
             let (health, _, _, shots) = state.tank_summary(slot);
             let seat = self.seats[slot].get_or_insert_with(|| {
                 let driver = self.roster.drivers()[pick].clone_fresh();
@@ -235,6 +245,15 @@ mod tests {
         command(&mut scene, Command::Demo);
         assert_eq!(scene.pilots.as_ref().unwrap().status(0), None);
         assert_eq!(scene.pilots.as_ref().unwrap().status(1), Some(("pine", 2)));
+        command(&mut scene, Command::CpuDrive);
+        assert_eq!(
+            scene.pilots.as_ref().unwrap().seats[1]
+                .as_ref()
+                .unwrap()
+                .previous
+                .drive_milli,
+            0
+        );
         let join = ScorchedAction::SeatControls {
             player: 1,
             controls: SeatControls {
@@ -253,6 +272,24 @@ mod tests {
                 .iter()
                 .all(Option::is_none)
         );
+        command(&mut scene, Command::Demo);
+        assert!(scene.state.config.two_player);
+        for slot in 0..2 {
+            assert_eq!(
+                scene.pilots.as_ref().unwrap().status(slot),
+                Some(("pine", 1))
+            );
+        }
+        command(&mut scene, Command::Demo);
+        assert!(
+            scene
+                .pilots
+                .as_ref()
+                .unwrap()
+                .seats
+                .iter()
+                .all(Option::is_none)
+        );
         assert!(scene.hand_seat_to_bot(1));
         scene.step(&[], TICK);
         assert_eq!(scene.pilots.as_ref().unwrap().status(1), Some(("pine", 1)));
@@ -260,6 +297,10 @@ mod tests {
             Default::default();
         remote[1] = Some("Guest".into());
         scene.configure_remote_seats(vec![0], remote);
+        assert!(labels(&scene).iter().any(|s| s.starts_with("Guest ·")));
+        command(&mut scene, Command::Demo);
+        assert_eq!(scene.pilots.as_ref().unwrap().status(1), Some(("pine", 1)));
+        command(&mut scene, Command::Demo);
         assert!(labels(&scene).iter().any(|s| s.starts_with("Guest ·")));
         assert!(scene.hand_seat_to_bot(1));
         command(&mut scene, Command::Course);
@@ -273,6 +314,19 @@ mod tests {
                 .iter()
                 .all(Option::is_none)
         );
+    }
+
+    #[test]
+    fn permanent_trials_skip_a_compatible_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        save_tank(dir.path(), "pine", 41);
+        for trial in ["evergreen", "moss", "grass", "ridge"] {
+            let mut state = launch_state(42, Some(trial));
+            assert!(
+                TankPilots::load(&mut state, &Settings::default(), 42, Some(dir.path())).is_none(),
+                "{trial}"
+            );
+        }
     }
 
     #[test]

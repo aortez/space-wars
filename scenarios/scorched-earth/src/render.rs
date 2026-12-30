@@ -861,7 +861,8 @@ fn frame(
                 || (i == 15 && state.config.roof)
                 || (i == 18 && state.config.cpu_driving)
                 || (i == 19 && state.config.course.is_some())
-                || (i == 20 && state.config.cpu_policy[0] != CpuPolicy::Sweep)
+                || (i == 20
+                    && (state.pilots_enabled() || state.config.cpu_policy[0] != CpuPolicy::Sweep))
             {
                 RenderColor::rgb(0.28, 0.36, 0.27)
             } else {

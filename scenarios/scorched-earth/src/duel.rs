@@ -266,6 +266,7 @@ impl Duel {
                 health: engine_rapier::tank::FULL_HEALTH,
                 armor: armor::armor(),
                 frame: Default::default(),
+                reloaded_at: 0,
                 next_shot: if config.course.is_some() {
                     u64::MAX
                 } else if config.two_player
@@ -438,7 +439,7 @@ impl Duel {
             _ => None,
         }
     }
-    pub(crate) fn fighting(&self) -> bool {
+    pub fn fighting(&self) -> bool {
         self.tanks.iter().all(|t| t.health > 0.0)
     }
     /// Leave the surviving tank available to explore a trial after a collapse.
@@ -484,7 +485,8 @@ impl Duel {
             return;
         }
         self.launch(physics, player, true);
-        self.tanks[player].next_shot = self.tick + cannon::RELOAD_TICKS;
+        self.tanks[player].reloaded_at = self.tick + cannon::RELOAD_TICKS;
+        self.tanks[player].next_shot = self.tanks[player].reloaded_at;
     }
     /// How many of `player`'s shells are in flight.
     pub(crate) fn shells_of(&self, player: usize) -> usize {
@@ -979,6 +981,7 @@ impl Duel {
                         && other_owner != shell.owner
                         && shell.cpu_shot
                         && other_cpu
+                        && self.is_cpu_controlled(shell.owner)
                         && (shell.age < other_age
                             || (shell.age == other_age && shell.owner != self.config.first_to_fire))
                     {

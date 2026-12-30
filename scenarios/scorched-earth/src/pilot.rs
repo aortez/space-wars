@@ -70,9 +70,14 @@ pub fn observe_tank_into(
     sensor: &PolarSensor,
     out: &mut CreatureObservation,
 ) -> Result<(), &'static str> {
-    duel.active_duel().ok_or("duel retired")?.observe_tank_into(
+    let active = duel.active_duel().ok_or("duel retired")?;
+    if slot >= active.tanks.len() {
+        return Err("invalid tank slot");
+    }
+    active.observe_tank_into(
         world,
         slot,
+        duel.tank_control_state(slot),
         orders,
         remaining_seconds,
         prev_controls,
@@ -95,7 +100,7 @@ impl Duel {
 
     /// Reads turret, power, reload, and shell-count telemetry for tank `slot`,
     /// used to construct `tank_polar_v3` observations without ballistic solvers.
-    pub(super) fn tank_control_state(&self, slot: usize) -> TankControlState {
+    pub(super) fn tank_control_state(&self, slot: usize, next_shot: u64) -> TankControlState {
         let tank = self.tanks[slot];
         let min_power = cannon::MIN_POWER;
         let max_power = self.placement.max_power();
@@ -107,12 +112,12 @@ impl Duel {
             && self.playable(slot)
             && cannon::may_fire(
                 self.tick,
-                tank.next_shot,
+                next_shot,
                 own_shells_in_flight,
                 self.shells.len(),
             )
             .is_ok();
-        let remaining_reload = tank.next_shot.saturating_sub(self.tick);
+        let remaining_reload = next_shot.saturating_sub(self.tick);
         let reload_progress = if remaining_reload == 0 {
             1.0
         } else {
@@ -140,6 +145,7 @@ impl Duel {
         &self,
         world: &PhysicsWorld,
         slot: usize,
+        ctrl: TankControlState,
         orders: TankOrders<'_>,
         remaining_seconds: f32,
         prev_controls: TankControls,
@@ -154,7 +160,6 @@ impl Duel {
         let own = self.tanks[slot];
         let own_motion = world.motion(own.body).ok_or("missing tank body")?;
         let scale = self.placement.scale;
-        let ctrl = self.tank_control_state(slot);
 
         let primary_fire_target = orders
             .fire_targets
@@ -323,29 +328,47 @@ impl ScorchedState {
         self.pilot_mode = Some(mode);
     }
 
-    pub fn pilot_mode(&self) -> Option<ClockTankBrainMode> {
+    /// Terrain and plant experiments have permanent control schemes of their own.
+    pub fn supports_pilots(&self) -> bool {
+        self.response.is_none() && self.grass_experiment().is_none()
+    }
+
+    pub(super) fn ordinary_duel(&self) -> bool {
         let c = &self.config;
-        self.pilot_mode.filter(|_| {
-            self.response.is_none()
-                && self.grass_experiment().is_none()
-                && c.course.is_none()
-                && !c.hillside
-                && !c.roof
-                && !c.undercut
-                && c.drop_height.is_none()
-                && c.bombardment_seconds == 0
-        })
+        self.supports_pilots()
+            && c.course.is_none()
+            && !c.hillside
+            && !c.roof
+            && !c.undercut
+            && c.drop_height.is_none()
+            && c.bombardment_seconds == 0
+    }
+
+    /// A player or neural pilot gets the actual remaining reload, never
+    /// the scripted opener, repositioning delay or five-second cadence.
+    pub(super) fn release_scripted_waits(&mut self) {
+        if self.ordinary_duel() {
+            for slot in 0..2 {
+                if !self.is_cpu_controlled(slot) && self.tanks[slot].next_shot != u64::MAX {
+                    self.tanks[slot].next_shot = self.tanks[slot].reloaded_at;
+                }
+            }
+        }
+    }
+
+    pub fn pilot_mode(&self) -> Option<ClockTankBrainMode> {
+        self.pilot_mode.filter(|_| self.ordinary_duel())
+    }
+
+    pub(super) fn pilots_enabled(&self) -> bool {
+        matches!(
+            self.pilot_mode(),
+            Some(ClockTankBrainMode::Neural | ClockTankBrainMode::Mix)
+        )
     }
 
     pub fn pilot_seat(&self, slot: usize) -> bool {
-        slot < 2
-            && self.fighting()
-            && !self.config.two_player
-            && self.bot_seat(slot)
-            && matches!(
-                self.pilot_mode(),
-                Some(ClockTankBrainMode::Neural | ClockTankBrainMode::Mix)
-            )
+        slot < 2 && self.bot_seat(slot) && self.pilots_enabled()
     }
 
     pub(super) fn next_pilot(&mut self) {
@@ -395,9 +418,15 @@ impl ScorchedState {
             fire_targets: target.as_slice(),
             ..Default::default()
         };
+        // Inference precedes binding the new seat. Read the cannon's own
+        // deadline even on the first tick of a takeover.
+        let ctrl = self
+            .duel
+            .tank_control_state(slot, self.tanks[slot].reloaded_at);
         self.duel.observe_tank_into(
             self.world(),
             slot,
+            ctrl,
             orders,
             (25 * u64::from(crate::FIXED_HZ)).saturating_sub(self.tick) as f32 * crate::DT,
             prev_controls,
@@ -428,7 +457,10 @@ mod tests {
         let game = ScorchedState::new(config, 19);
         let mut world = ScorchedState::mechanics();
         assert!(host::capture_contacts(&mut world));
-        let duel = HostedDuel::attach(&mut world, config, 19, Placement::standalone()).unwrap();
+        let mut duel = HostedDuel::attach(&mut world, config, 19, Placement::standalone()).unwrap();
+        // T0–T2 training opens both neural seats without a scripted delay.
+        duel.reset_reload(0);
+        duel.reset_reload(1);
         world.step(crate::DT);
         let sensor = PolarSensor::shared_for_body_length(TANK_BODY_LENGTH).unwrap();
         let previous = TankControls {
@@ -465,8 +497,99 @@ mod tests {
             game.tank_observation_into(slot, previous, 54, 18, &sensor, &mut standalone)
                 .unwrap();
             assert!(hosted == standalone, "different inputs for seat {slot}");
+            assert_eq!(standalone.tank_extras[3..5], [1., 1.]);
             assert_eq!(standalone.self_goal[27..31], [-0.5, 0.25, 0.125, 1.]);
             assert_eq!(standalone.tank_extras[10..12], [0., 1.]);
+        }
+    }
+
+    #[test]
+    fn stationary_pilots_can_fire_immediately_and_keep_the_real_reload_through_handoffs() {
+        let dt = Duration::from_nanos(16_666_667);
+        let fire = TankControls {
+            drive_milli: 1000,
+            fire: true,
+            ..Default::default()
+        };
+        for demo in [false, true] {
+            let mut game = ScorchedState::new(
+                ScorchedConfig {
+                    demo,
+                    cpu_driving: false,
+                    ..Default::default()
+                },
+                42,
+            );
+            game.enable_pilots(ClockTankBrainMode::Neural);
+            ScorchedScenario::step_with_pilots(&mut game, &[], dt, |_| [Some(fire); 2]);
+            assert_eq!(game.tanks[0].shots, u64::from(demo));
+            assert_eq!(game.tanks[1].shots, 1);
+            assert_eq!(game.driving_diagnostics()[1].track_speed, 0.);
+            for _ in 1..20 {
+                ScorchedScenario::step_with_pilots(&mut game, &[], dt, |_| [Some(fire); 2]);
+            }
+            game.set_two_player(true);
+            assert_eq!(game.reload_ticks(1), cannon::RELOAD_TICKS - 20);
+        }
+        // A scripted pilot fires at tick 0 and plans its next shot at tick 300.
+        // Taking over 20 ticks later leaves exactly 55 ticks on the cannon.
+        let mut game = ScorchedState::new(
+            ScorchedConfig {
+                demo: true,
+                cpu_driving: false,
+                ..Default::default()
+            },
+            42,
+        );
+        for _ in 0..20 {
+            ScorchedScenario::step_with_pilots(&mut game, &[], dt, |_| [None; 2]);
+        }
+        assert_eq!(game.tanks[0].shots, 1);
+        assert_eq!(game.reload_ticks(0), 280);
+        let mut human = game.clone();
+        human.command(Command::Demo);
+        assert_eq!(human.reload_ticks(0), cannon::RELOAD_TICKS - 20);
+        human.command(Command::Select);
+        assert_eq!(human.reload_ticks(1), 0);
+        game.enable_pilots(ClockTankBrainMode::Mix);
+        ScorchedScenario::step_with_pilots(&mut game, &[], dt, |_| [Some(fire), None]);
+        assert_eq!(game.tanks[0].shots, 1);
+        assert_eq!(game.reload_ticks(0), cannon::RELOAD_TICKS - 21);
+        assert_eq!(game.reload_ticks(1), 279);
+    }
+
+    #[test]
+    fn knockout_keeps_the_pilot_names_and_stops_the_guns() {
+        let mut game = ScorchedState::new(
+            ScorchedConfig {
+                demo: true,
+                ..Default::default()
+            },
+            42,
+        );
+        game.enable_pilots(ClockTankBrainMode::Neural);
+        let dt = Duration::from_nanos(16_666_667);
+        ScorchedScenario::step_with_pilots(&mut game, &[], dt, |_| {
+            [Some(TankControls::default()); 2]
+        });
+        game.tanks[1].health = 0.;
+        ScorchedScenario::step_with_pilots(&mut game, &[], dt, |state| {
+            assert!(!state.fighting());
+            assert!(state.pilot_seat(0) && state.pilot_seat(1));
+            [Some(TankControls {
+                fire: true,
+                ..Default::default()
+            }); 2]
+        });
+        assert_eq!(game.shots, 0);
+        let frame = game.render_with_pilots(800., 480., [Some("birch"), Some("cedar")]);
+        for name in ["birch", "cedar", "NN · 0"] {
+            assert!(
+                frame.layers.iter().flat_map(|l| &l.primitives).any(
+                    |p| matches!(p, engine_common::RenderPrimitive::Text(t) if t.text == name)
+                ),
+                "{name}"
+            );
         }
     }
 

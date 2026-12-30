@@ -161,6 +161,9 @@ struct Tank {
     /// ended the tank.
     health: f32,
     next_shot: u64,
+    /// The mechanical reload ends here. A scripted pilot can plan to wait longer.
+    #[serde(skip)]
+    reloaded_at: u64,
     shots: u64,
     /// The hull's armor, whose integrity sets `health`.
     #[serde(skip)]
@@ -353,7 +356,9 @@ impl ScorchedState {
             }
             self.config.demo = false;
             self.selected = 0;
-            if self.config.course.is_none() {
+            if self.ordinary_duel() {
+                self.release_scripted_waits();
+            } else if self.config.course.is_none() {
                 for tank in &mut self.duel.tanks {
                     tank.next_shot = tank.next_shot.min(self.duel.tick);
                 }
@@ -472,12 +477,14 @@ impl ScorchedState {
             Command::Select => {
                 if !self.config.two_player && self.config.course.is_none() {
                     self.selected = 1 - self.selected;
+                    self.release_scripted_waits();
                 }
                 self.clear_driving_input();
             }
             Command::Demo => {
                 self.clear_driving_input();
                 self.config.demo = !self.config.demo;
+                self.release_scripted_waits();
                 if self.config.hillside || self.config.roof {
                     self.rebuild_preserving_labels();
                 } else if self.config.bombardment_seconds > 0
@@ -825,6 +832,7 @@ impl ScorchedScenario {
                     .map(SeatControls::from);
                 state.duel.set_external_seat(slot, controls);
             }
+            state.release_scripted_waits();
         }
         if controls.drive == 0.0 {
             state.manual_drive_armed = true;

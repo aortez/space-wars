@@ -571,7 +571,8 @@ pairing on the same hills with fresh memories. A different seed changes
 the starting point in the roster. **CPU stationary** also stops neural
 driving while leaving aim, power and fire under the pilot's control.
 
-The starting choice follows Clock's tank setting. With `--config-dir DIR`,
+Clock's **Scripted** setting hides **Mix** and **Neural** unless a named
+brain or environment override enables them. With `--config-dir DIR`,
 both games read saved brains from `DIR/training/creature-brains`. To pick
 a specific saved brain for both games, set `SPACEWARS_CLOCK_TANK_BRAIN` to its slug.
 Use `neural` for the full roster or `scripted` to disable saved pilots.
@@ -629,8 +630,9 @@ The tanks fire by the engine's shared tank cannon (`engine_rapier::cannon`),
 and Scorched is the testbed for its rules. Power is muzzle speed, 12–48 world
 units/s, and a host's wider field raises the top power with the square root of
 its width. Elevation ranges from 5° to 85° above the horizontal. A cannon
-reloads for 1.25 seconds after each shot, and the scripted CPUs wait 5 seconds between
-theirs. At most 8 shells fly at once, 4 of them from one tank, and a shell
+reloads for 1.25 seconds after each shot. Scripted pilots wait five seconds
+between shots and stagger their first shots. Taking over a tank keeps any
+remaining cannon reload and drops the script's extra wait. At most 8 shells fly at once, 4 of them from one tank, and a shell
 expires after 10 seconds. A shell starts where something stands in the barrel
 and passes through its own tank for its first 8 ticks. The barrel holds its
 aim as the hull turns, so it moves as its pivot does, and the shell leaves

@@ -536,7 +536,8 @@ impl HostedDuel {
     /// Reads turret, power, reload, and shell-count telemetry for tank `slot`,
     /// used to construct `tank_polar_v3` observations without ballistic solvers.
     pub fn tank_control_state(&self, slot: usize) -> TankControlState {
-        self.duel.tank_control_state(slot)
+        self.duel
+            .tank_control_state(slot, self.duel.tanks[slot].next_shot)
     }
 
     pub(super) fn active_duel(&self) -> Option<&Duel> {
