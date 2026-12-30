@@ -238,8 +238,8 @@ pub struct TanksEvent {
     /// What the duel's contact charges took this tick: nothing on a tick
     /// the duel does not step.
     contact_times: ContactTimes,
-    /// Latched when a shell hit or radial blast knocked the live Duck this tick.
-    duck_knocked: bool,
+    /// Number of shell hits or radial blasts that knocked the live Duck this tick.
+    duck_knocked: u32,
 }
 
 impl TanksEvent {
@@ -337,7 +337,7 @@ impl TanksEvent {
             retired_tank_mass: 0.0,
             entry_failure: None,
             contact_times: ContactTimes::default(),
-            duck_knocked: false,
+            duck_knocked: 0,
         })
     }
 
@@ -427,7 +427,7 @@ impl TanksEvent {
             retired_tank_mass: 0.0,
             entry_failure: None,
             contact_times: ContactTimes::default(),
-            duck_knocked: false,
+            duck_knocked: 0,
         };
         for (slot, (_, motion)) in event.spawn.into_iter().enumerate() {
             let hull = Vec2::new(motion.position.x, event.beam_down_start(slot));
@@ -446,7 +446,7 @@ impl TanksEvent {
         self.ground.is_some()
     }
 
-    pub(crate) fn take_duck_knocked(&mut self) -> bool {
+    pub(crate) fn take_duck_knocked(&mut self) -> u32 {
         std::mem::take(&mut self.duck_knocked)
     }
 
@@ -535,7 +535,7 @@ impl TanksEvent {
             retired_tank_mass: 0.0,
             entry_failure: None,
             contact_times: ContactTimes::default(),
-            duck_knocked: false,
+            duck_knocked: 0,
         })
     }
 
@@ -834,7 +834,7 @@ impl TanksEvent {
                     impact.collider.entity,
                     scale,
                 ) {
-                    self.duck_knocked = true;
+                    self.duck_knocked = self.duck_knocked.saturating_add(1);
                 }
             }
         }

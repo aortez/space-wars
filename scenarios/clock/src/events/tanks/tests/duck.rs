@@ -1025,10 +1025,13 @@ fn blast_knock_disrupts_ledge_hang_preserving_stamina_and_counters() {
         let world = state.arena.held_mut(Owner::Visit).unwrap();
         assert!(world.set_velocity(duck_body(), knock_vel, 0.0, true));
     }
-    state.duck_visit.as_deref_mut().unwrap().on_blast_knock();
+    // Regression for Codex N1: two simultaneous shell impacts in one step
+    // increment `blast_knocks` by 2 while disrupting the active ledge hang once.
+    state.duck_visit.as_deref_mut().unwrap().on_blast_knocks(2);
 
     let duck = state.duck_visit.as_deref().unwrap();
     let stats_after = duck.ledge_state();
+    assert_eq!(duck.blast_knocks(), 2);
     assert_eq!(
         stats_after.phase,
         engine_common::ClockDuckLedgePhase::Dropping,

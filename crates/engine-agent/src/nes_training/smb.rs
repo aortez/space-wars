@@ -2068,6 +2068,7 @@ impl NesGameAdapter for SmbAdapter {
             wall_jumps: 0,
             wall_slide_ticks: 0,
             wall_sliding: false,
+            blast_knocks: 0,
         })
     }
 

@@ -566,6 +566,11 @@ impl Course {
         pattern: ClockDuckCoursePattern,
         budget: u32,
     ) -> Self {
+        let pattern = if pattern == ClockDuckCoursePattern::Tanks {
+            ClockDuckCoursePattern::Platforms
+        } else {
+            pattern
+        };
         if pattern.is_2d() {
             return courses_2d::generate(width, radius, seed, pattern, budget);
         }
@@ -669,7 +674,9 @@ impl Course {
                 (0.64, 0.72, 6.5),
                 (0.72, 1.0, 0.0),
             ],
-            ClockDuckCoursePattern::Platforms => return Self::fixed(width, radius, 0),
+            ClockDuckCoursePattern::Platforms | ClockDuckCoursePattern::Tanks => {
+                return Self::fixed(width, radius, 0);
+            }
             _ => unreachable!("2D patterns handled above"),
         };
         let mut surfaces: Vec<_> = spans

@@ -2200,7 +2200,7 @@ impl View {
         self.last_sparkline_key = (0, 0, None);
         w.set_duck_can_edit_workers(false);
         w.set_duck_can_edit_generations(false);
-        w.set_duck_is_2d(is_2d_config(&self.config));
+        w.set_duck_is_2d(active_is_2d(&self.config, self.last_curriculum_tier));
         w.set_duck_stop_armed(false);
         w.set_duck_phase_badge("".into());
         w.set_duck_phase_tone(0);
@@ -2884,7 +2884,7 @@ impl View {
                     .is_some_and(|until| Instant::now() < until),
         );
         let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
-        w.set_duck_is_2d(is_2d_config(score_cfg));
+        w.set_duck_is_2d(active_is_2d(score_cfg, self.last_curriculum_tier));
         self.sync_pane_tasks(w);
         w.set_duck_task_label(self.config.task.label().into());
         w.set_duck_has_pending_edit(self.pending.is_some());
@@ -3081,7 +3081,10 @@ impl View {
 
     fn chart(&self, w: &MainWindow) {
         let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
-        let names = creature_task::term_names(score_cfg.task, is_2d_config(score_cfg));
+        let names = creature_task::term_names(
+            score_cfg.task,
+            active_is_2d(score_cfg, self.last_curriculum_tier),
+        );
         let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
         let scoped = self.chart_scope.slice(&self.history);
         let (width, height) = self.plot_size.get();
@@ -3515,9 +3518,28 @@ fn local_state_to_remote(state: State) -> RemoteRunState {
     }
 }
 
-fn is_2d_config(config: &TrainerConfig) -> bool {
-    config.auto_curriculum
-        || (!config.case_mix.is_empty() && config.case_mix.iter().all(|p| p.is_2d()))
+fn active_is_2d(config: &TrainerConfig, active_tier: Option<u8>) -> bool {
+    if config.task != CreatureTask::ClockDuck {
+        return false;
+    }
+    if config.auto_curriculum {
+        let tier = active_tier
+            .or_else(|| config.case_mix.first().and_then(|p| p.curriculum_tier()))
+            .unwrap_or(0);
+        Pattern::from_tier(tier).is_some_and(Pattern::is_2d)
+    } else {
+        !config.case_mix.is_empty() && config.case_mix.iter().all(|p| p.is_2d())
+    }
+}
+
+fn is_tiered_duck_config(config: &TrainerConfig) -> bool {
+    config.task == CreatureTask::ClockDuck
+        && (config.auto_curriculum
+            || (!config.case_mix.is_empty()
+                && config
+                    .case_mix
+                    .iter()
+                    .all(|p| p.curriculum_tier().is_some())))
 }
 
 fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
@@ -3527,7 +3549,8 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             1 => "Overhangs",
             2 => "Forks",
             3 => "Parkour 2D",
-            _ => "Dense 2D",
+            4 => "Dense 2D",
+            _ => "Tanks",
         },
         CreatureTask::ClockCrow => match tier {
             0 => "Flight",
@@ -3631,8 +3654,13 @@ fn behavior_summary_and_alert(
             } else {
                 String::new()
             };
+            let bk = if b.blast_knocks_per_visit >= 0.05 {
+                format!(" · BK {:.1}", b.blast_knocks_per_visit)
+            } else {
+                String::new()
+            };
             format!(
-                "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}%{wj}{ws} · Goal {:.0}% · Fall {:.0}%",
+                "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}%{wj}{ws}{bk} · Goal {:.0}% · Fall {:.0}%",
                 b.run_fraction * 100.0,
                 b.jump_press_hz,
                 b.grounded_jump_fraction * 100.0,
@@ -3840,7 +3868,8 @@ fn curriculum_badge(
 ) -> String {
     let task = config.task;
     let prefix = match task {
-        CreatureTask::ClockDuck => "2D",
+        CreatureTask::ClockDuck if active_is_2d(config, active_tier) => "2D",
+        CreatureTask::ClockDuck => "Duck",
         CreatureTask::ClockCrow => "Crow",
         CreatureTask::ClockTank => "Tank",
         CreatureTask::Spaceling => "Spaceling",
@@ -3896,7 +3925,7 @@ fn curriculum_badge(
             | CreatureTask::NesBubbleBobble
             | CreatureTask::NesSmb3
             | CreatureTask::NesLifeForce
-    ) || is_2d_config(config)
+    ) || is_tiered_duck_config(config)
     {
         if config.case_mix.len() == 1
             && let Some(tier) = config.case_mix[0].curriculum_tier()
@@ -3944,7 +3973,7 @@ fn format_system_badge(s: &WorkerSnapshot) -> String {
 fn door_caption(record: &GenerationSummary) -> String {
     let [left, right] = record.door_exits;
     let worse = record.champion.fitness.worse;
-    let is_2d = is_2d_config(&record.config);
+    let is_2d = active_is_2d(&record.config, record.curriculum_tier);
     let expected_exits = left[1]
         .max(right[1])
         .max(1)
@@ -5012,12 +5041,14 @@ mod tests {
                 right_exit_fraction: 0.2,
                 wall_jumps_per_visit: 0.0,
                 wall_slide_fraction: 0.0,
+                blast_knocks_per_visit: 0.0,
             }),
         );
         assert!(summary.contains("Run 99%"));
         assert!(summary.contains("Ledge 0%"));
         assert!(!summary.contains("WJ "));
         assert!(!summary.contains("WS "));
+        assert!(!summary.contains("BK "));
         assert_eq!(alert, "Dive 100% latched");
         assert_eq!(tone, 2);
 
@@ -5039,11 +5070,12 @@ mod tests {
                 right_exit_fraction: 0.5,
                 wall_jumps_per_visit: 1.4,
                 wall_slide_fraction: 0.04,
+                blast_knocks_per_visit: 0.6,
             }),
         );
         assert!(
-            wall_summary.contains("· WJ 1.4 · WS 4%"),
-            "expected WJ and WS tokens in summary: {wall_summary}"
+            wall_summary.contains("· WJ 1.4 · WS 4% · BK 0.6"),
+            "expected WJ, WS, and BK tokens in summary: {wall_summary}"
         );
         assert_eq!(wall_alert, "");
         assert_eq!(wall_tone, 0);
@@ -5076,7 +5108,27 @@ mod tests {
         );
         assert_eq!(
             curriculum_badge(&auto_2d, Some(4), Some((4, 6, baseline))),
-            "2D Auto · T4 Dense 2D (max)"
+            "2D Auto · T4 Dense 2D (2/3 for T5)"
+        );
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(5), Some((5, 6, baseline))),
+            "Duck Auto · T5 Tanks (max)"
+        );
+        let mut tanks_t5_summary = summary_with_worse(
+            Score {
+                exits: 1,
+                crossings: 2,
+                gaps: 1,
+                ticks: 12_000,
+                ..Default::default()
+            },
+            [[1, 4], [2, 4]],
+        );
+        tanks_t5_summary.config = auto_2d;
+        tanks_t5_summary.curriculum_tier = Some(5);
+        assert_eq!(
+            door_caption(&tanks_t5_summary),
+            "Exits L 1/4 · R 2/4 · Champ G7: 1 exits, 2 crossings"
         );
     }
 

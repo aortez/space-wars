@@ -3660,8 +3660,14 @@ fn duck_jump_profile(value: Option<&str>) -> Option<engine_common::ClockDuckJump
     }
 }
 
+/// Parses `SPACEWARS_CLOCK_DUCK_COURSE` for live standalone Clock Duck visits.
+/// `ClockDuckCoursePattern::Tanks` is excluded because it is a multi-event
+/// training course (live Clock launches Duck + Tanks coexistence via `--event
+/// tanks` alongside `--event duck` or player takeover).
 fn duck_course_pattern(value: Option<&str>) -> Option<engine_common::ClockDuckCoursePattern> {
-    value.and_then(engine_common::ClockDuckCoursePattern::parse_slug)
+    value
+        .and_then(engine_common::ClockDuckCoursePattern::parse_slug)
+        .filter(|pattern| *pattern != engine_common::ClockDuckCoursePattern::Tanks)
 }
 
 impl ClientScenario for ClockClientScenario {
@@ -5700,7 +5706,11 @@ mod tests {
         ] {
             assert_eq!(duck_course_pattern(Some(value)), Some(pattern));
         }
-        for value in [None, Some("mixed"), Some("unknown")] {
+        assert_eq!(
+            ClockDuckCoursePattern::parse_slug("tanks"),
+            Some(ClockDuckCoursePattern::Tanks)
+        );
+        for value in [None, Some("mixed"), Some("unknown"), Some("tanks")] {
             assert_eq!(duck_course_pattern(value), None);
         }
     }

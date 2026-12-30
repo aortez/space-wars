@@ -394,14 +394,14 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
                 && r.pattern == ClockDuckCoursePattern::Steps)
     );
 
-    for tier in 1..=4u8 {
-        let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
+    for tier in 1..=5u8 {
+        let primary = ClockDuckCoursePattern::from_tier(tier).unwrap();
         let cases = curriculum_training_cases(7, 1, tier, 4).unwrap();
         assert_eq!(cases.len(), 4);
         let primary_count = cases.iter().filter(|[c, _]| c.pattern == primary).count();
         let review_count = cases
             .iter()
-            .filter(|[c, _]| c.pattern.tier_2d().is_some_and(|t| t < tier))
+            .filter(|[c, _]| c.pattern.tier().is_some_and(|t| t < tier))
             .count();
         assert_eq!(primary_count, 3, "tier {tier} should draw 75% primary");
         assert_eq!(review_count, 1, "tier {tier} should draw 25% review");
@@ -411,7 +411,7 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
         let six = curriculum_training_cases(7, 1, tier, 6).unwrap();
         assert_eq!(six.len(), 6);
         let six_primary = six.iter().filter(|[c, _]| c.pattern == primary).count();
-        let prev = ClockDuckCoursePattern::from_tier_2d(tier - 1).unwrap();
+        let prev = ClockDuckCoursePattern::from_tier(tier - 1).unwrap();
         assert!(
             six.iter().any(|[c, _]| c.pattern == prev),
             "tier {tier} 6-case batch must always include preceding tier {prev:?}"
@@ -423,7 +423,7 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
             );
             assert!(
                 six.iter()
-                    .any(|[c, _]| c.pattern.tier_2d().is_some_and(|t| t < tier - 1)),
+                    .any(|[c, _]| c.pattern.tier().is_some_and(|t| t < tier - 1)),
                 "tier {tier} 6-case batch must also include an earlier tier < {}",
                 tier - 1
             );
@@ -435,19 +435,24 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
         }
     }
 
-    // Qualification suites work on 2D patterns as well.
-    let qual = qualification_cases(9, 4, &[ClockDuckCoursePattern::Overhangs]);
-    assert_eq!(qual.len(), 4);
-    assert!(
-        qual.iter()
-            .all(|[l, r]| l.pattern == ClockDuckCoursePattern::Overhangs
-                && r.pattern == ClockDuckCoursePattern::Overhangs)
-    );
+    // Qualification suites work on 2D and Tanks patterns as well.
+    for pat in [
+        ClockDuckCoursePattern::Overhangs,
+        ClockDuckCoursePattern::Tanks,
+    ] {
+        let qual = qualification_cases(9, 4, &[pat]);
+        assert_eq!(qual.len(), 4);
+        assert!(
+            qual.iter()
+                .all(|[l, r]| l.pattern == pat && r.pattern == pat),
+            "qualification_cases must match requested pattern {pat:?}"
+        );
+    }
 
     // Primary-tier graduation exams draw exclusively from the target tier with
     // seeds disjoint from training, normal robust, and qualification courses.
-    for tier in 0..=4u8 {
-        let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
+    for tier in 0..=5u8 {
+        let primary = ClockDuckCoursePattern::from_tier(tier).unwrap();
         let exam = curriculum_graduation_cases(7, 1, tier, 8).unwrap();
         assert_eq!(exam.len(), 8);
         assert!(
@@ -603,5 +608,96 @@ fn review_fitness_ranks_exits_ahead_of_worse_side_sub_milestones_without_changin
     assert!(
         primary_balanced_climber > primary_one_sided_clear,
         "primary fitness must preserve worse-side milestone priority"
+    );
+}
+
+#[test]
+fn tanks_course_runs_c3_model_and_scripted_reference_cleanly() {
+    let genome = C3Genome::random(77, 0);
+    for seed in [2u64, 3u64] {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Tanks,
+            entrance_right: false,
+            ..DuckCase::seeded(seed)
+        };
+        let visit = run_model(case, &genome, true).expect("C3 model runs on Tanks course");
+        assert!(visit.progress.outcome.is_some());
+        assert!(
+            visit.behavior.is_some_and(|b| b.active_ticks > 0),
+            "C3 model visit on Tanks course must record active VisitBehavior"
+        );
+        assert!(!visit.controls.is_empty(), "capture must record controls");
+        let scripted = run_reference(case, Reference::Scripted, false)
+            .expect("scripted baseline runs on Tanks course");
+        assert!(scripted.progress.outcome.is_some());
+    }
+}
+
+#[test]
+fn even_sized_custom_mixes_sample_both_tanks_layouts_and_catalog_averages_mixed_legs() {
+    use scenario_clock::duck_training::DuckEpisode;
+
+    // Regression for Codex B1: even-sized custom mixes must sample BOTH
+    // Tanks-first hills and Duck-first platforms regardless of pattern order.
+    let mixes: &[&[ClockDuckCoursePattern]] = &[
+        &[ClockDuckCoursePattern::Tanks, ClockDuckCoursePattern::Steps],
+        &[ClockDuckCoursePattern::Steps, ClockDuckCoursePattern::Tanks],
+        &ClockDuckCoursePattern::CURRICULUM,
+        &[ClockDuckCoursePattern::Tanks],
+    ];
+    for &mix in mixes {
+        let train = training_cases(7, 1, mix, 64).unwrap();
+        let (mut hills, mut plats) = (0usize, 0usize);
+        for [c, _] in train
+            .iter()
+            .filter(|[c, _]| c.pattern == ClockDuckCoursePattern::Tanks)
+        {
+            if DuckEpisode::tanks_uses_platforms(c.seed) {
+                plats += 1;
+            } else {
+                hills += 1;
+            }
+        }
+        assert!(
+            hills > 0 && plats > 0,
+            "training_cases mix {mix:?} excluded a Tanks layout (hills={hills}, plats={plats})"
+        );
+
+        let qual = qualification_cases(7, 64, mix);
+        let (mut q_hills, mut q_plats) = (0usize, 0usize);
+        for [c, _] in qual
+            .iter()
+            .filter(|[c, _]| c.pattern == ClockDuckCoursePattern::Tanks)
+        {
+            if DuckEpisode::tanks_uses_platforms(c.seed) {
+                q_plats += 1;
+            } else {
+                q_hills += 1;
+            }
+        }
+        assert!(
+            q_hills > 0 && q_plats > 0,
+            "qualification_cases mix {mix:?} excluded a Tanks layout (hills={q_hills}, plats={q_plats})"
+        );
+    }
+
+    // Regression for Codex N3: catalog progress averages per-pattern leg counts
+    // on manual mixed `[Dense2d, Tanks]` (4 legs + 3 legs -> 3.5 legs/visit -> 2/7 = 28.57%).
+    let mixed = [
+        CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d),
+        CoursePattern::ClockDuck(ClockDuckCoursePattern::Tanks),
+    ];
+    let pct = crate::remote::catalog::continuous_progress_percent_from_terms(
+        CreatureTask::ClockDuck,
+        2,
+        None,
+        &mixed,
+        false,
+        [0.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+        0.95,
+    );
+    assert!(
+        (pct - (200.0 / 7.0)).abs() < 0.05,
+        "mixed [Dense2d, Tanks] with 2/7 legs should report ~28.57%, got {pct:.2}%"
     );
 }

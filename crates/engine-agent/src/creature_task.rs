@@ -657,6 +657,7 @@ pub struct CreatureTickSample {
     pub wall_jumps: u32,
     pub wall_slide_ticks: u32,
     pub wall_sliding: bool,
+    pub blast_knocks: u32,
 }
 
 pub enum CreatureEpisode {
@@ -1076,6 +1077,23 @@ impl CreatureEpisode {
         }
     }
 
+    pub fn blast_knocks(&self) -> u32 {
+        match self {
+            Self::ClockDuck(ep) => ep.blast_knocks(),
+            Self::ClockCrow(_)
+            | Self::ClockTank(_)
+            | Self::Spaceling(_)
+            | Self::SpacewarsShip(_)
+            | Self::NesFalling(_)
+            | Self::NesSmb(_)
+            | Self::NesContra(_)
+            | Self::NesSmb2(_)
+            | Self::NesBubbleBobble(_)
+            | Self::NesSmb3(_)
+            | Self::NesLifeForce(_) => 0,
+        }
+    }
+
     pub fn shared_sensor(&self) -> Result<Arc<PolarSensor>, &'static str> {
         match self {
             Self::ClockDuck(ep) => ep.shared_sensor(),
@@ -1289,6 +1307,7 @@ impl CreatureEpisode {
                 wall_jumps: s.wall_jumps,
                 wall_slide_ticks: s.wall_slide_ticks,
                 wall_sliding: s.wall_sliding,
+                blast_knocks: s.blast_knocks,
             }),
             Self::ClockCrow(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1300,6 +1319,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::ClockTank(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1311,6 +1331,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::Spaceling(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1322,6 +1343,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::SpacewarsShip(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1333,6 +1355,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::NesFalling(ep)
             | Self::NesSmb(ep)
@@ -1661,6 +1684,7 @@ pub fn labeled_behavior(
             m.insert("right_exit_fraction".into(), r(b.right_exit_fraction));
             m.insert("wall_jumps_per_visit".into(), r(b.wall_jumps_per_visit));
             m.insert("wall_slide_fraction".into(), r(b.wall_slide_fraction));
+            m.insert("blast_knocks_per_visit".into(), r(b.blast_knocks_per_visit));
         }
         CreatureTask::SpacewarsShip => {
             m.insert("thrust_fraction".into(), r(b.jump_fraction));
@@ -2267,9 +2291,9 @@ pub fn qualification_cases(
         return Vec::new();
     }
     if task == CreatureTask::ClockDuck
-        && patterns
-            .iter()
-            .all(|p| matches!(p, CoursePattern::ClockDuck(d) if !d.is_2d()))
+        && patterns.iter().all(|p| {
+            matches!(p, CoursePattern::ClockDuck(d) if ClockDuckCoursePattern::LEGACY.contains(d))
+        })
     {
         let duck_patterns: Vec<ClockDuckCoursePattern> = patterns
             .iter()

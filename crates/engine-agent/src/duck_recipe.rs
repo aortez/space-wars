@@ -67,9 +67,12 @@ use std::{cmp::Ordering, ops::Add};
 /// Version 19 emits the active 2D waypoint beacon in `observation.objects` as
 /// an `ObjectKind::Planet` (`Item`) landmark with landmark radius `1.5r`,
 /// while keeping the locked exit portal omitted until all waypoints are claimed.
-pub const RECIPE: &str = "clock_duck_arrival_v19";
+/// Version 20 adds Tier 5 `Tanks` (`ClockDuckCoursePattern::Tanks`), stepping
+/// a live Clock `Tanks` duel (plotted Scorched Earth CPU bots on raised hills
+/// or Duck platform shelves) alongside the Duck with `blast_knocks` telemetry.
+pub const RECIPE: &str = "clock_duck_arrival_v20";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
-pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
+pub const PATTERNS: [ClockDuckCoursePattern; 11] = ClockDuckCoursePattern::ALL;
 
 /// A visit's score, compared term by term in field order. The first four
 /// terms count what the duck achieved, and the last two measure how far it got
@@ -379,9 +382,10 @@ fn courses(
         .collect())
 }
 
-/// Curriculum training courses at 2D tier `tier` (0..=4). For `tier > 0` and
-/// `count >= 2`, mixes ~75% courses at `tier` with ~25% deterministic review
-/// courses drawn from earlier tiers `0..tier` so foundational skills stay sharp.
+/// Curriculum training courses at tier `tier` (0..=5: T0–T4 2D portal courses
+/// followed by T5 live Tanks coexistence). For `tier > 0` and `count >= 2`,
+/// mixes ~75% courses at `tier` with ~25% deterministic review courses drawn
+/// from earlier tiers `0..tier` so foundational skills stay sharp.
 pub fn curriculum_training_cases(
     seed: u64,
     generation: u64,
@@ -413,8 +417,8 @@ pub fn curriculum_graduation_cases(
     if count == 0 {
         return Err(EvolutionError("Choose at least one graduation case".into()));
     }
-    let tier = tier.min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
-    let pattern = ClockDuckCoursePattern::from_tier_2d(tier).expect("clamped 2D curriculum tier");
+    let tier = tier.min((ClockDuckCoursePattern::CURRICULUM.len() - 1) as u8);
+    let pattern = ClockDuckCoursePattern::from_tier(tier).expect("clamped curriculum tier");
     Ok((0..count)
         .map(|slot| {
             let mut case = DuckCase::seeded(case_seed(
@@ -440,13 +444,13 @@ fn curriculum_courses(
     if count == 0 {
         return Err(EvolutionError("Choose at least one training case".into()));
     }
-    let tier = tier.min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
+    let tier = tier.min((ClockDuckCoursePattern::CURRICULUM.len() - 1) as u8);
     Ok((0..count)
         .map(|slot| {
             let mut case = DuckCase::seeded(case_seed(seed, generation, first + slot, set));
             let chosen_tier = creature_task::curriculum_slot_tier(tier, count, slot, case.seed);
-            case.pattern = ClockDuckCoursePattern::from_tier_2d(chosen_tier)
-                .expect("clamped 2D curriculum tier");
+            case.pattern =
+                ClockDuckCoursePattern::from_tier(chosen_tier).expect("clamped curriculum tier");
             mirrored(case)
         })
         .collect())
@@ -461,7 +465,10 @@ pub fn qualification_cases(
     if patterns.is_empty() {
         return Vec::new();
     }
-    if patterns.iter().all(|p| !p.is_2d()) {
+    if patterns
+        .iter()
+        .all(|p| ClockDuckCoursePattern::LEGACY.contains(p))
+    {
         (0..)
             .map(|i| DuckCase::seeded(case_seed(seed, 0, i, QUALIFICATION)))
             .filter(|case| patterns.contains(&case.pattern))
@@ -507,6 +514,8 @@ pub struct VisitBehavior {
     pub wall_jumps: u32,
     #[serde(default)]
     pub wall_slide_ticks: u32,
+    #[serde(default)]
+    pub blast_knocks: u32,
 }
 
 impl VisitBehavior {
@@ -516,6 +525,7 @@ impl VisitBehavior {
         }
         self.wall_jumps = self.wall_jumps.max(episode.wall_jumps());
         self.wall_slide_ticks = self.wall_slide_ticks.max(episode.wall_slide_ticks());
+        self.blast_knocks = self.blast_knocks.max(episode.blast_knocks());
         (self.active_ticks > 0 || self.tank.is_some()).then_some(self)
     }
 }
@@ -1601,6 +1611,7 @@ pub fn run_model_with_rom(
             action.as_telemetry_controls(),
             &mut prev_jump,
         );
+        behavior.blast_knocks = behavior.blast_knocks.max(episode.blast_knocks());
         Ok((action, invalid))
     })
 }

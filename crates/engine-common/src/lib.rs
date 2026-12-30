@@ -3017,6 +3017,8 @@ pub enum ClockDuckCoursePattern {
     /// Tier 4: dense digit-scale bars and multi-story corridors.
     #[serde(rename = "dense-2d")]
     Dense2d,
+    /// Tier 5: live Clock Tanks duel (raised hills and duck-platform shelves).
+    Tanks,
 }
 
 impl ClockDuckCoursePattern {
@@ -3036,7 +3038,18 @@ impl ClockDuckCoursePattern {
         Self::Dense2d,
     ];
 
-    pub const ALL: [Self; 10] = [
+    /// Full ordered Clock Duck auto-curriculum ladder (T0–T4 2D portal tiers
+    /// followed by T5 live Tanks coexistence).
+    pub const CURRICULUM: [Self; 6] = [
+        Self::Steps,
+        Self::Overhangs,
+        Self::Forks,
+        Self::Parkour2d,
+        Self::Dense2d,
+        Self::Tanks,
+    ];
+
+    pub const ALL: [Self; 11] = [
         Self::Platforms,
         Self::Terraces,
         Self::TwoJump,
@@ -3047,6 +3060,7 @@ impl ClockDuckCoursePattern {
         Self::Forks,
         Self::Parkour2d,
         Self::Dense2d,
+        Self::Tanks,
     ];
 
     pub const fn is_2d(self) -> bool {
@@ -3075,6 +3089,30 @@ impl ClockDuckCoursePattern {
         }
     }
 
+    pub const fn tier(self) -> Option<u8> {
+        match self {
+            Self::Steps => Some(0),
+            Self::Overhangs => Some(1),
+            Self::Forks => Some(2),
+            Self::Parkour2d => Some(3),
+            Self::Dense2d => Some(4),
+            Self::Tanks => Some(5),
+            _ => None,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::Steps),
+            1 => Some(Self::Overhangs),
+            2 => Some(Self::Forks),
+            3 => Some(Self::Parkour2d),
+            4 => Some(Self::Dense2d),
+            5 => Some(Self::Tanks),
+            _ => None,
+        }
+    }
+
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Platforms => "platforms",
@@ -3087,6 +3125,7 @@ impl ClockDuckCoursePattern {
             Self::Forks => "forks",
             Self::Parkour2d => "parkour-2d",
             Self::Dense2d => "dense-2d",
+            Self::Tanks => "tanks",
         }
     }
 
@@ -3102,6 +3141,7 @@ impl ClockDuckCoursePattern {
             Self::Forks => "Forks (2D T2)",
             Self::Parkour2d => "Parkour 2D (T3)",
             Self::Dense2d => "Dense 2D (T4)",
+            Self::Tanks => "Tanks (T5)",
         }
     }
 
@@ -3117,6 +3157,7 @@ impl ClockDuckCoursePattern {
             "forks" | "tier2" | "t2" => Some(Self::Forks),
             "parkour-2d" | "parkour_2d" | "parkour2d" | "tier3" | "t3" => Some(Self::Parkour2d),
             "dense-2d" | "dense_2d" | "dense2d" | "tier4" | "t4" => Some(Self::Dense2d),
+            "tanks" | "tier5" | "t5" => Some(Self::Tanks),
             _ => None,
         }
     }
@@ -3280,7 +3321,7 @@ impl CreatureTask {
 
     pub const fn tier_count(self) -> usize {
         match self {
-            Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM_2D.len(),
+            Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM.len(),
             Self::ClockCrow => ClockCrowCoursePattern::CURRICULUM.len(),
             Self::ClockTank => ClockTankCoursePattern::CURRICULUM.len(),
             Self::Spaceling => SpacelingCoursePattern::CURRICULUM.len(),
@@ -3297,7 +3338,7 @@ impl CreatureTask {
 
     pub fn curriculum_tiers(self) -> Vec<CoursePattern> {
         match self {
-            Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM_2D
+            Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM
                 .into_iter()
                 .map(CoursePattern::ClockDuck)
                 .collect(),
@@ -5281,7 +5322,7 @@ impl CoursePattern {
 
     pub const fn curriculum_tier(self) -> Option<u8> {
         match self {
-            Self::ClockDuck(p) => p.tier_2d(),
+            Self::ClockDuck(p) => p.tier(),
             Self::ClockCrow(p) => Some(p.tier()),
             Self::ClockTank(p) => Some(p.tier()),
             Self::Spaceling(p) => Some(p.tier()),
@@ -5302,7 +5343,7 @@ impl CoursePattern {
 
     pub const fn from_task_tier(task: CreatureTask, tier: u8) -> Option<Self> {
         match task {
-            CreatureTask::ClockDuck => match ClockDuckCoursePattern::from_tier_2d(tier) {
+            CreatureTask::ClockDuck => match ClockDuckCoursePattern::from_tier(tier) {
                 Some(p) => Some(Self::ClockDuck(p)),
                 None => None,
             },
