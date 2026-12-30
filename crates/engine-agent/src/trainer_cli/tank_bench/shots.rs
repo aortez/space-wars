@@ -66,6 +66,15 @@ impl Gunnery {
         }
     }
 
+    /// Include grazing hits in both the HP total and the recovery analysis.
+    pub fn self_damage(&self) -> f32 {
+        self.rounds
+            .iter()
+            .filter_map(|s| s.end)
+            .map(|e| e.self_damage)
+            .sum()
+    }
+
     fn record(&mut self, duel: &Duel, launch: Launch, start: u64, end: Option<End>) {
         let ctrl = duel.pilot_control(launch.owner);
         self.rounds.push(Round {
@@ -187,5 +196,13 @@ mod tests {
         assert_eq!((r.elevation_change_deg, r.hurt_again), (20., None));
         shots[3].end = hurt(255);
         assert_eq!(first_response(&shots).unwrap().hurt_again, Some(true));
+        shots[3].end.as_mut().unwrap().self_damage = 0.25;
+        let mut gunnery = Gunnery::start(0.);
+        gunnery.rounds.extend(shots);
+        assert_eq!(gunnery.self_damage(), 30.25);
+        assert_eq!(
+            first_response(&gunnery.rounds).unwrap().hurt_again,
+            Some(true)
+        );
     }
 }

@@ -323,7 +323,9 @@ pub fn expected_legs_per_visit(
         CreatureTask::ClockTank => {
             // Patrols count approach thirds. Live-fire visits count damage quarters.
             if auto_curriculum {
-                return if tier.unwrap_or(0) == 0 { 3.0 } else { 4.0 };
+                let current =
+                    tier.or_else(|| case_mix.iter().filter_map(|p| p.curriculum_tier()).max());
+                return if current.unwrap_or(0) == 0 { 3.0 } else { 4.0 };
             }
             let patrols = case_mix
                 .iter()

@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn tank_pitch_and_each_tire_contribute_to_body_attribution_only() {
+    fn tank_pitch_tires_and_impacts_are_body_inputs_and_fine_height_is_a_goal_input() {
         use engine_common::brain_controls::BrainBinding;
         use engine_rapier::world::polar::policy::POLAR_CELL_COUNT;
         let genome = C3Genome::random_for_binding(77, 0, BrainBinding::tank());
@@ -1652,7 +1652,7 @@ mod tests {
         obs.geometry.rays = vec![[0.; 4]; 128];
         // Neutral value used by the Body mask.
         obs.self_goal[19] = 1.;
-        for channel in 12..16 {
+        for channel in 12..obs.tank_extras.len() {
             obs.tank_extras.fill(0.);
             obs.tank_extras[channel] = 1.;
             let (raw, count) = genome
@@ -1661,11 +1661,12 @@ mod tests {
             let attr =
                 compute_single_tick_attribution(&genome, &obs, &state, C3Lesion::None, raw, count)
                     .unwrap();
+            let (active, inactive) = if channel == 19 { (3, 1) } else { (1, 3) };
             assert!(
-                attr[1][..count].iter().any(|d| d.abs() > 1e-6),
-                "unused body input {channel}"
+                attr[active][..count].iter().any(|d| d.abs() > 1e-6),
+                "unused tank input {channel}"
             );
-            assert!(attr[3][..count].iter().all(|d| *d == 0.));
+            assert!(attr[inactive][..count].iter().all(|d| *d == 0.));
         }
     }
 

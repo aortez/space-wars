@@ -351,8 +351,10 @@ impl TanksEvent {
         arena.admit(&owners)?;
         let seed = case.seed;
         let with_digits = case.with_digits();
-        let mut place =
-            placement(layout, arena.world(), Some(seed)).ok_or(Unavailable::Placement)?;
+        // Only a standing clock needs clearance above the landing pads.
+        // The open ranges select their actual terrain after picking lanes.
+        let mut place = placement(layout, arena.world(), with_digits.then_some(seed))
+            .ok_or(Unavailable::Placement)?;
         if let Some(width) = case.range_width() {
             place.level_range = true;
             place.spawn_x = [-width * 0.5, width * 0.5];

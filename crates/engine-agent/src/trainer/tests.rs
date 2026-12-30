@@ -1627,20 +1627,19 @@ fn clock_tank_patrol_and_kill_have_distinct_counts_even_when_scores_reset() {
 
 #[test]
 fn clock_tank_exams_balance_real_combat_and_patrols_stay_in_their_own_tier() {
+    use crate::remote::catalog::expected_legs_per_visit;
     let cfg = TrainerConfig::clock_tank();
     assert_eq!(cfg.task.tier_count(), 6);
     for (tier, p) in ClockTankCoursePattern::ALL.into_iter().enumerate() {
         let tier = tier as u8;
         assert_eq!(p.tier(), tier);
+        let legs = if tier == 0 { 3.0 } else { 4.0 };
         assert_eq!(
-            crate::remote::catalog::expected_legs_per_visit(
-                cfg.task,
-                Some(tier),
-                &cfg.case_mix,
-                true
-            ),
-            if tier == 0 { 3.0 } else { 4.0 }
+            expected_legs_per_visit(cfg.task, Some(tier), &cfg.case_mix, true),
+            legs
         );
+        let mix = [CoursePattern::ClockTank(p)];
+        assert_eq!(expected_legs_per_visit(cfg.task, None, &mix, true), legs);
         assert_eq!(ClockTankCoursePattern::parse_slug(p.slug()), Some(p));
         let cases = creature_task::curriculum_graduation_cases(cfg.task, 1, 22, tier, 8).unwrap();
         let mut second = 0;

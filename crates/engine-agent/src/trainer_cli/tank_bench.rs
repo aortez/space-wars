@@ -163,7 +163,7 @@ fn hills(
     let mut history = TankHistory::default();
     let mut obs = CreatureObservation::default();
     let mut actions = Actions::default();
-    let (mut hits, mut damage, mut self_damage) = (0, 0., 0.);
+    let (mut hits, mut damage) = (0, 0.);
     let mut rolled_over = false;
     let dt = Duration::from_secs_f64(1. / f64::from(FIXED_HZ));
     while game.fighting() && game.tick < u64::from(opts.seconds) * u64::from(FIXED_HZ) {
@@ -179,7 +179,6 @@ fn hills(
     for end in gunnery.rounds.iter().filter_map(|s| s.end) {
         hits += u64::from(end.damage > 0.);
         damage += end.damage;
-        self_damage += end.self_damage;
     }
     let outcome = match game.winner() {
         Some(w) if w == seat => Outcome::Win,
@@ -197,7 +196,7 @@ fn hills(
         unauthorized_shots: 0,
         hits,
         damage,
-        self_damage,
+        self_damage: gunnery.self_damage(),
         rolled_over,
         actions,
         gunnery,
@@ -253,6 +252,7 @@ fn clock(
                 ClockDuckOutcome::TimedOut => Outcome::Timeout,
                 ClockDuckOutcome::Dismissed => return Err("Clock dismissed the tank visit".into()),
             };
+            let gunnery = gunnery.finish(duel, seat, start)?;
             return Ok(Battle {
                 seed,
                 side: SIDES[seat],
@@ -263,10 +263,10 @@ fn clock(
                 unauthorized_shots: stats.unauthorized_shots,
                 hits: u64::from(stats.hits),
                 damage: stats.damage_dealt,
-                self_damage: stats.self_damage,
+                self_damage: gunnery.self_damage(),
                 rolled_over: stats.rolled_over,
                 actions,
-                gunnery: gunnery.finish(duel, seat, start)?,
+                gunnery,
             });
         }
     }

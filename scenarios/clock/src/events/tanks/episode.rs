@@ -104,6 +104,12 @@ impl TankCase {
             || (self.pattern == ClockTankCoursePattern::TankCover && !self.pines())
     }
 
+    fn digit_body(self, entity: PhysicsId) -> bool {
+        self.with_digits()
+            && (entity == super::digits::BODY
+                || super::canonical::TANKS_CELLS.contains(&entity.value()))
+    }
+
     pub(super) fn range_width(self) -> Option<f32> {
         (self.pattern == ClockTankCoursePattern::TankRange)
             .then(|| (if self.second_variant() { 56. } else { 30. }) + (self.seed % 25) as f32)
@@ -246,7 +252,7 @@ impl Battlefield {
         }
     }
 
-    fn new(case: TankCase, opponent: TankOpponentDriver) -> Result<Self, &'static str> {
+    fn new(case: TankCase) -> Result<Self, &'static str> {
         let mut field = if case.pines() {
             let mut game = ScorchedState::new(
                 ScorchedConfig {
@@ -260,11 +266,9 @@ impl Battlefield {
         } else {
             Self::Clock(Box::new(Self::clock(case)?))
         };
-        // Settle without changing orders or spending the visit budget.
-        let mut seats = [Some(TankControls::default()); 2];
-        if opponent == TankOpponentDriver::TierCpu && case.pattern.live_opponent() {
-            seats[1 - usize::from(case.entrance_right)] = None;
-        }
+        // Settle on the same neutral controls in both directions. The CPU
+        // takes over its seat on the first scored step, after settling.
+        let seats = [Some(TankControls::default()); 2];
         for _ in 0..SETTLE_LIMIT_TICKS {
             field.step(seats);
             let (world, duel) = field.parts().ok_or("missing tank field")?;
@@ -382,7 +386,7 @@ pub struct TankEpisode {
     took_hit_tick: Option<u64>,
     enemy_last_shot_tick: Option<u64>,
     enemy_took_hit_tick: Option<u64>,
-    min_shell_dist: f32,
+    near_miss: bool,
     hits_landed: u32,
     best_progress_milli: u32,
     prev_controls: TankControls,
@@ -406,7 +410,7 @@ impl TankEpisode {
         driver: TankDriver,
         opponent: TankOpponentDriver,
     ) -> Result<Self, &'static str> {
-        let state = Battlefield::new(case, opponent)?;
+        let state = Battlefield::new(case)?;
         let (world, duel) = state.parts().ok_or("missing tank field")?;
         let own_slot = usize::from(case.entrance_right);
         let enemy_slot = 1 - own_slot;
@@ -481,7 +485,7 @@ impl TankEpisode {
             took_hit_tick: None,
             enemy_last_shot_tick: None,
             enemy_took_hit_tick: None,
-            min_shell_dist: f32::INFINITY,
+            near_miss: false,
             hits_landed: 0,
             best_progress_milli: 0,
             prev_controls: TankControls::default(),
@@ -707,11 +711,11 @@ impl TankEpisode {
         let mut enemy_shell_to_enemy = 0.0_f32;
         let mut enemy_shell_to_own = 0.0_f32;
         for impact in duel.impact_events() {
-            let hit_digits = impact.collider.entity == super::digits::BODY
+            let hit_digits = self.case.digit_body(impact.collider.entity)
                 || impact
                     .intercepted
                     .iter()
-                    .any(|(b, e)| b.entity == super::digits::BODY && *e > 0.5);
+                    .any(|(b, e)| *e > 0.5 && self.case.digit_body(b.entity));
             if impact.source.owner == own_entity {
                 own_shell_to_enemy += impact.absorbed[self.enemy_slot];
                 own_shell_to_self += impact.absorbed[self.own_slot];
@@ -770,7 +774,7 @@ impl TankEpisode {
             if self.self_killed {
                 self.own_damage_dealt = 0.0;
                 self.hits_landed = 0;
-                self.min_shell_dist = f32::INFINITY;
+                self.near_miss = false;
                 self.best_approach = 0.;
                 self.best_progress_milli = 0;
             }
@@ -823,9 +827,9 @@ impl TankEpisode {
                 .rev()
                 .take_while(|s| s.tick + 1 == duel.tick)
             {
-                if let Some(approach) = shell_approach(shot, self.own_slot) {
+                if let Some((approach, near)) = shell_approach(shot, self.own_slot) {
                     self.best_approach = self.best_approach.max(approach);
-                    self.min_shell_dist = self.min_shell_dist.min(shot.closest);
+                    self.near_miss |= near;
                 }
             }
         }
@@ -907,22 +911,20 @@ impl TankEpisode {
             crossing_milli: self.best_progress_milli,
             cleared: hits,
             crossing_cleared: hits,
-            gap_reached: disciplined && self.min_shell_dist <= NEAR_MISS_RADIUS,
+            gap_reached: disciplined && self.near_miss,
             landings: hits,
             outcome: self.outcome,
             portal_course: true,
         }
     }
 
-    /// Only the Clock host has standing numerals. Its shared duel sees
-    /// these as scenery when recording the surface a round stopped on.
+    /// The shared duel labels standing numerals and loose blocks as terrain.
     pub fn struck_digit(&self, id: u64) -> bool {
-        self.case.with_digits()
-            && self.duel().is_some_and(|d| {
-                d.impact_events()
-                    .iter()
-                    .any(|i| i.source.id == id && i.collider.entity == super::digits::BODY)
-            })
+        self.duel().is_some_and(|d| {
+            d.impact_events()
+                .iter()
+                .any(|i| i.source.id == id && self.case.digit_body(i.collider.entity))
+        })
     }
 
     /// Read-only shot history for diagnostics, including in-flight launches.
@@ -1441,7 +1443,7 @@ fn find_hill_surface_y(
 /// the muzzle-to-target gap closed by this round, independent of earlier driving.
 /// A harmful miss earns neither near-miss nor progress credit. Enemy damage
 /// (including indirect damage) is accounted for separately above.
-fn shell_approach(shot: &ShotObservation, seat: usize) -> Option<f32> {
+fn shell_approach(shot: &ShotObservation, seat: usize) -> Option<(f32, bool)> {
     if shot.launch.owner != seat || shot.damage[seat] > 0. || shot.launch.blocked_barrel {
         return None;
     }
@@ -1449,7 +1451,13 @@ fn shell_approach(shot: &ShotObservation, seat: usize) -> Option<f32> {
     if range <= 0. || shot.closest >= range {
         return None;
     }
-    Some((1. - shot.closest / range).clamp(0., 1.))
+    let fraction = (1. - shot.closest / range).clamp(0., 1.);
+    // Driving inside the near-miss radius still leaves the round itself
+    // responsible for closing at least half the remaining distance.
+    Some((
+        fraction,
+        shot.closest <= NEAR_MISS_RADIUS && fraction >= 0.5,
+    ))
 }
 
 fn tanks_event(state: &ClockState) -> Option<&TanksEvent> {
@@ -1842,7 +1850,7 @@ mod tests {
     #[test]
     fn paired_ranges_have_the_selected_distance_grade_and_cover() {
         use ClockTankCoursePattern::*;
-        for pattern in [TankPatrol, TankRange, TankHills, TankCover] {
+        for pattern in ClockTankCoursePattern::ALL {
             for seed in [42, 42 | (1 << 10), 315, 315 | (1 << 10)] {
                 let case = TankCase::seeded(seed, pattern, false);
                 let a = TankEpisode::new(case, TankDriver::External).unwrap();
@@ -1856,12 +1864,15 @@ mod tests {
                 .unwrap();
                 let left = a.tick_sample().unwrap();
                 let right = b.tick_sample().unwrap();
+                let (aw, ad) = a.state.parts().unwrap();
+                let (bw, bd) = b.state.parts().unwrap();
+                assert_eq!(ad.tank_states(aw), bd.tank_states(bw), "{case:?}");
                 assert_eq!(left.position, right.enemy_position);
                 assert_eq!(right.position, left.enemy_position);
                 assert_eq!(a.stats().patrol, pattern == TankPatrol);
                 assert_eq!(
                     a.has_fire_target(),
-                    matches!(pattern, TankRange | TankHills)
+                    matches!(pattern, TankRange | TankHills | TankDigits | TankDuel)
                 );
                 match pattern {
                     TankPatrol => {
@@ -1892,10 +1903,50 @@ mod tests {
                         }
                         Battlefield::Pines(g) => assert!(case.pines() && g.grass().is_some()),
                     },
-                    _ => unreachable!(),
+                    TankDigits | TankDuel => assert!(case.with_digits()),
                 }
             }
         }
+    }
+
+    #[test]
+    fn open_widescreen_ranges_have_no_digit_ceiling() {
+        // On an 11:6 display this crest forces a lane change for standing
+        // numerals. A 16:9 display still has enough clearance.
+        let layout = crate::layout::Layout::new(11. / 6.);
+        let open = super::super::placement(layout, None, None).unwrap().spawn_x;
+        let seed = 900;
+        assert_ne!(
+            super::super::placement(layout, None, Some(seed))
+                .unwrap()
+                .spawn_x,
+            open
+        );
+        for pattern in [
+            ClockTankCoursePattern::TankHills,
+            ClockTankCoursePattern::TankRange,
+        ] {
+            let mut case = TankCase::seeded(seed, pattern, false);
+            (case.width, case.height) = (1760, 960);
+            let ep = TankEpisode::new(case, TankDriver::External).unwrap();
+            let expected = case.range_width().map_or(open, |w| [-w * 0.5, w * 0.5]);
+            assert_eq!(ep.duel().unwrap().placement().spawn_x, expected);
+        }
+    }
+
+    #[test]
+    fn digit_impacts_include_loose_blocks_only_in_clock_cover() {
+        let clock = TankCase::seeded(42, ClockTankCoursePattern::TankCover, false);
+        let pines = TankCase {
+            seed: 42 | TankCase::variant_bit(clock.pattern),
+            ..clock
+        };
+        let loose = PhysicsId::new(super::super::canonical::TANKS_CELLS.start);
+        for body in [super::super::digits::BODY, loose] {
+            assert!(clock.digit_body(body));
+            assert!(!pines.digit_body(body));
+        }
+        assert!(!clock.digit_body(PhysicsId::new(super::super::canonical::TANKS_CELLS.end)));
     }
 
     #[test]
@@ -1933,11 +1984,15 @@ mod tests {
         shot.launch.target = Vec2::new(40., 0.);
         shot.closest = 20.;
         shot.damage = [0.; 2];
-        assert_eq!(shell_approach(&shot, 0), Some(0.5));
+        assert_eq!(shell_approach(&shot, 0), Some((0.5, false)));
         assert_eq!(shell_approach(&shot, 1), None);
         shot.launch.origin.x = 20.;
         assert_eq!(shell_approach(&shot, 0), None);
+        shot.launch.origin.x = 30.;
+        shot.closest = 9.;
+        assert!(!shell_approach(&shot, 0).unwrap().1);
         shot.closest = 5.;
+        assert_eq!(shell_approach(&shot, 0), Some((0.5, true)));
         shot.damage[0] = 1.;
         assert_eq!(shell_approach(&shot, 0), None);
         shot.damage[0] = 0.;

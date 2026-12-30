@@ -147,7 +147,9 @@ For each authorized round, measure the distance from the muzzle to the
 target at launch and the closest approach during that flight. Only score
 the round once its outcome is known. A blocked barrel or self-damaging
 round earns no proximity credit. A valid round earns the fraction of
-its own launch distance closed. The best fraction supplies 60% of combat
+its own launch distance closed. A near miss must come within 12 m and
+close at least half of the launch distance, even at close range.
+The best fraction supplies 60% of combat
 progress, with credited enemy damage supplying the other 40%. Closing
 the distance before shooting can help land a hit but earns no shell
 progress by itself. Actual damage and indirect digit kills still count.
