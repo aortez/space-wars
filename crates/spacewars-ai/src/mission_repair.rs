@@ -36,8 +36,12 @@ const GLIDE_GAIN: f32 = 0.7;
 const SUN_MARGIN: f32 = 60.0;
 /// Maximum time budget for a single repair retreat (`75 s`).
 const REPAIR_TICKS: u64 = 75 * 60;
-/// Cooldown before retrying a repair sortie after an abort (`25 s`).
-const REPAIR_RETRY_TICKS: u64 = 25 * 60;
+/// Cooldown before retrying a repair sortie after an interruption (`35 s`).
+const REPAIR_RETRY_TICKS: u64 = 35 * 60;
+/// Longer cooldown after a full 75 s repair attempt fails to dock so a damaged
+/// ship can complete a 45–60 s planet-capture sortie instead of looping on its
+/// pad forever.
+const REPAIR_BUDGET_RETRY_TICKS: u64 = 90 * 60;
 
 /// Active field-repair retreat telemetry for Planetary Start orbital bots.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -192,7 +196,12 @@ impl MaterialMissionPilot {
         if let Some(sortie) = self.telemetry.repair.take() {
             self.planet_event(tick, Some(sortie.planet), "repair_ended", Some(reason));
             if retry_later {
-                self.next_repair_tick = tick + REPAIR_RETRY_TICKS;
+                let cd = if reason == "repair budget elapsed" {
+                    REPAIR_BUDGET_RETRY_TICKS
+                } else {
+                    REPAIR_RETRY_TICKS
+                };
+                self.next_repair_tick = self.next_repair_tick.max(tick + cd);
             }
         }
     }
@@ -207,6 +216,9 @@ impl MaterialMissionPilot {
         }
         let (reason, retry_later) = match self.telemetry.goal {
             MissionGoal::AvoidSun => ("escaping solar heat", true),
+            MissionGoal::Hunt | MissionGoal::Watch | MissionGoal::Disengage => {
+                ("opponent takes priority", true)
+            }
             MissionGoal::Recover | MissionGoal::Blocked => ("recovery required", false),
             _ => ("repair interrupted", false),
         };
@@ -232,11 +244,31 @@ impl MaterialMissionPilot {
         let relative = p.ship.velocity - frame;
         let over = p.planet.index == planet.index;
 
-        // Stage slightly to the open side of the foundry (3.5 m right of hearth)
-        // so the ship lands cleanly on solid rock within FOUNDRY_REPAIR_RANGE
-        // without touching an overhead FoundryCanopy.
+        // Pick a clear dry landing shelf within `FOUNDRY_REPAIR_RANGE` (`24 m`)
+        // of the friendly `FieldFoundry`: prefer a surveyed landing site on this
+        // planet when available, otherwise stage `14 m` right of a homeworld
+        // foundry (clearing the gantry truss, sills, and blast trench) or `4.5 m`
+        // beside a compact forward outpost hearth.
         let right = Vec2::new(up.y, -up.x);
-        let pad_spot = site.foundry_position + right * 3.5;
+        let fallback_offset = if site.forward_outpost { 4.5 } else { 14.0 };
+        let surveyed_spot = if over {
+            p.sites
+                .iter()
+                .filter(|s| {
+                    s.id.planet == planet.index
+                        && s.vehicle_position.distance_to(site.foundry_position)
+                            <= FOUNDRY_REPAIR_RANGE - 2.5
+                })
+                .min_by(|a, b| {
+                    a.vehicle_position
+                        .distance_to(site.foundry_position)
+                        .total_cmp(&b.vehicle_position.distance_to(site.foundry_position))
+                })
+                .map(|s| s.vehicle_position)
+        } else {
+            None
+        };
+        let pad_spot = surveyed_spot.unwrap_or(site.foundry_position + right * fallback_offset);
         let radial = ship - center;
         let outward = radial.normalized();
         let tangent = Vec2::new(outward.y, -outward.x);

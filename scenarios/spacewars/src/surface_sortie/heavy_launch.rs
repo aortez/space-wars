@@ -179,6 +179,7 @@ pub(crate) struct HeavyLaunch {
     pub(crate) rear_deck_joint: Option<JointId>,
     pub(crate) pad: HeavyLaunchPad,
     pub(crate) sled_chock: Option<JointId>,
+    pub(crate) sill_chocks: [Option<JointId>; 2],
     pub(crate) booster: Thruster,
     pub(crate) tank: Option<PropellantTank>,
     pub(crate) starship_core: Option<LooseWood>,
@@ -1360,6 +1361,7 @@ impl SurfaceSortieScenario {
             rear_deck_joint,
             pad,
             sled_chock: None,
+            sill_chocks: [None, None],
             booster,
             tank,
             starship_core: None,
@@ -1743,6 +1745,7 @@ impl SurfaceSortieScenario {
             rear_deck_joint: None,
             pad,
             sled_chock: None,
+            sill_chocks: [None, None],
             booster,
             tank: Some(tank),
             starship_core: None,
@@ -2148,24 +2151,115 @@ impl SurfaceSortieState {
     }
 
     fn scout_or_seed_planetary_site(&mut self, planet_index: usize) -> Option<(Vec2, f32)> {
-        if let Some(found) = find_isru_site_on_planet(self, planet_index, true, true, true) {
-            return Some(found);
+        let surface_radius =
+            self.world.planets.get(planet_index)?.radius * BODY_BOUNDS_RADIUS_SCALE;
+        let quarry_left = if surface_radius < 45.0 {
+            -(surface_radius * 0.30).clamp(9.2, 11.8)
+        } else {
+            -11.8
+        };
+        if let Some((pad_up, quarry_x)) =
+            find_isru_site_on_planet(self, planet_index, true, true, true)
+        {
+            // A fortified homeworld (`DefenseTurret` + `FoundryCanopy` + full
+            // scratch gantry + tank + core + 2 fuel boulders) consumes 16–20
+            // natural `ORE` cells plus 4–6 cells shielded under an anchored
+            // turret's keepout zone. If a natural outcrop is a thin <24-cell
+            // flake, deepen its existing bedrock seam cleanly (without altering
+            // pad orientation, geometry, water basins, or `removed_cells`) so
+            // fortified builders never run dry of golden ORE mid-construction.
+            let frame = self.planet_frame(planet_index);
+            let right = Vec2::new(pad_up.y, -pad_up.x);
+            let local_up = pad_up.rotate_radians(-frame.angle);
+            let local_right = right.rotate_radians(-frame.angle);
+            let natural_ore_count = self
+                .world
+                .terrain
+                .planets
+                .get(&planet_index)
+                .map(|terrain| {
+                    let mut seen = std::collections::BTreeSet::new();
+                    let base_r = self
+                        .world
+                        .physics
+                        .material_ground_ray(
+                            planet_index,
+                            frame.position + pad_up * (surface_radius + 3.0),
+                            -pad_up,
+                            14.0,
+                        )
+                        .map_or(surface_radius, |h| (h.point - frame.position).dot(pad_up));
+                    let lo = local_up * (base_r + 0.04);
+                    for xi in 0..=36 {
+                        let x = -16.0 + xi as f32 * 0.25;
+                        for yi in 0..=38 {
+                            let y = 0.2 - yi as f32 * 0.25;
+                            let sample = lo + local_right * x + local_up * y;
+                            if let Some(coord) = terrain.field.local_to_cell(sample)
+                                && terrain
+                                    .field
+                                    .cell(coord)
+                                    .is_some_and(|cell| cell.material == crate::terrain::ORE)
+                            {
+                                seen.insert((coord.x, coord.y));
+                            }
+                        }
+                    }
+                    seen.len()
+                })
+                .unwrap_or(0);
+            if surface_radius >= 45.0 && natural_ore_count < 22 {
+                let mut deepen_coords = Vec::new();
+                if let Some(terrain) = self.world.terrain.planets.get(&planet_index) {
+                    let ext_left = (quarry_left - 3.5).max(-15.5);
+                    for xi in 0..=20 {
+                        let x = ext_left + xi as f32 * ((-8.5 - ext_left) / 20.0);
+                        let Some(hit) = self.world.physics.material_ground_ray(
+                            planet_index,
+                            frame.position + pad_up * (surface_radius + 3.0) + right * x,
+                            -pad_up,
+                            14.0,
+                        ) else {
+                            continue;
+                        };
+                        let hit_r = (hit.point - frame.position).dot(pad_up);
+                        for d in 1..=6 {
+                            let sample =
+                                local_up * (hit_r - 0.35 - d as f32 * 0.65) + local_right * x;
+                            if let Some(coord) = terrain.field.local_to_cell(sample)
+                                && terrain.field.cell(coord).is_some_and(|cell| {
+                                    cell.material != engine_terrain::MaterialId::VOID
+                                        && cell.material != crate::terrain::ORE
+                                })
+                            {
+                                deepen_coords.push(coord);
+                            }
+                        }
+                    }
+                }
+                if !deepen_coords.is_empty()
+                    && let Some(planet_terrain) = self.world.terrain.planets.get_mut(&planet_index)
+                {
+                    let _ = planet_terrain
+                        .field
+                        .replace_material(&deepen_coords, crate::terrain::ORE);
+                    crate::terrain::refresh_planet_terrain(&mut self.world, planet_index);
+                    if self.world.physics.material_queries_dirty {
+                        let _ = self.world.physics.world.step(1e-6);
+                        self.world.physics.material_queries_dirty = false;
+                    }
+                }
+            }
+            return Some((pad_up, quarry_x));
         }
         // Fallback when a generated planet lacks a dry 5-cell natural surface
         // ORE outcrop (e.g. a small or lake-heavy planet): pick the best dry
         // solid shelf and enrich existing bedrock cells in the quarry bank
         // (`[-11.5, -7.8]`) to natural golden `ORE` without altering terrain
         // geometry, water basins, or `removed_cells`.
-        let surface_radius =
-            self.world.planets.get(planet_index)?.radius * BODY_BOUNDS_RADIUS_SCALE;
         let frame = self.planet_frame(planet_index);
         let default_up = Vec2::new(0.8, 0.6).normalized();
         let mut chosen_up = None;
-        let quarry_left = if surface_radius < 45.0 {
-            -(surface_radius * 0.30).clamp(9.2, 11.8)
-        } else {
-            -11.8
-        };
         for allow_water in [false, true] {
             for step in 0..73 {
                 let pad_up = if step == 0 {
@@ -2230,8 +2324,18 @@ impl SurfaceSortieState {
         let mut vein_coords = Vec::new();
         {
             let terrain = self.world.terrain.planets.get(&planet_index)?;
-            for xi in 0..=18 {
-                let x = quarry_left + xi as f32 * ((-7.2 - quarry_left) / 18.0);
+            let vein_left = if surface_radius < 24.0 {
+                -(surface_radius * 0.68).clamp(10.6, 13.0)
+            } else {
+                quarry_left
+            };
+            let steps = if surface_radius < 24.0 {
+                22usize
+            } else {
+                18usize
+            };
+            for xi in 0..=steps {
+                let x = vein_left + xi as f32 * ((-7.2 - vein_left) / steps as f32);
                 let Some(hit) = self.world.physics.material_ground_ray(
                     planet_index,
                     frame.position + pad_up * (surface_radius + 3.0) + right * x,
@@ -2241,7 +2345,11 @@ impl SurfaceSortieState {
                     continue;
                 };
                 let hit_r = (hit.point - frame.position).dot(pad_up);
-                let max_d = if x < -7.55 { 7 } else { 4 };
+                let max_d = if x < -7.55 {
+                    if surface_radius < 24.0 { 9 } else { 7 }
+                } else {
+                    4
+                };
                 for d in 0..=max_d {
                     let sample = local_up * (hit_r - 0.35 - d as f32 * 0.65) + local_right * x;
                     if let Some(coord) = terrain.field.local_to_cell(sample) {
@@ -2405,6 +2513,7 @@ impl SurfaceSortieState {
             support: right_hit1.collider,
             foot: JointId::new(ids.right_sill, JointRole::PRIMARY),
         };
+        let sill_chocks = [None, None];
 
         use super::foundry::{FOUNDRY_HALF, FOUNDRY_X, FieldFoundry};
         let f_shoes_x = [FOUNDRY_X - 0.55, FOUNDRY_X + 0.55];
@@ -2626,6 +2735,7 @@ impl SurfaceSortieState {
             rear_deck_joint,
             pad,
             sled_chock,
+            sill_chocks,
             booster,
             tank: None,
             starship_core: None,
@@ -3119,7 +3229,11 @@ impl SurfaceSortieState {
             (1.00_f32, 1.20_f32)
         };
         let max_yi = if preserve_turret_apron { 38 } else { 24 };
-        let scan_zone = |x_start: f32, x_steps: usize, x_max: f32, depth_steps: usize| {
+        let scan_zone = |x_start: f32,
+                         x_steps: usize,
+                         x_max: f32,
+                         depth_steps: usize,
+                         allow_wet: bool| {
             let mut best: Option<(f32, Vec2, Vec2)> = None;
             for xi in 0..=x_steps {
                 let x = x_start + xi as f32 * 0.25;
@@ -3156,12 +3270,26 @@ impl SurfaceSortieState {
                     {
                         continue;
                     }
+                    // Check both the rock cell itself and the headspace right
+                    // above it (strict zero margin) so genuinely submerged
+                    // lakebed / flooded quarry-pit cells are skipped whenever
+                    // dry quarry ORE remains, without shifting dry/damp banks.
+                    let wet = self.world.is_world_point_wet(heavy.planet, cell_world, 0.0)
+                        && self.world.is_world_point_wet(
+                            heavy.planet,
+                            cell_world + pad_up * 0.55,
+                            0.0,
+                        );
+                    if wet && !allow_wet {
+                        continue;
+                    }
                     // Strongly prefer exposed surface ORE (zero rock overburden)
                     // near the quarry center for clean, shallow bench cuts. In
                     // foundry mode score by true radial depth below the planet's
                     // surface (compensating for planetary curvature over
                     // `[-12.5, -7.5]`) so mining strip-mines shallow surface seams
                     // horizontally instead of drilling one deep vertical shaft.
+                    let wet_penalty = if wet { 200.0 } else { 0.0 };
                     let score = if heavy.foundry.is_some() {
                         let radial_depth = (heavy.surface_radius - cell_local.length()).max(0.0);
                         let deep_penalty = (radial_depth - 1.55).max(0.0) * 18.0;
@@ -3169,9 +3297,11 @@ impl SurfaceSortieState {
                             + deep_penalty
                             + (pad_loc.x - heavy.ore_quarry_x).abs() * 0.12
                             + rock_overburden as f32 * 10.0
+                            + wet_penalty
                     } else {
                         (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4
                             + rock_overburden as f32 * 2.5
+                            + wet_penalty
                     };
                     if best.is_none_or(|(b, _, _)| score < b) {
                         best = Some((score, cell_world, pad_loc));
@@ -3181,36 +3311,40 @@ impl SurfaceSortieState {
             }
             best
         };
-        let mut best = scan_zone(x_start, x_steps, x_max, max_yi);
-        // If a fortified planet exhausted every ORE cell left of the turret
-        // apron, fall back to surviving ORE up to `-7.2 m` while still honoring
-        // `turret_keepout_x` around the anchored turret.
-        if best.is_none() && preserve_turret_apron && heavy.turret.is_some() && x_max < -7.2 {
-            let fallback_steps = (((-7.2 - x_start) / 0.25).round() as usize).max(x_steps);
-            best = scan_zone(x_start, fallback_steps, -7.2, max_yi);
-        }
-        // If a Fortifier (which smelts 8–9 castings while protecting its turret
-        // footing) or bombarded quarry mined out the primary shallow bench,
-        // first scan horizontally along the shallow surface bench (so boulders
-        // never calve into unclimbable 8–9 m vertical shafts), and only deepen
-        // as a last resort while still protecting the turret anchor.
-        if best.is_none() && heavy.foundry.is_some() {
-            let wide_left = if heavy.turret.is_some() {
-                -21.5_f32
-            } else {
-                -15.5_f32
-            };
-            let wide_right = if preserve_turret_apron {
-                -6.8_f32
-            } else {
-                -6.5_f32
-            };
-            let wide_steps = (((wide_right - wide_left) / 0.25).round() as usize).max(24);
-            best = scan_zone(wide_left, wide_steps, wide_right, max_yi);
-            if best.is_none() {
-                best = scan_zone(wide_left, wide_steps, wide_right, 52);
+        let search_pass = |allow_wet: bool| {
+            let mut best = scan_zone(x_start, x_steps, x_max, max_yi, allow_wet);
+            // If a fortified planet exhausted every ORE cell left of the turret
+            // apron, fall back to surviving ORE up to `-7.2 m` while still honoring
+            // `turret_keepout_x` around the anchored turret.
+            if best.is_none() && preserve_turret_apron && heavy.turret.is_some() && x_max < -7.2 {
+                let fallback_steps = (((-7.2 - x_start) / 0.25).round() as usize).max(x_steps);
+                best = scan_zone(x_start, fallback_steps, -7.2, max_yi, allow_wet);
             }
-        }
+            // If a Fortifier (which smelts 8–9 castings while protecting its turret
+            // footing) or bombarded quarry mined out the primary shallow bench,
+            // first scan horizontally along the shallow surface bench (so boulders
+            // never calve into unclimbable 8–9 m vertical shafts), and only deepen
+            // as a last resort while still protecting the turret anchor.
+            if best.is_none() && heavy.foundry.is_some() {
+                let wide_left = if heavy.turret.is_some() {
+                    -21.5_f32
+                } else {
+                    -15.5_f32
+                };
+                let wide_right = if preserve_turret_apron {
+                    -6.8_f32
+                } else {
+                    -6.5_f32
+                };
+                let wide_steps = (((wide_right - wide_left) / 0.25).round() as usize).max(24);
+                best = scan_zone(wide_left, wide_steps, wide_right, max_yi, allow_wet);
+                if best.is_none() {
+                    best = scan_zone(wide_left, wide_steps, wide_right, 52, allow_wet);
+                }
+            }
+            best
+        };
+        let best = search_pass(false).or_else(|| search_pass(true));
         best.map(|(_, world_pos, pad_loc)| (world_pos, pad_loc))
     }
 
@@ -4054,6 +4188,64 @@ impl SurfaceSortieState {
         if pilot.aboard_ship() {
             heavy.boarded_once = true;
         }
+        // On orbiting match planets at large world coordinates (`~2000–4500 m`),
+        // kinematic `f32` quantization (~0.5 mm/tick) can ratchet an unbolted
+        // `RIGHT_SILL` + 265 kg crawler sled > 4.5 cm leftward into the `0.42 m`
+        // exhaust vent before a player or bot can anchor it. If it creeps past
+        // `+0.165 m` (`2.5 cm` clear of the `+0.14 m` booster nozzle) prior to
+        // its first anchor, catch it on a temporary bedrock leveling stake that
+        // is removed once the permanent structural `HULL` rock anchor is bolted.
+        if allow_repair
+            && !heavy.boarded_once
+            && planet_frame.linear_velocity.length_squared() > 1e-4
+            && heavy.sill_chocks[1].is_none()
+            && physics.world.connection(heavy.sills[1].foot).is_none()
+            && let Some((pad_origin, pad_up, pad_right)) = pad_pose
+            && let Some(ground) = planet_body
+            && let Some(sill_pose) = physics.world.motion(heavy.sills[1].timber.body)
+        {
+            let right_left_x =
+                (sill_pose.position - pad_origin).dot(pad_right) - heavy.sills[1].timber.half.x;
+            let pilot_on_right_sill = pilot
+                .body()
+                .and_then(|b| b.snapshot(&physics.world))
+                .and_then(|s| s.support)
+                .is_some_and(|c| c.collider.entity == heavy.sills[1].timber.body.entity);
+            if !pilot_on_right_sill && right_left_x < 0.155 {
+                let footing_point =
+                    pad_origin + pad_right * heavy.sill_anchor_xs[1] + pad_up * 0.05;
+                if let Some(hit) = bedrock_support_ray(
+                    physics,
+                    planet_index,
+                    footing_point,
+                    pad_up,
+                    pad_right,
+                    2.0,
+                    1.25,
+                    Some(heavy.sills[1].timber.body.entity),
+                ) {
+                    let chock = JointId::new(heavy.ids.right_sill, JointRole::new(3));
+                    if physics
+                        .world
+                        .insert_connection(
+                            chock,
+                            ConnectionSpec {
+                                root_body: ground,
+                                body: heavy.sills[1].timber.body,
+                                root: hit.point,
+                                axis: pad_up,
+                                connection: Connection::new(HULL, Beam::new(0.85, 0.85, SILL_TOP))
+                                    .expect("valid sill leveling chock"),
+                                bends: false,
+                            },
+                        )
+                        .is_ok()
+                    {
+                        heavy.sill_chocks[1] = Some(chock);
+                    }
+                }
+            }
+        }
         let reset_sill_anchor = |heavy: &mut HeavyLaunch| {
             heavy.sill_anchor_target = None;
             heavy.sill_anchor_elapsed = 0.0;
@@ -4212,6 +4404,9 @@ impl SurfaceSortieState {
                 heavy.sill_anchor_elapsed += dt;
                 heavy.sill_anchor_hand = pilot_pose.map(|p| p - pad_up * 0.35);
                 if heavy.sill_anchor_elapsed >= SILL_ANCHOR_SECONDS {
+                    if let Some(chock) = heavy.sill_chocks[i].take() {
+                        let _ = physics.world.remove_connection(chock);
+                    }
                     let foot = heavy.sills[i].foot;
                     if allow_repair
                         && physics

@@ -635,6 +635,17 @@ impl FieldFoundry {
             // before allowing a structural HULL anchor bolt. Under repair mode
             // (live combat), fall back to the hearth's actual resting footprint
             // if an orbital strike nudged it off its original mark.
+            // On compact curved Planetary Start worlds (down to R ≈ 15 m),
+            // cribbed foundry shoes at `FOUNDRY_X ± 0.55` (`-6.05 m`) naturally
+            // drop up to `~1.4–2.2 m` below `pad_origin`; match
+            // `insert_cribbed_sill`'s `2.20 m` shoe-drop envelope when
+            // `allow_repair` (Planetary Start) is enabled while keeping
+            // standalone `heavy_launch` tests at the exact `1.25 m` cap.
+            let (ray_len, max_drop) = if allow_repair {
+                (2.8, 2.25)
+            } else {
+                (2.0, 1.25)
+            };
             let primary_hit = {
                 let shoe_hits: [Option<_>; 2] = self.shoe_xs.map(|sx| {
                     let probe = pad_origin + pad_right * sx + pad_up * 0.05;
@@ -644,8 +655,8 @@ impl FieldFoundry {
                         probe,
                         pad_up,
                         pad_right,
-                        2.0,
-                        1.25,
+                        ray_len,
+                        max_drop,
                         Some(foundry_id),
                     )
                 });
@@ -656,8 +667,8 @@ impl FieldFoundry {
                     center_probe,
                     pad_up,
                     pad_right,
-                    2.0,
-                    1.25,
+                    ray_len,
+                    max_drop,
                     Some(foundry_id),
                 );
                 if shoe_hits[0].is_some() && shoe_hits[1].is_some() {
@@ -677,8 +688,8 @@ impl FieldFoundry {
                     center - pad_right * 0.55 + pad_up * 0.05,
                     pad_up,
                     pad_right,
-                    2.0,
-                    1.25,
+                    ray_len,
+                    max_drop,
                     Some(foundry_id),
                 );
                 let right = super::heavy_launch::bedrock_support_ray(
@@ -687,8 +698,8 @@ impl FieldFoundry {
                     center + pad_right * 0.55 + pad_up * 0.05,
                     pad_up,
                     pad_right,
-                    2.0,
-                    1.25,
+                    ray_len,
+                    max_drop,
                     Some(foundry_id),
                 );
                 if left.is_none() || right.is_none() {
@@ -700,8 +711,8 @@ impl FieldFoundry {
                     center + pad_up * 0.05,
                     pad_up,
                     pad_right,
-                    2.0,
-                    1.25,
+                    ray_len,
+                    max_drop,
                     Some(foundry_id),
                 )
             });

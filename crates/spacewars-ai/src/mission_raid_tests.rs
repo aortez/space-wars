@@ -338,6 +338,76 @@ fn raid_prefers_unguarded_pads_and_respects_planetary_doctrines() {
 }
 
 #[test]
+fn raid_escalates_per_site_cooldown_and_pivots_to_planet_capture() {
+    use scenario_spacewars::surface_sortie::PlanetaryDoctrine;
+
+    let (mut bot, mut o, target_planet) = base_planetary_raid_fixture();
+    bot.configure_planetary_doctrine(PlanetaryDoctrine::Rusher);
+    let site_a_owner = {
+        let site = o.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
+        site.foundry_anchored = true;
+        site.foundry_visible = true;
+        site.turret = None;
+        site.canopy = None;
+        site.owner
+    };
+    // Ensure an unclaimed neutral planet exists so the pilot has an open
+    // capture objective to pivot into once its opening raid finishes.
+    if let Some(neutral) = o.planets.iter_mut().find(|p| p.index != target_planet)
+        && let Some(claim) = neutral.claim.as_mut()
+    {
+        claim.owner = None;
+        claim.opposition.pilots = 0;
+        claim.opposition.ground_units = 0;
+    }
+
+    // 1. Opening raid starts immediately and engages Site A.
+    let _ = bot.intent(&o);
+    assert_eq!(bot.telemetry.goal, MissionGoal::Raid);
+    assert_eq!(bot.telemetry.raid.unwrap().target_owner, site_a_owner);
+
+    // 2. When Site A's raid budget elapses, Site A enters a 95 s per-site
+    //    cooldown while another rival (Site B) remains raidable after the
+    //    15 s clean breather.
+    let end_tick = o.local.combat.recovery.flight.pilot.tick + RAID_TICKS;
+    o.local.combat.recovery.flight.pilot.tick = end_tick;
+    let _ = bot.intent(&o);
+    assert!(bot.telemetry.raid.is_none());
+    assert_eq!(bot.raid_site_attempts[site_a_owner.index()], 1);
+    assert_eq!(
+        bot.raid_site_next_tick[site_a_owner.index()],
+        end_tick + SITE_RAID_COOLDOWN_1
+    );
+
+    // 3. 30 s later (past the 15 s global breather, still inside Site A's 95 s
+    //    per-site cooldown), Rusher does NOT loop back onto Site A — it pivots
+    //    into planet capture instead.
+    o.local.combat.recovery.flight.pilot.tick = end_tick + 30 * 60;
+    let _ = bot.intent(&o);
+    assert_ne!(
+        bot.telemetry.goal,
+        MissionGoal::Raid,
+        "Rusher must pivot into planet capture instead of re-raiding Site A during its 95 s per-site cooldown"
+    );
+
+    // 4. Adding a fresh unguarded Rival B lets the healthy Rusher sweep Site B
+    //    immediately while Site A remains on per-site cooldown.
+    let mut site_b = *o.launch_sites.iter().find(|s| s.hostile).unwrap();
+    site_b.owner = PlayerId::PLAYER_3;
+    site_b.planet = if target_planet == 0 { 1 } else { 0 };
+    o.launch_sites.push(site_b);
+    bot.telemetry.target = None;
+    o.local.combat.recovery.flight.pilot.tick = end_tick + 30 * 60 + 1;
+    let _ = bot.intent(&o);
+    assert_eq!(bot.telemetry.goal, MissionGoal::Raid);
+    assert_eq!(
+        bot.telemetry.raid.unwrap().target_owner,
+        PlayerId::PLAYER_3,
+        "healthy Rusher should still sweep a different unguarded rival while Site A cools down"
+    );
+}
+
+#[test]
 fn non_raiding_bot_keeps_out_of_hostile_defense_turret_and_filters_landing_sites() {
     let (mut bot, mut o, target_planet) = base_planetary_raid_fixture();
     let planet = o

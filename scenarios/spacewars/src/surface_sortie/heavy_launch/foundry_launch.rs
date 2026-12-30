@@ -909,8 +909,14 @@ impl FoundryLauncher {
                     FOUNDRY_X
                 };
                 let err = hearth_x - here.x;
-                if on_foundry && err.abs() <= 0.28 {
-                    if suit.relative_speed.abs() > 0.14 {
+                let anchor_ok = if self.stage_ticks > 180 {
+                    foundry.anchoring || err.abs() <= 0.82
+                } else {
+                    err.abs() <= 0.28
+                };
+                let speed_tol = if self.stage_ticks > 180 { 0.16 } else { 0.14 };
+                if on_foundry && anchor_ok {
+                    if suit.relative_speed.abs() > speed_tol {
                         return Some(neutral());
                     }
                     return Some(pack_action(
@@ -923,9 +929,15 @@ impl FoundryLauncher {
                     && ((here.x > hearth_x + 0.65 && here.x < -4.15)
                         || (here.x < hearth_x - 0.65 && here.x > hearth_x - 1.55))
                     && here.y < SILL_TOP + half_h + 0.18;
+                let walk_gain = if on_foundry && self.stage_ticks > 180 {
+                    2.5
+                } else {
+                    2.0
+                };
+                let walk_cap = if self.stage_ticks > 180 { 0.55 } else { 0.52 };
                 Some(pack_action(
                     SurfaceSortieAction {
-                        horizontal: (err * 2.0).clamp(-0.52, 0.52),
+                        horizontal: (err * walk_gain).clamp(-walk_cap, walk_cap),
                         primary_held: self.jump_if(gap_hop, suit.grounded()),
                         ..Default::default()
                     },
@@ -1126,6 +1138,15 @@ impl FoundryLauncher {
                     -6.55
                 };
                 let mut stand_x = (ore_loc.x + 0.78).clamp(min_stand, max_stand);
+                if self.stage_ticks > 200
+                    && state.world.is_world_point_wet(
+                        planet,
+                        pad_origin + pad_right * stand_x + pad_up * (ore_loc.y + 0.65),
+                        0.0,
+                    )
+                {
+                    stand_x = (ore_loc.x + 1.65).clamp(min_stand, max_stand);
+                }
                 if let Some(t) = obs.turret {
                     let t_x = to_local(t.position).x;
                     if surface_radius >= 55.0 && ore_loc.x < t_x && stand_x > t_x - 0.85 {
@@ -1221,6 +1242,24 @@ impl FoundryLauncher {
                         SurfaceSortieAction {
                             horizontal: -0.58,
                             primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if suit.swimming {
+                    // Flooded quarry pit or adjacent lake: jetpack upward out
+                    // of the water toward dry shore instead of treading water.
+                    let shore_x = if (stand_x - here.x).abs() < 1.2 {
+                        (fx - FOUNDRY_HALF.x - 0.65).min(-6.8)
+                    } else {
+                        stand_x.max(here.x + 1.5).min(-6.8)
+                    };
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: ((shore_x - here.x) * 1.5).clamp(-0.60, 0.60),
+                            primary_held: energy >= 0.25 && vy < 3.2,
                             ..Default::default()
                         },
                         false,
@@ -1465,6 +1504,22 @@ impl FoundryLauncher {
                         SurfaceSortieAction {
                             horizontal: 0.45 * dir,
                             primary_held: self.jump_if(stuck && energy >= 0.45, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if suit.swimming {
+                    let shore_x = if (boulder_loc.x - here.x).abs() < 1.2 {
+                        (f_left - 0.55).min(-6.8)
+                    } else {
+                        boulder_loc.x
+                    };
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: ((shore_x - here.x) * 1.5).clamp(-0.60, 0.60),
+                            primary_held: energy >= 0.25 && vy < 3.2,
                             ..Default::default()
                         },
                         false,
@@ -1861,7 +1916,13 @@ impl FoundryLauncher {
                 } else {
                     (-6.35, -4.65)
                 };
-                let apron_max_x = if shifted_foundry {
+                let apron_max_x = if !obs.deck_bolted && surface_radius >= 55.0 {
+                    // On flatter large planets where `TrussDeck` casts inside
+                    // `[fx - 2.10, fx + 1.00]`, keep pre-deck turrets strictly
+                    // left of the mold (`fx - 2.10 - TURRET_HALF.x = fx - 2.36`)
+                    // so wind can never seat a turret inside `bed_clear`.
+                    (fx - 2.36).min(-7.86)
+                } else if shifted_foundry {
                     (f_left - 0.13).min(-6.48)
                 } else {
                     -6.48
@@ -2004,12 +2065,13 @@ impl FoundryLauncher {
                             }
                         } else {
                             let tx = target_x - 0.56;
+                            let from_right_of_foundry = here.x > f_right - 0.20;
                             CarryHop {
                                 carry: Carry::over_ledge((here.x - tx).max(0.65)),
                                 target_x: tx,
                                 base_y: rock_y + half_h,
                                 lip_x: (f_left - 0.10).min(-6.45),
-                                lip_boost: 0.36,
+                                lip_boost: if from_right_of_foundry { 0.72 } else { 0.36 },
                                 to_foundry: false,
                                 cleared: false,
                             }
@@ -2063,8 +2125,9 @@ impl FoundryLauncher {
                 }
 
                 // 3. Not holding turret: first navigate back from RIGHT_SILL,
-                //    GANTRY_DECK, or bolted piers to the FOUNDRY bay cleanly.
-                if here.x > 0.35 {
+                //    GANTRY_DECK, or bolted piers toward the turret's bay when
+                //    the turret sits left of the pad (or well left of the pilot).
+                if here.x > 0.35 && turret_loc.x < here.x - 0.85 {
                     if suit.grounded() && here.x > 2.05 && energy < 0.85 {
                         return Some(neutral());
                     }
@@ -2085,7 +2148,9 @@ impl FoundryLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                if on_deck || (obs.deck_bolted && here.x > -3.55 && here.y > gantry_top - 0.15) {
+                if (on_deck || (obs.deck_bolted && here.x > -3.55 && here.y > gantry_top - 0.15))
+                    && turret_loc.x < -3.65
+                {
                     if suit.grounded() && energy < 0.70 {
                         return Some(neutral());
                     }
@@ -2103,7 +2168,7 @@ impl FoundryLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                if here.x > -4.15 {
+                if here.x > -4.15 && turret_loc.x < -4.25 {
                     let in_vent = !on_left_sill
                         && here.x > -0.35
                         && here.x < 0.40
@@ -2146,7 +2211,7 @@ impl FoundryLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                let approach_x = (turret_loc.x - 0.54).clamp(-12.50, -5.80);
+                let approach_x = (turret_loc.x - 0.54).clamp(-12.50, 2.40);
                 if here.x > turret_loc.x - 0.18 {
                     // Pilot is right of turret (e.g., on LEFT_SILL): hop cleanly
                     // across the gap and over the turret to its left side.
@@ -2168,8 +2233,23 @@ impl FoundryLauncher {
                 }
                 let err = approach_x - here.x;
                 if err.abs() > 0.14 {
+                    let over_notch_right = err > 0.0
+                        && here.x > -4.85
+                        && here.x < -4.15
+                        && here.y < SILL_TOP + half_h + 0.24;
+                    let over_pier_right = err > 0.0
+                        && ((obs.piers[1].is_some()
+                            && here.x > -3.45
+                            && here.x < -2.30
+                            && here.y < 1.08 + half_h)
+                            || (obs.piers[0].is_some()
+                                && here.x > -1.55
+                                && here.x < -0.45
+                                && here.y < 1.08 + half_h));
                     let step_up = here.y < turret_loc.y - 0.15 + half_h
-                        || (here.x < f_left + 0.10 && err > 0.0 && here.y < ft + half_h + 0.18);
+                        || (here.x < f_left + 0.10 && err > 0.0 && here.y < ft + half_h + 0.18)
+                        || over_notch_right
+                        || over_pier_right;
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: (err * 2.0).clamp(-0.46, 0.46),

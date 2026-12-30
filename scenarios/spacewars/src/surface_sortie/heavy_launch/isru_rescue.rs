@@ -113,6 +113,10 @@ impl IsruRescueLauncher {
             return Some(me);
         }
         let needed_blocks = ((obs.tank.capacity - obs.tank.fuel) / 0.075).round() as usize;
+        let sled_over_vent = state.combat_enabled()
+            && state
+                .heavy_pad_pose_for(player)
+                .is_some_and(|(o, _, r)| (obs.sled - o).dot(r) < 0.70);
         if obs.sills[0].is_none() {
             me.stage = IsruRescueStage::AnchorLeftSill;
         } else if obs.sills[1].is_none() {
@@ -122,7 +126,8 @@ impl IsruRescueLauncher {
             && obs.trench_depth >= REQUIRED_TRENCH_DEPTH
         {
             me.stage = IsruRescueStage::SalvageTank;
-        } else if !obs.trench_clear || obs.trench_depth < REQUIRED_TRENCH_DEPTH {
+        } else if (!obs.trench_clear && !sled_over_vent) || obs.trench_depth < REQUIRED_TRENCH_DEPTH
+        {
             me.stage = IsruRescueStage::ExcavateTrench;
         } else if !obs.tank_on_gantry {
             me.stage = IsruRescueStage::SalvageTank;
@@ -431,15 +436,50 @@ impl IsruRescueLauncher {
                     self.stage = IsruRescueStage::Stopped;
                     return Some(neutral());
                 }
+                let right_sill_left = if state.combat_enabled() {
+                    state
+                        .world
+                        .physics
+                        .world
+                        .motion(heavy.sills[1].timber.body)
+                        .map_or(0.21, |m| {
+                            (m.position - pad_origin).dot(pad_right) - heavy.sills[1].timber.half.x
+                        })
+                } else {
+                    0.21
+                };
+                let rim_stand_x = if state.combat_enabled() && right_sill_left < 0.150 {
+                    (right_sill_left + 0.03).clamp(-0.02, RIM_STAND_X)
+                } else {
+                    RIM_STAND_X
+                };
+                let rim_min_x = if state.combat_enabled() && right_sill_left < 0.150 {
+                    (right_sill_left - 0.03).min(0.18)
+                } else {
+                    0.18
+                };
                 let on_right_rim = suit
                     .support
                     .is_some_and(|s| s.collider.entity == ids.right_sill)
-                    && (0.18..=0.66).contains(&here.x);
+                    && (rim_min_x..=0.66).contains(&here.x);
+                let on_booster_or_sled = suit.support.is_some_and(|s| {
+                    s.collider.entity == ids.booster || s.collider.entity == ids.sled
+                });
+                if on_booster_or_sled {
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: 0.48,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
                 if !on_right_rim {
                     if suit.grounded() && (here.x > 0.65 || here.x < -3.45) && energy < 0.70 {
                         return Some(neutral());
                     }
-                    let err = RIM_STAND_X - here.x;
+                    let err = rim_stand_x - here.x;
                     let over_booster = here.x > 0.55 && here.x < 2.08;
                     let climbing_clear = (over_booster && here.y < 1.85 + half_h)
                         || (here.x < -3.35 && here.y < gantry_top + 0.15 + half_h);
@@ -472,7 +512,7 @@ impl IsruRescueLauncher {
                 }
 
                 let windy = state.planet_winds().get(planet).copied().unwrap_or(0) != 0;
-                let err = RIM_STAND_X - here.x;
+                let err = rim_stand_x - here.x;
                 let use_wind_rim = state.combat_enabled() && (windy || self.stage_ticks > 600);
                 let rim_tol = if use_wind_rim { 0.030 } else { 0.020 };
                 if err.abs() > rim_tol {
@@ -546,10 +586,19 @@ impl IsruRescueLauncher {
                     2 => 0.03,
                     _ => 0.0,
                 };
+                let sill_clip_x = if state.combat_enabled() && right_sill_left < 0.150 {
+                    (right_sill_left - 0.03).min(0.18)
+                } else {
+                    0.18
+                };
                 let clipped_right = mining.beam.is_some_and(|(_, hit)| {
                     let h = hit - pad_origin;
-                    (h.dot(pad_up) >= -0.02 && h.dot(pad_right) >= 0.18)
+                    (h.dot(pad_up) >= -0.02 && h.dot(pad_right) >= sill_clip_x)
                         || (use_wind_rim && h.dot(pad_up) >= 0.02 && h.dot(pad_right) >= 0.16)
+                        || (state.combat_enabled()
+                            && right_sill_left < 0.150
+                            && h.dot(pad_up) >= SILL_TOP - 0.04
+                            && h.dot(pad_right) >= sill_clip_x)
                 });
                 let shift = if clipped_right { -0.10 } else { 0.0 };
                 let origin = suit.motion.position + suit.up * 0.2;
@@ -1002,6 +1051,16 @@ impl IsruRescueLauncher {
                 } else {
                     (ore_loc.x + 0.78).clamp(-8.2, -4.65)
                 };
+                if obs.foundry.is_some()
+                    && self.stage_ticks > 200
+                    && state.world.is_world_point_wet(
+                        planet,
+                        pad_origin + pad_right * stand_x + pad_up * (ore_loc.y + 0.65),
+                        0.0,
+                    )
+                {
+                    stand_x = (ore_loc.x + 1.65).clamp(min_stand, max_stand);
+                }
                 if let Some(t) = obs.turret {
                     let td = t.position - pad_origin;
                     let t_x = td.dot(pad_right);
@@ -1040,6 +1099,24 @@ impl IsruRescueLauncher {
                     && suit
                         .support
                         .is_some_and(|s| s.collider.entity == ids.foundry);
+                if suit.swimming {
+                    // Flooded quarry pit or adjacent lake: jetpack upward out
+                    // of the water toward dry shore instead of treading water.
+                    let shore_x = if (stand_x - here.x).abs() < 1.2 {
+                        -6.8
+                    } else {
+                        stand_x.max(here.x + 1.5).min(-6.8)
+                    };
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: ((shore_x - here.x) * 1.5).clamp(-0.60, 0.60),
+                            primary_held: energy >= 0.25 && vy < 3.2,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
                 let err = stand_x - here.x;
                 let stand_tol = if obs.foundry.is_some() && self.stage_ticks > 350 {
                     0.85
@@ -1333,6 +1410,22 @@ impl IsruRescueLauncher {
                         SurfaceSortieAction {
                             horizontal: 0.45 * dir,
                             primary_held: self.jump_if(stuck && energy >= 0.45, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if suit.swimming {
+                    let shore_x = if (boulder_loc.x - here.x).abs() < 1.2 {
+                        -6.8
+                    } else {
+                        boulder_loc.x
+                    };
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: ((shore_x - here.x) * 1.5).clamp(-0.60, 0.60),
+                            primary_held: energy >= 0.25 && vy < 3.2,
                             ..Default::default()
                         },
                         false,
