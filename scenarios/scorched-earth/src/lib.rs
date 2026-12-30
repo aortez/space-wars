@@ -122,6 +122,19 @@ pub struct ScorchedConfig {
     /// Enable contact breakup independently of connected-bank failure.
     pub breakup: bool,
 }
+impl ScorchedConfig {
+    /// Starting hills and driving policy of the standalone client.
+    pub fn playable() -> Self {
+        Self {
+            grass: grass::Preset::Pines,
+            cpu_footing: [true; 2],
+            cpu_policy: [CpuPolicy::Reactive; 2],
+            course_goal_driving: true,
+            ..Default::default()
+        }
+    }
+}
+
 impl Default for ScorchedConfig {
     fn default() -> Self {
         Self {
@@ -371,6 +384,12 @@ impl ScorchedState {
     pub fn tank_summary(&self, player: usize) -> (f32, f32, f32, u64) {
         let t = self.duel.tanks[player.min(1)];
         (t.health, t.elevation.to_degrees(), t.speed, t.shots)
+    }
+    /// True while the top of the hull points below the horizon.
+    pub fn tank_overturned(&self, player: usize) -> bool {
+        self.physics
+            .motion(self.tanks[player].body)
+            .is_some_and(|m| m.angle.abs() > std::f32::consts::FRAC_PI_2)
     }
     fn rebuild_preserving_labels(&mut self) {
         let labels = std::mem::take(&mut self.duel.seat_labels);

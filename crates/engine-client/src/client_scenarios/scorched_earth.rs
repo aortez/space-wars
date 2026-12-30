@@ -9,8 +9,8 @@ use crate::{
 use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
 use engine_rapier::profile::{Profile, span};
 use scenario_scorched_earth::{
-    Controls, CpuPolicy, Landscape, ScorchedAction, ScorchedConfig, ScorchedScenario,
-    ScorchedState, SeatControls, grass::Preset,
+    Controls, Landscape, ScorchedAction, ScorchedConfig, ScorchedScenario, ScorchedState,
+    SeatControls, grass::Preset,
 };
 use std::time::Duration;
 
@@ -59,13 +59,7 @@ fn create(
 }
 
 fn launch_state(seed: u64, trial: Option<&str>) -> ScorchedState {
-    let mut config = ScorchedConfig {
-        grass: Preset::Pines,
-        cpu_footing: [true; 2],
-        cpu_policy: [CpuPolicy::Reactive; 2],
-        course_goal_driving: true,
-        ..Default::default()
-    };
+    let mut config = ScorchedConfig::playable();
     if let Some(choice) = trial {
         use engine_rapier::terrain::GrainShape;
         let trial = match choice.to_ascii_lowercase().as_str() {

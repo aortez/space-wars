@@ -765,6 +765,7 @@ mod tests {
                 best_terms: score.terms(),
                 door_exits: [[4, 4], [4, 4]],
                 robust: Some(RobustCheck {
+                    tank: None,
                     genome: genome_id.clone(),
                     samples: vec![fitness; 3],
                     fitness,
@@ -884,6 +885,7 @@ mod tests {
                 best_terms: score.terms(),
                 door_exits: [[0, 0], [0, 0]],
                 robust: Some(RobustCheck {
+                    tank: None,
                     genome: genome_id.clone(),
                     samples: vec![fitness; 3],
                     fitness,
@@ -1007,6 +1009,7 @@ mod tests {
                 best_terms: score.terms(),
                 door_exits: [[0, 0], [0, 0]],
                 robust: Some(RobustCheck {
+                    tank: None,
                     genome: genome_id.clone(),
                     samples: vec![fitness; 3],
                     fitness,
@@ -1136,6 +1139,7 @@ mod tests {
                 best_terms: score.terms(),
                 door_exits: [[0, 0], [0, 0]],
                 robust: Some(RobustCheck {
+                    tank: None,
                     genome: genome_id.clone(),
                     samples: vec![fitness; 3],
                     fitness,
@@ -1260,6 +1264,7 @@ mod tests {
                 best_terms: score.terms(),
                 door_exits: [[0, 0], [0, 0]],
                 robust: Some(RobustCheck {
+                    tank: None,
                     genome: genome_id.clone(),
                     samples: vec![fitness; 3],
                     fitness,
@@ -1392,6 +1397,7 @@ mod tests {
                 best_terms: score.terms(),
                 door_exits: [[0, 0], [0, 0]],
                 robust: Some(RobustCheck {
+                    tank: None,
                     genome: genome_id.clone(),
                     samples: vec![fitness; 3],
                     fitness,

@@ -108,26 +108,35 @@ and radii for:
 
 ## 3. Curriculum, Opponents & Multi-Island Combat Styles
 
-Every training case is **mirrored left and right** (the brain plays both Slot 0
-on the left and Slot 1 on the right on the exact same seeded hill and digit
-face) so directional aiming bias cannot hide behind one-sided scores.
+The pilot plays each case twice, once from each end of the same seeded hill
+with the same orders and cover. Its sensors keep their world directions.
 Training episodes skip the 6-second theatrical intro/outro (`Raising`,
 `BeamDown`, `Settling`, `BeamUp`, `Withdrawing`) and spawn both tanks settled
 on the hills ready to fight.
 
 | Tier | Pattern slug | Environment & Opponent | Skills learned |
 | --- | --- | --- | --- |
-| **T0** | `tank-range` | Clean seeded hills (no digits), stationary / gently patrolling target tank (no return fire). | Hill stability without flipping, continuous turret & power dialing, firing cadence, recurrent-memory shot bracketing across varied ranges and slopes. |
+| **T0** | `tank-range` | About 30% hold-fire patrols and 70% stationary targets after a 1.5–4 second ceasefire. Both drills can have digits. The ceasefire can include a move order. | Follow orders, stay upright and learn to hit a target. |
 | **T1** | `tank-digits` | Destructible Clock digits overhead (`Classic`/`Matrix`/`Sans`/`Serif`) + `CpuPolicy::Sweep` / `Reactive` opponent firing back. | High-arc lobbing vs. low direct shots under digits, shooting through or collapsing numerals, dodging after hits, surviving craters and falling blocks. |
 | **T2** | `tank-duel` | Full Clock Tanks hills + destructible digits vs. mixed `CpuPolicy::Reactive` (with dodge) and `CpuPolicy::Plotted` opponents. | Full real-time artillery combat, anticipating plotted counter-battery fire, repositioning under fire, closing vs. sniping trade-offs. |
 
-### Multi-island combat personalities & live duels
+### Scoring and live duels
 
-Training runs 4 semi-isolated islands (population 100, 25/island) with pure
-task-mastery scoring (kills / damage dealt / damage avoided / time-to-kill,
-worse-side-first across mirrored spawns). Different islands can naturally
-specialize into distinct combat styles — long-range high-arc snipers,
-aggressive close-range brawlers, or mobile dodging skirmishers.
+The tank preset splits 100 pilots across four islands. Each pilot gets
+four pairs of drills per generation. The trainer compares the weaker side
+first. A **success** means reaching a patrol point without firing or
+earning a kill. On unfinished visits, milestones count thirds of the
+distance to a patrol point or quarters of enemy health taken away.
+Hits, proximity and progress also break ties. These four terms clear on
+success, so the score alone cannot tell you how a pilot won.
+
+`engine-agent queue --remote framework.local:7878 inspect 44 --last 1`
+shows counts for each side of the latest population and the median sample
+that earned the champion promotion. Both include any review drills. Each
+reports completed patrols and kills separately, shots, unauthorized shots,
+credited hits and damage, self-damage, self-kills and visits with a rollover.
+A tank that rolls and recovers still counts once. Only generations evaluated
+by a trainer that records these counters have this breakdown.
 
 Both clients resolve the Clock tank preference, a named brain, or
 `SPACEWARS_CLOCK_TANK_BRAIN` against the same library. Clock rotates the
@@ -141,6 +150,40 @@ order. The time input counts down the same 25 seconds as in training and
 stays at zero for the rest of the duel. Both pilots see the battlefield
 before either receives this tick's drive, aim, power or fire input. Player
 joins and tank selection settle before the client assigns the pilots.
+
+### Comparing a pilot with the scripted opponents
+
+Run `engine-agent tank-bench --remote framework.local:7878 --brain '#44'`
+to fetch a champion once and play the battles locally. This leaves the
+training queue and the local roster alone. For repeat comparisons, pass
+`--brain path/to/pilot.json.zst` or a library name without `--remote`.
+
+- Scorched plays all six CPU choices from both seats on 20 pine hills,
+  with fresh pilot memory and a 60-second limit per game. Use
+  `--seeds 42,492` for two hills, `--seconds 180` for longer games or
+  `--both-ready` to remove the right-hand CPU's opening wait.
+- `--clock` plays the digits and duel tiers from both seats on 40 seeds,
+  with Clock's opponents and 25-second limit. An enemy that destroys itself
+  without giving the pilot kill credit is listed separately from timeouts.
+- `Fire%` measures how often the pilot presses fire while the cannon is
+  ready. Compare both sides alongside shots, damage and rollovers.
+  `--json-out` writes a new file with the genome ID and each battle.
+  Keep results outside the checkout. `--format json` prints the same data.
+
+In a paired check against Learning + move, three early range champions
+gave a stronger average fire signal from the left on all 20 hills while
+ready. After the first five seconds, the generation 34 pilot fired 195
+times from the left and twice from the right. Every trigger press while
+ready produced a shot.
+
+To investigate, replay the observations in separate copies of the network
+without feeding their decisions back into the duel. In this check, zeroing
+only horizontal target displacement left the bias at 20 hills for all three
+pilots. Zeroing horizontal barrel direction instead reduced it to 4, 4 and
+0 hills for generations 11, 18 and 34. Clearing memory every tick also
+changed the split. The pilots appear sensitive to barrel direction and
+memory. This check cannot isolate a single cause. The game and benchmark
+always use the full observation.
 
 ---
 

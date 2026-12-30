@@ -41,6 +41,16 @@ impl CpuPolicy {
 }
 
 impl ScorchedConfig {
+    /// Scripted opponents in the order shown on the CPU button.
+    pub const CPU_CHOICES: [(CpuPolicy, bool); 6] = [
+        (CpuPolicy::Sweep, false),
+        (CpuPolicy::Calibrated, false),
+        (CpuPolicy::Reactive, false),
+        (CpuPolicy::Reactive, true),
+        (CpuPolicy::Plotted, false),
+        (CpuPolicy::Plotted, true),
+    ];
+
     /// The name of `player`'s CPU, as the duel's CPU button shows it.
     pub fn cpu_label(&self, player: usize) -> &'static str {
         match self.cpu_policy[player] {
@@ -58,19 +68,11 @@ impl ScorchedConfig {
 
     /// Moves both tanks to the next CPU on the duel's CPU button.
     pub(crate) fn next_cpu(&mut self) {
-        const CYCLE: [(CpuPolicy, bool); 6] = [
-            (CpuPolicy::Sweep, false),
-            (CpuPolicy::Calibrated, false),
-            (CpuPolicy::Reactive, false),
-            (CpuPolicy::Reactive, true),
-            (CpuPolicy::Plotted, false),
-            (CpuPolicy::Plotted, true),
-        ];
-        let index = CYCLE
+        let index = Self::CPU_CHOICES
             .iter()
             .position(|&cpu| cpu == (self.cpu_policy[0], self.dodges(0)))
             .expect("every CPU is on the button");
-        let (policy, dodging) = CYCLE[(index + 1) % CYCLE.len()];
+        let (policy, dodging) = Self::CPU_CHOICES[(index + 1) % Self::CPU_CHOICES.len()];
         self.cpu_policy = [policy; 2];
         self.cpu_dodging = [dodging; 2];
     }

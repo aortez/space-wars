@@ -501,10 +501,49 @@ pub struct RunSeedData {
     pub source_tier: Option<u8>,
 }
 
+/// Counts kept outside fitness. A patrol can succeed without a shot, and
+/// success clears the residual terms even when the last hit won a duel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct TankTotals {
+    pub patrols: u32,
+    pub completed_patrols: u32,
+    pub armed_visits: u32,
+    pub kills: u32,
+    pub rollovers: u32,
+    pub self_kills: u32,
+    pub damage_dealt: f64,
+    pub self_damage: f64,
+    pub shots: u64,
+    pub unauthorized_shots: u64,
+    pub hits: u64,
+}
+
+impl TankTotals {
+    fn record(&mut self, stats: scenario_clock::tank_training::TankVisitStats, success: bool) {
+        if stats.patrol {
+            self.patrols += 1;
+            self.completed_patrols += u32::from(success);
+        } else {
+            self.armed_visits += 1;
+            self.kills += u32::from(success);
+        }
+        self.rollovers += u32::from(stats.rolled_over);
+        self.self_kills += u32::from(stats.self_killed);
+        self.damage_dealt += f64::from(stats.damage_dealt);
+        self.self_damage += f64::from(stats.self_damage);
+        self.shots += stats.shots;
+        self.unauthorized_shots += u64::from(stats.unauthorized_shots);
+        self.hits += u64::from(stats.hits);
+    }
+}
+
 /// Population-wide behavioral telemetry summarized across every scored visit in a generation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GenerationBehavior {
+    /// Scored tank visits from the left and right, including review drills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tank: Option<[TankTotals; 2]>,
     pub run_fraction: f32,
     pub jump_fraction: f32,
     pub jump_press_hz: f32,
@@ -587,6 +626,9 @@ pub struct Champion {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RobustCheck {
+    /// Both sides of a sample matching the median score, including review drills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tank: Option<[TankTotals; 2]>,
     pub genome: String,
     pub samples: Vec<Fitness>,
     /// The median sample.
@@ -677,6 +719,7 @@ fn exits_by_entrance<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> [[u32; 
 fn summarize_generation_behavior<'a>(
     visits: impl IntoIterator<Item = &'a Visit>,
 ) -> Option<GenerationBehavior> {
+    let mut tank = None;
     let mut total_visits = 0_u64;
     let mut falls = 0_u64;
     let mut left_exits = 0_u64;
@@ -708,6 +751,10 @@ fn summarize_generation_behavior<'a>(
         }
         falls += u64::from(visit.progress.outcome == Some(ClockDuckOutcome::Fell));
         if let Some(b) = visit.behavior {
+            if let Some(stats) = b.tank {
+                let sides = tank.get_or_insert_with(|| [TankTotals::default(); 2]);
+                sides[usize::from(visit.case.entrance_right())].record(stats, exited);
+            }
             active += u64::from(b.active_ticks);
             run += u64::from(b.run_ticks);
             jump += u64::from(b.jump_ticks);
@@ -722,7 +769,7 @@ fn summarize_generation_behavior<'a>(
             wall_slide += u64::from(b.wall_slide_ticks);
         }
     }
-    if active == 0 {
+    if active == 0 && tank.is_none() {
         return None;
     }
     let ratio = |num: u64, den: u64| {
@@ -734,6 +781,7 @@ fn summarize_generation_behavior<'a>(
     };
     let active_seconds = active as f64 * f64::from(spacewars_ai::c3::DECISION_TICKS) / 60.0;
     Some(GenerationBehavior {
+        tank,
         run_fraction: ratio(run, active),
         jump_fraction: ratio(jump, active),
         jump_press_hz: if active_seconds > 0.0 {
@@ -2321,9 +2369,19 @@ impl Trainer {
             })
             .collect();
         let median = selection::median(&samples);
+        let tank = if config.task == CreatureTask::ClockTank {
+            samples
+                .iter()
+                .zip(visits.chunks(cases.len() / ROBUST_SAMPLES))
+                .find(|(score, _)| **score == median)
+                .and_then(|(_, sample)| summarize_generation_behavior(sample)?.tank)
+        } else {
+            None
+        };
         let promoted = benchmark.is_none_or(|best| median > best);
         Ok((
             Some(RobustCheck {
+                tank,
                 genome: leader.id().into(),
                 samples,
                 fitness: median,

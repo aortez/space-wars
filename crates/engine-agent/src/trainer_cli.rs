@@ -10,7 +10,7 @@ use engine_agent::{
         RemoteRunState, RunCardSummary, RunSeedSource, ServeOptions, WatchServeOptions,
         WatchServer, format_slice_duration, normalize_remote_addr,
     },
-    trainer::{GenerationSummary, Phase, RunSeedMode, Trainer, TrainerConfig},
+    trainer::{GenerationSummary, Phase, RunSeedMode, TankTotals, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
 use engine_common::{CoursePattern, CreatureTask};
@@ -22,6 +22,8 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+
+mod tank_bench;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
@@ -224,6 +226,8 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: QueueCommand,
     },
+    /// Play a saved tank from both sides against the scripted Scorched Earth or Clock bots.
+    TankBench(tank_bench::Options),
     /// Run parallel headless 1v1 Spacewars matches (seat-swapped per seed) to benchmark
     /// a C3 ship brain or bot controller against other bots and diff against a saved baseline.
     MatchBench {
@@ -1377,6 +1381,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Brain { action } => run_brain_command(action),
+        Command::TankBench(options) => tank_bench::run(options),
         Command::Queue { remote, action } => run_queue_command(remote, action),
         Command::MatchBench {
             candidate,
@@ -2056,6 +2061,10 @@ struct TierTransition {
 
 #[derive(Debug, Serialize)]
 struct InspectGenSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tank_population: Option<[TankTotals; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tank_promotion_sample: Option<[TankTotals; 2]>,
     generation: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     curriculum_tier: Option<u8>,
@@ -2235,6 +2244,12 @@ fn labeled_terms(labels: &[&str; 6], values: [f64; 6]) -> BTreeMap<String, f64> 
 
 fn snapshot_from_gen(g: &GenerationSummary, labels: &[&str; 6]) -> InspectGenSnapshot {
     InspectGenSnapshot {
+        tank_population: g.behavior.and_then(|b| b.tank),
+        tank_promotion_sample: g
+            .robust
+            .as_ref()
+            .filter(|r| r.promoted)
+            .and_then(|r| r.tank),
         generation: g.generation,
         curriculum_tier: g.curriculum_tier,
         case_mix: g
@@ -2424,6 +2439,36 @@ fn print_remote_inspect(
                 "  Champion terms (gen {}): {:?}",
                 report.champion_generation, report.champion_generation_summary.champion_terms
             )?;
+            for (label, sides) in [
+                (
+                    "Latest population",
+                    report.latest_generation.tank_population,
+                ),
+                (
+                    "Champion promotion sample",
+                    report.champion_generation_summary.tank_promotion_sample,
+                ),
+            ] {
+                if let Some(sides) = sides {
+                    for (side, t) in ["left", "right"].into_iter().zip(sides) {
+                        writeln!(
+                            out,
+                            "  {label} ({side})  patrols {}/{}  kills {}/{}  shots {}  unauthorized {}  hits {}  dealt {:.1} HP  self-damage {:.1} HP  self-kills {}  rollovers {}",
+                            t.completed_patrols,
+                            t.patrols,
+                            t.kills,
+                            t.armed_visits,
+                            t.shots,
+                            t.unauthorized_shots,
+                            t.hits,
+                            t.damage_dealt,
+                            t.self_damage,
+                            t.self_kills,
+                            t.rollovers
+                        )?;
+                    }
+                }
+            }
             if let Some(b) = &report.latest_generation.behavior {
                 let parts: Vec<String> = b
                     .iter()
@@ -2563,6 +2608,40 @@ fn run_match_bench_command(
     Ok(())
 }
 
+fn remote_champion(
+    remote_addr: String,
+    query: &str,
+    name: &str,
+    notes: Option<String>,
+) -> Result<creature_brains::CreatureBrainEntry, Box<dyn std::error::Error>> {
+    let addr = resolve_queue_remote(Some(remote_addr))?;
+    let (client, _welcome) =
+        RemoteClient::connect_blocking(addr, true, std::time::Duration::from_secs(6))?;
+    let handle = client.handle();
+    let (runs, queue) = fetch_remote_catalog_and_queue(&client, &handle);
+    let resolved_name = resolve_remote_run_name(query, &runs, queue.as_ref())?;
+    let task = runs
+        .iter()
+        .find(|r| r.name == resolved_name)
+        .map(|r| r.task)
+        .ok_or_else(|| format!("Resolved run '{resolved_name}' missing from remote catalog"))?;
+    let (generation, arc_genome, _sample_case) = handle.get_run_champion(&resolved_name)?;
+    client.disconnect();
+    let source_run_id = Path::new(&resolved_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&resolved_name)
+        .to_owned();
+    Ok(creature_brains::build_entry_from_genome(
+        name,
+        task,
+        (*arc_genome).clone(),
+        Some(generation),
+        Some(source_run_id),
+        notes,
+    )?)
+}
+
 fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         BrainCommand::Promote {
@@ -2583,36 +2662,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
                             .into(),
                     );
                 }
-                let addr = resolve_queue_remote(Some(remote_addr))?;
-                let (client, _welcome) =
-                    RemoteClient::connect_blocking(addr, true, std::time::Duration::from_secs(6))?;
-                let handle = client.handle();
-                let (runs, queue) = fetch_remote_catalog_and_queue(&client, &handle);
-                let query = run_dir.to_string_lossy();
-                let resolved_name = resolve_remote_run_name(&query, &runs, queue.as_ref())?;
-                let task = runs
-                    .iter()
-                    .find(|r| r.name == resolved_name)
-                    .map(|r| r.task)
-                    .ok_or_else(|| {
-                        format!("Resolved run '{resolved_name}' missing from remote catalog")
-                    })?;
-                let (generation, arc_genome, _sample_case) =
-                    handle.get_run_champion(&resolved_name)?;
-                client.disconnect();
-                let source_run_id = Path::new(&resolved_name)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&resolved_name)
-                    .to_owned();
-                creature_brains::build_entry_from_genome(
-                    &name,
-                    task,
-                    (*arc_genome).clone(),
-                    Some(generation),
-                    Some(source_run_id),
-                    notes,
-                )?
+                remote_champion(remote_addr, &run_dir.to_string_lossy(), &name, notes)?
             } else {
                 creature_brains::build_entry_from_run(&run_dir, &name, genome.as_deref(), notes)?
             };
@@ -3517,6 +3567,7 @@ mod tests {
     #[test]
     fn labeled_behavior_uses_task_specific_fields_without_duck_leakage() {
         let sample = engine_agent::trainer::GenerationBehavior {
+            tank: None,
             run_fraction: 0.72,
             jump_fraction: 0.896,
             jump_press_hz: 1.42,
@@ -3558,6 +3609,12 @@ mod tests {
 
         let tank = creature_task::labeled_behavior(CreatureTask::ClockTank, sample);
         assert_eq!(tank.get("fire_held_fraction"), Some(&0.896));
+        assert_eq!(tank.get("right_success_fraction"), Some(&0.5));
+        assert!(!tank.contains_key("right_victory_fraction"));
+        let terms = creature_task::scoring_contract(CreatureTask::ClockTank, true, &[]);
+        assert_eq!(terms.term_priority[0], "Successes");
+        assert_eq!(terms.resetting_residual_terms, terms.term_priority[1..5]);
+        assert!(terms.tier_focus.contains("patrol"));
         assert_eq!(tank.get("reload_ready_fraction"), Some(&0.54));
         assert_eq!(tank.get("destroyed_fraction"), Some(&0.12));
         assert!(!tank.contains_key("jump_fraction"));

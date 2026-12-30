@@ -1,0 +1,490 @@
+//! Paired, read-only trials of one frozen champion. Each seat gets fresh memory.
+use super::{OutputFormat, remote_champion, resolve_brain_library};
+use clap::Args;
+use engine_agent::creature_brains::{LiveCreatureDriver, load_spec};
+use engine_common::{
+    ClockDuckOutcome, ClockTankBrainMode, ClockTankCoursePattern, CreatureTask,
+    brain_controls::{BodyProfile, TankControls},
+};
+use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
+use rayon::prelude::*;
+use scenario_clock::tank_training::{TankCase, TankDriver, TankEpisode, VISIT_TICKS};
+use scenario_scorched_earth::{
+    CpuPolicy, FIXED_HZ, ScorchedConfig, ScorchedScenario, ScorchedState,
+    pilot::{TANK_BODY_LENGTH, TankHistory},
+};
+use serde::Serialize;
+use std::{collections::BTreeMap, fmt::Write, fs::File, path::PathBuf, time::Duration};
+
+#[derive(Debug, Args)]
+pub(crate) struct Options {
+    /// Saved tank slug or path. With --remote, a run name, queue label or '#44'.
+    #[arg(long)]
+    brain: String,
+    /// Fetch the current champion once, without installing it or editing the run.
+    #[arg(long, conflicts_with = "library")]
+    remote: Option<String>,
+    #[arg(long)]
+    library: Option<PathBuf>,
+    /// Comma-separated seeds. Defaults to 20 spaced hill seeds or 40 Clock layouts.
+    #[arg(long, value_delimiter = ',')]
+    seeds: Vec<u64>,
+    /// Scorched Earth time limit in seconds per duel.
+    #[arg(long, default_value_t=60, value_parser=clap::value_parser!(u32).range(1..=3600))]
+    seconds: u32,
+    /// Allow the scripted opponent to open fire immediately from either seat.
+    #[arg(long)]
+    both_ready: bool,
+    /// Play Clock's 25-second digits and duel trials, using their own seeded opponents.
+    #[arg(long, conflicts_with_all=["seconds", "both_ready"])]
+    clock: bool,
+    #[arg(long, default_value_t=2, value_parser=clap::value_parser!(u32).range(1..=64))]
+    workers: u32,
+    #[arg(long, value_enum, default_value_t=OutputFormat::Table)]
+    format: OutputFormat,
+    /// Save every paired result and the exact genome ID for later comparison.
+    #[arg(long)]
+    json_out: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy)]
+enum Fight {
+    Hills(CpuPolicy, bool),
+    Clock(ClockTankCoursePattern),
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Win,
+    Loss,
+    Timeout,
+    MutualDestruction,
+    Uncredited,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+struct Actions {
+    ready_ticks: u64,
+    fire_ticks: u64,
+    ready_fire_ticks: u64,
+    drive_left_ticks: u64,
+    drive_right_ticks: u64,
+}
+
+impl Actions {
+    fn decide(
+        &mut self,
+        driver: &mut LiveCreatureDriver,
+        obs: &CreatureObservation,
+    ) -> TankControls {
+        let c = driver.decide_tank(obs);
+        let ready = obs.tank_extras[3] > 0.5;
+        self.ready_ticks += u64::from(ready);
+        self.fire_ticks += u64::from(c.fire);
+        self.ready_fire_ticks += u64::from(ready && c.fire);
+        self.drive_left_ticks += u64::from(c.drive_milli < -100);
+        self.drive_right_ticks += u64::from(c.drive_milli > 100);
+        c
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Battle {
+    seed: u64,
+    side: &'static str,
+    opponent: &'static str,
+    ticks: u64,
+    outcome: Outcome,
+    shots: u64,
+    hits: u64,
+    damage: f32,
+    self_damage: f32,
+    rolled_over: bool,
+    actions: Actions,
+}
+
+const SIDES: [&str; 2] = ["left", "right"];
+
+fn hills(
+    driver: &mut LiveCreatureDriver,
+    seed: u64,
+    seat: usize,
+    policy: CpuPolicy,
+    dodge: bool,
+    opts: &Options,
+) -> Result<Battle, String> {
+    let mut config = ScorchedConfig {
+        demo: true,
+        cpu_policy: [policy; 2],
+        cpu_dodging: [dodge; 2],
+        ..ScorchedConfig::playable()
+    };
+    let enemy = 1 - seat;
+    if opts.both_ready {
+        config.first_to_fire = enemy;
+    }
+    let mut game = ScorchedState::new(config, seed);
+    game.enable_pilots(ClockTankBrainMode::Mix);
+    let sensor = PolarSensor::shared_for_body_length(TANK_BODY_LENGTH)?;
+    let mut history = TankHistory::default();
+    let mut obs = CreatureObservation::default();
+    let mut actions = Actions::default();
+    let (mut hits, mut damage, mut self_damage) = (0, 0., 0.);
+    let mut rolled_over = false;
+    let dt = Duration::from_secs_f64(1. / f64::from(FIXED_HZ));
+    while game.fighting() && game.tick < u64::from(opts.seconds) * u64::from(FIXED_HZ) {
+        let tick = game.tick;
+        history.observe_duel(&game, seat, driver.last_tank_controls(), &sensor, &mut obs)?;
+        let mut controls = [None; 2];
+        controls[seat] = Some(actions.decide(driver, &obs));
+        ScorchedScenario::step_with_pilots(&mut game, &[], dt, |_| controls);
+        rolled_over |= game.tank_overturned(seat);
+        // Consume just-ended rounds before the bounded shot history rotates.
+        for shot in game
+            .shot_observations()
+            .iter()
+            .rev()
+            .take_while(|s| s.tick == tick)
+        {
+            if shot.launch.owner == seat {
+                hits += u64::from(shot.damage[enemy] > 0.);
+                damage += shot.damage[enemy];
+                self_damage += shot.damage[seat];
+            }
+        }
+    }
+    let outcome = match game.winner() {
+        Some(w) if w == seat => Outcome::Win,
+        Some(_) => Outcome::Loss,
+        None if game.fighting() => Outcome::Timeout,
+        None => Outcome::MutualDestruction,
+    };
+    Ok(Battle {
+        seed,
+        side: SIDES[seat],
+        opponent: config.cpu_label(enemy),
+        ticks: game.tick,
+        outcome,
+        shots: game.tank_summary(seat).3,
+        hits,
+        damage,
+        self_damage,
+        rolled_over,
+        actions,
+    })
+}
+
+fn clock(
+    driver: &mut LiveCreatureDriver,
+    seed: u64,
+    seat: usize,
+    pattern: ClockTankCoursePattern,
+) -> Result<Battle, String> {
+    let case = TankCase::seeded(seed, pattern, seat == 1);
+    let (policy, dodge) = case.tier_cpu();
+    let opponent = ScorchedConfig {
+        cpu_policy: [policy; 2],
+        cpu_dodging: [dodge; 2],
+        ..Default::default()
+    }
+    .cpu_label(1 - seat);
+    let mut episode = TankEpisode::new(case, TankDriver::External)?;
+    let sensor = episode.shared_sensor()?;
+    let mut obs = CreatureObservation::default();
+    let mut actions = Actions::default();
+    loop {
+        episode.observation_into(&sensor, &mut obs)?;
+        let progress = episode.step(actions.decide(driver, &obs));
+        if let Some(end) = progress.outcome {
+            let stats = episode.stats();
+            let outcome = match end {
+                ClockDuckOutcome::Exited => Outcome::Win,
+                ClockDuckOutcome::Fell => Outcome::Loss,
+                ClockDuckOutcome::TimedOut
+                    if episode
+                        .tick_sample()
+                        .is_some_and(|s| !s.enemy_present || s.enemy_health <= 0.) =>
+                {
+                    Outcome::Uncredited
+                }
+                ClockDuckOutcome::TimedOut => Outcome::Timeout,
+                ClockDuckOutcome::Dismissed => return Err("Clock dismissed the tank visit".into()),
+            };
+            return Ok(Battle {
+                seed,
+                side: SIDES[seat],
+                opponent,
+                ticks: progress.tick,
+                outcome,
+                shots: stats.shots,
+                hits: u64::from(stats.hits),
+                damage: stats.damage_dealt,
+                self_damage: stats.self_damage,
+                rolled_over: stats.rolled_over,
+                actions,
+            });
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Report {
+    genome_id: String,
+    generation: Option<u32>,
+    arena: &'static str,
+    seconds: u32,
+    both_ready: bool,
+    battles: Vec<Battle>,
+}
+
+fn play(
+    opts: &Options,
+    pilot: &LiveCreatureDriver,
+    generation: Option<u32>,
+) -> Result<Report, String> {
+    let mut seeds = opts.seeds.clone();
+    if seeds.is_empty() {
+        // The hill profile changes slowly with seed % 1000. Clock uses low
+        // bits to choose the opponent and grain shape.
+        seeds = if opts.clock {
+            (0..40).map(|i| 42 + 101 * i).collect()
+        } else {
+            (0..20).map(|i| 42 + 50 * i).collect()
+        };
+    }
+    seeds.sort_unstable();
+    if seeds.windows(2).any(|p| p[0] == p[1]) {
+        return Err("Duplicate tank seeds would overweight a battlefield".into());
+    }
+    let fights: Vec<_> = if opts.clock {
+        vec![
+            Fight::Clock(ClockTankCoursePattern::TankDigits),
+            Fight::Clock(ClockTankCoursePattern::TankDuel),
+        ]
+    } else {
+        ScorchedConfig::CPU_CHOICES
+            .map(|(p, d)| Fight::Hills(p, d))
+            .to_vec()
+    };
+    let mut jobs = Vec::new();
+    for seed in seeds {
+        for &fight in &fights {
+            for seat in 0..2 {
+                jobs.push((seed, fight, seat));
+            }
+        }
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads((opts.workers as usize).min(jobs.len()))
+        .stack_size(8 * 1024 * 1024)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let battles = pool.install(|| {
+        jobs.par_iter()
+            .map(|&(seed, fight, seat)| {
+                let mut driver = pilot.clone_fresh();
+                let battle = match fight {
+                    Fight::Hills(p, d) => hills(&mut driver, seed, seat, p, d, opts),
+                    Fight::Clock(pattern) => clock(&mut driver, seed, seat, pattern),
+                }?;
+                if driver.invalid_decisions() != 0 {
+                    return Err(format!(
+                        "Invalid tank decision on seed {seed} from the {} against {}",
+                        battle.side, battle.opponent
+                    ));
+                }
+                Ok(battle)
+            })
+            .collect::<Result<Vec<_>, String>>()
+    })?;
+    Ok(Report {
+        genome_id: pilot.genome_id().to_owned(),
+        generation,
+        arena: if opts.clock {
+            "clock"
+        } else {
+            "scorched-earth"
+        },
+        seconds: if opts.clock {
+            VISIT_TICKS as u32 / FIXED_HZ
+        } else {
+            opts.seconds
+        },
+        both_ready: opts.both_ready,
+        battles,
+    })
+}
+
+fn table(report: &Report) -> String {
+    let mut out = format!(
+        "{} · {}s · {} · {}{}\n",
+        report.arena,
+        report.seconds,
+        &report.genome_id[..12],
+        report
+            .generation
+            .map_or_else(|| "unranked".into(), |g| format!("G{g}")),
+        if report.both_ready {
+            " · both ready"
+        } else {
+            ""
+        }
+    );
+    let mut groups = BTreeMap::<&str, Vec<&Battle>>::new();
+    for b in &report.battles {
+        for key in [b.opponent, b.side, "total"] {
+            groups.entry(key).or_default().push(b);
+        }
+    }
+    out.push_str("Opponent / side     Win Loss Time Both  N/C  Shots NoFire Hits   HP out   HP self  Rolls    Fire%\n");
+    for (key, battles) in groups {
+        let count = |res| battles.iter().filter(|b| b.outcome == res).count();
+        let ready: u64 = battles.iter().map(|b| b.actions.ready_ticks).sum();
+        let ready_fire: u64 = battles.iter().map(|b| b.actions.ready_fire_ticks).sum();
+        let rate = if ready == 0 {
+            "-".to_string()
+        } else {
+            format!("{:.2}", 100. * ready_fire as f64 / ready as f64)
+        };
+        writeln!(
+            out,
+            "{key:<19} {:>3} {:>4} {:>4} {:>4} {:>4} {:>6} {:>6} {:>4} {:>8.1} {:>9.1} {:>6} {:>8}",
+            count(Outcome::Win),
+            count(Outcome::Loss),
+            count(Outcome::Timeout),
+            count(Outcome::MutualDestruction),
+            count(Outcome::Uncredited),
+            battles.iter().map(|b| b.shots).sum::<u64>(),
+            battles.iter().filter(|b| b.shots == 0).count(),
+            battles.iter().map(|b| b.hits).sum::<u64>(),
+            battles.iter().map(|b| b.damage).sum::<f32>(),
+            battles.iter().map(|b| b.self_damage).sum::<f32>(),
+            battles.iter().filter(|b| b.rolled_over).count(),
+            rate
+        )
+        .unwrap();
+    }
+    out.push_str("Time = both alive at limit. Both = mutual destruction. N/C = Clock gave no kill credit.\nNoFire counts battles without a shot. Fire% shows trigger use while ready.\n");
+    out
+}
+
+pub(super) fn run(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
+    let entry = if let Some(host) = &opts.remote {
+        remote_champion(host.clone(), &opts.brain, "Tank benchmark", None)?
+    } else {
+        load_spec(&resolve_brain_library(opts.library.clone())?, &opts.brain)?
+    };
+    if entry.origin.task != CreatureTask::ClockTank {
+        return Err("Choose a Clock tank brain".into());
+    }
+    let pilot = LiveCreatureDriver::from_entry(&entry, BodyProfile::tank())?;
+    let report = play(&opts, &pilot, entry.origin.generation)?;
+    if let Some(path) = &opts.json_out {
+        serde_json::to_writer_pretty(File::create_new(path)?, &report)?;
+    }
+    match opts.format {
+        OutputFormat::Table => print!("{}", table(&report)),
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use engine_common::brain_controls::BrainBinding;
+    use spacewars_ai::c3::C3Genome;
+    use std::sync::Arc;
+
+    fn opts(extra: &[&str]) -> Options {
+        let args = crate::Args::try_parse_from(
+            [
+                "engine-agent",
+                "tank-bench",
+                "--brain",
+                "test",
+                "--seeds",
+                "42",
+            ]
+            .into_iter()
+            .chain(extra.iter().copied()),
+        )
+        .unwrap();
+        let Some(super::super::Command::TankBench(options)) = args.command else {
+            panic!()
+        };
+        options
+    }
+
+    fn pilot() -> LiveCreatureDriver {
+        LiveCreatureDriver::from_genome(
+            "test",
+            "Test",
+            Arc::new(C3Genome::random_for_binding(41, 0, BrainBinding::tank())),
+            BodyProfile::tank(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn each_seed_plays_all_six_opponents_from_fresh_seats_in_worker_independent_order() {
+        let pilot = pilot();
+        let mut args = opts(&["--seconds", "1", "--workers", "1"]);
+        let report = play(&args, &pilot, None).unwrap();
+        assert_eq!(report.battles.len(), 12);
+        let mut seen = std::collections::BTreeSet::new();
+        for pair in report.battles.chunks_exact(2) {
+            assert_eq!([pair[0].side, pair[1].side], SIDES);
+            assert_eq!(pair[0].opponent, pair[1].opponent);
+            assert!(seen.insert(pair[0].opponent));
+            for b in pair {
+                assert_eq!((b.seed, b.ticks, b.outcome), (42, 60, Outcome::Timeout));
+                assert_eq!(b.actions.ready_fire_ticks, b.shots);
+            }
+        }
+        assert!(table(&report).contains("Plotting + dodge"));
+        args.workers = 2;
+        assert_eq!(report, play(&args, &pilot, None).unwrap());
+        args.seeds.push(42);
+        assert!(play(&args, &pilot, None).unwrap_err().contains("Duplicate"));
+    }
+
+    #[test]
+    fn clock_uses_both_combat_patterns_and_their_actual_time_limit() {
+        let mut args = opts(&["--clock"]);
+        args.seeds.push(44);
+        let report = play(&args, &pilot(), Some(5)).unwrap();
+        assert_eq!(report.seconds, 25);
+        assert_eq!(report.battles.len(), 8);
+        for pair in report.battles.chunks_exact(2) {
+            assert_eq!([pair[0].side, pair[1].side], SIDES);
+            assert_eq!(pair[0].opponent, pair[1].opponent);
+            assert!(pair.iter().all(|b| b.ticks > 0 && b.ticks <= 1500));
+        }
+        let names: std::collections::BTreeSet<_> =
+            report.battles.iter().map(|b| b.opponent).collect();
+        assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn incompatible_battle_options_fail_before_contacting_a_trainer() {
+        for extra in [
+            &["--seconds", "0"][..],
+            &["--workers", "0"],
+            &["--clock", "--seconds", "1"],
+            &["--remote", "test", "--library", "tmp"],
+            &["--clock", "--both-ready"],
+        ] {
+            assert!(
+                crate::Args::try_parse_from(
+                    ["engine-agent", "tank-bench", "--brain", "test"]
+                        .into_iter()
+                        .chain(extra.iter().copied())
+                )
+                .is_err()
+            );
+        }
+    }
+}

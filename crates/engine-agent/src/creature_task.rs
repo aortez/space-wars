@@ -1421,11 +1421,11 @@ pub const fn term_names(task: CreatureTask, is_2d: bool) -> [&'static str; 6] {
             "Tick score",
         ],
         CreatureTask::ClockTank => [
-            "Kills",
-            "Damage",
+            "Successes",
+            "Milestones",
             "Hits",
-            "Near miss",
-            "Bracket",
+            "Near goal",
+            "Progress",
             "Tick score",
         ],
         CreatureTask::Spaceling => [
@@ -1583,10 +1583,12 @@ pub fn scoring_contract(
             )
         }
         CreatureTask::ClockTank => (
-            vec!["Near miss", "Bracket"],
+            vec!["Milestones", "Hits", "Near goal", "Progress"],
             Vec::new(),
-            "Terms are compared lexicographically left-to-right (Kills > Damage > Hits > Near miss > Bracket > Tick score). Near miss and Bracket measure residual shot precision toward the next Hit/Kill.",
-            format!("Clock tank ballistics & combat ({mix_list})."),
+            "Success means a completed hold-fire patrol or a credited kill. Milestones count patrol approach thirds or damage quarters. Near goal measures patrol proximity or a near miss. All four residual terms reset on success. Tick score rewards faster completion.",
+            format!(
+                "Clock tanks ({mix_list}). Successes count patrol arrivals and credited kills."
+            ),
         ),
         CreatureTask::NesFalling => (
             vec!["Stage progress"],
@@ -1682,8 +1684,8 @@ pub fn labeled_behavior(
             m.insert("unsupported_fraction".into(), r(b.airborne_fraction));
             m.insert("destroyed_fraction".into(), r(b.fall_fraction));
             m.insert("drive_toward_goal_fraction".into(), r(b.goal_push_fraction));
-            m.insert("left_victory_fraction".into(), r(b.left_exit_fraction));
-            m.insert("right_victory_fraction".into(), r(b.right_exit_fraction));
+            m.insert("left_success_fraction".into(), r(b.left_exit_fraction));
+            m.insert("right_success_fraction".into(), r(b.right_exit_fraction));
         }
         CreatureTask::ClockCrow => {
             m.insert("vertical_flap_input_fraction".into(), r(b.run_fraction));

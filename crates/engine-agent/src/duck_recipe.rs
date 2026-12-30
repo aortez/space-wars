@@ -478,9 +478,11 @@ pub enum Reference {
 
 /// Lightweight per-visit motor and state counters accumulated during normal
 /// evaluation without extra physics queries.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisitBehavior {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tank: Option<scenario_clock::tank_training::TankVisitStats>,
     pub active_ticks: u32,
     pub run_ticks: u32,
     pub jump_ticks: u32,
@@ -495,6 +497,17 @@ pub struct VisitBehavior {
     pub wall_jumps: u32,
     #[serde(default)]
     pub wall_slide_ticks: u32,
+}
+
+impl VisitBehavior {
+    pub(crate) fn finish(mut self, episode: &CreatureEpisode) -> Option<Self> {
+        if let CreatureEpisode::ClockTank(tank) = episode {
+            self.tank = Some(tank.stats());
+        }
+        self.wall_jumps = self.wall_jumps.max(episode.wall_jumps());
+        self.wall_slide_ticks = self.wall_slide_ticks.max(episode.wall_slide_ticks());
+        (self.active_ticks > 0 || self.tank.is_some()).then_some(self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1559,35 +1572,27 @@ pub fn run_model_with_rom(
     }
     let mut observation = Default::default();
     let mut state = C3State::default();
-    let mut behavior = VisitBehavior::default();
     let mut prev_jump = false;
-    let (mut visit, final_wall_jumps, final_wall_slide_ticks) =
-        run_with_wall_totals(episode, case, None, capture, |episode| {
-            episode
-                .observation_into(&sensor, &mut observation)
-                .map_err(|e| EvolutionError(e.into()))?;
-            let (output, action_count) = model
-                .infer_actions(&observation, &mut state)
-                .map_err(|e| EvolutionError(e.to_string()))?;
-            let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
-            record_visit_behavior(
-                &mut behavior,
-                &observation,
-                episode.secondary_posture(),
-                has_physical_ledge,
-                episode.wall_slide_ticks(),
-                episode.wall_jumps(),
-                action.as_telemetry_controls(),
-                &mut prev_jump,
-            );
-            Ok((action, invalid))
-        })?;
-    behavior.wall_jumps = behavior.wall_jumps.max(final_wall_jumps);
-    behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(final_wall_slide_ticks);
-    if behavior.active_ticks > 0 {
-        visit.behavior = Some(behavior);
-    }
-    Ok(visit)
+    run(episode, case, None, capture, |episode, behavior| {
+        episode
+            .observation_into(&sensor, &mut observation)
+            .map_err(|e| EvolutionError(e.into()))?;
+        let (output, action_count) = model
+            .infer_actions(&observation, &mut state)
+            .map_err(|e| EvolutionError(e.to_string()))?;
+        let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
+        record_visit_behavior(
+            behavior,
+            &observation,
+            episode.secondary_posture(),
+            has_physical_ledge,
+            episode.wall_slide_ticks(),
+            episode.wall_jumps(),
+            action.as_telemetry_controls(),
+            &mut prev_jump,
+        );
+        Ok((action, invalid))
+    })
 }
 
 /// Runs a head-to-head Clock Tank duel where `model` pilots `own_slot` and
@@ -1699,7 +1704,7 @@ pub fn run_model_against_tank(
         smb3_controls: Vec::new(),
         lf_controls: Vec::new(),
         lf_p2_controls: Vec::new(),
-        behavior: (behavior.active_ticks > 0).then_some(behavior),
+        behavior: behavior.finish(&episode),
     })
 }
 
@@ -1925,7 +1930,7 @@ pub fn run_reference_with_rom(
             behavior: None,
         });
     }
-    run(episode, case, Some(policy), capture, |_| {
+    run(episode, case, Some(policy), capture, |_, _| {
         let mut output = [0.0_f32; spacewars_ai::c3::MAX_ACTIONS];
         let n = body.action_width();
         for slot in &mut output[..n] {
@@ -1936,22 +1941,16 @@ pub fn run_reference_with_rom(
 }
 
 fn run(
-    episode: CreatureEpisode,
-    case: CreatureCase,
-    reference: Option<Reference>,
-    capture: bool,
-    decide: impl FnMut(&CreatureEpisode) -> Result<(CreatureAction, bool), EvolutionError>,
-) -> Result<Visit, EvolutionError> {
-    run_with_wall_totals(episode, case, reference, capture, decide).map(|(visit, _, _)| visit)
-}
-
-fn run_with_wall_totals(
     mut episode: CreatureEpisode,
     case: CreatureCase,
     reference: Option<Reference>,
     capture: bool,
-    mut decide: impl FnMut(&CreatureEpisode) -> Result<(CreatureAction, bool), EvolutionError>,
-) -> Result<(Visit, u32, u32), EvolutionError> {
+    mut decide: impl FnMut(
+        &CreatureEpisode,
+        &mut VisitBehavior,
+    ) -> Result<(CreatureAction, bool), EvolutionError>,
+) -> Result<Visit, EvolutionError> {
+    let mut behavior = VisitBehavior::default();
     let mut action = CreatureAction::neutral_for(case.task());
     let mut trace = Vec::new();
     let mut crow_trace = Vec::new();
@@ -1972,7 +1971,7 @@ fn run_with_wall_totals(
             && reference != Some(Reference::Scripted)
         {
             if episode.controls_active() {
-                let (next, invalid) = decide(&episode)?;
+                let (next, invalid) = decide(&episode, &mut behavior)?;
                 action = next;
                 invalid_decisions += u32::from(invalid);
             }
@@ -1996,35 +1995,29 @@ fn run_with_wall_totals(
             break progress;
         }
     };
-    let final_wall_jumps = episode.wall_jumps();
-    let final_wall_slide_ticks = episode.wall_slide_ticks();
-    Ok((
-        Visit {
-            case,
-            reference,
-            progress,
-            score: Score::of_for_case(progress, case),
-            invalid_decisions,
-            decision_ticks: DECISION_TICKS,
-            controls: trace,
-            crow_controls: crow_trace,
-            tank_controls: tank_trace,
-            enemy_tank_controls: Vec::new(),
-            spaceling_controls: spaceling_trace,
-            ship_controls: ship_trace,
-            enemy_ship_controls: Vec::new(),
-            contra_controls: contra_trace,
-            smb2_controls: smb2_trace,
-            bb_controls: bb_trace,
-            bb_p2_controls: Vec::new(),
-            smb3_controls: smb3_trace,
-            lf_controls: lf_trace,
-            lf_p2_controls: Vec::new(),
-            behavior: None,
-        },
-        final_wall_jumps,
-        final_wall_slide_ticks,
-    ))
+    Ok(Visit {
+        case,
+        reference,
+        progress,
+        score: Score::of_for_case(progress, case),
+        invalid_decisions,
+        decision_ticks: DECISION_TICKS,
+        controls: trace,
+        crow_controls: crow_trace,
+        tank_controls: tank_trace,
+        enemy_tank_controls: Vec::new(),
+        spaceling_controls: spaceling_trace,
+        ship_controls: ship_trace,
+        enemy_ship_controls: Vec::new(),
+        contra_controls: contra_trace,
+        smb2_controls: smb2_trace,
+        bb_controls: bb_trace,
+        bb_p2_controls: Vec::new(),
+        smb3_controls: smb3_trace,
+        lf_controls: lf_trace,
+        lf_p2_controls: Vec::new(),
+        behavior: behavior.finish(&episode),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

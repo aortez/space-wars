@@ -71,6 +71,27 @@ impl TankCase {
         }
     }
 
+    /// The seeded CPU in combat. The range overrides it with a stationary target.
+    pub fn tier_cpu(self) -> (CpuPolicy, bool) {
+        match self.pattern {
+            ClockTankCoursePattern::TankRange => (CpuPolicy::Sweep, false),
+            ClockTankCoursePattern::TankDigits => {
+                if (self.seed >> 1) & 1 == 0 {
+                    (CpuPolicy::Sweep, false)
+                } else {
+                    (CpuPolicy::Reactive, false)
+                }
+            }
+            ClockTankCoursePattern::TankDuel => {
+                if (self.seed >> 1) & 1 == 0 {
+                    (CpuPolicy::Reactive, true)
+                } else {
+                    (CpuPolicy::Plotted, true)
+                }
+            }
+        }
+    }
+
     pub fn aspect_ratio(self) -> f32 {
         if self.height == 0 {
             800.0 / 480.0
@@ -109,6 +130,7 @@ pub struct TankTickSample {
     pub reload_ready: bool,
     pub own_health: f32,
     pub enemy_health: f32,
+    pub enemy_present: bool,
     pub own_shots: u64,
     pub unauthorized_shots: u32,
     pub hits_landed: u32,
@@ -135,6 +157,19 @@ enum RangeDrill {
     },
 }
 
+/// What actually happened, independent of the residual terms used to rank a visit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TankVisitStats {
+    pub patrol: bool,
+    pub shots: u64,
+    pub unauthorized_shots: u32,
+    pub hits: u32,
+    pub damage_dealt: f32,
+    pub self_damage: f32,
+    pub self_killed: bool,
+    pub rolled_over: bool,
+}
+
 pub struct TankEpisode {
     case: TankCase,
     driver: TankDriver,
@@ -152,6 +187,7 @@ pub struct TankEpisode {
     own_damage_dealt: f32,
     self_damage_taken: f32,
     self_killed: bool,
+    rolled_over: bool,
     own_digit_hit_tick: Option<u64>,
     enemy_digit_hit_tick: Option<u64>,
     last_own_shots: u64,
@@ -258,23 +294,7 @@ impl TankEpisode {
         } else {
             GrainShape::Hexagon
         };
-        let (enemy_policy, enemy_dodge) = match case.pattern {
-            ClockTankCoursePattern::TankRange => (CpuPolicy::Sweep, false),
-            ClockTankCoursePattern::TankDigits => {
-                if (case.seed >> 1) & 1 == 0 {
-                    (CpuPolicy::Sweep, false)
-                } else {
-                    (CpuPolicy::Reactive, false)
-                }
-            }
-            ClockTankCoursePattern::TankDuel => {
-                if (case.seed >> 1) & 1 == 0 {
-                    (CpuPolicy::Reactive, true)
-                } else {
-                    (CpuPolicy::Plotted, true)
-                }
-            }
-        };
+        let (enemy_policy, enemy_dodge) = case.tier_cpu();
         let mut cpu_policy = [CpuPolicy::Sweep; 2];
         cpu_policy[enemy_slot] = enemy_policy;
         let mut cpu_dodging = [false; 2];
@@ -421,6 +441,7 @@ impl TankEpisode {
             own_damage_dealt: 0.0,
             self_damage_taken: 0.0,
             self_killed: false,
+            rolled_over: false,
             own_digit_hit_tick: None,
             enemy_digit_hit_tick: None,
             last_own_shots: 0,
@@ -480,6 +501,19 @@ impl TankEpisode {
 
     pub fn unauthorized_shots(&self) -> u32 {
         self.unauthorized_shots
+    }
+
+    pub fn stats(&self) -> TankVisitStats {
+        TankVisitStats {
+            patrol: matches!(self.drill, RangeDrill::HoldFirePatrol { .. }),
+            shots: self.last_own_shots,
+            unauthorized_shots: self.unauthorized_shots,
+            hits: self.hits_landed,
+            damage_dealt: self.own_damage_dealt,
+            self_damage: self.self_damage_taken,
+            self_killed: self.self_killed,
+            rolled_over: self.rolled_over,
+        }
     }
 
     pub fn self_killed(&self) -> bool {
@@ -637,6 +671,8 @@ impl TankEpisode {
         let tanks = event.duel.tanks(world);
         let own = tanks[self.own_slot];
         let enemy = tanks[self.enemy_slot];
+        // Count a visit once even if the hull recovers or tumbles again.
+        self.rolled_over |= own.motion.angle.abs() > std::f32::consts::FRAC_PI_2;
         let own_entity = own.body.entity;
         let enemy_entity = enemy.body.entity;
         let enemy_pos = enemy.motion.position;
@@ -881,6 +917,7 @@ impl TankEpisode {
             reload_ready: ctrl.reload_ready,
             own_health: own.health,
             enemy_health: enemy.health,
+            enemy_present: enemy.present,
             own_shots: own.shots,
             unauthorized_shots: self.unauthorized_shots,
             hits_landed: self.hits_landed,
@@ -1632,6 +1669,25 @@ mod tests {
     }
 
     #[test]
+    fn tank_stats_remember_a_rollover_after_recovery() {
+        let case = TankCase::seeded(42, ClockTankCoursePattern::TankDuel, true);
+        let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+        let body = tanks_event(&ep.state)
+            .unwrap()
+            .duel
+            .tank_bodies(ep.own_slot)
+            .next()
+            .unwrap();
+        for (angle, rolled) in [(0., false), (-2., true), (0., true)] {
+            let world = ep.state.arena.held_mut(OWNER).unwrap();
+            let position = world.motion(body).unwrap().position;
+            world.set_pose(body, position, angle, true);
+            ep.update_progress(true);
+            assert_eq!(ep.stats().rolled_over, rolled);
+        }
+    }
+
+    #[test]
     fn a_pilot_senses_pitch_and_each_tire_even_outside_firing_stance() {
         for (wheel, angle) in [(0, 52_f32.to_radians()), (1, -52_f32.to_radians())] {
             let case = TankCase::seeded(42, ClockTankCoursePattern::TankRange, false);
@@ -1763,6 +1819,13 @@ mod tests {
                     case.seed
                 );
                 if ep.progress().outcome == Some(ClockDuckOutcome::Exited) {
+                    let stats = ep.stats();
+                    assert_eq!(
+                        stats.patrol,
+                        matches!(ep.drill, RangeDrill::HoldFirePatrol { .. })
+                    );
+                    assert_eq!(stats.shots == 0, stats.patrol);
+                    assert_eq!(stats.hits == 0, stats.patrol);
                     wins += 1;
                 }
             }
@@ -1905,6 +1968,8 @@ mod tests {
         let p = ep.progress();
         assert_eq!(p.outcome, Some(ClockDuckOutcome::Fell));
         assert!(ep.self_killed(), "own shell death must set self_killed");
+        assert!(ep.stats().self_killed && ep.stats().self_damage > 0.);
+        assert_eq!(ep.stats().hits, 0);
         assert_eq!(p.crossings, 0);
         assert_eq!(p.cleared, 0);
         assert_eq!(p.crossing_milli, 0);

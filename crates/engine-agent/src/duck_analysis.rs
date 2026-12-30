@@ -1025,6 +1025,7 @@ fn run_profiled_model_with_options(
         .wall_slide_ticks
         .max(telemetry.wall_slide_ticks.min(u64::from(u32::MAX)) as u32);
     if behavior.active_ticks > 0 {
+        behavior.tank = visit.behavior.and_then(|b| b.tank);
         visit.behavior = Some(behavior);
     }
     Ok(ProfiledVisit {
@@ -1231,7 +1232,7 @@ fn run_profiled(
             smb3_controls: Vec::new(),
             lf_controls: Vec::new(),
             lf_p2_controls: Vec::new(),
-            behavior: None,
+            behavior: duck_recipe::VisitBehavior::default().finish(&episode),
         },
         state.finish(),
     ))
