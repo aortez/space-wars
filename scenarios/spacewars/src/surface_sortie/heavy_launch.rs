@@ -3099,63 +3099,74 @@ impl SurfaceSortieState {
         } else {
             (-9.5_f32, 20usize, -5.6_f32)
         };
-        let mut best: Option<(f32, Vec2, Vec2)> = None;
         let max_yi = if preserve_turret_apron { 38 } else { 24 };
-        for xi in 0..=x_steps {
-            let x = x_start + xi as f32 * 0.25;
-            if x > x_max || turret_keepout_x.is_some_and(|tx| (x - tx).abs() < 0.58) {
-                continue;
-            }
-            let mut rock_overburden = 0u32;
-            let mut last_rock_coord = None;
-            for yi in 0..=max_yi {
-                let y = 0.2 - yi as f32 * 0.25;
-                let sample = local_origin + local_right * x + local_up * y;
-                let Some(coord) = terrain.field.local_to_cell(sample) else {
-                    continue;
-                };
-                let Some(cell) = terrain.field.cell(coord) else {
-                    continue;
-                };
-                if cell.material == engine_terrain::MaterialId::VOID {
+        let scan_right_limit = |x_start: f32, x_steps: usize, x_max: f32| {
+            let mut best: Option<(f32, Vec2, Vec2)> = None;
+            for xi in 0..=x_steps {
+                let x = x_start + xi as f32 * 0.25;
+                if x > x_max || turret_keepout_x.is_some_and(|tx| (x - tx).abs() < 0.58) {
                     continue;
                 }
-                if cell.material != crate::terrain::ORE {
-                    if !heavy.foundry.is_some() || last_rock_coord != Some(coord) {
-                        rock_overburden += 1;
-                        last_rock_coord = Some(coord);
+                let mut rock_overburden = 0u32;
+                let mut last_rock_coord = None;
+                for yi in 0..=max_yi {
+                    let y = 0.2 - yi as f32 * 0.25;
+                    let sample = local_origin + local_right * x + local_up * y;
+                    let Some(coord) = terrain.field.local_to_cell(sample) else {
+                        continue;
+                    };
+                    let Some(cell) = terrain.field.cell(coord) else {
+                        continue;
+                    };
+                    if cell.material == engine_terrain::MaterialId::VOID {
+                        continue;
                     }
-                    continue;
+                    if cell.material != crate::terrain::ORE {
+                        if !heavy.foundry.is_some() || last_rock_coord != Some(coord) {
+                            rock_overburden += 1;
+                            last_rock_coord = Some(coord);
+                        }
+                        continue;
+                    }
+                    let cell_local = terrain.field.cell_center(coord);
+                    let cell_world = frame.position + cell_local.rotate_radians(frame.angle);
+                    let rel = cell_world - pad_origin;
+                    let pad_loc = Vec2::new(rel.dot(pad_right), rel.dot(pad_up));
+                    if pad_loc.x > x_max {
+                        continue;
+                    }
+                    // Strongly prefer exposed surface ORE (zero rock overburden)
+                    // near the quarry center for clean, shallow bench cuts. In
+                    // foundry mode score by true radial depth below the planet's
+                    // surface (compensating for planetary curvature over
+                    // `[-12.5, -7.5]`) so mining strip-mines shallow surface seams
+                    // horizontally instead of drilling one deep vertical shaft.
+                    let score = if heavy.foundry.is_some() {
+                        let radial_depth = (heavy.surface_radius - cell_local.length()).max(0.0);
+                        let deep_penalty = (radial_depth - 1.55).max(0.0) * 18.0;
+                        radial_depth * 9.0
+                            + deep_penalty
+                            + (pad_loc.x - heavy.ore_quarry_x).abs() * 0.12
+                            + rock_overburden as f32 * 10.0
+                    } else {
+                        (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4
+                            + rock_overburden as f32 * 2.5
+                    };
+                    if best.is_none_or(|(b, _, _)| score < b) {
+                        best = Some((score, cell_world, pad_loc));
+                    }
+                    break;
                 }
-                let cell_local = terrain.field.cell_center(coord);
-                let cell_world = frame.position + cell_local.rotate_radians(frame.angle);
-                let rel = cell_world - pad_origin;
-                let pad_loc = Vec2::new(rel.dot(pad_right), rel.dot(pad_up));
-                if pad_loc.x > x_max {
-                    continue;
-                }
-                // Strongly prefer exposed surface ORE (zero rock overburden)
-                // near the quarry center for clean, shallow bench cuts. In
-                // foundry mode score by true radial depth below the planet's
-                // surface (compensating for planetary curvature over
-                // `[-12.5, -7.5]`) so mining strip-mines shallow surface seams
-                // horizontally instead of drilling one deep vertical shaft.
-                let score = if heavy.foundry.is_some() {
-                    let radial_depth = (heavy.surface_radius - cell_local.length()).max(0.0);
-                    let deep_penalty = (radial_depth - 1.55).max(0.0) * 18.0;
-                    radial_depth * 9.0
-                        + deep_penalty
-                        + (pad_loc.x - heavy.ore_quarry_x).abs() * 0.12
-                        + rock_overburden as f32 * 10.0
-                } else {
-                    (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4
-                        + rock_overburden as f32 * 2.5
-                };
-                if best.is_none_or(|(b, _, _)| score < b) {
-                    best = Some((score, cell_world, pad_loc));
-                }
-                break;
             }
+            best
+        };
+        let mut best = scan_right_limit(x_start, x_steps, x_max);
+        // If a fortified small planet exhausted every ORE cell left of the
+        // turret apron (`-8.15 m`), fall back to surviving ORE up to `-7.2 m`
+        // while still honoring `turret_keepout_x` around the anchored turret.
+        if best.is_none() && preserve_turret_apron && heavy.turret.is_some() && x_max < -7.2 {
+            let fallback_steps = (((-7.2 - x_start) / 0.25).round() as usize).max(x_steps);
+            best = scan_right_limit(x_start, fallback_steps, -7.2);
         }
         best.map(|(_, world_pos, pad_loc)| (world_pos, pad_loc))
     }
@@ -3331,11 +3342,14 @@ impl SurfaceSortieState {
             feedstock: &feedstock,
             airborne: heavy.flight.is_some(),
         };
-        Some(CrewLauncher::resume(
+        let mut launcher = CrewLauncher::resume(
             view,
             self.pilots.get(player)?.body()?,
             &self.world.physics.world,
-        ))
+        );
+        let windy = self.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
+        launcher.set_crosswind_seat_assist(self.combat_enabled() && windy);
+        Some(launcher)
     }
 
     /// Compute one 60 Hz action packet from the canonical `CrewLauncher` using
@@ -3391,8 +3405,11 @@ impl SurfaceSortieState {
         // bolt the sled lock pin so gusts do not push the pilot over the 0.12 m/s
         // fastening stillness threshold.
         if self.combat_enabled()
-            && launcher.stage()
-                == engine_rapier::spaceling::shelter::crew_launch::CrewLaunchStage::LockSled
+            && matches!(
+                launcher.stage(),
+                engine_rapier::spaceling::shelter::crew_launch::CrewLaunchStage::LockSled
+                    | engine_rapier::spaceling::shelter::crew_launch::CrewLaunchStage::ClampTank
+            )
             && input.walk == 0.0
             && self
                 .world

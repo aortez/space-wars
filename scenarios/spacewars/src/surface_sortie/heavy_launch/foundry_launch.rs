@@ -1294,8 +1294,10 @@ impl FoundryLauncher {
                 let shifted_foundry = (fx - FOUNDRY_X).abs() > 0.35;
                 let f_left = fx - FOUNDRY_HALF.x;
                 let f_right = fx + FOUNDRY_HALF.x;
+                let windy = state.planet_winds().get(planet).copied().unwrap_or(0) != 0;
+                let harsh_quarry = state.combat_enabled() && windy;
                 let against_foundry_wall = boulder_loc.y < ft + 0.08
-                    && boulder_loc.x >= f_left - 0.57
+                    && boulder_loc.x >= f_left - if harsh_quarry { 0.88 } else { 0.57 }
                     && boulder_loc.x <= f_left + 0.25;
                 let on_top_margin = if shifted_foundry { -0.04 } else { 0.10 };
                 let base_dir: f32 = if boulder_loc.y >= ft + on_top_margin
@@ -1318,11 +1320,13 @@ impl FoundryLauncher {
                 } else {
                     -1.0
                 };
-                let approach_dir = if !against_foundry_wall && (self.stage_ticks / 700) % 2 == 1 {
-                    -base_dir
-                } else {
-                    base_dir
-                };
+                let flip_period = if harsh_quarry { 320 } else { 700 };
+                let approach_dir =
+                    if !against_foundry_wall && (self.stage_ticks / flip_period) % 2 == 1 {
+                        -base_dir
+                    } else {
+                        base_dir
+                    };
                 let on_boulder = suit.support.is_some_and(|s| {
                     heavy
                         .feedstock

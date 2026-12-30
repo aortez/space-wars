@@ -55,6 +55,7 @@ pub(super) struct MatchWorkerClientScenario {
     tick_model: TickModel,
     controls: SortieControls,
     bots: Cell<[bool; scenario_spacewars::MAX_SPACEWARS_SEATS]>,
+    spectate_prev_next: Cell<(bool, bool)>,
     viewport: Viewport,
     /// Whether the host last paused the worker.
     paused: Cell<bool>,
@@ -75,6 +76,7 @@ impl MatchWorkerClientScenario {
             tick_model,
             controls,
             bots: Cell::new(bots),
+            spectate_prev_next: Cell::new((false, false)),
             viewport,
             paused: Cell::new(true),
             guest_targets: Vec::new(),
@@ -133,8 +135,20 @@ impl ClientScenario for MatchWorkerClientScenario {
         let published = self.worker.published();
         let surface_keys = published.surface_keys;
         let bots = published.bots;
+        let spectate_single_view = published.spectate_single_view;
         drop(published);
         self.bots.set(bots);
+        if spectate_single_view {
+            let (prev, next) = input.spectate_switch_held();
+            let (was_prev, was_next) = self.spectate_prev_next.replace((prev, next));
+            if next && !was_next {
+                self.worker.submit(Command::SpectateStep(1), false);
+            } else if prev && !was_prev {
+                self.worker.submit(Command::SpectateStep(-1), false);
+            }
+        } else {
+            self.spectate_prev_next.set((false, false));
+        }
         human_seat_actions(&self.controls.actions(input, &surface_keys), &bots)
     }
 
@@ -538,6 +552,7 @@ impl Simulation for MatchSimulation {
             description: self.scenario.runtime_diagnostics(),
             surface_keys: self.scenario.sortie.surface_keys(),
             bots: self.scenario.bots,
+            spectate_single_view: self.scenario.spectate_single_view(),
             guest_frames: None,
             scene_state: self.scenario.scene_state(),
             scene_brain_reply: None,
@@ -588,6 +603,11 @@ impl Simulation for MatchSimulation {
                     self.reconfigured = true;
                     self.describe = true;
                 }
+            }
+            Command::SpectateStep(delta) => {
+                self.scenario.cycle_spectate_seat(delta);
+                self.reconfigured = true;
+                self.describe = true;
             }
             Command::GuestViews(targets) => {
                 self.guest_targets = targets;
@@ -699,6 +719,7 @@ impl Simulation for MatchSimulation {
             published.guest_frames = Some(guest_frames);
         }
         published.bots = self.scenario.bots;
+        published.spectate_single_view = self.scenario.spectate_single_view();
         if let Some((message, result)) = result {
             published.game_over = true;
             published.message = message;
@@ -739,6 +760,7 @@ enum Command {
         seat_labels: [Option<String>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     },
     HandSeatToBot(usize),
+    SpectateStep(i8),
     GuestViews(Vec<GuestViewTarget>),
     SwapSceneBrain {
         request: spacewars_control::SceneBrainRequest,
@@ -778,6 +800,8 @@ struct Published {
     surface_keys: [SurfaceKeys; scenario_spacewars::MAX_SPACEWARS_SEATS],
     /// Current bot flags (updated if a lost remote seat hands over to a bot).
     bots: [bool; scenario_spacewars::MAX_SPACEWARS_SEATS],
+    /// Whether the local station is in all-bot single-view spectator mode.
+    spectate_single_view: bool,
     /// Compact canonical-meter scene snapshot kept in sync by the worker.
     scene_state: Option<spacewars_control::SceneState>,
     /// Reply from the most recent synchronous `SwapSceneBrain` command.

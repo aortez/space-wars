@@ -620,11 +620,12 @@ impl IsruRescueLauncher {
                         return Some(release_wrong_grip(self));
                     }
                     let windy = state.planet_winds().get(planet).copied().unwrap_or(0) != 0;
-                    let tank_target_x = if obs.foundry.is_some() {
-                        if state.combat_enabled() && windy {
+                    let mut tank_target_x = if obs.foundry.is_some() {
+                        if state.combat_enabled() && (windy || surface_radius < 45.0) {
                             // Leave 0.52 m margin from the -0.28 m right cliff
-                            // against live wind and storms so the 45 kg tank
-                            // cannot creep into the vent trench.
+                            // against live wind, storms, and small-planet
+                            // radial slope so the 45 kg tank cannot creep into
+                            // the vent trench.
                             -1.08
                         } else {
                             -0.70
@@ -634,6 +635,32 @@ impl IsruRescueLauncher {
                     } else {
                         TANK_STAGING_X
                     };
+                    // If SalvageTank re-runs after ore boulders are already
+                    // staged on GANTRY_DECK, keep the tank to the right of any
+                    // staged boulder when deck room allows so SeatTank never
+                    // pushes the tank into a boulder pinned on the booster.
+                    if obs.foundry.is_some() && state.combat_enabled() && obs.ore_on_gantry > 0 {
+                        let timber_fuel = state.world.terrain.evergreens.fuel_offcuts(
+                            &state.world.physics.world,
+                            super::super::evergreen::EVERGREEN_FUEL_MIN_MASS,
+                        );
+                        if let Some(max_ore_x) = heavy
+                            .feedstock
+                            .iter()
+                            .chain(timber_fuel.iter())
+                            .filter_map(|p| {
+                                let m = state.world.physics.world.motion(p.body)?;
+                                let d = m.position - pad_origin;
+                                let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+                                (loc.y >= gantry_top + 0.10 && (-3.42..=-0.30).contains(&loc.x))
+                                    .then_some(loc.x)
+                            })
+                            .reduce(f32::max)
+                            && max_ore_x > tank_target_x - 0.58
+                        {
+                            tank_target_x = tank_target_x.max((max_ore_x + 0.62).min(-0.62));
+                        }
+                    }
                     return Some(self.airlift_to_gantry(
                         state,
                         &suit,
@@ -1157,9 +1184,10 @@ impl IsruRescueLauncher {
                     && boulder_loc.y >= SILL_TOP + 0.10
                     && boulder_loc.x >= -6.45
                     && boulder_loc.x <= -4.55;
+                let harsh_quarry = state.combat_enabled() && windy;
                 let against_foundry_wall = obs.foundry.is_some()
                     && boulder_loc.y < SILL_TOP + 0.08
-                    && boulder_loc.x >= -6.92
+                    && boulder_loc.x >= if harsh_quarry { -7.23 } else { -6.92 }
                     && boulder_loc.x <= -6.10;
                 let base_dir: f32 = if boulder_on_foundry {
                     if boulder_loc.x <= -5.20 { 1.0 } else { -1.0 }
@@ -1176,11 +1204,12 @@ impl IsruRescueLauncher {
                 } else {
                     -1.0
                 };
+                let flip_period = if harsh_quarry { 320 } else { 700 };
                 let approach_dir = if obs.foundry.is_some()
                     && !boulder_on_foundry
                     && !against_foundry_wall
                     && (!state.combat_enabled() || boulder_loc.x < -3.95)
-                    && (self.stage_ticks / 700) % 2 == 1
+                    && (self.stage_ticks / flip_period) % 2 == 1
                 {
                     -base_dir
                 } else {
