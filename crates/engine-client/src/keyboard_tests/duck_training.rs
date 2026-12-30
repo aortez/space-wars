@@ -844,6 +844,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
 
     let brain_nav = reachable_actions();
     for expected in [
+        "training.duck.brain.polar_scale",
         "training.duck.brain.step_back",
         "training.duck.brain.next_event",
         "training.duck.brain.lesion",
@@ -869,6 +870,42 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     assert_eq!(
         mid_tick, expected_mid,
         "scrub(0.5) must arrive at exact midpoint {expected_mid}/{total_ticks}, got {mid_tick}"
+    );
+    // Log/Lin polar radial scale toggle routes through live UI command dispatch and
+    // re-renders immediately while paused without advancing the replay tick.
+    assert!(viewer.get_duck_brain_polar_log_scale());
+    let polar_log_bytes = viewer
+        .get_duck_polar()
+        .to_rgb8()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.brain.polar_scale"
+    ));
+    assert!(!viewer.get_duck_brain_polar_log_scale());
+    assert_eq!(parse_timeline().0, mid_tick);
+    let polar_lin_bytes = viewer
+        .get_duck_polar()
+        .to_rgb8()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    assert_ne!(
+        polar_lin_bytes, polar_log_bytes,
+        "toggling polar scale from Log to Lin must redraw the paused radar"
+    );
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.brain.polar_scale"
+    ));
+    assert!(viewer.get_duck_brain_polar_log_scale());
+    assert_eq!(parse_timeline().0, mid_tick);
+    assert_eq!(
+        viewer.get_duck_polar().to_rgb8().unwrap().as_bytes(),
+        polar_log_bytes.as_slice(),
+        "toggling polar scale back to Log must restore the exact paused radar"
     );
     save_all_viewports("02-brain-inspector");
 
