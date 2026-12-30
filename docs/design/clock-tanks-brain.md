@@ -1,9 +1,8 @@
 # Clock Tanks & Scorched Earth: Learned Tank Brain Design
 
-Clock Tanks hosts a Scorched Earth duel. The neural pilot uses
-`tank_controls_v1` and `tank_polar_v3`. The standalone game uses the
-same wheel controls and physics. Selecting a saved brain in its client
-is still on the roadmap.
+Clock Tanks hosts a Scorched Earth duel. Training, live Clock duels and
+[standalone Scorched Earth](../scorched-earth.md#saved-tank-pilots) use
+the same `tank_polar_v3` observations and `tank_controls_v1` controls.
 
 All controls and physics follow the repository rules:
 
@@ -130,11 +129,18 @@ worse-side-first across mirrored spawns). Different islands can naturally
 specialize into distinct combat styles — long-range high-arc snipers,
 aggressive close-range brawlers, or mobile dodging skirmishers.
 
-`ClockTankBrainMode` (`Mix`, `Neural`, `Scripted`) selects the pilots
-for live Clock duels. Each seat accepts its own commands through
-`HostedDuel::set_external_seat`. A saved brain can fight another brain
-or a scripted CPU. Clock falls back to scripted pilots when no compatible
-tank brain is available.
+Both clients resolve the Clock tank preference, a named brain, or
+`SPACEWARS_CLOCK_TANK_BRAIN` against the same library. Clock rotates the
+roster between visits. Scorched uses the match seed and seat index to pick
+a repeatable pairing and resets each pilot's memory on restart. Both clients
+fall back to scripted pilots if the roster is empty.
+
+The observation builder lives in `scenario_scorched_earth::pilot`. In a
+standalone duel the other tank is the fire target and there is no movement
+order. The time input counts down the same 25 seconds as in training and
+stays at zero for the rest of the duel. Both pilots see the battlefield
+before either receives this tick's drive, aim, power or fire input. Player
+joins and tank selection settle before the client assigns the pilots.
 
 ---
 
@@ -171,11 +177,10 @@ tank brain is available.
    `tank_controls` replay traces, `AnalysisSuite::ClockTank`, `LiveCreatureDriver::decide_tank`)
    and `engine-client` training UI + Brain Inspector (`Drive`, `Aim`, `Power`, `Fire`).
 
-### Slice 3 — Live Neural Clock Tanks & Scorched Earth Duels
+### Slice 3 — Live neural Clock Tanks and Scorched Earth duels (implemented)
 
-1. Add `ClockTankBrainMode` (`Mix`, `Neural`, `Scripted`),
-   `ClockTankBrainHost`, and `SPACEWARS_CLOCK_TANK_BRAIN` for live Clock Tanks
-   (including Neural-vs-Neural island matchups and Neural-vs-CPU fights).
-2. Wire the exact same `LiveBrainRoster` / `tank_polar_v3` driver into
-   standalone `scenario-scorched-earth` so players can fight their own trained
-   tank brains or watch two island champions duel on Scorched Earth hills.
+1. Clock assigns a pilot per seat from the saved roster. The director can
+   give a seat a movement or fire order, or switch its pilot during a visit.
+2. Standalone Scorched Earth uses the same sensor, brain library, control
+   rates and gun reload. The player can take either tank or watch a fight
+   in Demo. Driving courses and terrain experiments keep their own drivers.

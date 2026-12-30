@@ -22,7 +22,7 @@ use super::{
     ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
     ScenarioStartMode,
 };
-use crate::creature_brain_host::LiveBrainRoster;
+use crate::creature_brain_host::{LiveBrainRoster, TankHistory, resolve_tank_roster};
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
 use crate::stations::clock::{Packet as ClockPacket, scarf_for_station};
@@ -1519,10 +1519,7 @@ struct ClockTankBrainHost {
     /// `None` defers to the shared roster; `Some(Some(d))` pins that seat to
     /// `d`; `Some(None)` pins that seat to scripted AI.
     seat_overrides: [Option<Option<LiveCreatureDriver>>; 2],
-    last_shots: [u64; 2],
-    last_shot_tick: [Option<u64>; 2],
-    last_health: [Option<f32>; 2],
-    last_hit_tick: [Option<u64>; 2],
+    history: [TankHistory; 2],
     event_tick: u64,
     sensor: Option<Arc<PolarSensor>>,
     obs: CreatureObservation,
@@ -1548,10 +1545,7 @@ impl ClockTankBrainHost {
             visit_index: 0,
             seat_drivers: [None, None],
             seat_overrides: [None, None],
-            last_shots: [0, 0],
-            last_shot_tick: [None, None],
-            last_health: [None, None],
-            last_hit_tick: [None, None],
+            history: Default::default(),
             event_tick: 0,
             sensor: None,
             obs: CreatureObservation::default(),
@@ -1566,7 +1560,7 @@ impl ClockTankBrainHost {
         seed: u64,
         library_dir_override: Option<std::path::PathBuf>,
     ) -> Self {
-        let roster = Self::resolve(
+        let roster = resolve_tank_roster(
             library_dir_override.as_deref(),
             override_spec.as_deref(),
             mode,
@@ -1581,39 +1575,12 @@ impl ClockTankBrainHost {
             visit_index: 0,
             seat_drivers: [None, None],
             seat_overrides: [None, None],
-            last_shots: [0, 0],
-            last_shot_tick: [None, None],
-            last_health: [None, None],
-            last_hit_tick: [None, None],
+            history: Default::default(),
             event_tick: 0,
             sensor: None,
             obs: CreatureObservation::default(),
             last_event_seed: None,
             decisions: 0,
-        }
-    }
-
-    fn resolve(
-        library_dir_override: Option<&std::path::Path>,
-        override_spec: Option<&str>,
-        mode: engine_common::ClockTankBrainMode,
-    ) -> Option<LiveBrainRoster> {
-        let effective = override_spec.or_else(|| mode.roster_spec());
-        if let Some(dir) = library_dir_override {
-            crate::creature_brain_host::resolve_live_roster_with_dir(
-                Some(dir),
-                effective,
-                None,
-                CreatureTask::ClockTank,
-                BodyProfile::tank(),
-            )
-        } else {
-            crate::creature_brain_host::resolve_live_roster(
-                effective,
-                crate::creature_brain_host::ENV_CLOCK_TANK_BRAIN,
-                CreatureTask::ClockTank,
-                BodyProfile::tank(),
-            )
         }
     }
 
@@ -1632,13 +1599,10 @@ impl ClockTankBrainHost {
         self.pending_mode = None;
         self.mode = mode;
         self.seat_drivers = [None, None];
-        self.last_shots = [0, 0];
-        self.last_shot_tick = [None, None];
-        self.last_health = [None, None];
-        self.last_hit_tick = [None, None];
+        self.history = Default::default();
         self.event_tick = 0;
         self.sensor = None;
-        self.roster = Self::resolve(
+        self.roster = resolve_tank_roster(
             self.library_dir_override.as_deref(),
             self.override_spec.as_deref(),
             mode,
@@ -1850,10 +1814,7 @@ impl ClockTankBrainHost {
         }
         if self.last_event_seed.is_some() {
             self.seat_drivers = [None, None];
-            self.last_shots = [0, 0];
-            self.last_shot_tick = [None, None];
-            self.last_health = [None, None];
-            self.last_hit_tick = [None, None];
+            self.history = Default::default();
             self.event_tick = 0;
             self.last_event_seed = None;
             self.sensor = None;
@@ -1876,10 +1837,7 @@ impl ClockTankBrainHost {
         let event_seed = state.tanks_event_seed();
         if self.last_event_seed != event_seed {
             self.seat_drivers = [None, None];
-            self.last_shots = [0, 0];
-            self.last_shot_tick = [None, None];
-            self.last_health = [None, None];
-            self.last_hit_tick = [None, None];
+            self.history = Default::default();
             self.event_tick = 0;
             self.sensor = None;
             self.last_event_seed = event_seed;
@@ -1920,22 +1878,8 @@ impl ClockTankBrainHost {
                 continue;
             };
             driven[slot] = true;
-            if let Some((shots, health)) = state.tank_combat_telemetry(slot) {
-                if shots > self.last_shots[slot] {
-                    self.last_shots[slot] = shots;
-                    self.last_shot_tick[slot] = Some(self.event_tick);
-                }
-                if let Some(prev_health) = self.last_health[slot]
-                    && health + 0.5 < prev_health
-                {
-                    self.last_hit_tick[slot] = Some(self.event_tick);
-                }
-                self.last_health[slot] = Some(health);
-            }
-            let last_shot_ago =
-                self.last_shot_tick[slot].map_or(300, |t| self.event_tick.saturating_sub(t));
-            let took_hit_ago =
-                self.last_hit_tick[slot].map_or(180, |t| self.event_tick.saturating_sub(t));
+            let (last_shot_ago, took_hit_ago) =
+                self.history[slot].sample(self.event_tick, state.tank_combat_telemetry(slot));
             let prev = driver.last_tank_controls();
             let (move_goal, weapons_free, fire_point) = orders[slot].unwrap_or((None, true, None));
             if state

@@ -13,26 +13,22 @@ use engine_common::{
     RenderPrimitive, Scenario, Stroke, brain_controls::TankControls,
 };
 use engine_core::Vec2;
+#[cfg(test)]
+use engine_rapier::world::{BodyId, polar::policy::ObjectKind};
 use engine_rapier::{
     cannon,
-    navigation::NavigationGoal,
-    tank,
     terrain::GrainShape,
     world::{
-        BallCastOptions, BodyId, CollisionGroups, PhysicsId, PhysicsWorld, RayCastOptions,
-        polar::{
-            PolarSensor,
-            policy::{
-                CreatureBody, CreatureContext, CreatureObservation, DISTANCE_SCALE, ObjectKind,
-                stamp_polar_hazards_from_objects,
-            },
-        },
+        BallCastOptions, CollisionGroups, PhysicsId, PhysicsWorld, RayCastOptions,
+        polar::{PolarSensor, policy::CreatureObservation},
     },
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
+pub use scenario_scorched_earth::pilot::{TankOrders, TankTargetMarker, observe_tank_into};
 use scenario_scorched_earth::{
     BankStrength, CpuPolicy, ScorchedConfig, SeatControls,
-    host::{HostedDuel, SCENERY, SHELL},
+    host::{SCENERY, SHELL},
+    pilot::TANK_BODY_LENGTH,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,9 +42,6 @@ use crate::{
 pub const VISIT_TICKS: u64 = 25 * 60;
 const TICK: Duration = Duration::from_nanos(16_666_667);
 const DT: f32 = 1.0 / 60.0;
-const TANK_BODY_LENGTH: f32 = 4.0;
-const TANK_WIDTH: f32 = 4.0;
-const TANK_HEIGHT: f32 = 2.2;
 const NEAR_MISS_RADIUS: f32 = 12.0;
 const SETTLE_LIMIT_TICKS: usize = 55;
 const HOLD_FIRE_PATROL_ARRIVAL_RADIUS: f32 = 3.5;
@@ -103,33 +96,6 @@ pub enum TankOpponentDriver {
     External,
 }
 
-/// A shootable target fed into [`observe_tank_into`] as `ObjectKind::ClockExit`.
-/// Both Clock Tanks and Spacewars tanks can supply `0..N` targets (enemy tanks,
-/// turrets, ships, or explicitly targeted structures); Clock digits stay
-/// ordinary solid obstacles unless explicitly listed here.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TankTargetMarker {
-    pub body: BodyId,
-    pub health_fraction: f32,
-}
-
-/// Optional command channels for a neural tank (`tank_polar_v3`):
-/// - `move_goal`: optional drive/hold waypoint (`context.goal` + `tank_extras[10]`).
-/// - `fire_targets`: optional shootable targets (`ObjectKind::ClockExit` in `objects`,
-///   `tank_extras[11]`, and `tank_extras[5]` nearest target health).
-///
-/// Leaving `fire_targets` empty means "hold fire / no active target". Leaving
-/// `move_goal` empty with a live fire target points `context.goal` at the
-/// nearest fire target while keeping `has_move_goal = 0.0`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TankOrders<'a> {
-    pub move_goal: Option<Vec2>,
-    pub fire_targets: &'a [TankTargetMarker],
-    /// Optional world-space point target when engaging a non-tank target
-    /// (e.g. a coordinate or another Clock actor).
-    pub fire_point: Option<Vec2>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TankTickSample {
     pub position: Vec2,
@@ -147,186 +113,6 @@ pub struct TankTickSample {
     pub unauthorized_shots: u32,
     pub hits_landed: u32,
     pub supported: bool,
-}
-
-/// Populates a `tank_polar_v3` [`CreatureObservation`] (`31` shared creature
-/// self features + `16` tank extras = `47`) from a live
-/// [`HostedDuel`] inside `world`, so both training (`TankEpisode`) and live
-/// autonomous neural tanks share the exact same observation contract.
-#[allow(clippy::too_many_arguments)]
-pub fn observe_tank_into(
-    world: &PhysicsWorld,
-    duel: &HostedDuel,
-    slot: usize,
-    orders: TankOrders<'_>,
-    remaining_seconds: f32,
-    prev_controls: TankControls,
-    last_shot_ticks_ago: u64,
-    took_hit_ticks_ago: u64,
-    sensor: &PolarSensor,
-    out: &mut CreatureObservation,
-) -> Result<(), &'static str> {
-    let tanks = duel.tanks(world);
-    let own = tanks[slot];
-    if !own.present {
-        return Err("observed tank is no longer present");
-    }
-    let scale = duel.placement().scale;
-    let ctrl = duel.tank_control_state(slot);
-
-    let primary_fire_target = orders
-        .fire_targets
-        .iter()
-        .filter_map(|marker| {
-            let motion = world.motion(marker.body)?;
-            let dist_sq = (motion.position - own.motion.position).length_squared();
-            Some((dist_sq, *marker, motion))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, marker, motion)| (marker, motion));
-
-    // The hosted battlefield is level with world +Y up. Report tire contact
-    // independently of both the CPU's driving policy and its firing stance.
-    let wheels = duel.tank_wheel_contacts(world, slot);
-    let support = wheels
-        .into_iter()
-        .flatten()
-        // Ignore rounding noise on a vertical wall.
-        .filter(|c| c.normal.y > 1e-3)
-        .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y));
-    let body = CreatureBody {
-        id: own.body,
-        body_length: TANK_BODY_LENGTH * scale,
-        width: TANK_WIDTH * scale,
-        height: TANK_HEIGHT * scale,
-        top_speed: tank::DRIVE_SPEED * scale,
-        jump_height: 0.0,
-        gravity: world.gravity(),
-        health_fraction: ctrl.health_fraction,
-        support,
-        energy_fraction: ctrl.frame_integrity.clamp(0.0, 1.0),
-        can_run: false,
-        can_dive: false,
-    };
-    let goal = if let Some(move_pos) = orders.move_goal {
-        NavigationGoal::target(0, move_pos, Vec2::ZERO)
-    } else if let Some((target, motion)) = primary_fire_target {
-        NavigationGoal::target(
-            target.body.entity.value(),
-            motion.position,
-            motion.linear_velocity,
-        )
-    } else if let Some(point) = orders.fire_point {
-        NavigationGoal::target(0, point, Vec2::ZERO)
-    } else {
-        NavigationGoal::target(0, own.motion.position, Vec2::ZERO)
-    };
-    let context = CreatureContext {
-        goal,
-        remaining_seconds: remaining_seconds.max(0.0),
-        previous_move: f32::from(prev_controls.drive_milli) / 1000.0,
-        previous_jump: false,
-        previous_run: false,
-        previous_dive: false,
-    };
-
-    let own_entity = own.body.entity;
-    let mut active_shells: [(BodyId, bool); cannon::MAX_ROUNDS] = [(
-        BodyId::new(own_entity, engine_rapier::world::BodyRole::PRIMARY),
-        false,
-    ); cannon::MAX_ROUNDS];
-    let mut shell_count = 0usize;
-    for shell in duel.shells() {
-        if shell_count < cannon::MAX_ROUNDS {
-            active_shells[shell_count] = (shell.body, shell.source.owner == own_entity);
-            shell_count += 1;
-        }
-    }
-    let shells_slice = &active_shells[..shell_count];
-
-    let point_landmark = (primary_fire_target.is_none())
-        .then_some(orders.fire_point)
-        .flatten()
-        .map(
-            |position| engine_rapier::world::polar::policy::CreatureLandmark {
-                kind: ObjectKind::ClockExit,
-                position,
-                velocity: Vec2::ZERO,
-                radius: 1.5 * scale,
-            },
-        );
-    body.observe_with_landmarks_into(
-        world,
-        sensor,
-        context,
-        point_landmark.as_slice(),
-        |body_id| {
-            if orders.fire_targets.iter().any(|t| t.body == body_id) {
-                ObjectKind::ClockExit
-            } else if let Some(&(_, is_own)) = shells_slice.iter().find(|(id, _)| *id == body_id) {
-                if is_own {
-                    ObjectKind::ClockEntrance
-                } else {
-                    ObjectKind::Sun
-                }
-            } else {
-                ObjectKind::OtherSolid
-            }
-        },
-        out,
-    )?;
-
-    // Mark incoming enemy shells (`ObjectKind::Sun`) as active hazards and stamp
-    // them onto the spatial polar hazard channel alongside terrain cells.
-    const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
-    let min_shell_hazard = (1.5 * scale) / (DISTANCE_SCALE * body.body_length);
-    for row in &mut out.objects {
-        if row[0] > 0.5 && row[ObjectKind::Sun as usize] > 0.5 {
-            row[OBJECT_MOTION_START + 8] = row[OBJECT_MOTION_START + 7].max(min_shell_hazard);
-            row[OBJECT_MOTION_START + 9] = 1.0;
-        }
-    }
-    stamp_polar_hazards_from_objects(&out.objects, &mut out.geometry.hazard_cells);
-
-    // Store previous controls in exact `tank_controls_v1` slot order:
-    // [27] drive, [28] aim, [29] power, [30] fire.
-    out.self_goal[27] = f32::from(prev_controls.drive_milli) / 1000.0;
-    out.self_goal[28] = f32::from(prev_controls.aim_milli) / 1000.0;
-    out.self_goal[29] = f32::from(prev_controls.power_milli) / 1000.0;
-    out.self_goal[30] = if prev_controls.fire { 1.0 } else { 0.0 };
-
-    let barrel_dir = cannon::direction(ctrl.elevation, ctrl.facing, Vec2::Y);
-    let (pitch_sin, pitch_cos) = libm::sincosf(own.motion.angle);
-    out.tank_extras = [
-        barrel_dir.y,
-        barrel_dir.x,
-        ctrl.power_fraction,
-        if ctrl.reload_ready { 1.0 } else { 0.0 },
-        ctrl.reload_progress,
-        primary_fire_target.map_or(
-            if orders.fire_point.is_some() {
-                1.0
-            } else {
-                0.0
-            },
-            |(t, _)| t.health_fraction.clamp(0.0, 1.0),
-        ),
-        (ctrl.own_shells_in_flight as f32 / cannon::MAX_ROUNDS_PER_CANNON as f32).clamp(0.0, 1.0),
-        (ctrl.enemy_shells_in_flight as f32 / cannon::MAX_ROUNDS_PER_CANNON as f32).clamp(0.0, 1.0),
-        (last_shot_ticks_ago as f32 / 300.0).clamp(0.0, 1.0),
-        (1.0 - took_hit_ticks_ago as f32 / 180.0).clamp(0.0, 1.0),
-        if orders.move_goal.is_some() { 1.0 } else { 0.0 },
-        if primary_fire_target.is_some() || orders.fire_point.is_some() {
-            1.0
-        } else {
-            0.0
-        },
-        pitch_sin,
-        pitch_cos,
-        f32::from(wheels[0].is_some()),
-        f32::from(wheels[1].is_some()),
-    ];
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]

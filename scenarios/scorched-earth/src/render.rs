@@ -239,14 +239,29 @@ impl ScorchedState {
     /// Fit both tanks and the controls, keeping label backgrounds in step
     /// with the client's fixed-size text even in a narrow window.
     pub fn render_view(&self, width: f32, height: f32) -> RenderFrame {
+        self.render_with_pilots(width, height, [None; 2])
+    }
+
+    /// Pilot names are presentation only. They never overwrite human seat labels.
+    pub fn render_with_pilots(
+        &self,
+        width: f32,
+        height: f32,
+        names: [Option<&str>; 2],
+    ) -> RenderFrame {
         let mut camera = self.camera();
         let field_width = if self.response.is_some() { 51. } else { 100. };
         camera.height = camera.height.max(field_width * height / width.max(1.));
-        frame(self, camera, camera.height / height.max(1.))
+        frame(self, camera, camera.height / height.max(1.), names)
     }
 }
 
-fn frame(state: &ScorchedState, camera: Camera2, pixel: f32) -> RenderFrame {
+fn frame(
+    state: &ScorchedState,
+    camera: Camera2,
+    pixel: f32,
+    names: [Option<&str>; 2],
+) -> RenderFrame {
     let mut frame = RenderFrame::new(camera);
     rect(
         &mut frame,
@@ -424,6 +439,8 @@ fn frame(state: &ScorchedState, camera: Camera2, pixel: f32) -> RenderFrame {
             || (state.grass_experiment().is_some() && i != state.selected)
         {
             "PARKED"
+        } else if state.external_seats[i].is_some() {
+            "NN"
         } else if state.is_cpu_controlled(i) {
             "CPU"
         } else if let Some(custom) = state.duel.seat_labels[i].as_deref() {
@@ -453,7 +470,18 @@ fn frame(state: &ScorchedState, camera: Camera2, pixel: f32) -> RenderFrame {
             );
         }
         text(&mut frame, at, health, 12.0, color);
-        if state.fighting() && state.calibrated_cpu(i) && state.is_cpu_controlled(i) {
+        if let Some(name) = names[i].filter(|_| state.external_seats[i].is_some()) {
+            let caption = at + Vec2::Y * (15. * pixel);
+            let half = Vec2::new(name.chars().count() as f32 * 3.2 + 4., 7.) * pixel;
+            rect(
+                &mut frame,
+                4,
+                caption - half,
+                caption + half,
+                RenderColor::rgba(0.03, 0.06, 0.09, 0.88),
+            );
+            text(&mut frame, caption, name, 10., color);
+        } else if state.fighting() && state.calibrated_cpu(i) && state.is_cpu_controlled(i) {
             text(
                 &mut frame,
                 m.position + Vec2::Y * 6.5,
@@ -812,7 +840,7 @@ fn frame(state: &ScorchedState, camera: Camera2, pixel: f32) -> RenderFrame {
             Some(DrivingCourse::Trench) => "Course: trench",
             Some(DrivingCourse::Rubble) => "Course: rubble",
         },
-        state.config.cpu_label(0),
+        state.pilot_label(),
     ]
     .into_iter()
     .enumerate()

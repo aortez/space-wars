@@ -364,10 +364,12 @@ impl Duel {
         }
     }
     pub(crate) fn is_cpu_controlled(&self, player: usize) -> bool {
-        if self.external_seats[player].is_some() || self.grass_experiment().is_some() {
-            return false;
-        }
-        self.config.demo || (!self.config.two_player && player != self.selected)
+        self.external_seats[player].is_none() && self.bot_seat(player)
+    }
+    /// Who owns the seat, independent of which pilot supplied the previous input.
+    pub fn bot_seat(&self, player: usize) -> bool {
+        self.grass_experiment().is_none()
+            && (self.config.demo || (!self.config.two_player && player != self.selected))
     }
     /// Inserts the sprung tank assembly numbered `index`, upright and at rest
     /// with its hull at `position` in the duel's units.
@@ -755,18 +757,9 @@ impl Duel {
         self.step_water(physics);
         self.impact_events.clear();
         self.contact_events.clear();
-        let drives_effective = std::array::from_fn(|player| {
-            self.external_seats[player].map_or(drives_in[player], |sc| {
-                if self.config.cpu_driving || !self.config.demo {
-                    sc.drive.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                }
-            })
-        });
         let drives = self.prepare_driving(
             physics,
-            drives_effective,
+            drives_in,
             override_axis,
             ground_checks,
             support_checks,
