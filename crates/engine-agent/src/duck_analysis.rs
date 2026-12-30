@@ -397,6 +397,7 @@ impl SensoryPathway {
                 dst.crow_extras[..4].copy_from_slice(&src.crow_extras[..4]);
                 dst.tank_extras[..5].copy_from_slice(&src.tank_extras[..5]);
                 dst.tank_extras[6..10].copy_from_slice(&src.tank_extras[6..10]);
+                dst.tank_extras[12..].copy_from_slice(&src.tank_extras[12..]);
                 dst.spaceling_extras[..4].copy_from_slice(&src.spaceling_extras[..4]);
                 dst.spaceling_extras[6..9].copy_from_slice(&src.spaceling_extras[6..9]);
                 dst.ship_extras[2..4].copy_from_slice(&src.ship_extras[2..4]);
@@ -462,6 +463,7 @@ impl SensoryPathway {
                 dst.crow_extras[..4].fill(0.0);
                 dst.tank_extras[..5].fill(0.0);
                 dst.tank_extras[6..10].fill(0.0);
+                dst.tank_extras[12..].fill(0.0);
                 dst.spaceling_extras[..4].fill(0.0);
                 dst.spaceling_extras[6..9].fill(0.0);
                 dst.ship_extras[2..4].fill(0.0);

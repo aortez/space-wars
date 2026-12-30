@@ -3446,7 +3446,7 @@ impl ClockCrowCoursePattern {
 }
 
 /// Curriculum tiers for Clock Tanks / Scorched Earth (`tank_controls_v1` +
-/// `tank_polar_v1`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
+/// `tank_polar_v3`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
 /// patterns for untagged [`CoursePattern`] roundtrips.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

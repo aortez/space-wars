@@ -2185,7 +2185,9 @@ fn external_seat_controls_drive_aim_power_fire_and_preserve_cpu_on_other_slot() 
         power: 1.0,
         fire: true,
     };
+    duel.duel.driving[0].diagnostics.track_speed = -2.;
     duel.set_external_seat(0, Some(sc0));
+    assert_eq!(duel.duel.driving[0].diagnostics.track_speed, 0.);
     duel.set_seat_label(0, Some("BRAIN-0".into()));
     assert!(!duel.duel.is_cpu_controlled(0));
     assert!(duel.duel.is_cpu_controlled(1));
@@ -2239,8 +2241,22 @@ fn external_seat_controls_drive_aim_power_fire_and_preserve_cpu_on_other_slot() 
     assert!(after1.speed < before1.speed);
     assert_eq!(after1.shots, 1);
 
-    // Releasing slot 0 returns it cleanly to CPU control.
+    // Updating a live pilot preserves the ramp. Handing the seat back
+    // clears the command without modifying the other seat.
+    let [own, other] = duel.duel.driving_diagnostics();
+    assert!(own.track_speed > 1.);
+    duel.set_external_seat(0, Some(sc0));
+    assert_eq!(
+        duel.duel.driving[0].diagnostics.track_speed,
+        own.track_speed
+    );
     duel.set_external_seat(0, None);
+    assert_eq!(duel.duel.driving[0].diagnostics.track_speed, 0.);
+    assert_eq!(duel.duel.driving[0].diagnostics.mode, "idle");
+    assert_eq!(
+        duel.duel.driving[1].diagnostics.track_speed,
+        other.track_speed
+    );
     assert!(duel.duel.is_cpu_controlled(0));
 }
 

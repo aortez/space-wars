@@ -1,6 +1,6 @@
 //! Read-only driving measurements and controlled continuations for development.
-//! A held-axis continuation bypasses only route selection, never native support,
-//! acceleration, motor limits, collisions, or the other tank's combat policy.
+//! A held axis uses the pilot's throttle, acceleration and motor limits.
+//! The reference trials reproduce the old support check for comparison.
 use super::*;
 mod combat;
 mod reference;
@@ -16,7 +16,23 @@ pub fn disable_combat(state: &mut ScorchedState) {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+/// A pilot may hold throttle without footing. Scripted goals obey the
+/// same footing policy as the live course driver.
+#[derive(Debug, Clone, Copy)]
+pub enum DriveOverride {
+    Held(f32),
+    Goal(f32),
+}
+
+impl DriveOverride {
+    pub(crate) fn axis(self) -> f32 {
+        match self {
+            Self::Held(axis) | Self::Goal(axis) => axis,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SupportCheck {
     Current,
@@ -30,13 +46,18 @@ impl SupportCheck {
     }
 
     pub(crate) fn supported_in(self, state: &Duel, physics: &PhysicsWorld, player: usize) -> bool {
-        self.function()(state, physics, player) == driving::DriveSupport::Normal
+        self.assess(state, physics, player) == driving::DriveSupport::Normal
     }
 
-    fn function(self) -> driving::SupportCheckFn {
+    pub(crate) fn assess(
+        self,
+        state: &Duel,
+        physics: &PhysicsWorld,
+        player: usize,
+    ) -> driving::DriveSupport {
         match self {
-            Self::Current => Duel::drive_support,
-            Self::Reference => Duel::reference_drive_support,
+            Self::Current => state.drive_support(physics, player),
+            Self::Reference => state.reference_drive_support(physics, player),
         }
     }
 }
@@ -64,9 +85,9 @@ pub struct DriveSnapshot {
     pub health: f32,
     /// Ordinary footing for travel in either direction and for aiming.
     pub supported: bool,
-    /// The only permitted motor direction when pitched beyond ordinary footing.
+    /// Direction the scripted CPU considers for retreat on steep ground.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub downhill_only: Option<f32>,
+    pub cpu_downhill: Option<f32>,
     pub driving: DrivingDiagnostics,
     pub ground: GroundCheck,
     pub suspension_lengths: Option<[f32; 2]>,
@@ -87,7 +108,7 @@ pub struct WheelContact {
     pub reference_accepted_support: bool,
 }
 
-/// Native wheel contacts, including steep faces rejected by the drive gate.
+/// Native wheel contacts, including steep faces the CPU avoids.
 pub fn wheel_contacts(state: &ScorchedState, player: usize) -> Option<[Vec<WheelContact>; 2]> {
     assert!(player < 2);
     let gear = &state.running_gear[player];
@@ -134,11 +155,21 @@ pub fn chassis_contacts(state: &ScorchedState, player: usize) -> Vec<ChassisCont
 
 /// Measurements do not change the controller, physics or observations.
 pub fn snapshot(state: &ScorchedState, player: usize, direction: f32) -> DriveSnapshot {
+    snapshot_with_support(state, player, direction, SupportCheck::Current)
+}
+
+/// Keep both footing and possible retreat consistent with the selected trial.
+pub fn snapshot_with_support(
+    state: &ScorchedState,
+    player: usize,
+    direction: f32,
+    check: SupportCheck,
+) -> DriveSnapshot {
     assert!(player < 2 && direction.is_finite() && direction.abs() == 1.0);
     let tank = state.tanks[player];
     let motion = state.physics.motion(tank.body).unwrap();
     let gear = state.running_gear[player].snapshot(&state.physics).unwrap();
-    let support = state.duel.drive_support(&state.physics, player);
+    let support = check.assess(&state.duel, &state.physics, player);
     DriveSnapshot {
         tick: state.tick,
         position: [motion.position.x, motion.position.y],
@@ -146,7 +177,7 @@ pub fn snapshot(state: &ScorchedState, player: usize, direction: f32) -> DriveSn
         pitch_degrees: motion.angle.to_degrees(),
         health: tank.health,
         supported: support == driving::DriveSupport::Normal,
-        downhill_only: match support {
+        cpu_downhill: match support {
             driving::DriveSupport::Downhill(direction) => Some(direction),
             _ => None,
         },
@@ -161,11 +192,11 @@ pub fn snapshot(state: &ScorchedState, player: usize, direction: f32) -> DriveSn
     }
 }
 
-/// Run on a cloned state. None keeps the unchanged CPU; Some(0) is the neutral
-/// control; Some(+/-1) holds drive. No controller or motor is reset at the fork.
+/// Run on a cloned state. None keeps the unchanged CPU. Held(0) is the
+/// neutral control. No controller or motor is reset at the fork.
 /// Normal aim, firing, terrain changes and the other tank still run each tick.
-pub fn step_trial(state: &mut ScorchedState, player: usize, axis: Option<f32>) {
-    assert!(player < 2 && axis.is_none_or(|v| v.is_finite() && v.abs() <= 1.0));
+pub fn step_trial(state: &mut ScorchedState, player: usize, axis: Option<DriveOverride>) {
+    assert!(player < 2 && axis.is_none_or(|v| v.axis().is_finite() && v.axis().abs() <= 1.0));
     state.advance_with_drive_override(
         0.0,
         axis.map(|v| (player, v)),
@@ -180,10 +211,10 @@ pub fn step_trial(state: &mut ScorchedState, player: usize, axis: Option<f32>) {
 pub fn step_reference_trial(
     state: &mut ScorchedState,
     player: usize,
-    axis: Option<f32>,
+    axis: Option<DriveOverride>,
     candidate: bool,
 ) {
-    assert!(player < 2 && axis.is_none_or(|v| v.is_finite() && v.abs() <= 1.0));
+    assert!(player < 2 && axis.is_none_or(|v| v.axis().is_finite() && v.axis().abs() <= 1.0));
     let mut checks: [driving::GroundCheckFn; 2] = [reference::safe_drive_direction; 2];
     if candidate {
         checks[player] = Duel::safe_drive_direction;
@@ -201,10 +232,10 @@ pub fn step_reference_trial(
 pub fn step_reference_support_trial(
     state: &mut ScorchedState,
     player: usize,
-    axis: Option<f32>,
+    axis: Option<DriveOverride>,
     candidate: bool,
 ) {
-    assert!(player < 2 && axis.is_none_or(|v| v.is_finite() && v.abs() <= 1.0));
+    assert!(player < 2 && axis.is_none_or(|v| v.axis().is_finite() && v.axis().abs() <= 1.0));
     let mut checks: [driving::GroundCheckFn; 2] = [reference::safe_drive_direction; 2];
     if candidate {
         checks[player] = Duel::safe_drive_direction;
@@ -213,7 +244,7 @@ pub fn step_reference_support_trial(
         0.0,
         axis.map(|v| (player, v)),
         checks,
-        [Duel::reference_drive_support; 2],
+        [SupportCheck::Reference; 2],
     );
 }
 
@@ -222,12 +253,12 @@ pub fn step_reference_support_trial(
 pub fn step_support_trial(
     state: &mut ScorchedState,
     player: usize,
-    axis: Option<f32>,
+    axis: Option<DriveOverride>,
     support: SupportCheck,
 ) {
-    assert!(player < 2 && axis.is_none_or(|v| v.is_finite() && v.abs() <= 1.0));
-    let mut checks: [driving::SupportCheckFn; 2] = [Duel::reference_drive_support; 2];
-    checks[player] = support.function();
+    assert!(player < 2 && axis.is_none_or(|v| v.axis().is_finite() && v.axis().abs() <= 1.0));
+    let mut checks = [SupportCheck::Reference; 2];
+    checks[player] = support;
     state.advance_with_drive_override(
         0.0,
         axis.map(|v| (player, v)),

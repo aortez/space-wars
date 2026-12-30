@@ -7,34 +7,30 @@ moss without pines.
 
 ## Backing down from a trunk
 
-The first playtest kept trees optional while we investigated stuck
-tanks. On seed 7 the right tank's front tire climbed the trunk and its
-rear tire stayed on dirt. At 49° the controller had switched off both
-motors in both directions. With [downhill drive](../scorched-earth.md#tank-driving)
-the tank backed out 11 m in six seconds at full health. Torque, grip,
+On seed 7 the right tank’s front tire climbed a trunk. Its rear tire
+still gripped the dirt, but at 49° the old controller cut both motors.
+Now [the driver decides](../scorched-earth.md#tank-driving). Reverse as
+the nose rises and the tank backs out over eight metres at full health.
+Keep driving into the trunk and it rolls onto its roof. Torque, grip,
 springs and tree placement stayed the same. A dark strip behind each
 health label keeps the numbers visible against foliage.
 
-We drove each tank separately toward the middle for ten seconds, then
-reversed for six. We repeated this on fresh hills and nine seconds into
-Demo. A short retreat meant less than one metre back from the reversal
-point. In those cases we tried nudging forward for two, three and one
-seconds in turn, each followed by six seconds in reverse. We stopped as
-soon as the tank cleared a metre.
+We drove each tank separately toward the middle for up to ten seconds,
+then reversed for six. The table counts retreats of less than one metre
+from the point of reversal. We replayed the same seeds, shapes and seats
+for each driver. The first two held full throttle for all ten seconds.
+The third reversed early if the nose rose past 40°. The CPU’s new
+retreat policy can change the hill during the nine seconds of Demo.
 
-| Short retreats out of 268 drives per row | Original | With downhill drive |
-| --- | ---: | ---: |
-| Fresh hills | 10 | 4 |
-| Fresh hills after retries | 10 | 4 |
-| After nine seconds of Demo | 16 | 11 |
-| After Demo and retries | 13 | 8 |
+| Short retreats | Former 40° cutoff | Free throttle, held | Free throttle, early reverse |
+| --- | ---: | ---: | ---: |
+| Fresh hills | 10 | 66 | 2 |
+| Nine seconds into Demo | 16 | 105 | 5 |
 
-Both dirt shapes on seeds 42 and 544 account for the four remaining
-fresh starts. The right tank rolled over on 42 and came to rest beyond
-60° on 544. Turning back earlier helped on both. On Angular 42, reversing
-at 53° cleared 12 m. Six ticks later the tank already had enough momentum
-to roll over. On the damaged seed 6 hill a branch still wedged between
-the wheels. A two-second nudge freed the tank on both dirt shapes.
+The early driver turned back sooner in 96 fresh and 118 damaged starts,
+so it covered less ground on those approaches. This was a scripted
+experiment. Players and neural pilots choose when to reverse. The regular
+CPU checks the slope and escape route before backing down.
 
 The desktop follow-up used both dirt shapes, the original 11 seeds below,
 every nineteenth seed from 12 through 981, and 42, 309, 995 and 999.

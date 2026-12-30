@@ -513,6 +513,9 @@ impl HostedDuel {
     /// and reload-gated firing path as human two-player controls.
     pub fn set_external_seat(&mut self, slot: usize, controls: Option<SeatControls>) {
         if slot < 2 {
+            if self.duel.external_seats[slot].is_some() != controls.is_some() {
+                self.duel.driving[slot].handoff();
+            }
             self.duel.external_seats[slot] = controls;
         }
     }
@@ -536,7 +539,7 @@ impl HostedDuel {
     }
 
     /// Reads turret, power, reload, and shell-count telemetry for tank `slot`,
-    /// used to construct `tank_polar_v1` observations without ballistic solvers.
+    /// used to construct `tank_polar_v3` observations without ballistic solvers.
     pub fn tank_control_state(&self, slot: usize) -> TankControlState {
         let tank = self.duel.tanks[slot];
         let min_power = cannon::MIN_POWER;
@@ -779,23 +782,17 @@ impl HostedDuel {
         })
     }
 
-    /// Returns the strongest live wheel-to-ground support contact for `slot`,
-    /// if the tank currently has track support.
-    pub fn tank_support_contact(
+    /// Most upward live contact of each tire, in chassis order (left, right).
+    /// A tire against a wall senses it even when the hull is too steep to fire.
+    pub fn tank_wheel_contacts(
         &self,
         world: &PhysicsWorld,
         slot: usize,
-    ) -> Option<engine_rapier::world::SurfaceContact> {
+    ) -> [Option<engine_rapier::world::SurfaceContact>; 2] {
         if self.retired || slot >= 2 || self.duel.retired[slot].is_some() {
-            return None;
+            return [None; 2];
         }
-        let context = self.duel.support_context(world, slot);
-        self.duel.running_gear[slot]
-            .wheel_colliders()
-            .into_iter()
-            .flat_map(|collider| world.surface_contacts(collider))
-            .filter(|contact| context.accepts(*contact))
-            .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y))
+        self.duel.wheel_contacts(world, slot)
     }
 
     pub fn winner(&self) -> Option<usize> {

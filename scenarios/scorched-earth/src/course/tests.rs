@@ -1,4 +1,5 @@
 use super::*;
+use crate::driving_lab::DriveOverride;
 use crate::driving_lab::{physics_snapshot, snapshot, step_trial};
 
 #[test]
@@ -57,7 +58,7 @@ fn all_courses_conserve_and_clone_continuations_replay_both_shapes() {
                 assert!(state.loose_cells() > 20, "actual released dirt");
             }
             for _ in 0..120 {
-                step_trial(&mut state, 0, Some(0.0));
+                step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
             }
             let before = state.observation_hash();
             let native = physics_snapshot(&state);
@@ -75,8 +76,8 @@ fn all_courses_conserve_and_clone_continuations_replay_both_shapes() {
                 "fork preserves contacts and motor state"
             );
             for _ in 0..720 {
-                step_trial(&mut state, 0, Some(1.0));
-                step_trial(&mut replay, 0, Some(1.0));
+                step_trial(&mut state, 0, Some(DriveOverride::Held(1.0)));
+                step_trial(&mut replay, 0, Some(DriveOverride::Held(1.0)));
             }
             assert_eq!(state.observation_hash(), replay.observation_hash());
             state.audit().unwrap();
@@ -105,7 +106,7 @@ fn unchanged_cpu_trial_matches_normal_steps_without_resetting_combat() {
     assert!(ordinary.shots > 0);
     let frozen_controller = serde_json::to_value(&trial.driving[0]).unwrap();
     let mut held = trial.clone();
-    step_trial(&mut held, 0, Some(1.0));
+    step_trial(&mut held, 0, Some(DriveOverride::Held(1.0)));
     let controller = serde_json::to_value(&held.driving[0]).unwrap();
     for field in [
         "next_plan",

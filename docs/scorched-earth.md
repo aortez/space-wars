@@ -169,8 +169,8 @@ Drive, aim and fire immediately. A trunk can stop the tank. Back up for
 a higher arc, or fire into the lower branches to open a lane.
 Wood stops the shell, but its burst can still reach a nearby tank.
 
-If the front wheel climbs a trunk, drive away while the rear wheel
-still grips the ground. A loose branch can catch between the wheels.
+If the front wheel climbs a trunk, reverse as the nose rises. Holding
+the throttle can flip the tank. A loose branch can catch between the wheels.
 Try nudging forward and then reversing again. A tank that rolls onto
 its roof needs outside help.
 
@@ -1359,21 +1359,23 @@ Each wheel has its own suspension and torque-limited motor. Both motors
 receive the same command. With one tire on dirt the other can grip a trunk
 and climb it. The solver moves the chassis and transfers the opposite
 reaction to loose ground and falling clumps. There are no pose corrections,
-velocity overrides, added normal forces or automatic righting. On ordinary
-ground, releasing drive ramps the command down and applies the wheel brakes.
-Friction determines whether the tank holds or slides.
+velocity overrides, added normal forces or automatic righting. Friction determines
+whether the tank holds or slides.
 
-At least one wheel needs a live, upward-facing contact beneath the chassis.
-The motors work in either direction while both the chassis pitch and the
-grade across the wheel centers stay within 40°. A short 45° cell face on
-a gentler hill can still give traction.
+Human and neural pilots can spin the wheels in either direction at any
+angle, even in midair or on the roof. Spinning the wheels in the air can
+rotate the hull a little. It takes contact to push the tank along.
+Releasing the throttle ramps the command down. At neutral the parking
+brake engages if either tire touches a solid surface, even on a steep
+bank. With both tires in the air the wheels coast.
 
-If either angle exceeds 40°, the motors can only drive downhill. Both
-angles must stay within 60° and agree on which way is down. Releasing the
-control or pushing uphill on that slope cuts power. Airborne and overturned
-tanks cannot drive. A CPU checks the route before backing down and still
-needs ordinary footing to aim and fire. The driving lab reports the allowed
-direction as `downhill_only` when `supported` is false but retreat is possible.
+The scripted CPU takes a more cautious approach. It looks for a tire
+bearing weight and checks both hull pitch and the grade between the
+wheels. Within 40° it can drive either way and settle to fire. Beyond
+40° it considers only a downhill retreat, and only if both angles stay
+within 60° and agree on the direction. It also checks the route before
+backing down. The driving lab reports this direction as `cpu_downhill`.
+The `supported` flag describes ordinary footing for the CPU.
 
 Pausing, switching tanks and toggling Demo clear drive input. A held axis
 must return to neutral before driving a newly selected tank.
@@ -1451,8 +1453,10 @@ braked while retaining the 2.5-unit/s target and command acceleration ramp. The
 visible hubs and spokes follow actual wheel position and rotation. The hull
 can pitch while the wheels move independently over a step. Drive force comes
 from tire contacts, so wheels can slip against loose dirt and transmit forces
-back into it. Releasing the controls applies the wheel brakes after the drive
-command ramps down. Unsupported and inverted tanks receive no motor drive.
+back into it. With either tire touching a solid surface, releasing the
+throttle applies the pilot's brake after the command ramps down.
+[Tank driving](#tank-driving)
+describes how drivers can use the wheels when they lose their footing.
 
 This assembly simulates wheels and suspension. There is no flexible belt,
 track tension, or individual link chain. A belt would add a continuous contact
@@ -1539,8 +1543,7 @@ cargo +1.89.0 run --locked --profile ci -p scenario-scorched-earth \
 Add `--quiet` to park the opponent and suppress new shots. Add `--torque 120
 --motor-damping 80` to reproduce the previous wheel settings. The lab records
 wheel/hull contacts, per-second motion, brake intervals and the first stall's
-native snapshot. Held drive bypasses CPU route selection but retains native
-support and motors. `scorched_driving_lab` and `scorched_benchmark` accept
+native snapshot. Held drive uses the pilot’s throttle and motor limits. `scorched_driving_lab` and `scorched_benchmark` accept
 `--wheel-torque 120 --wheel-damping 80` for retained comparisons;
 `scorched_support_lab` deliberately retains damping 80 for its frozen cases.
 
@@ -1673,16 +1676,16 @@ mapping and both-renderer lifecycle checks ran on the desktop.
 ### Driving course and blocked-case baseline, 2026-10-11
 
 The five driving courses use the normal terrain geometry, contact solver,
-support gate, motors and dirt lifecycle. A finish flag is 19 units ahead of the
+motors and dirt lifecycle. A finish flag is 19 units ahead of the
 starting chassis. The HUD shows signed progress, the last controller mode,
 current support, the route-probe refusal and both spring lengths. Changing
 running gear, dirt or physics restarts the same obstacle.
 
 The headless comparison clones one settled state into four continuations:
 current CPU, retained two-probe CPU, neutral drive, and held drive in the intended direction. Held
-drive bypasses only CPU route selection. It retains native support checks,
-acceleration, torque limits, collisions, the other tank and ordinary firing
-rules. No controller history, cooldown, body, velocity, contact or joint is
+drive now uses the pilot’s throttle. Use `--reference-support` for the old
+per-contact motor cutoff. Both retain acceleration, torque limits,
+collisions, the other tank and ordinary firing rules. No controller history, cooldown, body, velocity, contact or joint is
 reset at the fork. The other tank uses the retained ground check in every
 continuation, isolating the candidate's change to the selected tank. The neutral continuation exposes motion from gravity and
 combat. Overridden trials retain the stored CPU mode; their trace labels do
@@ -1866,8 +1869,8 @@ claim.
 
 ### Wheel support and climbing torque, 2026-10-11
 
-The wheel support gate now measures grade across the two actual wheel centers
-and limits chassis pitch to 40°. It still needs a live contact with a positive
+In this trial the wheel support gate measured grade across the two wheel centers
+and limited chassis pitch to 40°. It required a live contact with a positive
 world-up normal and a local-up component of at least 0.5. This admits the small
 45° terrain faces under a tank pitched about 20°, without authorizing drive
 from terrain rays, vertical walls, an inverted chassis or airborne wheels.

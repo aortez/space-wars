@@ -1,4 +1,5 @@
 use super::*;
+use crate::driving_lab::DriveOverride;
 use crate::driving_lab::{physics_snapshot, snapshot, step_support_trial, step_trial};
 
 fn settled(course: DrivingCourse, shape: GrainShape) -> ScorchedState {
@@ -21,7 +22,7 @@ fn settled_with_tuning(
         42,
     );
     for _ in 0..120 {
-        step_trial(&mut state, 0, Some(0.0));
+        step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
     }
     state
 }
@@ -53,8 +54,8 @@ fn goal_driving_reaches_the_flag_slows_for_steps_and_stays_stopped_with_replay()
                     rough += 1;
                     assert!(decision.desired_speed <= 1.5);
                 }
-                step_trial(&mut state, 0, Some(decision.axis));
-                step_trial(&mut replay, 0, Some(decision.axis));
+                step_trial(&mut state, 0, Some(DriveOverride::Goal(decision.axis)));
+                step_trial(&mut replay, 0, Some(DriveOverride::Goal(decision.axis)));
                 if tick % 60 == 0 {
                     assert_eq!(state.observation_hash(), replay.observation_hash());
                     state.audit().unwrap();
@@ -84,7 +85,7 @@ fn a_goal_behind_the_tank_and_a_lower_cruise_speed_work_without_reversing_the_wo
             if tick > 120 && decision.mode == "cruise" {
                 cruising_speeds.push(decision.actual_speed);
             }
-            step_trial(&mut state, 0, Some(decision.axis));
+            step_trial(&mut state, 0, Some(DriveOverride::Goal(decision.axis)));
         }
         assert!(cruising_speeds.len() > 120);
         let mean = cruising_speeds.iter().sum::<f32>() / cruising_speeds.len() as f32;
@@ -112,7 +113,7 @@ fn goal_refuses_the_trench_and_rocking_does_not_extend_a_stalled_attempt_forever
         for _ in 0..3600 {
             let decision = goal.decide(&state, 0);
             blocked += usize::from(decision.mode == "blocked ground");
-            step_trial(&mut state, 0, Some(decision.axis));
+            step_trial(&mut state, 0, Some(DriveOverride::Goal(decision.axis)));
         }
         if course == DrivingCourse::Trench {
             assert!(blocked > 1800);
@@ -128,7 +129,7 @@ fn goal_refuses_the_trench_and_rocking_does_not_extend_a_stalled_attempt_forever
                 let decision = goal.decide(&state, 0);
                 assert_eq!(decision.mode, "stalled");
                 assert_eq!(decision.axis, 0.0);
-                step_trial(&mut state, 0, Some(decision.axis));
+                step_trial(&mut state, 0, Some(DriveOverride::Goal(decision.axis)));
             }
         }
         state.audit().unwrap();
@@ -152,7 +153,12 @@ fn retained_corner(course: DrivingCourse, shape: GrainShape) -> (ScorchedState, 
             return (state, goal);
         }
         let decision = goal.decide_reference(&state, 0, SupportCheck::Reference);
-        step_support_trial(&mut state, 0, Some(decision.axis), SupportCheck::Reference);
+        step_support_trial(
+            &mut state,
+            0,
+            Some(DriveOverride::Goal(decision.axis)),
+            SupportCheck::Reference,
+        );
     }
     panic!("retained support failure not reached");
 }
@@ -197,9 +203,24 @@ fn a_paid_retreat_recovers_captured_stalls_without_resetting_world_or_goal_histo
                     serde_json::to_value(&decision).unwrap(),
                     serde_json::to_value(repeated).unwrap()
                 );
-                step_support_trial(&mut state, 0, Some(decision.axis), SupportCheck::Current);
-                step_support_trial(&mut replay, 0, Some(decision.axis), SupportCheck::Current);
-                step_support_trial(&mut reference, 0, Some(old.axis), SupportCheck::Current);
+                step_support_trial(
+                    &mut state,
+                    0,
+                    Some(DriveOverride::Goal(decision.axis)),
+                    SupportCheck::Current,
+                );
+                step_support_trial(
+                    &mut replay,
+                    0,
+                    Some(DriveOverride::Goal(decision.axis)),
+                    SupportCheck::Current,
+                );
+                step_support_trial(
+                    &mut reference,
+                    0,
+                    Some(DriveOverride::Goal(old.axis)),
+                    SupportCheck::Current,
+                );
                 if tick % 60 == 0 {
                     assert_eq!(state.observation_hash(), replay.observation_hash());
                     state.audit().unwrap();
@@ -233,7 +254,7 @@ fn retreat_rechecks_new_holes_and_keeps_its_spent_retry() {
         if decision.mode == "retreat" {
             break;
         }
-        step_trial(&mut state, 0, Some(decision.axis));
+        step_trial(&mut state, 0, Some(DriveOverride::Goal(decision.axis)));
     }
     assert_eq!(goal.retries, 1);
     assert!(goal.retreat.is_some());
@@ -268,13 +289,27 @@ fn reaching_goal_x_in_midair_is_not_arrival() {
             .set_pose(body, motion.position + Vec2::Y * 30.0, motion.angle, true);
         state.physics.set_velocity(body, Vec2::ZERO, 0.0, true);
     }
-    step_trial(&mut state, 0, Some(0.0));
+    step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
     state
         .physics
         .set_velocity(state.tanks[0].body, Vec2::ZERO, 0.0, true);
     let decision = TravelGoal::new(x, 2.5).decide(&state, 0);
     assert_eq!(decision.mode, "no support");
     assert_eq!(decision.axis, 0.0);
+
+    // A pilot can keep spinning the wheels, but the live course driver
+    // and its lab replay must drop an earlier command immediately.
+    state.config.course_goal_driving = true;
+    state.driving[0].diagnostics.track_speed = 2.;
+    let mut pilot = state.clone();
+    let mut trial = state.clone();
+    state.advance(0.);
+    assert_eq!(state.driving[0].diagnostics.mode, "no support");
+    assert_eq!(state.driving[0].diagnostics.track_speed, 0.);
+    step_trial(&mut trial, 0, Some(DriveOverride::Goal(decision.axis)));
+    assert_eq!(trial.driving[0].diagnostics.track_speed, 0.);
+    step_trial(&mut pilot, 0, Some(DriveOverride::Held(0.)));
+    assert!(pilot.driving[0].diagnostics.track_speed > 1.);
 }
 
 #[test]
@@ -285,7 +320,7 @@ fn retreat_times_out_if_its_requested_drive_cannot_move_the_tank() {
         if decision.mode == "retreat" {
             break;
         }
-        step_trial(&mut state, 0, Some(decision.axis));
+        step_trial(&mut state, 0, Some(DriveOverride::Goal(decision.axis)));
     }
     assert!(goal.retreat.is_some());
     let started = state.tick;
@@ -299,7 +334,7 @@ fn retreat_times_out_if_its_requested_drive_cannot_move_the_tank() {
             return;
         }
         // A nonresponding actuator: gravity and native contacts still run.
-        step_trial(&mut state, 0, Some(0.0));
+        step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
     }
     panic!("an unsuccessful retreat must have a deadline");
 }

@@ -874,6 +874,42 @@ fn retained_terrain_hints_reuse_geometry_across_ticks_and_isolate_carved_chunks(
 }
 
 #[test]
+fn joining_and_leaving_do_not_transfer_held_throttle_to_another_driver() {
+    let mut s = ScorchedState::new(ScorchedConfig::default(), 19);
+    s.command(Command::Select);
+    step(&mut s, &[]);
+    let drive = ScorchedAction::Controls(Controls {
+        drive: 1.,
+        ..Default::default()
+    })
+    .encode();
+    for _ in 0..15 {
+        step(&mut s, std::slice::from_ref(&drive));
+    }
+    assert!(s.driving[1].diagnostics.track_speed > 1.);
+    let join = ScorchedAction::SeatControls {
+        player: 1,
+        controls: SeatControls {
+            drive: -1.,
+            ..Default::default()
+        },
+    }
+    .encode();
+    step(&mut s, &[drive.clone(), join]);
+    assert!(s.config.two_player);
+    assert_eq!(s.driving[0].diagnostics.track_speed, 0.);
+    assert!(s.driving[1].diagnostics.track_speed < 0.);
+    s.set_two_player(false);
+    assert_eq!(s.driving[1].diagnostics.track_speed, 0.);
+    assert_eq!(s.driving[1].diagnostics.mode, "idle");
+    step(&mut s, std::slice::from_ref(&drive));
+    assert_eq!(s.driving[0].diagnostics.track_speed, 0.);
+    step(&mut s, &[]);
+    step(&mut s, &[drive]);
+    assert!(s.driving[0].diagnostics.track_speed > 0.);
+}
+
+#[test]
 fn two_player_seats_drive_aim_and_fire_both_tanks_independently() {
     let mut s = ScorchedState::new(ScorchedConfig::default(), 19);
     let (_, elev1_before, power1_before, _) = s.tank_summary(0);

@@ -5,7 +5,9 @@ use engine_common::Scenario;
 use engine_rapier::terrain::GrainShape;
 use scenario_scorched_earth::{
     FIXED_HZ, ScorchedConfig, ScorchedScenario, ScorchedState, WheelTuning,
-    driving_lab::{chassis_contacts, physics_snapshot, snapshot, step_trial, wheel_contacts},
+    driving_lab::{
+        DriveOverride, chassis_contacts, physics_snapshot, snapshot, step_trial, wheel_contacts,
+    },
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -63,7 +65,7 @@ fn run(args: &Args) -> (Value, Vec<u8>) {
         scenario_scorched_earth::driving_lab::disable_combat(&mut state);
     }
     for _ in 0..args.delay * FIXED_HZ {
-        step_trial(&mut state, 0, Some(0.0));
+        step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
     }
     let mut trace = vec![sample(&state)];
     let mut stall = None;
@@ -85,7 +87,11 @@ fn run(args: &Args) -> (Value, Vec<u8>) {
             brake_until = state.tick + 2 * u64::from(FIXED_HZ);
         }
         let braking = state.tick < brake_until;
-        step_trial(&mut state, 0, Some(if braking { 0.0 } else { 1.0 }));
+        step_trial(
+            &mut state,
+            0,
+            Some(DriveOverride::Held(if braking { 0.0 } else { 1.0 })),
+        );
         if state.tick == brake_until {
             stops.last_mut().unwrap()["end"] = sample(&state);
             stalled_windows = 0;

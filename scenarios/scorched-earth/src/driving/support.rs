@@ -1,8 +1,8 @@
 use super::*;
 use engine_rapier::world::SurfaceContact;
 
-/// The motors can help a tilted tank roll back down, but the same
-/// contacts do not provide a firing stance or permission to climb.
+/// The scripted driver's footing assessment. A possible retreat does not
+/// qualify the tank for a stable shot. Pilots control their own motors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum DriveSupport {
     None,
@@ -55,7 +55,8 @@ impl SupportContext {
     }
 
     fn under_wheel(self, contact: SurfaceContact) -> bool {
-        contact.separation <= self.separation
+        contact.impulses_enabled
+            && contact.separation <= self.separation
             && contact.normal.dot(self.up) > 0.0
             && contact.normal.dot(self.up) >= self.min_up
             && contact.normal.rotate_radians(-self.angle).y >= 0.5
@@ -63,6 +64,21 @@ impl SupportContext {
 }
 
 impl Duel {
+    /// Strongest upward physical contact per tire, in chassis order.
+    /// Clock hosts the duel in a world with +Y up.
+    pub(crate) fn wheel_contacts(
+        &self,
+        physics: &PhysicsWorld,
+        player: usize,
+    ) -> [Option<SurfaceContact>; 2] {
+        self.running_gear[player].wheel_colliders().map(|wheel| {
+            physics
+                .surface_contacts(wheel)
+                .filter(|c| c.impulses_enabled && c.separation <= 0.03 * self.placement.scale)
+                .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y))
+        })
+    }
+
     pub(crate) fn reference_support_context(
         &self,
         physics: &PhysicsWorld,
@@ -88,7 +104,7 @@ impl Duel {
         // Cell corners may have 45° contact normals on a shallow hill.
         // Limit the grade across the actual wheelbase instead, and retain
         // live contacts below an upright chassis. Neither proximity rays
-        // nor the chassis alone can authorize airborne propulsion.
+        // nor the chassis alone provide footing for an aimed shot.
         let span = Vec2::new(
             span.x * context.up.y - span.y * context.up.x,
             span.dot(context.up),
@@ -160,7 +176,7 @@ impl ScorchedState {
 }
 
 #[test]
-fn both_the_hull_and_the_wheel_span_limit_power() {
+fn the_cpu_checks_both_the_hull_and_the_wheel_span() {
     use DriveSupport::*;
     let support = |span: f32, hull: f32| {
         DriveSupport::for_grade(

@@ -1,5 +1,5 @@
 //! Closed-loop Clock Tanks & Scorched Earth training episodes
-//! (`tank_controls_v1` + `tank_polar_v2`), covering T0 (`TankRange` with
+//! (`tank_controls_v1` + `tank_polar_v3`), covering T0 (`TankRange` with
 //! ceasefire + standing Clock digits and hold-fire patrol move orders),
 //! T1 (`TankDigits` with destructible Clock digits and return fire), and
 //! T2 (`TankDuel` against dodging / plotted CPUs or live neural opponents),
@@ -113,7 +113,7 @@ pub struct TankTargetMarker {
     pub health_fraction: f32,
 }
 
-/// Optional command channels for a neural tank (`tank_polar_v2`):
+/// Optional command channels for a neural tank (`tank_polar_v3`):
 /// - `move_goal`: optional drive/hold waypoint (`context.goal` + `tank_extras[10]`).
 /// - `fire_targets`: optional shootable targets (`ObjectKind::ClockExit` in `objects`,
 ///   `tank_extras[11]`, and `tank_extras[5]` nearest target health).
@@ -149,8 +149,8 @@ pub struct TankTickSample {
     pub supported: bool,
 }
 
-/// Populates a `tank_polar_v2` [`CreatureObservation`] (`31` shared creature
-/// self features + `12` tank turret/reload/order extras = `43`) from a live
+/// Populates a `tank_polar_v3` [`CreatureObservation`] (`31` shared creature
+/// self features + `16` tank extras = `47`) from a live
 /// [`HostedDuel`] inside `world`, so both training (`TankEpisode`) and live
 /// autonomous neural tanks share the exact same observation contract.
 #[allow(clippy::too_many_arguments)]
@@ -185,6 +185,15 @@ pub fn observe_tank_into(
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, marker, motion)| (marker, motion));
 
+    // The hosted battlefield is level with world +Y up. Report tire contact
+    // independently of both the CPU's driving policy and its firing stance.
+    let wheels = duel.tank_wheel_contacts(world, slot);
+    let support = wheels
+        .into_iter()
+        .flatten()
+        // Ignore rounding noise on a vertical wall.
+        .filter(|c| c.normal.y > 1e-3)
+        .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y));
     let body = CreatureBody {
         id: own.body,
         body_length: TANK_BODY_LENGTH * scale,
@@ -194,7 +203,7 @@ pub fn observe_tank_into(
         jump_height: 0.0,
         gravity: world.gravity(),
         health_fraction: ctrl.health_fraction,
-        support: duel.tank_support_contact(world, slot),
+        support,
         energy_fraction: ctrl.frame_integrity.clamp(0.0, 1.0),
         can_run: false,
         can_dive: false,
@@ -287,6 +296,7 @@ pub fn observe_tank_into(
     out.self_goal[30] = if prev_controls.fire { 1.0 } else { 0.0 };
 
     let barrel_dir = cannon::direction(ctrl.elevation, ctrl.facing, Vec2::Y);
+    let (pitch_sin, pitch_cos) = libm::sincosf(own.motion.angle);
     out.tank_extras = [
         barrel_dir.y,
         barrel_dir.x,
@@ -311,6 +321,10 @@ pub fn observe_tank_into(
         } else {
             0.0
         },
+        pitch_sin,
+        pitch_cos,
+        f32::from(wheels[0].is_some()),
+        f32::from(wheels[1].is_some()),
     ];
     Ok(())
 }
@@ -1663,7 +1677,7 @@ impl ClockState {
         Some((tank.motion.position, ctrl.elevation, ctrl.facing))
     }
 
-    /// Populates a `tank_polar_v2` observation for live Clock tank `slot` (0 or 1),
+    /// Populates a `tank_polar_v3` observation for live Clock tank `slot` (0 or 1),
     /// targeting the opposing alive tank while obeying live Clock physics.
     pub fn tank_polar_observation_into(
         &self,
@@ -1687,7 +1701,7 @@ impl ClockState {
         )
     }
 
-    /// Populates a `tank_polar_v2` observation for live Clock tank `slot` (0 or 1)
+    /// Populates a `tank_polar_v3` observation for live Clock tank `slot` (0 or 1)
     /// with optional executive move goal, weapons-free gating, and an explicit
     /// world-space fire point (defaults to the opposing alive tank when `None`).
     #[allow(clippy::too_many_arguments)]
@@ -1763,6 +1777,118 @@ impl ClockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_solid_contacts_reach_the_tires_and_a_wall_is_not_ground() {
+        use engine_rapier::world::{
+            BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec,
+        };
+        let case = TankCase::seeded(42, ClockTankCoursePattern::TankRange, false);
+        let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+        let sensor = ep.shared_sensor().unwrap();
+        let slot = ep.own_slot;
+        let duel = &tanks_event(&ep.state).unwrap().duel;
+        let bodies: Vec<_> = duel.tank_bodies(slot).collect();
+        let gear = duel
+            .running_gear(ep.state.arena.held(OWNER).unwrap(), slot)
+            .unwrap();
+        let lift = Vec2::Y * (6. * duel.placement().scale);
+        let r = gear.wheel_radius;
+        let world = ep.state.arena.held_mut(OWNER).unwrap();
+        for body in &bodies {
+            let m = world.motion(*body).unwrap();
+            world.set_pose(*body, m.position + lift, m.angle, true);
+            world.set_velocity(*body, Vec2::ZERO, 0., true);
+        }
+        // Left tire overlaps a layer like Clock soil, right touches a wall
+        // whose normal has a tiny upward component.
+        for (i, offset, angle) in [(0, -Vec2::Y, 0.), (1, Vec2::X, -0.0001)] {
+            let id = PhysicsId::new(9_000_000 + i as u64);
+            let collider = ColliderId::new(id, ColliderRole::PRIMARY, 0);
+            let mut block = ColliderSpec::cuboid(collider, 0.25 * r, 0.25 * r);
+            if i == 0 {
+                block.solver_groups = CollisionGroups::NONE;
+            }
+            assert!(world.insert_body(
+                BodyId::new(id, BodyRole::PRIMARY),
+                BodySpec {
+                    kind: BodyKind::Fixed,
+                    position: gear.wheels[i].position + lift + offset * (1.23 * r),
+                    angle,
+                    ..Default::default()
+                },
+                &[block],
+            ));
+        }
+        world.step(DT);
+        let tire = |i: usize| {
+            world
+                .collider_ids()
+                .find(|&id| world.collider_body(id) == Some(bodies[i + 1]))
+                .unwrap()
+        };
+        assert!(
+            world
+                .surface_contacts(tire(0))
+                .any(|c| !c.impulses_enabled && c.normal.y > 0.9)
+        );
+        assert!(
+            world
+                .surface_contacts(tire(1))
+                .any(|c| c.impulses_enabled && c.normal.y > 0. && c.normal.y < 1e-3)
+        );
+        let mut obs = CreatureObservation::default();
+        ep.observation_into(&sensor, &mut obs).unwrap();
+        assert_eq!(obs.tank_extras[14..], [0., 1.]);
+        assert_eq!(obs.self_goal[18], 0.);
+        let duel = &tanks_event(&ep.state).unwrap().duel;
+        assert!(!duel.tanks(ep.state.arena.held(OWNER).unwrap())[slot].supported);
+    }
+
+    #[test]
+    fn a_pilot_senses_pitch_and_each_tire_even_outside_firing_stance() {
+        for (wheel, angle) in [(0, 52_f32.to_radians()), (1, -52_f32.to_radians())] {
+            let case = TankCase::seeded(42, ClockTankCoursePattern::TankRange, false);
+            let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+            let sensor = ep.shared_sensor().unwrap();
+            let slot = ep.own_slot;
+            let event = tanks_event(&ep.state).unwrap();
+            let bodies: Vec<_> = event.duel.tank_bodies(slot).collect();
+            let scale = event.duel.placement().scale;
+            // Pivot the whole sprung assembly around one tire, then let the
+            // contact solver refresh the wheel manifolds before observing.
+            let world = ep.state.arena.held_mut(OWNER).unwrap();
+            let pivot = world.motion(bodies[wheel + 1]).unwrap().position;
+            let turn = angle - world.motion(bodies[0]).unwrap().angle;
+            for &body in &bodies {
+                let m = world.motion(body).unwrap();
+                let position = pivot + (m.position - pivot).rotate_radians(turn);
+                world.set_pose(body, position, m.angle + turn, true);
+                world.set_velocity(body, Vec2::ZERO, 0., true);
+            }
+            ep.step(TankControls::default());
+            let mut obs = CreatureObservation::default();
+            ep.observation_into(&sensor, &mut obs).unwrap();
+            let world = ep.state.arena.held(OWNER).unwrap();
+            let tank = tanks_event(&ep.state).unwrap().duel.tanks(world)[slot];
+            assert!(!tank.supported);
+            let (sin, cos) = libm::sincosf(tank.motion.angle);
+            assert_eq!(&obs.tank_extras[12..14], &[sin, cos]);
+            assert_eq!(obs.tank_extras[14 + wheel], 1.);
+            assert_eq!(obs.tank_extras[14 + (1 - wheel)], 0.);
+            assert_eq!(obs.self_goal[18], 1.);
+
+            let world = ep.state.arena.held_mut(OWNER).unwrap();
+            for body in bodies {
+                let m = world.motion(body).unwrap();
+                world.set_pose(body, m.position + Vec2::Y * (6. * scale), m.angle, true);
+            }
+            ep.step(TankControls::default());
+            ep.observation_into(&sensor, &mut obs).unwrap();
+            assert_eq!(&obs.tank_extras[14..], &[0., 0.]);
+            assert_eq!(obs.self_goal[18], 0.);
+        }
+    }
 
     #[test]
     fn tank_observation_is_finite_and_renders_cleanly() {

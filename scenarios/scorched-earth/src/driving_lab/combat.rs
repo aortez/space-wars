@@ -46,7 +46,7 @@ pub fn combat_tanks(state: &ScorchedState) -> [CombatTank; 2] {
                     },
                 )
                 .is_some(),
-            ready_to_shoot: state.ready_to_shoot(player, Duel::drive_support),
+            ready_to_shoot: state.ready_to_shoot(player, crate::driving_lab::SupportCheck::Current),
             elevation_degrees: tank.elevation.to_degrees(),
             facing: tank.facing,
             controller: serde_json::to_value(&state.driving[player]).unwrap(),

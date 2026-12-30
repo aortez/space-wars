@@ -276,6 +276,15 @@ fn a_trunk_can_stop_a_tank_that_can_back_away_at_full_health() {
         steps(&mut s, 3 * FIXED_HZ);
         let x = |s: &ScorchedState| s.physics.motion(s.tanks[0].body).unwrap().position.x;
         for _ in 0..10 * FIXED_HZ {
+            if s.physics
+                .motion(s.tanks[0].body)
+                .unwrap()
+                .angle
+                .to_degrees()
+                > 40.
+            {
+                break;
+            }
             pad(
                 &mut s,
                 Controls {
@@ -306,7 +315,7 @@ fn a_trunk_can_stop_a_tank_that_can_back_away_at_full_health() {
 }
 
 #[test]
-fn the_right_tank_can_back_down_from_a_pine_without_shooting() {
+fn backing_off_when_the_nose_lifts_prevents_a_rollover() {
     let drive = |s: &mut ScorchedState, axis: f32, ticks| {
         let action = ScorchedAction::SeatControls {
             player: 1,
@@ -328,16 +337,31 @@ fn the_right_tank_can_back_down_from_a_pine_without_shooting() {
         let mut s = demo(7, Preset::Pines, shape);
         s.set_two_player(true);
         steps(&mut s, 3);
-        drive(&mut s, -1., 10 * FIXED_HZ);
         let body = s.tanks[1].body;
+        for _ in 0..10 * FIXED_HZ {
+            drive(&mut s, -1., 1);
+            if s.physics.motion(body).unwrap().angle.to_degrees() < -40. {
+                break;
+            }
+        }
         let stop = s.physics.motion(body).unwrap();
         assert!(stop.angle.to_degrees() < -40.);
         assert!(!s.has_track_support(1));
         assert_eq!(
-            crate::driving_lab::snapshot(&s, 1, 1.).downhill_only,
+            crate::driving_lab::snapshot(&s, 1, 1.).cpu_downhill,
             Some(1.)
         );
-        assert_eq!(s.driving[1].diagnostics.track_speed, 0.);
+        let reference = crate::driving_lab::snapshot_with_support(
+            &s,
+            1,
+            1.,
+            crate::driving_lab::SupportCheck::Reference,
+        );
+        assert_eq!(reference.cpu_downhill, None);
+        let mut held = s.clone();
+        drive(&mut held, -1., 3 * FIXED_HZ);
+        assert!(held.driving[1].diagnostics.track_speed < -2.);
+        assert!(libm::cosf(held.physics.motion(body).unwrap().angle) < 0.);
         drive(&mut s, 1., 6 * FIXED_HZ);
         assert!(s.physics.motion(body).unwrap().position.x > stop.position.x + 8.);
         assert!(s.has_track_support(1));
@@ -359,7 +383,7 @@ fn a_cpu_backs_down_only_when_the_route_is_clear() {
             steps(&mut s, 1);
             continue;
         };
-        assert!(!s.ready_to_shoot(0, Duel::drive_support));
+        assert!(!s.ready_to_shoot(0, crate::driving_lab::SupportCheck::Current));
         let clear = s.safe_drive_direction(0, direction);
         steps(&mut s, 1);
         let speed = s.driving[0].diagnostics.track_speed;
