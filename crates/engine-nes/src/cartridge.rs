@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::state_codec::fnv1a64;
+use crate::state_codec::{StateHasher, fnv1a64};
 use crate::{CartridgeError, StateError, state_codec::StateReader, state_codec::StateSink};
 
 const INES_HEADER_LEN: usize = 16;
@@ -66,6 +66,7 @@ pub struct CartridgeMetadata {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CartridgeImage {
     identity: CartridgeIdentity,
+    header: [u8; INES_HEADER_LEN],
     metadata: CartridgeMetadata,
     prg_rom: Arc<[u8]>,
     chr_rom: Arc<[u8]>,
@@ -244,6 +245,9 @@ impl CartridgeImage {
         let trainer = has_trainer.then(|| Arc::from(&bytes[trainer_start..prg_start]));
 
         Ok(Self {
+            header: bytes[..INES_HEADER_LEN]
+                .try_into()
+                .expect("validated iNES header"),
             identity: CartridgeIdentity {
                 byte_len: expected_at_least as u32,
                 fnv1a64: fnv1a64(&bytes[..expected_at_least]),
@@ -273,6 +277,23 @@ impl CartridgeImage {
 
     pub fn prg_rom(&self) -> &[u8] {
         &self.prg_rom
+    }
+
+    /// Produce an independent, fixed-size PRG variant. Its identity matches
+    /// what parsing the edited iNES image would produce, including any trainer,
+    /// while sharing immutable `chr_rom` storage and isolating rollback slots.
+    pub fn with_prg_edit(&self, edit: impl FnOnce(&mut [u8])) -> Self {
+        let mut image = self.clone();
+        edit(Arc::make_mut(&mut image.prg_rom));
+        let mut hash = StateHasher::new();
+        hash.write(&image.header);
+        if let Some(trainer) = image.trainer() {
+            hash.write(trainer);
+        }
+        hash.write(image.prg_rom());
+        hash.write(image.chr_rom());
+        image.identity.fnv1a64 = hash.finish();
+        image
     }
 
     pub fn chr_rom(&self) -> &[u8] {
@@ -1410,6 +1431,20 @@ mod tests {
             CartridgeImage::parse(&invalid_mirroring),
             Err(CartridgeError::UnsupportedFourScreenMirroring(7))
         );
+    }
+
+    #[test]
+    fn edited_image_rehashes_every_region_and_preserves_the_source() {
+        let mut bytes = NromBuilder::new_32k().build();
+        bytes[6] |= 4;
+        bytes.splice(INES_HEADER_LEN..INES_HEADER_LEN, [0x55; TRAINER_LEN]);
+        let source = CartridgeImage::parse(&bytes).unwrap();
+        let edited = source.with_prg_edit(|prg| prg[17] ^= 1);
+        assert_eq!(CartridgeImage::parse(&bytes).unwrap(), source);
+        assert_ne!(edited.identity(), source.identity());
+        bytes[INES_HEADER_LEN + TRAINER_LEN + 17] ^= 1;
+        assert_eq!(CartridgeImage::parse(&bytes).unwrap(), edited);
+        assert!(Arc::ptr_eq(&source.chr_rom, &edited.chr_rom));
     }
 
     #[test]

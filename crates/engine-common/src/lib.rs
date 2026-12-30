@@ -3175,6 +3175,7 @@ pub enum CreatureTask {
     SpacewarsShip,
     NesFalling,
     NesSmb,
+    NesSmbGym,
     NesContra,
     NesSmb2,
     NesBubbleBobble,
@@ -3183,7 +3184,7 @@ pub enum CreatureTask {
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
@@ -3191,6 +3192,7 @@ impl CreatureTask {
         Self::SpacewarsShip,
         Self::NesFalling,
         Self::NesSmb,
+        Self::NesSmbGym,
         Self::NesContra,
         Self::NesSmb2,
         Self::NesBubbleBobble,
@@ -3207,6 +3209,7 @@ impl CreatureTask {
             Self::SpacewarsShip => "spacewars-ship",
             Self::NesFalling => "nes-falling",
             Self::NesSmb => "nes-smb",
+            Self::NesSmbGym => "nes-smb-gym",
             Self::NesContra => "nes-contra",
             Self::NesSmb2 => "nes-smb2",
             Self::NesBubbleBobble => "nes-bubble-bobble",
@@ -3224,6 +3227,7 @@ impl CreatureTask {
             Self::SpacewarsShip => "Spacewars Ship",
             Self::NesFalling => "NES Falling",
             Self::NesSmb => "NES Super Mario Bros.",
+            Self::NesSmbGym => "NES Super Mario Bros. Gym",
             Self::NesContra => "NES Contra",
             Self::NesSmb2 => "NES Super Mario Bros. 2",
             Self::NesBubbleBobble => "NES Bubble Bobble",
@@ -3241,6 +3245,7 @@ impl CreatureTask {
             Self::SpacewarsShip => "Ship",
             Self::NesFalling => "Falling",
             Self::NesSmb => "SMB",
+            Self::NesSmbGym => "SMB Gym",
             Self::NesContra => "Contra",
             Self::NesSmb2 => "SMB2",
             Self::NesBubbleBobble => "BubBob",
@@ -3257,7 +3262,8 @@ impl CreatureTask {
             Self::Spaceling => Self::SpacewarsShip,
             Self::SpacewarsShip => Self::NesFalling,
             Self::NesFalling => Self::NesSmb,
-            Self::NesSmb => Self::NesContra,
+            Self::NesSmb => Self::NesSmbGym,
+            Self::NesSmbGym => Self::NesContra,
             Self::NesContra => Self::NesSmb2,
             Self::NesSmb2 => Self::NesBubbleBobble,
             Self::NesBubbleBobble => Self::NesSmb3,
@@ -3271,6 +3277,7 @@ impl CreatureTask {
             self,
             Self::NesFalling
                 | Self::NesSmb
+                | Self::NesSmbGym
                 | Self::NesContra
                 | Self::NesSmb2
                 | Self::NesBubbleBobble
@@ -3291,6 +3298,9 @@ impl CreatureTask {
             }
             "nes-falling" | "nes_falling" | "falling" => Some(Self::NesFalling),
             "nes-smb" | "nes_smb" | "smb" | "smb1" | "mario" => Some(Self::NesSmb),
+            "nes-smb-gym" | "nes_smb_gym" | "smb-gym" | "smb_gym" | "mario-gym" => {
+                Some(Self::NesSmbGym)
+            }
             "nes-contra" | "nes_contra" | "contra" => Some(Self::NesContra),
             "nes-smb2" | "nes_smb2" | "smb2" | "mario2" => Some(Self::NesSmb2),
             "nes-bubble-bobble" | "nes_bubble_bobble" | "bubble-bobble" | "bubble_bobble"
@@ -3310,7 +3320,7 @@ impl CreatureTask {
             Self::Spaceling => brain_controls::BodyProfile::spaceling(),
             Self::SpacewarsShip => brain_controls::BodyProfile::ship(),
             Self::NesFalling => brain_controls::BodyProfile::nes_falling(),
-            Self::NesSmb => brain_controls::BodyProfile::nes_smb(),
+            Self::NesSmb | Self::NesSmbGym => brain_controls::BodyProfile::nes_smb(),
             Self::NesContra => brain_controls::BodyProfile::nes_contra(),
             Self::NesSmb2 => brain_controls::BodyProfile::nes_smb2(),
             Self::NesBubbleBobble => brain_controls::BodyProfile::nes_bubble_bobble(),
@@ -3328,6 +3338,7 @@ impl CreatureTask {
             Self::SpacewarsShip => SpacewarsShipCoursePattern::CURRICULUM.len(),
             Self::NesFalling => NesFallingCoursePattern::CURRICULUM.len(),
             Self::NesSmb => NesSmbCoursePattern::CURRICULUM.len(),
+            Self::NesSmbGym => NesSmbGymCoursePattern::CURRICULUM.len(),
             Self::NesContra => NesContraCoursePattern::CURRICULUM.len(),
             Self::NesSmb2 => NesSmb2CoursePattern::CURRICULUM.len(),
             Self::NesBubbleBobble => NesBubbleBobbleCoursePattern::CURRICULUM.len(),
@@ -3366,6 +3377,10 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::NesSmb)
                 .collect(),
+            Self::NesSmbGym => NesSmbGymCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesSmbGym)
+                .collect(),
             Self::NesContra => NesContraCoursePattern::CURRICULUM
                 .into_iter()
                 .map(CoursePattern::NesContra)
@@ -3400,6 +3415,7 @@ impl CreatureTask {
             }
             Self::NesFalling => CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive),
             Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
+            Self::NesSmbGym => CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics),
             Self::NesContra => CoursePattern::NesContra(NesContraCoursePattern::ContraStage1),
             Self::NesSmb2 => CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_1),
             Self::NesBubbleBobble => {
@@ -4081,6 +4097,101 @@ impl NesSmbCoursePattern {
             "smb-mid-game" | "smb_mid_game" | "mid-game" | "w3-5" => Some(Self::SmbMidGame),
             "smb-late-game" | "smb_late_game" | "late-game" | "w6-8" => Some(Self::SmbLateGame),
             "smb-full-game" | "smb_full_game" | "full-game" | "full" => Some(Self::SmbFullGame),
+            _ => None,
+        }
+    }
+}
+
+/// 3-tier procedural SMB1 Gym curriculum built inside the authentic SMB1 NES
+/// engine (`creature_controls_v1` / `creature_polar_v2` — directly transferable
+/// to unmodified `nes-smb` stages).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesSmbGymCoursePattern {
+    /// Tier 0: 1-screen bidirectional L↔R & switchback rooms paired with
+    /// 4-screen randomized scrolling obstacle runs.
+    #[default]
+    #[serde(rename = "smb-gym-basics")]
+    GymBasics,
+    /// Tier 1: low brick ceilings & underground sideways exit pipes, staircases
+    /// over pits, elevated islands with moving lifts, and tight obstacle combos.
+    #[serde(rename = "smb-gym-combos")]
+    GymCombos,
+    /// Tier 2: perturbed 3–4 screen slices drawn from all 23 unique dry non-maze
+    /// SMB1 stages with random reachable 2D waypoints and authentic endings.
+    #[serde(rename = "smb-gym-real")]
+    GymRealSlices,
+}
+
+impl NesSmbGymCoursePattern {
+    pub const CURRICULUM: [Self; 3] = [Self::GymBasics, Self::GymCombos, Self::GymRealSlices];
+
+    pub const ALL: [Self; 3] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::GymBasics => 0,
+            Self::GymCombos => 1,
+            Self::GymRealSlices => 2,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::GymBasics),
+            1 => Some(Self::GymCombos),
+            2 => Some(Self::GymRealSlices),
+            _ => None,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::GymBasics => 1_200,     // 20 s
+            Self::GymCombos => 1_500,     // 25 s
+            Self::GymRealSlices => 1_800, // 30 s
+        }
+    }
+
+    pub const fn stall_ticks(self) -> u64 {
+        240 // 4 s of active play without progress
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::GymBasics => "smb-gym-basics",
+            Self::GymCombos => "smb-gym-combos",
+            Self::GymRealSlices => "smb-gym-real",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::GymBasics => "SMB Gym Basics (T0)",
+            Self::GymCombos => "SMB Gym Combos (T1)",
+            Self::GymRealSlices => "SMB Gym Real Slices (T2)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::GymBasics => "Basics",
+            Self::GymCombos => "Combos",
+            Self::GymRealSlices => "Real",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "smb-gym-basics" | "smb_gym_basics" | "gym-basics" | "gym_basics" => {
+                Some(Self::GymBasics)
+            }
+            "smb-gym-combos" | "smb_gym_combos" | "gym-combos" | "gym_combos" => {
+                Some(Self::GymCombos)
+            }
+            "smb-gym-real" | "smb_gym_real" | "gym-real" | "gym_real" | "gym-slices" => {
+                Some(Self::GymRealSlices)
+            }
             _ => None,
         }
     }
@@ -5255,6 +5366,7 @@ pub enum CoursePattern {
     SpacewarsShip(SpacewarsShipCoursePattern),
     NesFalling(NesFallingCoursePattern),
     NesSmb(NesSmbCoursePattern),
+    NesSmbGym(NesSmbGymCoursePattern),
     NesContra(NesContraCoursePattern),
     NesSmb2(NesSmb2CoursePattern),
     NesBubbleBobble(NesBubbleBobbleCoursePattern),
@@ -5278,6 +5390,7 @@ impl CoursePattern {
             Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
             Self::NesFalling(_) => CreatureTask::NesFalling,
             Self::NesSmb(_) => CreatureTask::NesSmb,
+            Self::NesSmbGym(_) => CreatureTask::NesSmbGym,
             Self::NesContra(_) => CreatureTask::NesContra,
             Self::NesSmb2(_) => CreatureTask::NesSmb2,
             Self::NesBubbleBobble(_) => CreatureTask::NesBubbleBobble,
@@ -5295,6 +5408,7 @@ impl CoursePattern {
             Self::SpacewarsShip(p) => p.slug(),
             Self::NesFalling(p) => p.slug(),
             Self::NesSmb(p) => p.slug(),
+            Self::NesSmbGym(p) => p.slug(),
             Self::NesContra(p) => p.slug(),
             Self::NesSmb2(p) => p.slug(),
             Self::NesBubbleBobble(p) => p.slug(),
@@ -5312,6 +5426,7 @@ impl CoursePattern {
             Self::SpacewarsShip(p) => p.label(),
             Self::NesFalling(p) => p.label(),
             Self::NesSmb(p) => p.label(),
+            Self::NesSmbGym(p) => p.label(),
             Self::NesContra(p) => p.label(),
             Self::NesSmb2(p) => p.label(),
             Self::NesBubbleBobble(p) => p.label(),
@@ -5329,6 +5444,7 @@ impl CoursePattern {
             Self::SpacewarsShip(p) => Some(p.tier()),
             Self::NesFalling(p) => Some(p.tier()),
             Self::NesSmb(p) => Some(p.tier()),
+            Self::NesSmbGym(p) => Some(p.tier()),
             Self::NesContra(p) => Some(p.tier()),
             Self::NesSmb2(p) => Some(p.tier()),
             Self::NesBubbleBobble(p) => Some(p.tier()),
@@ -5371,6 +5487,10 @@ impl CoursePattern {
                 Some(p) => Some(Self::NesSmb(p)),
                 None => None,
             },
+            CreatureTask::NesSmbGym => match NesSmbGymCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesSmbGym(p)),
+                None => None,
+            },
             CreatureTask::NesContra => match NesContraCoursePattern::from_tier(tier) {
                 Some(p) => Some(Self::NesContra(p)),
                 None => None,
@@ -5401,6 +5521,7 @@ impl CoursePattern {
             .or_else(|| ClockCrowCoursePattern::parse_slug(value).map(Self::ClockCrow))
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::Spaceling))
             .or_else(|| NesFallingCoursePattern::parse_slug(value).map(Self::NesFalling))
+            .or_else(|| NesSmbGymCoursePattern::parse_slug(value).map(Self::NesSmbGym))
             .or_else(|| NesSmb3CoursePattern::parse_slug(value).map(Self::NesSmb3))
             .or_else(|| NesSmb2CoursePattern::parse_slug(value).map(Self::NesSmb2))
             .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
@@ -5447,6 +5568,14 @@ impl CoursePattern {
                 NesFallingCoursePattern::parse_slug(&lower).map(Self::NesFalling)
             }
             CreatureTask::NesSmb => NesSmbCoursePattern::parse_slug(&lower).map(Self::NesSmb),
+            CreatureTask::NesSmbGym => match lower.as_str() {
+                "basics" => Some(Self::NesSmbGym(NesSmbGymCoursePattern::GymBasics)),
+                "combos" => Some(Self::NesSmbGym(NesSmbGymCoursePattern::GymCombos)),
+                "real" | "real-slices" | "slices" => {
+                    Some(Self::NesSmbGym(NesSmbGymCoursePattern::GymRealSlices))
+                }
+                _ => NesSmbGymCoursePattern::parse_slug(&lower).map(Self::NesSmbGym),
+            },
             CreatureTask::NesContra => {
                 NesContraCoursePattern::parse_slug(&lower).map(Self::NesContra)
             }

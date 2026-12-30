@@ -29,6 +29,8 @@
 //!   9 misc projectile slots (Hammer Bro & Bowser hammers when `state & 0x80 != 0`)
 //! - `$046B..$047C`: 5 whirlpool current records when `$0704 != 0`
 
+pub(super) mod gym;
+
 use super::{
     NesGameAdapter,
     polar::{
@@ -38,7 +40,8 @@ use super::{
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
-    ClockDuckOutcome, NativeVideoCrop, NesSmbCoursePattern, brain_controls::CreatureControls,
+    ClockDuckOutcome, NativeVideoCrop, NesSmbCoursePattern, NesSmbGymCoursePattern,
+    brain_controls::CreatureControls,
 };
 use engine_core::Vec2;
 use engine_nes::{
@@ -111,6 +114,7 @@ pub const SMB_VISIBLE_CROP: NativeVideoCrop = NativeVideoCrop {
 };
 
 // RAM addresses
+const ADDR_PLAYER_FACING: usize = 0x0003;
 const ADDR_ENGINE_SUB: usize = 0x000e;
 const ADDR_ENEMY_FLAG: usize = 0x000f;
 const ADDR_POWERUP_FLAG: usize = 0x0014;
@@ -119,6 +123,7 @@ const ADDR_POWERUP_TYPE: usize = 0x001b;
 const ADDR_FLOAT_STATE: usize = 0x001d;
 const ADDR_ENEMY_STATE: usize = 0x001e;
 const ADDR_MISC_STATE: usize = 0x002a;
+const ADDR_PLAYER_SPR_FACING: usize = 0x0033;
 const ADDR_FIREBAR_DIR: usize = 0x0034;
 const ADDR_ENEMY_FACING: usize = 0x0046;
 const ADDR_PLAYER_VX: usize = 0x0057;
@@ -171,6 +176,7 @@ const ADDR_CLOUD_TYPE_OVERRIDE: usize = 0x0743;
 // with the next enterable pipe's destination pointer as soon as that pipe scrolls on screen.
 const ADDR_AREA_TYPE: usize = 0x074e;
 const ADDR_AREA_INDEX: usize = 0x074f;
+const ADDR_PLAYER_SIZE: usize = 0x0754;
 const ADDR_PLAYER_STATUS: usize = 0x0756;
 const ADDR_LIVES: usize = 0x075a;
 const ADDR_LEVEL: usize = 0x075c;
@@ -229,6 +235,34 @@ impl NesSmbCase {
 
     pub const fn start_level(self) -> (u8, u8) {
         self.pattern.start_level(self.seed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NesSmbGymCase {
+    pub seed: u64,
+    pub pattern: NesSmbGymCoursePattern,
+    /// Mirrors 1-screen bidirectional/switchback arenas left↔right, and flips
+    /// title-screen Start timing parity on scrolling gym runs and real slices.
+    pub entrance_right: bool,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl NesSmbGymCase {
+    pub const fn seeded(seed: u64, pattern: NesSmbGymCoursePattern, entrance_right: bool) -> Self {
+        Self {
+            seed,
+            pattern,
+            entrance_right,
+            width: SMB_VISIBLE_CROP.width as u16,
+            height: SMB_VISIBLE_CROP.height as u16,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        self.pattern.visit_ticks()
     }
 }
 
@@ -795,8 +829,17 @@ impl AreaProgressBounds {
 }
 
 #[derive(Debug, Clone)]
+struct GymRuntime {
+    pattern: NesSmbGymCoursePattern,
+    plan: Arc<gym::GymPlan>,
+    start_pos: Vec2,
+    step_reached: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct SmbAdapter {
     pattern: NesSmbCoursePattern,
+    gym: Option<GymRuntime>,
     levels_cleared: u8,
     current_level_finished: bool,
     warped_out: bool,
@@ -836,6 +879,7 @@ impl SmbAdapter {
     pub fn new(pattern: NesSmbCoursePattern) -> Self {
         Self {
             pattern,
+            gym: None,
             levels_cleared: 0,
             current_level_finished: false,
             warped_out: false,
@@ -864,9 +908,25 @@ impl SmbAdapter {
         }
     }
 
+    pub(super) fn new_gym(pattern: NesSmbGymCoursePattern, plan: Arc<gym::GymPlan>) -> Self {
+        let mut adapter = Self::new(NesSmbCoursePattern::Smb1_1);
+        adapter.gym = Some(GymRuntime {
+            pattern,
+            plan,
+            start_pos: Vec2::ZERO,
+            step_reached: false,
+        });
+        adapter
+    }
+
     pub fn reset_from_ram(&mut self, ram: &[u8]) {
         let raw_x = Self::mario_world_x_u16(ram);
         let x_i32 = i32::from(raw_x);
+        let (start_pos, _) = Self::mario_pos_and_vel(ram);
+        if let Some(gym_rt) = self.gym.as_mut() {
+            gym_rt.start_pos = start_pos;
+            gym_rt.step_reached = false;
+        }
         self.levels_cleared = 0;
         self.current_level_finished = false;
         self.warped_out = false;
@@ -934,6 +994,35 @@ impl SmbAdapter {
     /// flagpole, castle axe, sideways exit pipe, or 8-4's pre-water Pipe #3 earns zero
     /// extra progress or stall resets.
     fn area_progress_bounds(&self, ram: &[u8], area_id: u8) -> Option<AreaProgressBounds> {
+        if let Some(gym_rt) = &self.gym {
+            if self.entered_flagpole_exit_room && (area_id & 0x7f) == 0x25 {
+                return Some(AreaProgressBounds::flagpole(3_168));
+            }
+            return match gym_rt.plan.goal {
+                gym::GymGoal::NativeExit {
+                    flagpole_x: Some(fx),
+                    ..
+                } => Some(AreaProgressBounds::flagpole(fx)),
+                gym::GymGoal::NativeExit {
+                    flagpole_x: None,
+                    max_valid_x: Some(mx),
+                    dead_end_x: Some(dx),
+                } => Some(AreaProgressBounds::warp_corridor(mx, dx)),
+                gym::GymGoal::NativeExit {
+                    flagpole_x: None,
+                    max_valid_x: Some(mx),
+                    dead_end_x: None,
+                } => Some(AreaProgressBounds::clamp_only(mx)),
+                gym::GymGoal::NativeExit { .. } => None,
+                gym::GymGoal::Waypoint {
+                    max_valid_x: Some(mx),
+                    ..
+                } => Some(AreaProgressBounds::clamp_only(mx)),
+                gym::GymGoal::Waypoint {
+                    max_valid_x: None, ..
+                } => None,
+            };
+        }
         match area_id & 0x7f {
             // Underwater areas: `$6C` exit pipe (`0x00` 5-2/6-2 bonus when underwater,
             // `0x01` 2-2/7-2 at pg11c13 `x=3024`, `0x02` 8-4 required water at pg4c4 `x=1088`).
@@ -1258,7 +1347,21 @@ impl SmbAdapter {
             }
             solid_rows[grid_row] = row_bits;
         }
-        let goal_pos = goal_pos.or(exit_pipe_pos);
+        let gym_waypoint = self.gym.as_ref().and_then(|g| match g.plan.goal {
+            gym::GymGoal::Waypoint { x, y, .. } => {
+                let wx_u16 = (x.round() as i32) as u16;
+                Some(Vec2::new(rel_x(wx_u16), y))
+            }
+            gym::GymGoal::NativeExit { .. } => None,
+        });
+        let visible_waypoint = gym_waypoint.filter(|wp| (wp.x - player_pos.x).abs() <= 256.0);
+        let goal_pos = visible_waypoint.or_else(|| {
+            if gym_waypoint.is_some() {
+                None
+            } else {
+                goal_pos.or(exit_pipe_pos)
+            }
+        });
         let grid = TileGrid {
             origin_x: 0.0,
             origin_y: 0.0,
@@ -1588,10 +1691,15 @@ impl SmbAdapter {
             });
         }
 
-        // Honest objective direction: flagpole, castle axe, or sideways exit
-        // pipe opening when in view, otherwise straight ahead to the right.
-        let goal =
-            goal_pos.unwrap_or_else(|| Vec2::new(player_pos.x + 12.0 * SMB_TILE_PX, player_pos.y));
+        // Honest objective direction: gym 2D waypoint (clamped horizontally to
+        // SMB1's 12-tile lookahead horizon when off-screen), or flagpole / castle
+        // axe / sideways exit pipe when in view, otherwise straight ahead right.
+        let goal = if let Some(wp) = gym_waypoint {
+            let clamped_dx = (wp.x - player_pos.x).clamp(-12.0 * SMB_TILE_PX, 12.0 * SMB_TILE_PX);
+            Vec2::new(player_pos.x + clamped_dx, wp.y)
+        } else {
+            goal_pos.unwrap_or_else(|| Vec2::new(player_pos.x + 12.0 * SMB_TILE_PX, player_pos.y))
+        };
         let grounded = ram[ADDR_FLOAT_STATE] == 0;
         // Feed SMB1's real HUD countdown clock (each NES timer tick is 24 frames = 0.4 s)
         // rather than the trainer's per-tier visit cap, so observations stay identical
@@ -1802,13 +1910,55 @@ impl SmbAdapter {
                 None => self.unwrapped_x,
             };
             let mut made_progress = false;
-            if !in_optional_bonus {
-                // Optional bonus rooms (`0x42`, `0x2B`, `0x34`, underwater `0x00`) never
-                // feed local subarea X into main-level `max_progress_px` (preventing
-                // e.g. 6-2 `0x42 pg8` +1,952 px fake progress), while still tracking
-                // `area_stall_anchor_x` so traversing them does not falsely time out.
-                let stage_delta = effective_x.saturating_sub(self.start_x).max(0) as u32;
-                let total_progress = self.stage_offset_px.saturating_add(stage_delta);
+            if let Some(gym_rt) = self.gym.as_mut()
+                && let gym::GymGoal::Waypoint {
+                    x,
+                    y,
+                    bidirectional,
+                    progress_step,
+                    ..
+                } = gym_rt.plan.goal
+            {
+                let (player_pos, _) = Self::mario_pos_and_vel(ram);
+                let target = Vec2::new(x, y);
+                if (player_pos.x - x).abs() <= 14.0 && (player_pos.y - y).abs() <= 18.0 {
+                    self.cleared = true;
+                }
+                let total_progress = if bidirectional {
+                    if let Some((sx, sy)) = progress_step {
+                        let step = Vec2::new(sx, sy);
+                        if !gym_rt.step_reached
+                            && (player_pos.x - sx).abs() <= 28.0
+                            && (player_pos.y - sy).abs() <= 24.0
+                        {
+                            gym_rt.step_reached = true;
+                        }
+                        if !gym_rt.step_reached {
+                            let d0 = (gym_rt.start_pos - step).length().max(16.0);
+                            let d = (player_pos - step).length();
+                            (((d0 - d).max(0.0) / d0) * 256.0).round() as u32
+                        } else {
+                            let d1 = (step - target).length().max(16.0);
+                            let d = (player_pos - target).length();
+                            256_u32
+                                .saturating_add((((d1 - d).max(0.0) / d1) * 256.0).round() as u32)
+                        }
+                    } else {
+                        let d0 = (gym_rt.start_pos - target).length().max(16.0);
+                        let d = (player_pos - target).length();
+                        (((d0 - d).max(0.0) / d0) * 512.0).round() as u32
+                    }
+                } else {
+                    let stage_delta = effective_x.saturating_sub(self.start_x).max(0) as u32;
+                    let vert_bonus = if (player_pos.x - x).abs() <= 48.0 {
+                        (64.0 - (player_pos.y - y).abs().min(64.0)).round() as u32
+                    } else {
+                        0
+                    };
+                    self.stage_offset_px
+                        .saturating_add(stage_delta)
+                        .saturating_add(vert_bonus)
+                };
                 if total_progress > self.max_progress_px {
                     self.max_progress_px = total_progress;
                 }
@@ -1816,10 +1966,26 @@ impl SmbAdapter {
                     self.stage_stall_anchor_px = total_progress;
                     made_progress = true;
                 }
-            }
-            if effective_x >= self.area_stall_anchor_x.saturating_add(8) {
-                self.area_stall_anchor_x = effective_x;
-                made_progress = true;
+            } else {
+                if !in_optional_bonus {
+                    // Optional bonus rooms (`0x42`, `0x2B`, `0x34`, underwater `0x00`) never
+                    // feed local subarea X into main-level `max_progress_px` (preventing
+                    // e.g. 6-2 `0x42 pg8` +1,952 px fake progress), while still tracking
+                    // `area_stall_anchor_x` so traversing them does not falsely time out.
+                    let stage_delta = effective_x.saturating_sub(self.start_x).max(0) as u32;
+                    let total_progress = self.stage_offset_px.saturating_add(stage_delta);
+                    if total_progress > self.max_progress_px {
+                        self.max_progress_px = total_progress;
+                    }
+                    if total_progress >= self.stage_stall_anchor_px.saturating_add(8) {
+                        self.stage_stall_anchor_px = total_progress;
+                        made_progress = true;
+                    }
+                }
+                if effective_x >= self.area_stall_anchor_x.saturating_add(8) {
+                    self.area_stall_anchor_x = effective_x;
+                    made_progress = true;
+                }
             }
             if made_progress {
                 self.active_stall_ticks = 0;
@@ -1837,8 +2003,12 @@ impl SmbAdapter {
         let in_running_level = oper_mode == 1 && ram[ADDR_OPER_TASK] == 3;
         // Flagpole slide (`engine_sub == 0x04`/`0x05`) or castle axe victory (`oper_mode == 2`).
         // Deliberately excludes bare `float_state == 3`, which SMB1 also sets while climbing vines.
-        let flagpole_or_castle =
-            oper_mode == 2 || (in_running_level && matches!(engine_sub, 0x04 | 0x05));
+        let is_waypoint_goal = self
+            .gym
+            .as_ref()
+            .is_some_and(|g| matches!(g.plan.goal, gym::GymGoal::Waypoint { .. }));
+        let flagpole_or_castle = !is_waypoint_goal
+            && (oper_mode == 2 || (in_running_level && matches!(engine_sub, 0x04 | 0x05)));
         if flagpole_or_castle
             && !self.pending_new_level_start
             && !self.current_level_finished
@@ -1846,7 +2016,12 @@ impl SmbAdapter {
         {
             self.current_level_finished = true;
             self.levels_cleared = self.levels_cleared.saturating_add(1);
-            if self.levels_cleared >= self.pattern.levels_to_clear() {
+            let target_clears = if self.gym.is_some() {
+                1
+            } else {
+                self.pattern.levels_to_clear()
+            };
+            if self.levels_cleared >= target_clears {
                 self.cleared = true;
             }
         }
@@ -1856,13 +2031,25 @@ impl SmbAdapter {
                 || Self::is_ram_dying(ram)
                 || oper_mode == 3
                 || lives < self.initial_lives);
+        let stall_budget = match &self.gym {
+            Some(g) => match g.plan.goal {
+                gym::GymGoal::Waypoint {
+                    bidirectional: true,
+                    ..
+                } => 300,
+                _ => g.pattern.stall_ticks(),
+            },
+            None => self.pattern.stall_ticks(),
+        };
+        let visit_budget = self
+            .gym
+            .as_ref()
+            .map_or_else(|| self.pattern.visit_ticks(), |g| g.pattern.visit_ticks());
         // Only time out on stall during active gameplay (never during flagpole
         // slides, castle walks, level title cards, or pipe transitions).
-        let stalled = !self.cleared
-            && !died
-            && gameplay_active
-            && self.active_stall_ticks >= self.pattern.stall_ticks();
-        let timed_out = !self.cleared && !died && tick >= self.pattern.visit_ticks();
+        let stalled =
+            !self.cleared && !died && gameplay_active && self.active_stall_ticks >= stall_budget;
+        let timed_out = !self.cleared && !died && tick >= visit_budget;
 
         let outcome = if self.cleared {
             Some(ClockDuckOutcome::Exited)
@@ -1896,7 +2083,15 @@ impl SmbAdapter {
 
 impl NesGameAdapter for SmbAdapter {
     fn name(&self) -> &'static str {
-        "nes-smb"
+        if self.gym.is_some() {
+            "nes-smb-gym"
+        } else {
+            "nes-smb"
+        }
+    }
+
+    fn detail_label(&self) -> Option<&str> {
+        self.gym.as_ref().map(|g| g.plan.label_detail.as_str())
     }
 
     fn body_length_px(&self) -> f32 {
@@ -1908,10 +2103,19 @@ impl NesGameAdapter for SmbAdapter {
     }
 
     fn max_ticks(&self) -> u64 {
-        self.pattern.visit_ticks()
+        self.gym
+            .as_ref()
+            .map_or_else(|| self.pattern.visit_ticks(), |g| g.pattern.visit_ticks())
     }
 
     fn boot_cache_key(&self, seed: u64, variant: u8) -> u64 {
+        if let Some(gym_rt) = &self.gym {
+            let spawn_bits = u64::from(gym_rt.plan.spawn_x.unwrap_or(0)) << 24;
+            let flags = (u64::from(gym_rt.plan.face_left) << 18)
+                | (u64::from(gym_rt.plan.start_big) << 17)
+                | (u64::from(gym_rt.plan.target_area_id) << 8);
+            return spawn_bits | flags | (smb_title_wait_frames(seed, variant) as u64);
+        }
         let (world, level) = self.pattern.start_level(seed);
         (u64::from(world) << 16)
             | (u64::from(level) << 8)
@@ -1928,7 +2132,11 @@ impl NesGameAdapter for SmbAdapter {
         seed: u64,
         variant: u8,
     ) -> Result<(), String> {
-        let (world, level) = self.pattern.start_level(seed);
+        let (world, level) = if self.gym.is_some() {
+            (1, 1)
+        } else {
+            self.pattern.start_level(seed)
+        };
         let mut seq = machine.last_applied_input().sequence_id.wrapping_add(1);
         fn step_frames(
             machine: &mut NesMachine,
@@ -2002,6 +2210,28 @@ impl NesGameAdapter for SmbAdapter {
                             ram[ADDR_LEVEL] + 1,
                         ));
                     }
+                    if let Some(gym_rt) = &self.gym {
+                        let need_settle = gym_rt.plan.spawn_x.is_some()
+                            || gym_rt.plan.face_left
+                            || gym_rt.plan.start_big;
+                        if need_settle {
+                            let ram_mut = machine.bus_mut().ram_mut();
+                            if let Some(sx) = gym_rt.plan.spawn_x {
+                                ram_mut[ADDR_PLAYER_PAGE] = 0;
+                                ram_mut[ADDR_PLAYER_X] = sx;
+                                ram_mut[ADDR_PLAYER_VX] = 0;
+                            }
+                            if gym_rt.plan.face_left {
+                                ram_mut[ADDR_PLAYER_FACING] = 2;
+                                ram_mut[ADDR_PLAYER_SPR_FACING] = 2;
+                            }
+                            if gym_rt.plan.start_big {
+                                ram_mut[ADDR_PLAYER_STATUS] = 1;
+                                ram_mut[ADDR_PLAYER_SIZE] = 0;
+                            }
+                            step_frames(machine, &mut seq, ControllerButtons::NONE, 2)?;
+                        }
+                    }
                     return Ok(());
                 }
             } else {
@@ -2052,12 +2282,18 @@ impl NesGameAdapter for SmbAdapter {
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample> {
         let ram = machine.bus().ram();
         let (pos, vel) = Self::mario_pos_and_vel(ram);
-        let (left_col_u16, grid_origin_u16, visible_cols) = Self::visible_tile_window(ram);
-        let local_player_x =
-            f32::from(Self::mario_world_x_u16(ram).wrapping_sub(grid_origin_u16) as i16) + 8.0;
-        let goal = Self::visible_goal_local_pos(ram, left_col_u16, visible_cols)
-            .map(|gp| Vec2::new(pos.x + (gp.x - local_player_x), gp.y))
-            .unwrap_or_else(|| Vec2::new(pos.x + 12.0 * SMB_TILE_PX, pos.y));
+        let goal = if let Some(gym_rt) = &self.gym
+            && let gym::GymGoal::Waypoint { x, y, .. } = gym_rt.plan.goal
+        {
+            Vec2::new(x, y)
+        } else {
+            let (left_col_u16, grid_origin_u16, visible_cols) = Self::visible_tile_window(ram);
+            let local_player_x =
+                f32::from(Self::mario_world_x_u16(ram).wrapping_sub(grid_origin_u16) as i16) + 8.0;
+            Self::visible_goal_local_pos(ram, left_col_u16, visible_cols)
+                .map(|gp| Vec2::new(pos.x + (gp.x - local_player_x), gp.y))
+                .unwrap_or_else(|| Vec2::new(pos.x + 12.0 * SMB_TILE_PX, pos.y))
+        };
         Some(CreatureTickSample {
             position: pos,
             velocity: vel,
@@ -2074,13 +2310,40 @@ impl NesGameAdapter for SmbAdapter {
 
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {
         let ram = machine.bus().ram();
+        let (pos, _) = Self::mario_pos_and_vel(ram);
         let mx = Self::mario_world_x(ram);
+        let (move_dir, want_climb) = if let Some(gym_rt) = &self.gym
+            && let gym::GymGoal::Waypoint {
+                x,
+                y,
+                bidirectional: true,
+                progress_step,
+                ..
+            } = gym_rt.plan.goal
+        {
+            let (tx, ty) = match progress_step {
+                Some((sx, sy)) if !gym_rt.step_reached => (sx, sy),
+                _ => (x, y),
+            };
+            let dir = if tx < pos.x - 6.0 {
+                -1_i32
+            } else if tx > pos.x + 6.0 {
+                1_i32
+            } else {
+                0_i32
+            };
+            (dir, ty > pos.y + 12.0 && (tx - pos.x).abs() < 40.0)
+        } else {
+            (1_i32, false)
+        };
+
         let top_y = Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
         // Mario's feet sit at `top_y + 32` for both Small and Big Mario, and the
         // 13-row block buffer starts at screen Y = 32 (`ground_row = top_y / 16`).
         let ground_row = (top_y.max(0.0) as usize) / 16;
-        let col_ahead = (mx as usize / 16) + 1;
-        let col_far = col_ahead + 1;
+        let cur_col = (mx as i32) / 16;
+        let col_ahead = (cur_col + move_dir).max(0) as usize;
+        let col_far = (cur_col + move_dir * 2).max(0) as usize;
         let body_row = ground_row.saturating_sub(1);
 
         let tile_ahead = if body_row < SMB_GRID_ROWS {
@@ -2095,10 +2358,12 @@ impl NesGameAdapter for SmbAdapter {
         };
         let exit_pipe_ahead = tile_ahead == SmbTileKind::ExitPipe
             || (tile_far == SmbTileKind::ExitPipe && tile_ahead == SmbTileKind::Empty);
-        let wall_ahead = !exit_pipe_ahead
+        let wall_ahead = move_dir != 0
+            && !exit_pipe_ahead
             && (matches!(tile_ahead, SmbTileKind::Solid | SmbTileKind::Spring)
                 || matches!(tile_far, SmbTileKind::Solid | SmbTileKind::Spring));
-        let pit_ahead = ground_row < SMB_GRID_ROWS
+        let pit_ahead = move_dir != 0
+            && ground_row < SMB_GRID_ROWS
             && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 1))
                 == SmbTileKind::Empty
             && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 2))
@@ -2113,8 +2378,9 @@ impl NesGameAdapter for SmbAdapter {
                 continue;
             }
             let ex =
-                u32::from(ram[ADDR_ENEMY_PAGE + slot]) * 256 + u32::from(ram[ADDR_ENEMY_X + slot]);
-            if ex > mx && ex - mx < 44 {
+                i32::from(ram[ADDR_ENEMY_PAGE + slot]) * 256 + i32::from(ram[ADDR_ENEMY_X + slot]);
+            let dx = (ex - mx as i32) * move_dir;
+            if dx > 0 && dx < 44 {
                 enemy_ahead = true;
                 break;
             }
@@ -2122,13 +2388,13 @@ impl NesGameAdapter for SmbAdapter {
 
         let grounded = ram[ADDR_FLOAT_STATE] == 0;
         let jump = if grounded {
-            wall_ahead || pit_ahead || enemy_ahead
+            wall_ahead || pit_ahead || enemy_ahead || want_climb
         } else {
             // Hold jump while rising to clear taller pipes and pits.
             (ram[ADDR_PLAYER_VY] as i8) < 0
         };
         CreatureAction::Creature(CreatureControls {
-            move_milli: 1000,
+            move_milli: (move_dir * 1000) as i16,
             jump,
             run: true,
             dive: false,

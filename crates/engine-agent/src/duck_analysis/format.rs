@@ -58,6 +58,7 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
         CreatureTask::SpacewarsShip => "Scripted ship",
         CreatureTask::NesFalling => "Scripted Falling",
         CreatureTask::NesSmb => "Scripted SMB",
+        CreatureTask::NesSmbGym => "Scripted SMB Gym",
         CreatureTask::NesContra => "Scripted Contra",
         CreatureTask::NesSmb2 => "Scripted SMB2",
         CreatureTask::NesBubbleBobble => "Scripted Bubble Bobble",
@@ -315,6 +316,36 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         let _ = writeln!(out);
     }
 
+    // Held-out zero-shot transfer to unmodified real SMB1 (`1-1`..`1-4`) for SMB Gym runs.
+    if !run.real_smb_transfer.is_empty() {
+        let _ = writeln!(out, "### Held-Out Real SMB1 Transfer (Unmodified 1-1..1-4)");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Stage | Pattern | Champ Clear% | Both Phases% | Death% | Med Clear | Untrained% | Scripted% |"
+        );
+        let _ = writeln!(out, "|---:|---|---:|---:|---:|---:|---:|---:|");
+        for row in &run.real_smb_transfer {
+            let tier = row
+                .pattern
+                .curriculum_tier()
+                .map_or_else(|| "—".into(), |t| format!("T{t}"));
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                tier,
+                row.pattern.slug(),
+                pct(row.champion_exit_rate),
+                pct(row.champion_both_doors_rate),
+                pct(row.champion_fall_rate),
+                opt_sec(row.champion_median_exit_seconds),
+                pct(row.untrained_exit_rate),
+                pct(row.scripted_exit_rate),
+            );
+        }
+        let _ = writeln!(out);
+    }
+
     // Developmental Arc (Archived Champions).
     if !run.archive_arc.is_empty() {
         let _ = writeln!(out, "### Champion Developmental Arc (Held-Out Suite)");
@@ -403,6 +434,11 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         write_spread_pct(out, "Jump held", &ps.jump_fraction);
         write_spread_num(out, "Jump presses / sec", &ps.jump_press_hz, 2);
         write_spread_pct(out, "Grounded jump share", &ps.grounded_jump_fraction);
+        if matches!(task, CreatureTask::NesSmb | CreatureTask::NesSmbGym) {
+            write_spread_num(out, "Jumps / visit", &ps.jumps_per_visit, 2);
+            write_spread_num(out, "Jumps / clear", &ps.jumps_per_clear, 2);
+            write_spread_pct(out, "Left move share", &ps.left_move_fraction);
+        }
         write_spread_pct(out, "Partial jump share", &ps.partial_jump_fraction);
         write_spread_pct(out, "Ceiling bonk share", &ps.ceiling_bonk_fraction);
         write_spread_pct(out, "Dive held", &ps.dive_fraction);
@@ -679,9 +715,10 @@ fn sensory_head_labels(task: CreatureTask) -> [&'static str; 4] {
         CreatureTask::NesBubbleBobble => ["Move", "Jump", "Bubble", ""],
         CreatureTask::NesSmb3 => ["Move X", "Move Y", "Jump", "Run/B"],
         CreatureTask::NesLifeForce => ["Move X", "Move Y", "Fire/B", "Power/A"],
-        CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
-            ["Move", "Jump", "Run", "Dive"]
-        }
+        CreatureTask::ClockDuck
+        | CreatureTask::NesFalling
+        | CreatureTask::NesSmb
+        | CreatureTask::NesSmbGym => ["Move", "Jump", "Run", "Dive"],
     }
 }
 

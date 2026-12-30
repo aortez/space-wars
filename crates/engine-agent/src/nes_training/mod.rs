@@ -23,7 +23,7 @@ use scenario_clock::duck_training::DuckProgress;
 use spacewars_ai::c3::{CreatureObservation, PolarSensor};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -31,16 +31,25 @@ pub use bubble_bobble::{BubbleBobbleAdapter, NesBubbleBobbleCase};
 pub use contra::{ContraAdapter, NesContraCase};
 pub use falling::{FallingAdapter, NesFallingCase};
 pub use life_force::{LifeForceAdapter, NesLifeForceCase};
-pub use smb::{NesSmbCase, SmbAdapter};
+pub use smb::{NesSmbCase, NesSmbGymCase, SmbAdapter};
 pub use smb2::{NesSmb2Case, Smb2Adapter};
 pub use smb3::{NesSmb3Case, Smb3Adapter};
 
 const MAX_BOOT_CACHE_ENTRIES: usize = 1024;
+/// Per-worker reusable headless `NesMachine` ring capacity so multi-ROM
+/// procedural NES batches (e.g. `nes-smb-gym`, up to 12 cases/gen) avoid
+/// reallocating 76 KiB machine buffers on every case pair.
+const HEADLESS_MACHINE_CACHE_CAPACITY: usize = 16;
 
 /// Game-specific bridge projecting an NES cartridge into the shared
 /// `C3Genome` (`creature_polar_v2` + `creature_controls_v1`) training loop.
 pub trait NesGameAdapter: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Optional human-readable course subtype or stage slice detail shown in
+    /// replay captions (e.g. `"T0 1-Screen Switchback (R->L)"` or `"T2 3-1 pg4-7 (way)"`).
+    fn detail_label(&self) -> Option<&str> {
+        None
+    }
     fn body_length_px(&self) -> f32;
     fn visible_crop(&self) -> NativeVideoCrop;
     fn max_ticks(&self) -> u64;
@@ -122,9 +131,37 @@ pub trait NesGameAdapter: Send + Sync {
 
 type BootCacheKey = (u64, u64, &'static str, u64);
 
-fn boot_cache() -> &'static Mutex<HashMap<BootCacheKey, Arc<RollbackSlot>>> {
-    static CACHE: OnceLock<Mutex<HashMap<BootCacheKey, Arc<RollbackSlot>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct BootCache {
+    slots: HashMap<BootCacheKey, Arc<RollbackSlot>>,
+    order: VecDeque<BootCacheKey>,
+}
+
+impl BootCache {
+    fn get(&self, key: &BootCacheKey) -> Option<Arc<RollbackSlot>> {
+        self.slots.get(key).map(Arc::clone)
+    }
+
+    fn insert(&mut self, key: BootCacheKey, slot: Arc<RollbackSlot>) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.slots.entry(key) {
+            entry.insert(slot);
+            return;
+        }
+        while self.slots.len() >= MAX_BOOT_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                self.slots.clear();
+                break;
+            };
+            self.slots.remove(&oldest);
+        }
+        self.order.push_back(key);
+        self.slots.insert(key, slot);
+    }
+}
+
+fn boot_cache() -> &'static Mutex<BootCache> {
+    static CACHE: OnceLock<Mutex<BootCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BootCache::default()))
 }
 
 fn cached_boot_slot(
@@ -141,7 +178,7 @@ fn cached_boot_slot(
         adapter.boot_cache_key(seed, variant),
     );
     if let Some(slot) = boot_cache().lock().unwrap().get(&key) {
-        return Ok(Arc::clone(slot));
+        return Ok(slot);
     }
     let mut machine = NesMachine::power_on(
         image.clone(),
@@ -153,11 +190,7 @@ fn cached_boot_slot(
     );
     adapter.boot_to_gameplay(&mut machine, seed, variant)?;
     let slot = Arc::new(machine.rollback_slot());
-    let mut guard = boot_cache().lock().unwrap();
-    if guard.len() >= MAX_BOOT_CACHE_ENTRIES {
-        guard.clear();
-    }
-    guard.insert(key, Arc::clone(&slot));
+    boot_cache().lock().unwrap().insert(key, Arc::clone(&slot));
     Ok(slot)
 }
 
@@ -176,9 +209,11 @@ pub struct NesEpisode {
 }
 
 thread_local! {
-    /// Per-worker reusable headless `NesMachine` avoiding repeated 76 KiB buffer
-    /// allocations (framebuffer, nametables, RAM) across training episodes.
-    static HEADLESS_MACHINE_CACHE: RefCell<Option<(u64, u64, NesMachine)>> = const { RefCell::new(None) };
+    /// Per-worker bounded ring of reusable headless `NesMachine` instances,
+    /// avoiding repeated 76 KiB buffer allocations across both fixed-ROM runs
+    /// and multi-seed procedural ROM variants.
+    static HEADLESS_MACHINE_CACHE: RefCell<VecDeque<(u64, u64, NesMachine)>> =
+        const { RefCell::new(VecDeque::new()) };
 }
 
 impl Drop for NesEpisode {
@@ -188,7 +223,11 @@ impl Drop for NesEpisode {
         {
             let id = machine.cartridge_identity();
             let _ = HEADLESS_MACHINE_CACHE.try_with(|slot| {
-                *slot.borrow_mut() = Some((id.byte_len as u64, id.fnv1a64, machine));
+                let mut cache = slot.borrow_mut();
+                while cache.len() >= HEADLESS_MACHINE_CACHE_CAPACITY {
+                    cache.pop_front();
+                }
+                cache.push_back((id.byte_len as u64, id.fnv1a64, machine));
             });
         }
     }
@@ -208,13 +247,11 @@ impl NesEpisode {
                 let id = image.identity();
                 let key = (id.byte_len as u64, id.fnv1a64);
                 let cached = HEADLESS_MACHINE_CACHE.with(|slot| {
-                    let mut guard = slot.borrow_mut();
-                    match guard.as_ref() {
-                        Some((len, hash, _)) if (*len, *hash) == key => {
-                            guard.take().map(|(_, _, m)| m)
-                        }
-                        _ => None,
-                    }
+                    let mut cache = slot.borrow_mut();
+                    let pos = cache
+                        .iter()
+                        .rposition(|(len, hash, _)| (*len, *hash) == key)?;
+                    cache.remove(pos).map(|(_, _, m)| m)
                 });
                 let mut m = cached.unwrap_or_else(|| {
                     NesMachine::power_on(
@@ -295,6 +332,33 @@ impl NesEpisode {
         Self::new(
             image,
             Box::new(SmbAdapter::new(case.pattern)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
+    pub fn new_smb_gym(
+        case: NesSmbGymCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = smb::resolve_rom()?;
+        Self::new_smb_gym_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_smb_gym_with_rom(
+        case: NesSmbGymCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        source: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
+        let plan = smb::gym::gym_plan(&source, case.pattern, case.seed, case.entrance_right)?;
+        let image = Arc::clone(&plan.image);
+        Self::new(
+            image,
+            Box::new(SmbAdapter::new_gym(case.pattern, plan)),
             case.seed,
             u8::from(case.entrance_right),
             driver,
@@ -429,6 +493,10 @@ impl NesEpisode {
 
     pub fn supports_second_seat(&self) -> bool {
         self.adapter.supports_second_seat()
+    }
+
+    pub fn detail_label(&self) -> Option<&str> {
+        self.adapter.detail_label()
     }
 
     pub fn progress(&self) -> DuckProgress {

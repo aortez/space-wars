@@ -159,7 +159,7 @@ pub(super) struct RunsDashboardState {
     dirty_queue: bool,
 }
 
-const QUEUE_DRAFT_TASKS: [CreatureTask; 12] = [
+const QUEUE_DRAFT_TASKS: [CreatureTask; 13] = [
     CreatureTask::ClockTank,
     CreatureTask::ClockCrow,
     CreatureTask::ClockDuck,
@@ -167,6 +167,7 @@ const QUEUE_DRAFT_TASKS: [CreatureTask; 12] = [
     CreatureTask::SpacewarsShip,
     CreatureTask::NesFalling,
     CreatureTask::NesSmb,
+    CreatureTask::NesSmbGym,
     CreatureTask::NesContra,
     CreatureTask::NesSmb2,
     CreatureTask::NesBubbleBobble,
@@ -391,6 +392,7 @@ impl RunsDashboardState {
             CreatureTask::SpacewarsShip => TrainerConfig::spacewars_ship(),
             CreatureTask::NesFalling => TrainerConfig::nes_falling(),
             CreatureTask::NesSmb => TrainerConfig::nes_smb(None),
+            CreatureTask::NesSmbGym => TrainerConfig::nes_smb_gym(None),
             CreatureTask::NesContra => TrainerConfig::nes_contra(None),
             CreatureTask::NesSmb2 => TrainerConfig::nes_smb2(None),
             CreatureTask::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(None),
@@ -1812,6 +1814,7 @@ fn load_champion_pair(
     if matches!(
         case.task(),
         CreatureTask::NesSmb
+            | CreatureTask::NesSmbGym
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble

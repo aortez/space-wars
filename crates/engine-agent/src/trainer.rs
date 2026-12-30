@@ -9,7 +9,7 @@ use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
     NesBubbleBobbleCoursePattern, NesContraCoursePattern, NesFallingCoursePattern,
     NesLifeForceCoursePattern, NesSmb2CoursePattern, NesSmb3CoursePattern, NesSmbCoursePattern,
-    SpacelingCoursePattern, SpacewarsShipCoursePattern,
+    NesSmbGymCoursePattern, SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -251,6 +251,24 @@ impl TrainerConfig {
             population: 100,
             islands: 4,
             case_mix: vec![CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
+            cases_per_generation: 6,
+            auto_curriculum: true,
+            rom_path,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a procedural 3-tier SMB1 Gym curriculum run at Tier 0
+    /// (`GymBasics`: 1-screen bidirectional & switchback rooms + 4-screen
+    /// randomized runs), advancing through `GymCombos` (T1) and `GymRealSlices`
+    /// (T2) inside the authentic NTSC SMB1 engine with identical sensors and
+    /// controls to unmodified `nes-smb`.
+    pub fn nes_smb_gym(rom_path: Option<PathBuf>) -> Self {
+        Self {
+            task: CreatureTask::NesSmbGym,
+            population: 100,
+            islands: 4,
+            case_mix: vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)],
             cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
@@ -560,6 +578,12 @@ pub struct GenerationBehavior {
     pub wall_slide_fraction: f32,
     #[serde(default)]
     pub blast_knocks_per_visit: f32,
+    #[serde(default)]
+    pub left_move_fraction: f32,
+    #[serde(default)]
+    pub jumps_per_visit: f32,
+    #[serde(default)]
+    pub jumps_per_clear: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -740,6 +764,9 @@ fn summarize_generation_behavior<'a>(
     let mut wall_jumps = 0_u64;
     let mut wall_slide = 0_u64;
     let mut blast_knocks = 0_u64;
+    let mut left_move = 0_u64;
+    let mut clear_presses = 0_u64;
+    let mut clear_visits = 0_u64;
 
     for visit in visits {
         total_visits += 1;
@@ -770,6 +797,11 @@ fn summarize_generation_behavior<'a>(
             wall_jumps += u64::from(b.wall_jumps);
             wall_slide += u64::from(b.wall_slide_ticks);
             blast_knocks += u64::from(b.blast_knocks);
+            left_move += u64::from(b.left_move_ticks);
+            if exited {
+                clear_presses += u64::from(b.jump_presses);
+                clear_visits += 1;
+            }
         }
     }
     if active == 0 && tank.is_none() {
@@ -803,6 +835,9 @@ fn summarize_generation_behavior<'a>(
         wall_jumps_per_visit: ratio(wall_jumps, total_visits),
         wall_slide_fraction: ratio(wall_slide, active),
         blast_knocks_per_visit: ratio(blast_knocks, total_visits),
+        left_move_fraction: ratio(left_move, active),
+        jumps_per_visit: ratio(presses, total_visits),
+        jumps_per_clear: ratio(clear_presses, clear_visits),
     })
 }
 
@@ -951,7 +986,7 @@ impl Trainer {
     ) -> Result<Self, String> {
         config.validate()?;
         let smb_rom = match config.task {
-            CreatureTask::NesSmb => {
+            CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
                 let image = crate::nes_training::smb::resolve_rom_for_run(
                     config.rom_path.as_deref(),
                     None,
@@ -1085,7 +1120,7 @@ impl Trainer {
             );
         }
         let smb_rom = match state.config.task {
-            CreatureTask::NesSmb => {
+            CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
                 let image = crate::nes_training::smb::resolve_rom_for_run(
                     rom_override.as_deref(),
                     state.config.rom_path.as_deref(),

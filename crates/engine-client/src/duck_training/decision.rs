@@ -470,7 +470,7 @@ pub(super) fn channel_names(task: CreatureTask) -> &'static [&'static str] {
         CreatureTask::Spaceling => &["Move", "Jump", "Grip", "Tool"],
         CreatureTask::SpacewarsShip => &["Turn", "Thrust", "Brake", "Wings", "Cannon", "Laser"],
         CreatureTask::NesFalling => &["Move", "Jump", "—", "—"],
-        CreatureTask::NesSmb => &["Move", "Jump", "Run/B", "Duck"],
+        CreatureTask::NesSmb | CreatureTask::NesSmbGym => &["Move", "Jump", "Run/B", "Duck"],
         CreatureTask::NesContra => &["Move X", "Aim Y", "Jump", "Fire"],
         CreatureTask::NesSmb2 => &["Move X", "Move Y", "Jump", "Grab/B"],
         CreatureTask::NesBubbleBobble => &["Move", "Jump", "Bubble"],
@@ -711,7 +711,7 @@ pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
         CreatureTask::NesFalling => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Invuln (gold) · Progress (blue) · End (pink) · Click track to scrub"
         }
-        CreatureTask::NesSmb => {
+        CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Super (gold) · Progress (blue) · End (pink) · Click track to scrub"
         }
         CreatureTask::NesContra => {
@@ -745,7 +745,7 @@ impl Decision {
                 CreatureTask::Spaceling => "Knocked",
                 CreatureTask::SpacewarsShip => "Swept",
                 CreatureTask::NesFalling => "Invuln",
-                CreatureTask::NesSmb => "Super",
+                CreatureTask::NesSmb | CreatureTask::NesSmbGym => "Super",
                 CreatureTask::NesContra => "Armed",
                 CreatureTask::NesSmb2 => "Carry",
                 CreatureTask::NesBubbleBobble => "Bubble",

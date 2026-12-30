@@ -511,6 +511,8 @@ pub(super) enum AnalyzeSuiteArg {
     NesFalling,
     #[value(name = "nes-smb")]
     NesSmb,
+    #[value(name = "nes-smb-gym")]
+    NesSmbGym,
     #[value(name = "nes-contra")]
     NesContra,
     #[value(name = "nes-smb2")]
@@ -538,6 +540,7 @@ pub(super) enum Recipe {
     ShipSpacewars,
     NesFalling,
     NesSmb,
+    NesSmbGym,
     NesContra,
     NesSmb2,
     NesBubbleBobble,
@@ -555,6 +558,7 @@ impl Recipe {
             Self::ShipSpacewars => CreatureTask::SpacewarsShip,
             Self::NesFalling => CreatureTask::NesFalling,
             Self::NesSmb => CreatureTask::NesSmb,
+            Self::NesSmbGym => CreatureTask::NesSmbGym,
             Self::NesContra => CreatureTask::NesContra,
             Self::NesSmb2 => CreatureTask::NesSmb2,
             Self::NesBubbleBobble => CreatureTask::NesBubbleBobble,
@@ -797,6 +801,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
+                Recipe::NesSmbGym => TrainerConfig::nes_smb_gym(rom),
                 Recipe::NesContra => TrainerConfig::nes_contra(rom),
                 Recipe::NesSmb2 => TrainerConfig::nes_smb2(rom),
                 Recipe::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(rom),
@@ -885,6 +890,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
+                Recipe::NesSmbGym => TrainerConfig::nes_smb_gym(rom),
                 Recipe::NesContra => TrainerConfig::nes_contra(rom),
                 Recipe::NesSmb2 => TrainerConfig::nes_smb2(rom),
                 Recipe::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(rom),
@@ -904,7 +910,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             settings.apply(&mut default_config);
             default_config.validate()?;
             match default_config.task {
-                CreatureTask::NesSmb => {
+                CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
                     let _ = engine_agent::nes_training::smb::resolve_rom_for_run(
                         default_config.rom_path.as_deref(),
                         None,
@@ -1020,14 +1026,17 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 .or_else(|| pattern.map(CoursePattern::task))
                 .or_else(|| saved_cfg.as_ref().map(|cfg| cfg.task))
                 .unwrap_or(CreatureTask::ClockDuck);
-            let validated_rom = if resolved_task == CreatureTask::NesSmb {
+            let validated_rom = if matches!(
+                resolved_task,
+                CreatureTask::NesSmb | CreatureTask::NesSmbGym
+            ) {
                 let saved_rom = saved_cfg
                     .as_ref()
-                    .filter(|c| c.task == CreatureTask::NesSmb)
+                    .filter(|c| matches!(c.task, CreatureTask::NesSmb | CreatureTask::NesSmbGym))
                     .and_then(|c| c.rom_path.as_deref());
                 let expected_id = saved_cfg
                     .as_ref()
-                    .filter(|c| c.task == CreatureTask::NesSmb)
+                    .filter(|c| matches!(c.task, CreatureTask::NesSmb | CreatureTask::NesSmbGym))
                     .and_then(|c| c.rom_identity.as_deref());
                 let image = engine_agent::nes_training::smb::resolve_rom_for_run(
                     rom.as_deref(),
@@ -1193,6 +1202,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::SpacewarsShip => AnalysisSuite::SpacewarsShip,
                     AnalyzeSuiteArg::NesFalling => AnalysisSuite::NesFalling,
                     AnalyzeSuiteArg::NesSmb => AnalysisSuite::NesSmb,
+                    AnalyzeSuiteArg::NesSmbGym => AnalysisSuite::NesSmbGym,
                     AnalyzeSuiteArg::NesContra => AnalysisSuite::NesContra,
                     AnalyzeSuiteArg::NesSmb2 => AnalysisSuite::NesSmb2,
                     AnalyzeSuiteArg::NesBubbleBobble => AnalysisSuite::NesBubbleBobble,
@@ -1215,8 +1225,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut smb_saved_path: Option<PathBuf> = None;
             let mut smb_expected_ids: Vec<String> = Vec::new();
-            let mut needs_smb = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmb)
-                || matches!(suite, AnalyzeSuiteArg::NesSmb);
+            let mut needs_smb =
+                pattern.is_some_and(|p| {
+                    matches!(p.task(), CreatureTask::NesSmb | CreatureTask::NesSmbGym)
+                }) || matches!(suite, AnalyzeSuiteArg::NesSmb | AnalyzeSuiteArg::NesSmbGym);
             let mut contra_saved_path: Option<PathBuf> = None;
             let mut contra_expected_ids: Vec<String> = Vec::new();
             let mut needs_contra = pattern.is_some_and(|p| p.task() == CreatureTask::NesContra)
@@ -1239,7 +1251,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 || matches!(suite, AnalyzeSuiteArg::NesLifeForce);
             for dir in &directories {
                 if let Ok(cfg) = Trainer::read_config(dir) {
-                    if cfg.task == CreatureTask::NesSmb {
+                    if matches!(cfg.task, CreatureTask::NesSmb | CreatureTask::NesSmbGym) {
                         needs_smb = true;
                         if smb_saved_path.is_none() {
                             smb_saved_path = cfg.rom_path;
@@ -1485,6 +1497,7 @@ fn run_queue_command(
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
+                Recipe::NesSmbGym => TrainerConfig::nes_smb_gym(rom),
                 Recipe::NesContra => TrainerConfig::nes_contra(rom),
                 Recipe::NesSmb2 => TrainerConfig::nes_smb2(rom),
                 Recipe::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(rom),
@@ -2143,7 +2156,7 @@ fn brain_contract_for_task(task: CreatureTask) -> BrainContractSummary {
         CreatureTask::ClockDuck => {
             "creature_polar_v2: 23x64 polar solid + hazard occupancy (0..37.5 BL, 22.5° pooled), 128 depth rays (11.25° pooled), nearest solid point, 32 ego objects (4-head attention), 31 self/goal channels"
         }
-        CreatureTask::NesFalling | CreatureTask::NesSmb => {
+        CreatureTask::NesFalling | CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
             "creature_polar_v2: 23x64 polar solid + hazard occupancy (288 px screen-matched horizon, 22.5° pooled), 128 depth rays (11.25° pooled), nearest solid point, 32 hazard-first ego objects (4-head attention), 31 self/goal channels"
         }
         CreatureTask::ClockCrow => {
@@ -2193,8 +2206,8 @@ fn brain_contract_for_task(task: CreatureTask) -> BrainContractSummary {
         CreatureTask::NesFalling => {
             "RAM-extracted platforms, hazards (stamped into hazard_cells + objects), coins, player kinematics and grounded flag; 288 px viewport horizon; no raw NES pixels."
         }
-        CreatureTask::NesSmb => {
-            "16x13 visible solid tile bitmask fused without inter-tile seam markers; dynamic lifts, hazards/firebars/hammers stamped into hazard_cells + hazard-first objects, coins/flagpole as ego objects; 288 px viewport horizon; integer pixel pos & vx/vy, grounded flag, HUD timer; omits NES subpixels ($0400/$0433), facing register ($0033), and raw pixels."
+        CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
+            "16x13 visible solid tile bitmask fused without inter-tile seam markers; dynamic lifts, hazards/firebars/hammers stamped into hazard_cells + hazard-first objects, coins/flagpole/waypoint as ego objects; 288 px viewport horizon; integer pixel pos & vx/vy, grounded flag, HUD timer; omits NES subpixels ($0400/$0433), facing register ($0033), and raw pixels."
         }
         CreatureTask::NesContra => {
             "RAM-extracted solid/one-way platforms, enemies/projectiles stamped into hazard_cells + hazard-first objects, destructible turrets/boss cores, 8-way aim/facing and weapon state; 288 px viewport horizon; no raw NES pixels."
@@ -3594,6 +3607,9 @@ mod tests {
             wall_jumps_per_visit: 0.0,
             wall_slide_fraction: 0.0,
             blast_knocks_per_visit: 0.0,
+            left_move_fraction: 0.15,
+            jumps_per_visit: 4.5,
+            jumps_per_clear: 3.2,
         };
 
         let ship = creature_task::labeled_behavior(CreatureTask::SpacewarsShip, sample);

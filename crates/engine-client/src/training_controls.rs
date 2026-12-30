@@ -558,6 +558,20 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                 .into(),
             );
         }
+        engine_common::CreatureTask::NesSmbGym => {
+            window.set_training_recipe_label("NES · SMB1 Gym".into());
+            window.set_training_setup_detail(
+                "Procedural 3-tier SMB1 Gym inside authentic NTSC SMB1 ROM: bidirectional rooms, obstacle combos, and perturbed real-stage slices."
+                    .into(),
+            );
+            window.set_training_budget(
+                format!(
+                    "Same SMB1 polar senses (transferable to real SMB1) · 4 islands · {}",
+                    window.get_training_worker_label()
+                )
+                .into(),
+            );
+        }
         engine_common::CreatureTask::NesContra => {
             window.set_training_recipe_label("NES · Contra".into());
             window.set_training_setup_detail(
@@ -661,6 +675,7 @@ fn adjust(window: &MainWindow, id: &str) {
         window.set_training_generations(8);
         match crate::duck_training::task_for_recipe(recipe) {
             engine_common::CreatureTask::NesSmb
+            | engine_common::CreatureTask::NesSmbGym
             | engine_common::CreatureTask::NesContra
             | engine_common::CreatureTask::NesSmb2
             | engine_common::CreatureTask::NesBubbleBobble

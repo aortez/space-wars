@@ -31,8 +31,8 @@ use engine_agent::{
 use engine_common::{
     ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, NesBubbleBobbleCoursePattern,
     NesContraCoursePattern, NesFallingCoursePattern, NesLifeForceCoursePattern,
-    NesSmb2CoursePattern, NesSmb3CoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
-    SpacewarsShipCoursePattern,
+    NesSmb2CoursePattern, NesSmb3CoursePattern, NesSmbCoursePattern, NesSmbGymCoursePattern,
+    SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -65,12 +65,13 @@ pub(super) const RECIPE_CLOCK_TANK: i32 = 3;
 pub(super) const RECIPE_SPACEWARS_SHIP: i32 = 4;
 pub(super) const RECIPE_NES_FALLING: i32 = 5;
 pub(super) const RECIPE_NES_SMB: i32 = 6;
-pub(super) const RECIPE_NES_CONTRA: i32 = 7;
-pub(super) const RECIPE_NES_SMB2: i32 = 8;
-pub(super) const RECIPE_NES_BUBBLE_BOBBLE: i32 = 9;
-pub(super) const RECIPE_NES_SMB3: i32 = 10;
-pub(super) const RECIPE_NES_LIFE_FORCE: i32 = 11;
-pub(super) const RECIPE_COUNT: i32 = 12;
+pub(super) const RECIPE_NES_SMB_GYM: i32 = 7;
+pub(super) const RECIPE_NES_CONTRA: i32 = 8;
+pub(super) const RECIPE_NES_SMB2: i32 = 9;
+pub(super) const RECIPE_NES_BUBBLE_BOBBLE: i32 = 10;
+pub(super) const RECIPE_NES_SMB3: i32 = 11;
+pub(super) const RECIPE_NES_LIFE_FORCE: i32 = 12;
+pub(super) const RECIPE_COUNT: i32 = 13;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
     match recipe {
@@ -80,6 +81,7 @@ pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
         RECIPE_SPACEWARS_SHIP => CreatureTask::SpacewarsShip,
         RECIPE_NES_FALLING => CreatureTask::NesFalling,
         RECIPE_NES_SMB => CreatureTask::NesSmb,
+        RECIPE_NES_SMB_GYM => CreatureTask::NesSmbGym,
         RECIPE_NES_CONTRA => CreatureTask::NesContra,
         RECIPE_NES_SMB2 => CreatureTask::NesSmb2,
         RECIPE_NES_BUBBLE_BOBBLE => CreatureTask::NesBubbleBobble,
@@ -952,6 +954,7 @@ impl Client {
             CreatureTask::SpacewarsShip => TrainerConfig::spacewars_ship(),
             CreatureTask::NesFalling => TrainerConfig::nes_falling(),
             CreatureTask::NesSmb => TrainerConfig::nes_smb(None),
+            CreatureTask::NesSmbGym => TrainerConfig::nes_smb_gym(None),
             CreatureTask::NesContra => TrainerConfig::nes_contra(None),
             CreatureTask::NesSmb2 => TrainerConfig::nes_smb2(None),
             CreatureTask::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(None),
@@ -3583,6 +3586,9 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
         CreatureTask::NesSmb => NesSmbCoursePattern::from_tier(tier)
             .unwrap_or(NesSmbCoursePattern::SmbFullGame)
             .short_label(),
+        CreatureTask::NesSmbGym => NesSmbGymCoursePattern::from_tier(tier)
+            .unwrap_or(NesSmbGymCoursePattern::GymRealSlices)
+            .short_label(),
         CreatureTask::NesContra => NesContraCoursePattern::from_tier(tier)
             .unwrap_or(NesContraCoursePattern::ContraFullGame)
             .short_label(),
@@ -3729,11 +3735,22 @@ fn behavior_summary_and_alert(
             b.fall_fraction * 100.0,
         ),
         CreatureTask::NesSmb => format!(
-            "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Goal {:.0}% · Deaths {:.0}%",
+            "Pop · Run {:.0}% · Jmp {:.1}/s ({:.1}/v, {:.0}%g) · L {:.0}% · Air {:.0}% · Deaths {:.0}%",
             b.run_fraction * 100.0,
             b.jump_press_hz,
+            b.jumps_per_visit,
             b.grounded_jump_fraction * 100.0,
+            b.left_move_fraction * 100.0,
             b.airborne_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
+        CreatureTask::NesSmbGym => format!(
+            "Pop · Run {:.0}% · Jmp {:.1}/s ({:.1}/v, {:.0}%g) · L {:.0}% · Goal {:.0}% · Deaths {:.0}%",
+            b.run_fraction * 100.0,
+            b.jump_press_hz,
+            b.jumps_per_visit,
+            b.grounded_jump_fraction * 100.0,
+            b.left_move_fraction * 100.0,
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
@@ -3876,6 +3893,7 @@ fn curriculum_badge(
         CreatureTask::SpacewarsShip => "Ship",
         CreatureTask::NesFalling => "Falling",
         CreatureTask::NesSmb => "SMB",
+        CreatureTask::NesSmbGym => "SMB Gym",
         CreatureTask::NesContra => "Contra",
         CreatureTask::NesSmb2 => "SMB2",
         CreatureTask::NesBubbleBobble => "BubBob",
@@ -3920,6 +3938,7 @@ fn curriculum_badge(
             | CreatureTask::SpacewarsShip
             | CreatureTask::NesFalling
             | CreatureTask::NesSmb
+            | CreatureTask::NesSmbGym
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
@@ -4002,6 +4021,7 @@ fn door_caption(record: &GenerationSummary) -> String {
         CreatureTask::SpacewarsShip => ("goals", "legs"),
         CreatureTask::NesFalling => ("stages", "coins"),
         CreatureTask::NesSmb => ("zones", "segments"),
+        CreatureTask::NesSmbGym => ("zones", "segments"),
         CreatureTask::NesContra => ("zones", "segments"),
         CreatureTask::NesSmb2 => ("zones", "segments"),
         CreatureTask::NesBubbleBobble => ("zones", "clears"),
@@ -4041,6 +4061,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::SpacewarsShip => "Flight (T0)",
             CreatureTask::NesFalling => "Falling 30s (T0)",
             CreatureTask::NesSmb => "SMB 1-1 (T0)",
+            CreatureTask::NesSmbGym => "SMB Gym Basics (T0)",
             CreatureTask::NesContra => "Jungle (T0)",
             CreatureTask::NesSmb2 => "SMB2 1-1 (T0)",
             CreatureTask::NesBubbleBobble => "Round 1 (T0)",
@@ -4055,6 +4076,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::SpacewarsShip => "Ship Auto",
             CreatureTask::NesFalling => "Falling Auto",
             CreatureTask::NesSmb => "SMB Auto",
+            CreatureTask::NesSmbGym => "Gym Auto",
             CreatureTask::NesContra => "Contra Auto",
             CreatureTask::NesSmb2 => "SMB2 Auto",
             CreatureTask::NesBubbleBobble => "BubBob Auto",
@@ -4118,6 +4140,16 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::NesSmb {
         if patterns.len() == NesSmbCoursePattern::ALL.len() {
             return "All SMB stages".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::NesSmbGym {
+        if patterns.len() == NesSmbGymCoursePattern::ALL.len() {
+            return "All SMB Gym tiers".into();
         }
         return patterns
             .iter()
@@ -4446,6 +4478,36 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                         all.iter().copied().map(CoursePattern::NesSmb).collect()
                     } else {
                         vec![CoursePattern::NesSmb(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::NesSmbGym => {
+                let all = NesSmbGymCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::NesSmbGym(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix =
+                        vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::NesSmbGym).collect()
+                    } else {
+                        vec![CoursePattern::NesSmbGym(all[(new - 1) as usize])]
                     };
                 }
             }
@@ -5042,6 +5104,7 @@ mod tests {
                 wall_jumps_per_visit: 0.0,
                 wall_slide_fraction: 0.0,
                 blast_knocks_per_visit: 0.0,
+                ..Default::default()
             }),
         );
         assert!(summary.contains("Run 99%"));
@@ -5071,6 +5134,7 @@ mod tests {
                 wall_jumps_per_visit: 1.4,
                 wall_slide_fraction: 0.04,
                 blast_knocks_per_visit: 0.6,
+                ..Default::default()
             }),
         );
         assert!(

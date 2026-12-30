@@ -1050,7 +1050,7 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## NES games (`nes-falling`, `nes-smb`, `nes-contra`, `nes-smb2`, `nes-bubble-bobble`, `nes-smb3`, and `nes-life-force`)
+## NES games (`nes-falling`, `nes-smb`, `nes-smb-gym`, `nes-contra`, `nes-smb2`, `nes-bubble-bobble`, `nes-smb3`, and `nes-life-force`)
 
 NES cartridges train through the shared `C3Genome` (`creature_polar_v2` /
 `contra_polar_v1` / `smb2_polar_v1` / `bubble_bobble_polar_v1` / `smb3_polar_v1` /
@@ -1102,6 +1102,34 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   through NES controller inputs, disallows warp-pipe skips, and progresses
   through 1-1, 1-2, 1-3, 1-4, the continuous World 1 gauntlet, underwater
   swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and all 32 levels.
+- **`nes-smb-gym`** is a separate 3-tier procedural SMB1 training mode that
+  runs inside the same verified NTSC *Super Mario Bros.* engine (preserving
+  authentic NES physics, controls, enemy AI, collision, and PPU rendering) and
+  binds the exact same `creature_polar_v2` / `creature_controls_v1` genome
+  contract so trained brains transfer zero-shot to unmodified `nes-smb` stages
+  (`--start-from-champion`, `--start-from-run`, `evaluate --task nes-smb`).
+  Each generated course edits only PRG-ROM area/enemy stream tables via
+  `CartridgeImage::with_prg_edit` inside scratch spans (`$A1AF..$A68D` and
+  `$9D70..$9F00`), keeping original `0x25` intact so underground `$1F` exit
+  pipes still jump into the real flagpole room:
+  - **T0 (`smb-gym-basics`)**: 50% 1-screen bidirectional & switchback arenas
+    (exact L↔R mirror via `entrance_right` forcing left/right movement and
+    reversing climbs) and 50% 4-screen randomized scrolling obstacle runs
+    (pipes, pits, walkers, squads at irregular 6–10 tile spacing) ending at a
+    flagpole.
+  - **T1 (`smb-gym-combos`)**: balanced across low brick ceilings + real
+    underground `$1F` sideways exit pipes, staircases over pits, elevated
+    islands + horizontal patrol lifts (`0x28`), and tight obstacle combos /
+    overhang switchbacks (~20% Big Mario starts).
+  - **T2 (`smb-gym-real`)**: perturbed 3–4 screen slices drawn from all 23
+    unique dry non-maze SMB1 stages (`1-1..8-3`, excluding water `2-2`/`7-2`
+    and maze loops `4-4`/`7-4`/`8-4`), mixing ~70% sampled standable 2D
+    waypoint targets with ~30% authentic stage endings.
+  Both `nes-smb` and `nes-smb-gym` report jump-efficiency and left-movement
+  metrics (`jumps_per_visit`, `jumps_per_clear`, `left_move_fraction`) without
+  penalizing the fitness score, and `engine-agent analyze` automatically appends
+  a held-out zero-shot transfer table on unmodified `1-1`..`1-4` for every
+  `nes-smb-gym` run.
 - **`nes-contra`** targets user-supplied US NTSC *Contra* (Mapper 2 / UxROM,
   128 KiB PRG, CHR-RAM) `.nes` ROMs—never committed to the repository—supplied
   via `--rom <PATH>`, `SPACEWARS_NES_CONTRA_ROM`, or auto-discovered in

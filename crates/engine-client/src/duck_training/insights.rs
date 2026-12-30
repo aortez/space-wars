@@ -181,6 +181,7 @@ impl InsightsState {
                 CreatureTask::SpacewarsShip => AnalysisSuite::SpacewarsShip,
                 CreatureTask::NesFalling => AnalysisSuite::NesFalling,
                 CreatureTask::NesSmb => AnalysisSuite::NesSmb,
+                CreatureTask::NesSmbGym => AnalysisSuite::NesSmbGym,
                 CreatureTask::NesContra => AnalysisSuite::NesContra,
                 CreatureTask::NesSmb2 => AnalysisSuite::NesSmb2,
                 CreatureTask::NesBubbleBobble => AnalysisSuite::NesBubbleBobble,
@@ -547,7 +548,8 @@ impl InsightsState {
                             CreatureTask::NesLifeForce => &["Move X", "Move Y", "Fire", "Power"],
                             CreatureTask::ClockDuck
                             | CreatureTask::NesFalling
-                            | CreatureTask::NesSmb => &["Move", "Jump", "Run", "Dive"],
+                            | CreatureTask::NesSmb
+                            | CreatureTask::NesSmbGym => &["Move", "Jump", "Run", "Dive"],
                         }
                     };
                     let top_idx = c

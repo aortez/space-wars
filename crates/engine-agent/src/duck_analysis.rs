@@ -69,6 +69,8 @@ pub enum AnalysisSuite {
     NesFalling,
     /// Evaluate all ten NES Super Mario Bros. curriculum tiers (`smb-1-1..smb-full-game`).
     NesSmb,
+    /// Evaluate all three procedural NES Super Mario Bros. Gym tiers (`smb-gym-basics..smb-gym-real`).
+    NesSmbGym,
     /// Evaluate all ten NES Contra curriculum tiers (`contra-1..contra-full-game`).
     NesContra,
     /// Evaluate all ten NES Super Mario Bros. 2 curriculum tiers (`smb2-1-1..smb2-full-game`).
@@ -174,6 +176,7 @@ pub struct ControlTelemetry {
     pub run_decisions: u64,
     pub jump_decisions: u64,
     pub dive_decisions: u64,
+    pub left_move_decisions: u64,
     pub jump_presses: u64,
     pub grounded_jump_presses: u64,
 }
@@ -241,6 +244,15 @@ pub struct ControlProfile {
     pub jump_press_hz: f64,
     /// Share of jump rising edges initiated while grounded or hanging from a ledge.
     pub grounded_jump_fraction: f64,
+    /// Mean jump rising edges per visit (all episodes).
+    #[serde(default)]
+    pub jumps_per_visit: f64,
+    /// Mean jump rising edges per cleared/exited visit (`0.0` when no clears).
+    #[serde(default)]
+    pub jumps_per_clear: f64,
+    /// Share of decision ticks commanding negative (leftward) movement (`move_milli <= -100`).
+    #[serde(default)]
+    pub left_move_fraction: f64,
 }
 
 /// Aggregated outcomes, symmetry, motion, and control behavior over a course suite.
@@ -567,6 +579,12 @@ pub struct PopulationSpread {
     pub jump_press_hz: ScalarSpread,
     pub grounded_jump_fraction: ScalarSpread,
     #[serde(default)]
+    pub jumps_per_visit: ScalarSpread,
+    #[serde(default)]
+    pub jumps_per_clear: ScalarSpread,
+    #[serde(default)]
+    pub left_move_fraction: ScalarSpread,
+    #[serde(default)]
     pub partial_jump_fraction: ScalarSpread,
     #[serde(default)]
     pub ceiling_bonk_fraction: ScalarSpread,
@@ -734,6 +752,10 @@ pub struct RunAnalysis {
     pub archetypes: Option<PopulationArchetypes>,
     pub population_members: Vec<PopulationMemberReport>,
     pub tier_ladder: Vec<TierLadderRow>,
+    /// Zero-shot transfer evaluation on unmodified real SMB1 (`1-1`..`1-4`)
+    /// populated automatically when analyzing `NesSmbGym` runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub real_smb_transfer: Vec<TierLadderRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_telemetry: Option<MutationTelemetrySummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1466,6 +1488,9 @@ impl RolloutAccumulator {
             if sign == 0 {
                 c.neutral_decisions += 1;
             } else {
+                if sign < 0 {
+                    c.left_move_decisions += 1;
+                }
                 if self.last_move_sign != 0 && self.last_move_sign != sign {
                     c.direction_flips += 1;
                 }
@@ -1555,7 +1580,10 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
     let mut run_decisions = 0_u64;
     let mut jump_decisions = 0_u64;
     let mut dive_decisions = 0_u64;
+    let mut left_move_decisions = 0_u64;
     let mut jump_presses = 0_u64;
+    let mut clear_jump_presses = 0_u64;
+    let mut clear_control_episodes = 0_u64;
     let mut grounded_jump_presses = 0_u64;
 
     for pair in pairs {
@@ -1634,7 +1662,12 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
                 run_decisions += c.run_decisions;
                 jump_decisions += c.jump_decisions;
                 dive_decisions += c.dive_decisions;
+                left_move_decisions += c.left_move_decisions;
                 jump_presses += c.jump_presses;
+                if p.outcome == Some(ClockDuckOutcome::Exited) {
+                    clear_jump_presses += c.jump_presses;
+                    clear_control_episodes += 1;
+                }
                 grounded_jump_presses += c.grounded_jump_presses;
             }
         }
@@ -1657,6 +1690,9 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         dive_fraction: ratio(dive_decisions as f64, decisions as f64),
         jump_press_hz: ratio(jump_presses as f64, active_seconds),
         grounded_jump_fraction: ratio(grounded_jump_presses as f64, jump_presses as f64),
+        jumps_per_visit: ratio(jump_presses as f64, episodes as f64),
+        jumps_per_clear: ratio(clear_jump_presses as f64, clear_control_episodes as f64),
+        left_move_fraction: ratio(left_move_decisions as f64, decisions as f64),
     });
 
     let (apex_rise_bl_p10, apex_rise_bl_p50, apex_rise_bl_p90) = if pure_apex_rises_bl.is_empty() {
@@ -2238,6 +2274,35 @@ pub fn analyze_runs_cancellable(
             None
         };
 
+    // 7a. For `NesSmbGym` runs, evaluate zero-shot transfer on unmodified real SMB1 (`1-1..1-4`).
+    check_cancelled(cancel)?;
+    let real_smb_transfer_data = if suite_task == CreatureTask::NesSmbGym {
+        use engine_common::NesSmbCoursePattern;
+        let champ_genomes: Vec<Arc<C3Genome>> = plans
+            .iter()
+            .filter_map(|p| p.champion_genome.clone())
+            .collect();
+        let real_stages = vec![
+            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
+            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_2),
+            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_3),
+            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_4),
+        ];
+        Some(evaluate_pattern_ladder(
+            CreatureTask::NesSmb,
+            real_stages,
+            config.seed,
+            config.cases_per_pattern.min(2),
+            &untrained_genomes,
+            &champ_genomes,
+            external_rom.as_ref(),
+            pool,
+            cancel,
+        )?)
+    } else {
+        None
+    };
+
     // 7b. Optional closed-loop whole-episode champion lesion knockouts.
     check_cancelled(cancel)?;
     let lesions_by_genome: HashMap<String, Vec<LesionReportRow>> = if config.include_lesions {
@@ -2411,6 +2476,11 @@ pub fn analyze_runs_cancellable(
             Vec::new()
         };
 
+        let real_smb_transfer = match (champion_genome_id.as_deref(), &real_smb_transfer_data) {
+            (Some(champ_id), Some(transfer)) => transfer.rows_for(champ_id),
+            _ => Vec::new(),
+        };
+
         let mutation_telemetry = summarize_mutation_telemetry(&snap.history);
         let lesions = champion_genome_id
             .as_deref()
@@ -2449,6 +2519,7 @@ pub fn analyze_runs_cancellable(
             archetypes,
             population_members,
             tier_ladder,
+            real_smb_transfer,
             mutation_telemetry,
             lesions,
             memory_units,
@@ -2539,6 +2610,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::SpacewarsShip => CreatureTask::SpacewarsShip.curriculum_tiers(),
         AnalysisSuite::NesFalling => CreatureTask::NesFalling.curriculum_tiers(),
         AnalysisSuite::NesSmb => CreatureTask::NesSmb.curriculum_tiers(),
+        AnalysisSuite::NesSmbGym => CreatureTask::NesSmbGym.curriculum_tiers(),
         AnalysisSuite::NesContra => CreatureTask::NesContra.curriculum_tiers(),
         AnalysisSuite::NesSmb2 => CreatureTask::NesSmb2.curriculum_tiers(),
         AnalysisSuite::NesBubbleBobble => CreatureTask::NesBubbleBobble.curriculum_tiers(),
@@ -2559,6 +2631,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                 | CreatureTask::SpacewarsShip
                 | CreatureTask::NesFalling
                 | CreatureTask::NesSmb
+                | CreatureTask::NesSmbGym
                 | CreatureTask::NesContra
                 | CreatureTask::NesSmb2
                 | CreatureTask::NesBubbleBobble
@@ -2650,6 +2723,7 @@ fn resolve_external_rom_for_snapshots(
     if !matches!(
         suite_task,
         CreatureTask::NesSmb
+            | CreatureTask::NesSmbGym
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
@@ -2660,8 +2734,13 @@ fn resolve_external_rom_for_snapshots(
     }
     let mut expected_identity: Option<&str> = None;
     let mut saved_rom_path: Option<&std::path::Path> = None;
+    let rom_matches_suite = |task: CreatureTask| {
+        task == suite_task
+            || (matches!(suite_task, CreatureTask::NesSmb | CreatureTask::NesSmbGym)
+                && matches!(task, CreatureTask::NesSmb | CreatureTask::NesSmbGym))
+    };
     for snap in snapshots {
-        if snap.config.task != suite_task {
+        if !rom_matches_suite(snap.config.task) {
             continue;
         }
         if let Some(id) = snap.config.rom_identity.as_deref() {
@@ -2682,7 +2761,7 @@ fn resolve_external_rom_for_snapshots(
         }
     }
     let rom = match suite_task {
-        CreatureTask::NesSmb => {
+        CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
             crate::nes_training::smb::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
         }
         CreatureTask::NesContra => crate::nes_training::contra::resolve_rom_for_run(
@@ -2787,6 +2866,7 @@ impl LadderData {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_tier_ladder(
     task: CreatureTask,
     seed: u64,
@@ -2797,8 +2877,32 @@ fn evaluate_tier_ladder(
     pool: Option<&EpisodePool>,
     cancel: Option<&AtomicBool>,
 ) -> Result<LadderData, String> {
+    evaluate_pattern_ladder(
+        task,
+        task.curriculum_tiers(),
+        seed,
+        cases_per_pattern,
+        untrained,
+        champions,
+        external_rom,
+        pool,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_pattern_ladder(
+    task: CreatureTask,
+    tiers: Vec<CoursePattern>,
+    seed: u64,
+    cases_per_pattern: usize,
+    untrained: &[Arc<C3Genome>],
+    champions: &[Arc<C3Genome>],
+    external_rom: Option<&Arc<engine_nes::CartridgeImage>>,
+    pool: Option<&EpisodePool>,
+    cancel: Option<&AtomicBool>,
+) -> Result<LadderData, String> {
     check_cancelled(cancel)?;
-    let tiers = task.curriculum_tiers();
     let tier_cases: Vec<Vec<[CreatureCase; 2]>> = tiers
         .iter()
         .map(|&p| creature_task::qualification_cases(task, seed, cases_per_pattern, &[p]))
@@ -3146,6 +3250,9 @@ fn summarize_population_spread(
         jump_fraction: ctrl_or_zero(|c| c.jump_fraction),
         jump_press_hz: ctrl_or_zero(|c| c.jump_press_hz),
         grounded_jump_fraction: ctrl_or_zero(|c| c.grounded_jump_fraction),
+        jumps_per_visit: ctrl_or_zero(|c| c.jumps_per_visit),
+        jumps_per_clear: ctrl_or_zero(|c| c.jumps_per_clear),
+        left_move_fraction: ctrl_or_zero(|c| c.left_move_fraction),
         partial_jump_fraction: extract(|b| b.partial_jump_fraction),
         ceiling_bonk_fraction: extract(|b| b.ceiling_bonk_fraction),
         dive_fraction: ctrl_or_zero(|c| c.dive_fraction),
