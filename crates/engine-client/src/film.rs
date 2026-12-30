@@ -164,6 +164,29 @@ fn build_film_schema_json(options: &Options) -> serde_json::Value {
 }
 
 const STAGE_SESSION_SCHEMA_MAX_PIPER_VOICES: usize = 6;
+const STAGE_SESSION_SCHEMA_MAX_BYTES: usize = 6800;
+
+fn set_stage_session_schema_tts(
+    guide: &mut serde_json::Value,
+    default_backend: &str,
+    piper_available: bool,
+    shown_voices: &[&str],
+    total_voices: usize,
+) {
+    let mut tts = serde_json::json!({
+        "default_backend": default_backend,
+        "piper_available": piper_available,
+        "piper_voices": shown_voices,
+        "espeak_prefix_example": "espeak:en-us+f3",
+    });
+    if total_voices > shown_voices.len() {
+        tts["piper_voices_total"] = serde_json::json!(total_voices);
+        tts["note"] = serde_json::json!("full voice list returned in start.available_tts");
+    }
+    if let Some(obj) = guide.as_object_mut() {
+        obj.insert("available_tts".into(), tts);
+    }
+}
 
 fn build_stage_session_schema_with_tts(
     default_backend: &str,
@@ -172,23 +195,7 @@ fn build_stage_session_schema_with_tts(
 ) -> serde_json::Value {
     let mut guide = StageSessionRequest::schema_guide();
     let film_guide = StagePlayScript::schema_guide();
-    let shown_voices: Vec<&str> = piper_voices
-        .iter()
-        .copied()
-        .take(STAGE_SESSION_SCHEMA_MAX_PIPER_VOICES)
-        .collect();
-    let mut tts = serde_json::json!({
-        "default_backend": default_backend,
-        "piper_available": piper_available,
-        "piper_voices": shown_voices,
-        "espeak_prefix_example": "espeak:en-us+f3",
-    });
-    if piper_voices.len() > STAGE_SESSION_SCHEMA_MAX_PIPER_VOICES {
-        tts["piper_voices_total"] = serde_json::json!(piper_voices.len());
-        tts["note"] = serde_json::json!("full voice list returned in start.available_tts");
-    }
     if let Some(obj) = guide.as_object_mut() {
-        obj.insert("available_tts".into(), tts);
         for key in [
             "beats",
             "directives",
@@ -201,6 +208,24 @@ fn build_stage_session_schema_with_tts(
             if let Some(value) = film_guide.get(key) {
                 obj.insert(key.into(), value.clone());
             }
+        }
+    }
+
+    let max_count = piper_voices
+        .len()
+        .min(STAGE_SESSION_SCHEMA_MAX_PIPER_VOICES);
+    for count in (0..=max_count).rev() {
+        set_stage_session_schema_tts(
+            &mut guide,
+            default_backend,
+            piper_available,
+            &piper_voices[..count],
+            piper_voices.len(),
+        );
+        if serialize_stage_session_schema(&guide)
+            .is_ok_and(|json| json.len() <= STAGE_SESSION_SCHEMA_MAX_BYTES)
+        {
+            break;
         }
     }
     guide
@@ -568,9 +593,31 @@ mod tests {
         assert_eq!(bounded["available_tts"]["piper_voices_total"], 12);
         let bounded_cli = serialize_stage_session_schema(&bounded).unwrap();
         assert!(
-            bounded_cli.len() <= 6800,
-            "bounded multi-voice stage session CLI schema grew too large ({} bytes > 6800)",
+            bounded_cli.len() <= STAGE_SESSION_SCHEMA_MAX_BYTES,
+            "bounded multi-voice stage session CLI schema grew too large ({} bytes > {STAGE_SESSION_SCHEMA_MAX_BYTES})",
             bounded_cli.len()
         );
+
+        // N4: Even with maximum-length (64-char) Piper voice names, the
+        // byte-budgeted voice preview keeps CLI output <= 6800 B.
+        let long_names: Vec<String> = (0..9)
+            .map(|i| format!("en_US-custom_voice_model_{i:02}_{}", "x".repeat(36)))
+            .collect();
+        assert!(long_names.iter().all(|name| name.len() == 64));
+        let long_refs: Vec<&str> = long_names.iter().map(String::as_str).collect();
+        let bounded_long = build_stage_session_schema_with_tts("piper", true, &long_refs);
+        let bounded_long_cli = serialize_stage_session_schema(&bounded_long).unwrap();
+        assert!(
+            bounded_long_cli.len() <= STAGE_SESSION_SCHEMA_MAX_BYTES,
+            "max-length-voice stage session CLI schema grew too large ({} bytes > {STAGE_SESSION_SCHEMA_MAX_BYTES})",
+            bounded_long_cli.len()
+        );
+        let shown_long = bounded_long["available_tts"]["piper_voices"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert!(shown_long < long_names.len());
+        assert_eq!(bounded_long["available_tts"]["piper_voices_total"], 9);
+        assert!(bounded_long["available_tts"]["note"].is_string());
     }
 }

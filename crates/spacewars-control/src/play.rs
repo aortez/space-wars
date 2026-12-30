@@ -145,6 +145,23 @@ impl StageCameraMode {
             Self::Follow => "follow",
         }
     }
+
+    /// Resolves an optional camera `mode` consistently across schema validation,
+    /// timeline history summaries, and runtime execution: omitting `mode`
+    /// selects `Focus` when any framing parameter (`target`, `zoom`, or
+    /// `offset`) is provided, and `Wide` otherwise.
+    pub const fn resolve(
+        mode: Option<Self>,
+        has_target: bool,
+        has_zoom: bool,
+        has_offset: bool,
+    ) -> Self {
+        match mode {
+            Some(mode) => mode,
+            None if has_target || has_zoom || has_offset => Self::Focus,
+            None => Self::Wide,
+        }
+    }
 }
 
 fn default_narration_pad_seconds() -> f32 {
@@ -1796,13 +1813,12 @@ impl StagePlayScript {
                 offset,
                 ease_seconds,
             } => {
-                let resolved_mode = mode.unwrap_or_else(|| {
-                    if target.is_some() || zoom.is_some() || offset.is_some() {
-                        StageCameraMode::Focus
-                    } else {
-                        StageCameraMode::Wide
-                    }
-                });
+                let resolved_mode = StageCameraMode::resolve(
+                    *mode,
+                    target.is_some(),
+                    zoom.is_some(),
+                    offset.is_some(),
+                );
                 if !ease_seconds.is_finite()
                     || !(0.0..=STAGE_CAMERA_MAX_EASE_SECONDS).contains(ease_seconds)
                 {

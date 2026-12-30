@@ -379,25 +379,27 @@ pub fn summarize_beat(beat: &StageBeat) -> String {
             mode,
             target,
             zoom,
+            offset,
             ease_seconds,
-            ..
         } => {
-            let mode_str = mode.map_or_else(
-                || {
-                    if target.is_some() || zoom.is_some() {
-                        "focus"
-                    } else {
-                        "wide"
-                    }
-                },
-                |m| m.as_str(),
+            let resolved = spacewars_control::StageCameraMode::resolve(
+                *mode,
+                target.is_some(),
+                zoom.is_some(),
+                offset.is_some(),
             );
             let target_str = target
                 .as_ref()
                 .map(|t| format!(" {}", t.format_compact()))
                 .unwrap_or_default();
             let zoom_str = zoom.map(|z| format!(" {z:.2}x")).unwrap_or_default();
-            format!("camera {mode_str}{target_str}{zoom_str} ({ease_seconds:.2}s)")
+            let offset_str = offset
+                .map(|[dx, dy]| format!(" offset=[{dx:.1},{dy:.1}]"))
+                .unwrap_or_default();
+            format!(
+                "camera {}{target_str}{zoom_str}{offset_str} ({ease_seconds:.2}s)",
+                resolved.as_str()
+            )
         }
         StageBeat::Wait {
             condition, label, ..
@@ -550,5 +552,29 @@ mod tests {
             StageBeat::Hold { seconds } => assert_eq!(seconds_to_sim_ticks(seconds), 2),
             ref other => panic!("unexpected beat 3: {other:?}"),
         }
+    }
+
+    #[test]
+    fn summarize_beat_labels_offset_only_camera_as_focus() {
+        let offset_only = StageBeat::Camera {
+            mode: None,
+            target: None,
+            zoom: None,
+            offset: Some([12.5, -4.0]),
+            ease_seconds: 0.4,
+        };
+        assert_eq!(
+            summarize_beat(&offset_only),
+            "camera focus offset=[12.5,-4.0] (0.40s)"
+        );
+
+        let bare_wide = StageBeat::Camera {
+            mode: None,
+            target: None,
+            zoom: None,
+            offset: None,
+            ease_seconds: 0.6,
+        };
+        assert_eq!(summarize_beat(&bare_wide), "camera wide (0.60s)");
     }
 }

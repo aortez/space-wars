@@ -1112,6 +1112,23 @@ impl ClientScenario for MaterialMissionClientScenario {
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames(viewport)
     }
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let visible = self.visible_seats(&self.local_views);
+        let mut frames = self.sortie.frames_for_seats_with_storage_and_camera(
+            viewport,
+            &visible,
+            true,
+            None,
+            false,
+            camera_override,
+        );
+        self.append_controller_hud_for(&mut frames, viewport, &visible);
+        frames
+    }
     fn render_frames_pooled(
         &self,
         viewport: Viewport,

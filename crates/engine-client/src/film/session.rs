@@ -122,7 +122,7 @@ impl ActiveStageSession {
             let c = ensure_canvas(canvas, width, height)?;
             let caption = self.world.active_subtitle();
             let camera = self.world.camera_transform();
-            c.write_stage_png_to_file(self.world.scenario(), caption, camera, file, &path)
+            c.write_stage_png_to_file(self.world.scenario(), caption, camera.as_ref(), file, &path)
         })();
         if let Err(error) = write_res {
             let _ = fs::remove_file(&path);
@@ -2103,5 +2103,205 @@ mod tests {
             wide_png, zoom_png,
             "2.2x camera zoom snapshot must visually differ from wide framing"
         );
+    }
+
+    #[test]
+    fn spacewars_camera_culls_around_override_and_transitions_both_panes_smoothly() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Spacewars Cam","scenario":"spacewars","seed":42,"width":640,"height":360,"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        let base_png = fs::read(start.snapshot_path.as_deref().unwrap()).unwrap();
+
+        // B2: `wide` while already resting wide must be an exact pixel no-op on both panes.
+        let (wide_noop, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"wide","ease_seconds":0.5},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(wide_noop.ok, "{:?}", wide_noop.error);
+        assert!(wide_noop.camera.is_none());
+        let wide_noop_png = fs::read(wide_noop.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            base_png, wide_noop_png,
+            "wide beat while already resting wide must not alter either pane"
+        );
+
+        // B2: Starting an eased Focus on distant ship 1 must NOT jump either pane on tick 0.
+        let (ease_start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:1)","zoom":2.0,"ease_seconds":0.5},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(ease_start.ok, "{:?}", ease_start.error);
+        let ease_start_png = fs::read(ease_start.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            base_png, ease_start_png,
+            "starting an eased Focus must keep both Spacewars panes identical on the cue tick"
+        );
+
+        // B1: Hard cut to distant ship 1 must render terrain/world geometry in pane 0
+        // (not culled away around ship 0!) AND update pane 0's minimap footprint.
+        let (cut_ship1, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:1)","zoom":1.0,"ease_seconds":0.0}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cut_ship1.ok, "{:?}", cut_ship1.error);
+        {
+            let active = host.active.as_ref().unwrap();
+            let vp = crate::render::Viewport::new(640.0, 360.0);
+            let native_frames = active.world.scenario().render_frames(vp);
+            let transform = active.world.camera_transform().expect("active transform");
+            let apply =
+                |pane_idx: usize, base: engine_common::Camera2, pane: crate::render::Viewport| {
+                    transform.apply(pane_idx, base, pane)
+                };
+            let focused_frames = active
+                .world
+                .scenario()
+                .render_frames_with_camera(vp, Some(&apply));
+
+            // Ship 1 starts far away from ship 0; pane 0 now frames ship 1 and must
+            // contain rich world geometry (planet/terrain layers), matching pane 1's
+            // framing of ship 1 closely in primitive count rather than an empty void!
+            let pane0_prims: usize = focused_frames[0]
+                .layers
+                .iter()
+                .map(|layer| layer.primitives.len())
+                .sum();
+            let pane1_prims: usize = focused_frames[1]
+                .layers
+                .iter()
+                .map(|layer| layer.primitives.len())
+                .sum();
+            assert!(
+                pane0_prims >= pane1_prims / 2 && pane0_prims > 20,
+                "pane 0 framed on distant ship 1 lost culled geometry (pane0={pane0_prims}, pane1={pane1_prims})"
+            );
+            // Pane 0's minimap (frame index 2) must reflect the moved camera footprint.
+            assert_ne!(
+                native_frames[2].layers, focused_frames[2].layers,
+                "pane 0 minimap viewport rectangle must track the overridden camera"
+            );
+        }
+
+        // B2: Interrupting a half-completed `wide` ease with a new eased `focus` must keep
+        // BOTH panes pixel-identical on the interruption tick.
+        let (ease_wide, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"wide","ease_seconds":0.5}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(ease_wide.ok);
+        let (half_step, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":15,"snapshot":true}"#)
+                .unwrap(),
+        );
+        assert!(half_step.ok);
+        let mid_wide_png = fs::read(half_step.snapshot_path.as_deref().unwrap()).unwrap();
+
+        let (interrupt, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:0)","zoom":1.6,"ease_seconds":0.5},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(interrupt.ok, "{:?}", interrupt.error);
+        let interrupt_png = fs::read(interrupt.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            mid_wide_png, interrupt_png,
+            "interrupting a mid-way wide ease must not jump either Spacewars pane on the cue tick"
+        );
+    }
+
+    #[test]
+    fn spacewars_classic_camera_updates_minimap_and_rewinds_pixel_deterministically() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Classic Cam","scenario":"spacewars-classic","seed":7,"width":640,"height":360,"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        let base_png = fs::read(start.snapshot_path.as_deref().unwrap()).unwrap();
+
+        let (bm, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"t0"}"#).unwrap(),
+        );
+        assert!(bm.ok);
+
+        // Hard cut on ship 1 updates pane 0's minimap view rectangle AND produces valid JSON
+        // even for extreme finite coordinates.
+        let (cut, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:1)","zoom":2.0,"ease_seconds":0.0},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cut.ok, "{:?}", cut.error);
+        let cut_png = fs::read(cut.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_ne!(base_png, cut_png);
+        {
+            let active = host.active.as_ref().unwrap();
+            let vp = crate::render::Viewport::new(640.0, 360.0);
+            let native_frames = active.world.scenario().render_frames(vp);
+            let transform = active.world.camera_transform().expect("active transform");
+            let apply =
+                |pane_idx: usize, base: engine_common::Camera2, pane: crate::render::Viewport| {
+                    transform.apply(pane_idx, base, pane)
+                };
+            let focused_frames = active
+                .world
+                .scenario()
+                .render_frames_with_camera(vp, Some(&apply));
+            // Classic overview frames live at indices 2 and 3.
+            assert_ne!(
+                native_frames[2].layers, focused_frames[2].layers,
+                "spacewars-classic pane 0 overview rectangle must track overridden camera"
+            );
+        }
+
+        // Step a few ticks, rewind to t0, and verify exact pixel equality (overview_cache_period=1).
+        let (stepped, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":3,"snapshot":true}"#)
+                .unwrap(),
+        );
+        assert!(stepped.ok);
+        let (rw, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"rewind","to_bookmark":"t0","snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(rw.ok, "{:?}", rw.error);
+        let rw_png = fs::read(rw.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            base_png, rw_png,
+            "spacewars-classic snapshot after rewind must match initial frame pixel-for-pixel"
+        );
+
+        // N5: Extreme finite point target serializes without JSON null and round-trips cleanly.
+        let (extreme, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"point(2e38, 0)","zoom":2.0,"ease_seconds":0.0}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(extreme.ok, "{:?}", extreme.error);
+        let line = extreme.to_json_line().unwrap();
+        let decoded: StageSessionResponse = serde_json::from_str(&line).unwrap();
+        assert_eq!(decoded.camera, extreme.camera);
+        let cam = decoded.camera.unwrap();
+        assert!(cam.center[0].is_finite() && cam.center[1].is_finite());
     }
 }

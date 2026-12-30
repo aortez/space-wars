@@ -483,8 +483,8 @@ pub struct StageSessionLeaseSummary {
     pub status: Option<String>,
 }
 
-/// Live summary of the headless stage film camera when zoomed, focused,
-/// following, or easing.
+/// Live summary of the headless stage film camera on the primary stage pane
+/// (pane 0) when zoomed, focused, following, or easing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StageSessionCameraSummary {
     pub mode: StageCameraMode,

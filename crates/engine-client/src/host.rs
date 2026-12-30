@@ -3627,41 +3627,27 @@ impl HostedScenario {
     }
 
     /// Renders the scenario's frames, optionally applying a purely visual
-    /// per-pane camera override BEFORE host speech-bubble composition so
-    /// bubbles stay upright, crisp, and contained inside zoomed stage shots.
+    /// per-pane camera override BEFORE scenario culling, starfields, minimap
+    /// footprints, and host speech-bubble composition so terrain stays loaded
+    /// and bubbles stay upright, crisp, and contained inside zoomed shots.
     pub(crate) fn render_frames_with_camera(
         &self,
         viewport: Viewport,
-        camera_override: Option<
-            &dyn Fn(usize, engine_common::Camera2, Viewport) -> engine_common::Camera2,
-        >,
+        camera_override: Option<&crate::client_scenarios::CameraOverrideFn<'_>>,
     ) -> Vec<RenderFrame> {
-        let mut frames = if crate::gpu_scene::requested()
+        let mut frames = if let Some(transform) = camera_override {
+            self.inner
+                .render_frames_with_camera(viewport, Some(transform))
+        } else if crate::gpu_scene::requested()
             && let Some(frames) = crate::gpu_scene::source_control::render(|points| {
                 self.inner.render_frames_pooled(viewport, points)
-            }) {
+            })
+        {
             frames
         } else {
             self.inner.render_frames(viewport)
         };
         let layout = self.frame_layout();
-        if let Some(transform) = camera_override {
-            let panes = crate::render::frame_viewports(viewport, frames.len(), layout);
-            let frame_count = frames.len();
-            let player_pane_limit = match layout {
-                crate::render::FrameLayout::PlayerViewsWithMinimaps => {
-                    layout.player_count(frame_count).unwrap_or(frame_count)
-                }
-                crate::render::FrameLayout::SpacewarsLocalPlay if frame_count >= 4 => 2,
-                _ => frame_count,
-            };
-            for (index, (frame, pane)) in frames.iter_mut().zip(panes).enumerate() {
-                if index >= player_pane_limit || layout.is_minimap(frame_count, index) {
-                    continue;
-                }
-                frame.camera = transform(index, frame.camera, pane);
-            }
-        }
         if !self.speech.borrow().table.is_empty()
             && let Some(state) = self.inner.scene_state()
         {

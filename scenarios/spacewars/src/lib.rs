@@ -2189,20 +2189,32 @@ impl SpacewarsScenario {
         state: &SpacewarsState,
         player_view_aspect_ratio: f32,
     ) -> Vec<RenderFrame> {
+        Self::render_raster_local_play_frames_with_cameras(
+            state,
+            player_view_aspect_ratio,
+            |_, camera| camera,
+        )
+    }
+
+    pub fn render_raster_local_play_frames_with_cameras(
+        state: &SpacewarsState,
+        player_view_aspect_ratio: f32,
+        mut transform: impl FnMut(usize, Camera2) -> Camera2,
+    ) -> Vec<RenderFrame> {
+        let mut cameras = Vec::with_capacity(state.ships.len());
         let mut frames = (0..state.ships.len())
             .map(|player| {
-                render_state_with_camera(
-                    state,
-                    player_camera(state, player),
-                    RenderOptions::raster_player(),
-                )
+                let camera = transform(player, player_camera(state, player));
+                cameras.push(camera);
+                render_state_with_camera(state, camera, RenderOptions::raster_player())
             })
             .collect::<Vec<_>>();
-        for player in 0..state.ships.len() {
-            frames.push(render_raster_overview_state(
+        for (player, camera) in cameras.into_iter().enumerate() {
+            frames.push(render_raster_overview_state_with_camera(
                 state,
                 player,
                 player_view_aspect_ratio,
+                Some(camera),
             ));
         }
         frames
@@ -6519,17 +6531,18 @@ fn render_overview_state(
     )
 }
 
-fn render_raster_overview_state(
+fn render_raster_overview_state_with_camera(
     state: &SpacewarsState,
     player: usize,
     player_view_aspect_ratio: f32,
+    camera_override: Option<Camera2>,
 ) -> RenderFrame {
     let radius = state.config.universe_radius as f32;
     let center = Vec2::new(radius, radius);
     render_state_with_camera(
         state,
         Camera2::new(render_point(center), radius * 2.2),
-        RenderOptions::raster_overview(player, player_view_aspect_ratio),
+        RenderOptions::raster_overview(player, player_view_aspect_ratio, camera_override),
     )
 }
 
@@ -6704,7 +6717,13 @@ fn render_state_with_camera_and_viewport(
     }
 
     if let Some((player, aspect_ratio)) = options.player_view {
-        render_player_view_rectangle(&mut frame, state, player, aspect_ratio);
+        render_player_view_rectangle(
+            &mut frame,
+            state,
+            player,
+            aspect_ratio,
+            options.player_view_camera,
+        );
     }
 
     frame
@@ -6719,6 +6738,7 @@ struct RenderOptions {
     show_planet_ownership_halo: bool,
     debris_style: DebrisRenderStyle,
     player_view: Option<(usize, f32)>,
+    player_view_camera: Option<Camera2>,
 }
 
 impl RenderOptions {
@@ -6731,6 +6751,7 @@ impl RenderOptions {
             show_planet_ownership_halo: false,
             debris_style: DebrisRenderStyle::Full,
             player_view: None,
+            player_view_camera: None,
         }
     }
 
@@ -6743,6 +6764,7 @@ impl RenderOptions {
             show_planet_ownership_halo: true,
             debris_style: DebrisRenderStyle::SimpleMarks,
             player_view: Some((player, player_view_aspect_ratio)),
+            player_view_camera: None,
         }
     }
 
@@ -6755,10 +6777,15 @@ impl RenderOptions {
             show_planet_ownership_halo: false,
             debris_style: DebrisRenderStyle::Full,
             player_view: None,
+            player_view_camera: None,
         }
     }
 
-    fn raster_overview(player: usize, player_view_aspect_ratio: f32) -> Self {
+    fn raster_overview(
+        player: usize,
+        player_view_aspect_ratio: f32,
+        player_view_camera: Option<Camera2>,
+    ) -> Self {
         Self {
             show_ship_labels: false,
             show_starfield: false,
@@ -6767,6 +6794,7 @@ impl RenderOptions {
             show_planet_ownership_halo: true,
             debris_style: DebrisRenderStyle::SimpleMarks,
             player_view: Some((player, player_view_aspect_ratio)),
+            player_view_camera,
         }
     }
 }
@@ -6782,16 +6810,30 @@ fn render_player_view_rectangle(
     state: &SpacewarsState,
     player: usize,
     aspect_ratio: f32,
+    camera_override: Option<Camera2>,
 ) {
     let Some(ship) = state.ships.get(player) else {
         return;
     };
 
-    let view_height = state
-        .player_view_heights
-        .get(player)
-        .copied()
-        .unwrap_or(DEFAULT_PLAYER_VIEW_HEIGHT);
+    let (center, view_height) = match camera_override {
+        Some(cam)
+            if cam.center.x.is_finite()
+                && cam.center.y.is_finite()
+                && cam.height.is_finite()
+                && cam.height > 0.0 =>
+        {
+            (Vec2::new(cam.center.x, cam.center.y), cam.height)
+        }
+        _ => (
+            ship.position,
+            state
+                .player_view_heights
+                .get(player)
+                .copied()
+                .unwrap_or(DEFAULT_PLAYER_VIEW_HEIGHT),
+        ),
+    };
     let aspect_ratio = if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
         aspect_ratio
     } else {
@@ -6806,8 +6848,8 @@ fn render_player_view_rectangle(
         .get(player)
         .map(|player| render_color(player.color))
         .unwrap_or(RenderColor::WHITE);
-    let min = Vec2::new(ship.position.x - half_width, ship.position.y - half_height);
-    let max = Vec2::new(ship.position.x + half_width, ship.position.y + half_height);
+    let min = Vec2::new(center.x - half_width, center.y - half_height);
+    let max = Vec2::new(center.x + half_width, center.y + half_height);
     frame.push_primitive(
         VIEW_RECTANGLE_LAYER,
         RenderPrimitive::Polygon(RenderPolygon {
