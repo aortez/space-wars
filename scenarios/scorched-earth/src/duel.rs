@@ -266,6 +266,7 @@ impl Duel {
                 health: engine_rapier::tank::FULL_HEALTH,
                 armor: armor::armor(),
                 frame: Default::default(),
+                reloaded_at: 0,
                 next_shot: if config.course.is_some() {
                     u64::MAX
                 } else if config.two_player
@@ -364,10 +365,12 @@ impl Duel {
         }
     }
     pub(crate) fn is_cpu_controlled(&self, player: usize) -> bool {
-        if self.external_seats[player].is_some() || self.grass_experiment().is_some() {
-            return false;
-        }
-        self.config.demo || (!self.config.two_player && player != self.selected)
+        self.external_seats[player].is_none() && self.bot_seat(player)
+    }
+    /// Who owns the seat, independent of which pilot supplied the previous input.
+    pub fn bot_seat(&self, player: usize) -> bool {
+        self.grass_experiment().is_none()
+            && (self.config.demo || (!self.config.two_player && player != self.selected))
     }
     /// Inserts the sprung tank assembly numbered `index`, upright and at rest
     /// with its hull at `position` in the duel's units.
@@ -436,7 +439,7 @@ impl Duel {
             _ => None,
         }
     }
-    pub(crate) fn fighting(&self) -> bool {
+    pub fn fighting(&self) -> bool {
         self.tanks.iter().all(|t| t.health > 0.0)
     }
     /// Leave the surviving tank available to explore a trial after a collapse.
@@ -482,7 +485,8 @@ impl Duel {
             return;
         }
         self.launch(physics, player, true);
-        self.tanks[player].next_shot = self.tick + cannon::RELOAD_TICKS;
+        self.tanks[player].reloaded_at = self.tick + cannon::RELOAD_TICKS;
+        self.tanks[player].next_shot = self.tanks[player].reloaded_at;
     }
     /// How many of `player`'s shells are in flight.
     pub(crate) fn shells_of(&self, player: usize) -> usize {
@@ -755,18 +759,9 @@ impl Duel {
         self.step_water(physics);
         self.impact_events.clear();
         self.contact_events.clear();
-        let drives_effective = std::array::from_fn(|player| {
-            self.external_seats[player].map_or(drives_in[player], |sc| {
-                if self.config.cpu_driving || !self.config.demo {
-                    sc.drive.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                }
-            })
-        });
         let drives = self.prepare_driving(
             physics,
-            drives_effective,
+            drives_in,
             override_axis,
             ground_checks,
             support_checks,
@@ -986,6 +981,7 @@ impl Duel {
                         && other_owner != shell.owner
                         && shell.cpu_shot
                         && other_cpu
+                        && self.is_cpu_controlled(shell.owner)
                         && (shell.age < other_age
                             || (shell.age == other_age && shell.owner != self.config.first_to_fire))
                     {

@@ -8,7 +8,7 @@ cargo run --locked --release -p engine-client -- --scenario scorched-earth --see
 
 This first playable slice of [#25](https://github.com/aortez/space-wars/issues/25)
 puts two physical tanks on seeded hills with downward gravity. Drive into position,
-aim and fire at the opponent, or undermine its footing. The CPU repositions and
+aim and fire at the opponent, or undermine its footing. The default scripted CPU repositions and
 stops to shoot on a five-second cadence when it has stable footing. When a
 tank reaches zero health, the guns fall silent. A shell already in flight
 can still destroy the winner and turn the result into a draw. **Reset**
@@ -555,6 +555,31 @@ The inspection and live fire trials keep the original clipping behavior.
 Return to the [ordinary duel](#when-a-clipping-takes-root-353) to see
 loose runners take root.
 
+## Saved tank pilots
+
+Scorched Earth reads the [Clock tank library](design/clock-tanks-brain.md)
+at launch. With a compatible saved pilot, select **Neural** on the
+bottom-right button to fight it. Press **V** to watch both tanks fight.
+**NN** and the pilot's name appear above a neural tank. **Tab** trades
+places with the other pilot in solo play. Joining with a second controller
+gives both tanks to players.
+
+**Mix** adds scripted opponents to the pool. **Neural** picks only saved
+pilots. With one saved brain, each tank gets its own memory. With several,
+the two seats get consecutive pilots in name order. **R** repeats the
+pairing on the same hills with fresh memories. A different seed changes
+the starting point in the roster. **CPU stationary** also stops neural
+driving while leaving aim, power and fire under the pilot's control.
+
+Clock's **Scripted** setting hides **Mix** and **Neural** unless a named
+brain or environment override enables them. With `--config-dir DIR`,
+both games read saved brains from `DIR/training/creature-brains`. To pick
+a specific saved brain for both games, set `SPACEWARS_CLOCK_TANK_BRAIN` to its slug.
+Use `neural` for the full roster or `scripted` to disable saved pilots.
+With no compatible `tank_polar_v3` brains, the original six CPU choices
+remain available. Courses, terrain trials and plant experiments keep
+their usual controls.
+
 ## Controls
 
 | Action | Keyboard | Controller |
@@ -596,16 +621,18 @@ goal's current action, actual/desired speed and used retries. Changing driver
 or switching to manual preserves the goal's history; Reset starts a fresh run.
 
 **Angular** is the initial dirt choice. **Demo** controls both tanks with the
-selected CPU policy. The playable default is **Learning + move**; the bottom-right
-button cycles **Sweep → Learning → Learning + move → Learning + dodge →
-Plotting + move → Plotting + dodge**, restarting the same seed for comparison. The headless default retains the
-original seeded sweep.
+selected pilots. The default scripted pilot is **Learning + move**. The
+bottom-right button cycles **Sweep → Learning → Learning + move → Learning + dodge →
+Plotting + move → Plotting + dodge** and adds **Mix → Neural** when
+saved pilots are available. Each change restarts the same seed for comparison.
+The headless default retains the original seeded sweep.
 The tanks fire by the engine's shared tank cannon (`engine_rapier::cannon`),
 and Scorched is the testbed for its rules. Power is muzzle speed, 12–48 world
 units/s, and a host's wider field raises the top power with the square root of
 its width. Elevation ranges from 5° to 85° above the horizontal. A cannon
-reloads for 1.25 seconds after each shot, and the CPUs wait 5 seconds between
-theirs. At most 8 shells fly at once, 4 of them from one tank, and a shell
+reloads for 1.25 seconds after each shot. Scripted pilots wait five seconds
+between shots and stagger their first shots. Taking over a tank keeps any
+remaining cannon reload and drops the script's extra wait. At most 8 shells fly at once, 4 of them from one tank, and a shell
 expires after 10 seconds. A shell starts where something stands in the barrel
 and passes through its own tank for its first 8 ticks. The barrel holds its
 aim as the hull turns, so it moves as its pivot does, and the shell leaves

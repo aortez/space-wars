@@ -109,6 +109,7 @@ default-filter = '''
         | test(=stations::remote_seats::remote_watching_streams_frames_layout_panels_leave_return_and_host_exit)
         | test(=stations::stations_require_approval_and_track_three_clients_across_page_changes)
         | test(=terrain_lab::scorched_earth_launch_pause_restart_and_both_renderers)
+        | test(=terrain_lab::scorched_earth_loads_a_clock_pilot_from_the_selected_config_directory)
         | test(=terrain_lab::terrain_grains_launch_pause_restart_and_both_renderers)
         | test(=terrain_lab::terrain_lab_launch_pause_restart_and_both_renderers)
     )

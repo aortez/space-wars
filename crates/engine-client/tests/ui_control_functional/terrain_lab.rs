@@ -21,6 +21,71 @@ fn scorched_earth_launch_pause_restart_and_both_renderers() {
     run_terrain_passes("scorched-earth", "winit-software", &["software"]);
 }
 
+#[test]
+#[ignore = "requires a display and an isolated client"]
+fn scorched_earth_loads_a_clock_pilot_from_the_selected_config_directory() {
+    use engine_agent::creature_brains::{CreatureBrainEntry, CreatureBrainOrigin, save_compressed};
+    use engine_common::{CreatureTask, brain_controls::BrainBinding};
+    use spacewars_ai::c3::C3Genome;
+    use spacewars_control::{InputButton, InputPressRequest};
+
+    let mut settings = engine_common::Settings::default();
+    settings.creature_brains.clock_tank_brain = Some("pine-test".into());
+    run_functional_test_with_settings(
+        "scorched-pilots",
+        "winit-software",
+        42,
+        Some(settings),
+        |harness| {
+            let ready = harness.wait_until_ready();
+            let entry = CreatureBrainEntry::new(
+                "pine-test",
+                CreatureBrainOrigin {
+                    name: "Pine test".into(),
+                    task: CreatureTask::ClockTank,
+                    source_run_id: None,
+                    generation: None,
+                    recipe: None,
+                    notes: None,
+                },
+                C3Genome::random_for_binding(41, 0, BrainBinding::tank()),
+            )
+            .unwrap();
+            let library = harness.run_path().join("config/training/creature-brains");
+            save_compressed(&library, &entry, false).unwrap();
+            let selection = harness.activate_until_scenario("scorched-earth", ready);
+            harness.activate_guarded("launcher.start", &selection);
+            let state = harness.wait_for(
+                UiStatePredicate {
+                    screen: Some(UiScreen::Gameplay),
+                    scenario: Some("scorched-earth".into()),
+                    revision_after: Some(selection.revision),
+                },
+                TRANSITION_TIMEOUT,
+            );
+            let solo = performance::wait_status(harness, |s| {
+                s.get("scorched_t2_brain").is_some_and(|v| v == "pine-test")
+            });
+            assert_eq!(solo["scorched_t1_brain"], "human");
+            let demo = InputPressRequest::new(&state, InputButton::RightShoulder);
+            harness
+                .client
+                .input_press_before(&demo, Instant::now() + Duration::from_secs(4))
+                .unwrap();
+            performance::wait_status(harness, |s| {
+                ["scorched_t1_brain", "scorched_t2_brain"]
+                    .into_iter()
+                    .all(|key| {
+                        s.get(key).is_some_and(|v| v == "pine-test")
+                            && s.get(&format!("{key}_decisions"))
+                                .and_then(|n| n.parse::<u64>().ok())
+                                .is_some_and(|n| n >= 10)
+                    })
+            });
+        },
+    );
+}
+
 pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
     run_terrain_passes(scenario, "winit-femtovg", &["first", "raster"]);
 }

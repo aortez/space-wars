@@ -37,6 +37,7 @@ pub mod grass;
 mod hillside;
 pub mod host;
 mod material;
+pub mod pilot;
 mod render;
 mod response;
 mod roof;
@@ -160,6 +161,9 @@ struct Tank {
     /// ended the tank.
     health: f32,
     next_shot: u64,
+    /// The mechanical reload ends here. A scripted pilot can plan to wait longer.
+    #[serde(skip)]
+    reloaded_at: u64,
     shots: u64,
     /// The hull's armor, whose integrity sets `health`.
     #[serde(skip)]
@@ -252,6 +256,8 @@ pub struct Duel {
 pub struct ScorchedState {
     physics: PhysicsWorld,
     duel: Duel,
+    /// None when the client has no compatible saved tanks.
+    pilot_mode: Option<engine_common::ClockTankBrainMode>,
 }
 
 impl std::ops::Deref for ScorchedState {
@@ -317,7 +323,11 @@ impl ScorchedState {
         duel.driving = std::array::from_fn(|i| {
             driving::TankDrive::new(physics.motion(duel.tanks[i].body).unwrap().position)
         });
-        let mut state = Self { physics, duel };
+        let mut state = Self {
+            physics,
+            duel,
+            pilot_mode: None,
+        };
         if state.config.course == Some(DrivingCourse::Rubble) {
             state.release_course_rubble();
         }
@@ -341,9 +351,14 @@ impl ScorchedState {
         }
         self.config.two_player = enabled;
         if enabled {
+            for slot in 0..2 {
+                self.duel.set_external_seat(slot, None);
+            }
             self.config.demo = false;
             self.selected = 0;
-            if self.config.course.is_none() {
+            if self.ordinary_duel() {
+                self.release_scripted_waits();
+            } else if self.config.course.is_none() {
                 for tank in &mut self.duel.tanks {
                     tank.next_shot = tank.next_shot.min(self.duel.tick);
                 }
@@ -359,7 +374,9 @@ impl ScorchedState {
     }
     fn rebuild_preserving_labels(&mut self) {
         let labels = std::mem::take(&mut self.duel.seat_labels);
+        let pilot_mode = self.pilot_mode;
         *self = Self::new(self.config, self.seed);
+        self.pilot_mode = pilot_mode;
         self.duel.seat_labels = labels;
     }
     fn advance(&mut self, drive: f32) {
@@ -460,12 +477,14 @@ impl ScorchedState {
             Command::Select => {
                 if !self.config.two_player && self.config.course.is_none() {
                     self.selected = 1 - self.selected;
+                    self.release_scripted_waits();
                 }
                 self.clear_driving_input();
             }
             Command::Demo => {
                 self.clear_driving_input();
                 self.config.demo = !self.config.demo;
+                self.release_scripted_waits();
                 if self.config.hillside || self.config.roof {
                     self.rebuild_preserving_labels();
                 } else if self.config.bombardment_seconds > 0
@@ -642,7 +661,7 @@ impl ScorchedState {
                 self.clear_driving_input();
             }
             Command::CpuAim => {
-                self.config.next_cpu();
+                self.next_pilot();
                 self.rebuild_preserving_labels();
             }
             Command::Course => {
@@ -680,6 +699,27 @@ impl Scenario for ScorchedScenario {
         TickModel::FixedTimestep { hz: FIXED_HZ }
     }
     fn step(state: &mut Self::State, actions: &[Action], dt: Duration) -> StepResult {
+        Self::step_with_pilots(state, actions, dt, |_| [None; 2])
+    }
+    fn observe(state: &Self::State) -> Observation {
+        state
+            .duel
+            .observe_with_grass(&state.physics, state.grass.as_deref())
+    }
+    fn render_frame(state: &Self::State) -> RenderFrame {
+        state.render_view(800., 480.)
+    }
+}
+
+impl ScorchedScenario {
+    /// Resolve the two optional neural seats after handling this tick's input.
+    /// A missing decision leaves the scripted CPU in charge.
+    pub fn step_with_pilots(
+        state: &mut ScorchedState,
+        actions: &[Action],
+        dt: Duration,
+        pilots: impl FnOnce(&ScorchedState) -> [Option<engine_common::brain_controls::TankControls>; 2],
+    ) -> StepResult {
         if dt.is_zero() {
             state.previous = Controls::default();
             state.clear_driving_input();
@@ -782,6 +822,18 @@ impl Scenario for ScorchedScenario {
         {
             state.set_two_player(true);
         }
+        // Decide from one snapshot, once ownership is settled, before either
+        // player has fired or moved. No stale controls on the handoff tick.
+        if state.pilot_mode.is_some() {
+            let seats = pilots(state);
+            for (slot, controls) in seats.into_iter().enumerate() {
+                let controls = controls
+                    .filter(|_| state.pilot_seat(slot))
+                    .map(SeatControls::from);
+                state.duel.set_external_seat(slot, controls);
+            }
+            state.release_scripted_waits();
+        }
         if controls.drive == 0.0 {
             state.manual_drive_armed = true;
         }
@@ -840,13 +892,5 @@ impl Scenario for ScorchedScenario {
         state.previous = controls;
         state.advance(manual_drive);
         StepResult::default()
-    }
-    fn observe(state: &Self::State) -> Observation {
-        state
-            .duel
-            .observe_with_grass(&state.physics, state.grass.as_deref())
-    }
-    fn render_frame(state: &Self::State) -> RenderFrame {
-        state.render_view(800., 480.)
     }
 }

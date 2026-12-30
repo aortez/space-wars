@@ -11,6 +11,7 @@ use engine_common::{CreatureTask, brain_controls::BodyProfile};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub(crate) const ENV_CLOCK_DUCK_BRAIN: &str = "SPACEWARS_CLOCK_DUCK_BRAIN";
 pub(crate) const ENV_CLOCK_CROW_BRAIN: &str = "SPACEWARS_CLOCK_CROW_BRAIN";
@@ -72,11 +73,26 @@ impl LiveBrainRoster {
     /// Deterministically selects which neural driver (or `None` for a scripted
     /// personality in `"mix"` mode) owns visit `visit_index`.
     pub(crate) fn select_visit(&self, seed: u64, visit_index: u64) -> Option<usize> {
+        self.select_with_mix(seed, visit_index, self.include_scripted)
+    }
+
+    pub(crate) fn includes_scripted(&self) -> bool {
+        self.include_scripted
+    }
+
+    /// The standalone pilot button can switch between the same roster with
+    /// or without scripted seats without reloading the library.
+    pub(crate) fn select_with_mix(
+        &self,
+        seed: u64,
+        visit_index: u64,
+        mixed: bool,
+    ) -> Option<usize> {
         let neural = self.drivers.len();
         if neural == 0 {
             return None;
         }
-        let total = if self.include_scripted {
+        let total = if mixed {
             neural + SCRIPTED_MIX_SLOTS
         } else {
             neural
@@ -86,7 +102,82 @@ impl LiveBrainRoster {
     }
 }
 
+pub(crate) fn resolve_tank_roster(
+    library_dir_override: Option<&std::path::Path>,
+    override_spec: Option<&str>,
+    mode: engine_common::ClockTankBrainMode,
+) -> Option<LiveBrainRoster> {
+    let effective = override_spec.or_else(|| mode.roster_spec());
+    if let Some(dir) = library_dir_override {
+        resolve_live_roster_with_dir(
+            Some(dir),
+            effective,
+            None,
+            CreatureTask::ClockTank,
+            BodyProfile::tank(),
+        )
+    } else {
+        resolve_live_roster(
+            effective,
+            ENV_CLOCK_TANK_BRAIN,
+            CreatureTask::ClockTank,
+            BodyProfile::tank(),
+        )
+    }
+}
+
+/// Recent fire and damage signals for one live seat. Each pilot starts with
+/// a clean history, even when taking over a tank in the middle of a fight.
+#[derive(Default)]
+pub(crate) struct TankHistory {
+    last_shots: u64,
+    last_shot_tick: Option<u64>,
+    last_health: Option<f32>,
+    last_hit_tick: Option<u64>,
+}
+
+impl TankHistory {
+    pub(crate) fn taking_over(shots: u64) -> Self {
+        Self {
+            last_shots: shots,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn sample(&mut self, tick: u64, telemetry: Option<(u64, f32)>) -> (u64, u64) {
+        if let Some((shots, health)) = telemetry {
+            if shots > self.last_shots {
+                self.last_shots = shots;
+                self.last_shot_tick = Some(tick);
+            }
+            if self
+                .last_health
+                .is_some_and(|previous| health + 0.5 < previous)
+            {
+                self.last_hit_tick = Some(tick);
+            }
+            self.last_health = Some(health);
+        }
+        (
+            self.last_shot_tick.map_or(300, |t| tick.saturating_sub(t)),
+            self.last_hit_tick.map_or(180, |t| tick.saturating_sub(t)),
+        )
+    }
+}
+
+// The launcher can load scenarios on another thread. Bind its library to
+// the same directory as settings.toml before starting any scenario.
+static CLIENT_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn init_library(config_dir: &Path) {
+    CLIENT_LIBRARY.get_or_init(|| creature_brains::library_dir(&config_dir.join("training")));
+}
+
 pub(crate) fn library_dir() -> Option<PathBuf> {
+    if let Some(dir) = CLIENT_LIBRARY.get() {
+        return Some(dir.clone());
+    }
+
     crate::settings::config_dir()
         .ok()
         .map(|dir| creature_brains::library_dir(&dir.join("training")))
