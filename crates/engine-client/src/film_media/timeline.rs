@@ -401,6 +401,18 @@ pub fn summarize_beat(beat: &StageBeat) -> String {
                 resolved.as_str()
             )
         }
+        StageBeat::Sfx {
+            sound,
+            volume,
+            pitch,
+            wait,
+        } => {
+            let wait_str = if *wait { ", wait=true" } else { "" };
+            format!(
+                "sfx {} (vol={volume:.2}, pitch={pitch:.2}{wait_str})",
+                sound.as_str()
+            )
+        }
         StageBeat::Wait {
             condition, label, ..
         } => format!(
@@ -576,5 +588,16 @@ mod tests {
             ease_seconds: 0.6,
         };
         assert_eq!(summarize_beat(&bare_wide), "camera wide (0.60s)");
+
+        let sfx = StageBeat::Sfx {
+            sound: spacewars_control::StageSfxKind::Thunder,
+            volume: 1.0,
+            pitch: 0.9,
+            wait: true,
+        };
+        assert_eq!(
+            summarize_beat(&sfx),
+            "sfx thunder (vol=1.00, pitch=0.90, wait=true)"
+        );
     }
 }

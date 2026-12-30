@@ -33,6 +33,7 @@ use crate::render::{self, Viewport};
 use engine_client::film_media::audio::{CaptionTimeline, Narrator, SIM_HZ, seconds_to_sim_ticks};
 use engine_client::film_media::bubbles::{BubbleHost, BubbleScheduler};
 use engine_client::film_media::encode::VideoEncoder;
+use engine_client::film_media::sfx;
 
 const DEFAULT_CLOCK_START_TIME: StageClockTime = StageClockTime {
     hour: 20,
@@ -638,6 +639,11 @@ impl StageWorld {
         self.timeline.drain_until_tick()
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_audio(&self) -> bool {
+        self.timeline.has_audio()
+    }
+
     pub(crate) fn scenario(&self) -> &HostedScenario {
         &self.scenario
     }
@@ -847,6 +853,29 @@ impl StageWorld {
                 self.dirty_since_last_emit = true;
                 Ok(())
             }
+            StageBeat::Sfx {
+                sound,
+                volume,
+                pitch,
+                wait,
+            } => {
+                let pcm: Arc<[i16]> = Arc::from(sfx::synthesize_sfx_pcm16(*sound, *volume, *pitch));
+                let projected_end = self.timeline.project_sfx_end(self.video_tick, pcm.len());
+                if projected_end > self.max_video_ticks {
+                    return Err(format!(
+                        "script exceeded max_duration_seconds ({:.1}s)",
+                        self.script.max_duration_seconds
+                    ));
+                }
+                let end_tick = self.timeline.schedule_sfx_shared(self.video_tick, pcm);
+                self.dirty_since_last_emit = true;
+                if *wait {
+                    while self.video_tick < end_tick {
+                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                    }
+                }
+                Ok(())
+            }
             StageBeat::Say {
                 actor,
                 text,
@@ -858,7 +887,7 @@ impl StageWorld {
                 hold_seconds,
             } => {
                 if *wait && voice.is_some() && self.script.narration.enabled {
-                    let ready_tick = self.timeline.drain_until_tick();
+                    let ready_tick = self.timeline.speech_drain_tick();
                     while self.video_tick < ready_tick {
                         self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
                     }
@@ -1088,7 +1117,7 @@ impl StageWorld {
 
         let duration_seconds = self.total_frames as f64 / f64::from(self.script.fps);
         let ok = failure.is_none();
-        let has_audio = self.script.narration.enabled && self.timeline.has_audio();
+        let has_speech_audio = self.script.narration.enabled && self.timeline.has_speech_audio();
         let result = FilmResult {
             schema_version: STAGE_PLAY_SCHEMA_VERSION,
             ok,
@@ -1098,8 +1127,8 @@ impl StageWorld {
             width: self.script.width,
             height: self.script.height,
             fps: self.script.fps,
-            narrated: has_audio,
-            narration_backend: has_audio.then(|| narrator.backend_label()).flatten(),
+            narrated: has_speech_audio,
+            narration_backend: has_speech_audio.then(|| narrator.backend_label()).flatten(),
             narration_voice: self
                 .script
                 .narration
@@ -1367,6 +1396,26 @@ fn execute_instant_beat(
                 &scene,
                 &live_panes,
             )
+        }
+        StageBeat::Sfx {
+            sound,
+            volume,
+            pitch,
+            wait,
+        } => {
+            if *wait {
+                return Err("sfx beat inside parallel cannot set wait=true".into());
+            }
+            let pcm: Arc<[i16]> = Arc::from(sfx::synthesize_sfx_pcm16(*sound, *volume, *pitch));
+            let projected_end = timeline.project_sfx_end(video_tick, pcm.len());
+            if projected_end > max_video_ticks {
+                return Err(format!(
+                    "script exceeded max_duration_seconds ({:.1}s)",
+                    script.max_duration_seconds
+                ));
+            }
+            timeline.schedule_sfx_shared(video_tick, pcm);
+            Ok(())
         }
         other => Err(format!(
             "unexpected non-instant beat {:?} in instant executor",
@@ -2214,5 +2263,147 @@ mod tests {
                 .any(|(id, t)| id == "clock.lamp:left" && t == "...")),
             "empty-audio fallback should still display the speech bubble during its silent hold"
         );
+    }
+
+    #[test]
+    fn sfx_drains_without_narration_and_overlaps_following_voiced_say() {
+        // 1. Narration disabled + non-blocking SFX still drains to SFX tail, produces
+        //    real mixed WAV audio, and keeps `narrated == false`.
+        let mut sfx_only = StagePlayScript::example_clock_play();
+        sfx_only.title_card_seconds = 0.0;
+        sfx_only.fps = 30;
+        sfx_only.max_duration_seconds = 10.0;
+        sfx_only.narration.enabled = false;
+        sfx_only.beats = vec![StageBeat::Sfx {
+            sound: spacewars_control::StageSfxKind::Rimshot,
+            volume: 0.9,
+            pitch: 1.0,
+            wait: false,
+        }];
+        let mut sink = RecordingSink::default();
+        let mut narrator = MockNarrator {
+            samples_per_clip: 0,
+        };
+        let out = run_stage_script(&sfx_only, &mut sink, &mut narrator).unwrap();
+        assert!(out.result.ok);
+        assert!(
+            !out.result.narrated,
+            "SFX-only script with narration disabled must keep narrated=false"
+        );
+        assert!(out.timeline.has_audio());
+        assert!(!out.timeline.has_speech_audio());
+        assert!(
+            out.result.sim_ticks >= 46,
+            "drain must cover full 0.78s rimshot (~47 ticks), got {}",
+            out.result.sim_ticks
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("sfx-only.wav");
+        out.timeline
+            .write_mixed_wav(&wav, out.result.total_frames, sfx_only.fps)
+            .unwrap();
+        let wav_bytes = std::fs::read(&wav).unwrap();
+        assert!(wav_bytes.len() > 44 + 10_000);
+
+        // 2. Non-blocking 1.6s Thunder followed immediately by blocking 0.5s voiced Say:
+        //    speech starts right at tick 0 (overlapping Thunder!) rather than waiting 1.6s.
+        let mut overlap = StagePlayScript::example_clock_play();
+        overlap.title_card_seconds = 0.0;
+        overlap.fps = 30;
+        overlap.max_duration_seconds = 10.0;
+        overlap.narration.enabled = true;
+        overlap.narration.pad_seconds = 0.0;
+        overlap.beats = vec![
+            StageBeat::Sfx {
+                sound: spacewars_control::StageSfxKind::Thunder,
+                volume: 0.9,
+                pitch: 1.0,
+                wait: false,
+            },
+            StageBeat::Say {
+                actor: "clock.lamp:left".into(),
+                text: "Storm!".into(),
+                ttl_ms: 2000,
+                style: spacewars_control::SpeechBubbleStyle::Shout,
+                voice: Some("espeak:en-us".into()),
+                rate_wpm: None,
+                wait: true,
+                hold_seconds: None,
+            },
+        ];
+        let mut overlap_sink = RecordingSink::default();
+        let mut overlap_narrator = MockNarrator {
+            samples_per_clip: 11_025, // 0.5s = 30 ticks
+        };
+        let overlap_out =
+            run_stage_script(&overlap, &mut overlap_sink, &mut overlap_narrator).unwrap();
+        assert!(overlap_out.result.ok);
+        assert!(overlap_out.result.narrated);
+        // Frame 1 (t ~ 0.033s) already shows the "Storm!" bubble because Say was NOT stalled by Thunder!
+        assert!(
+            overlap_sink.actor_speech_snapshots[..5]
+                .iter()
+                .any(|a| a.iter().any(|(_, text)| text == "Storm!")),
+            "blocking Say must overlap trailing non-blocking Thunder SFX instead of waiting 1.6s"
+        );
+        // Total duration drains to full 1.6s thunder (~96 ticks), NOT 1.6 + 0.5 = 2.1s (~126 ticks)!
+        assert!(
+            overlap_out.result.sim_ticks >= 95 && overlap_out.result.sim_ticks <= 102,
+            "expected overlapping Thunder+Say to finish around 96 ticks (1.6s), got {}",
+            overlap_out.result.sim_ticks
+        );
+
+        // B1 regression: odd-tick `sad_trombone` (87 ticks = 1.45s exact) must fit an
+        // exact 1.45s max_duration_seconds budget (single), exact 2.90s budget (two back-to-back),
+        // and exact 1.45s overlay drain budget without drifting by +1 tick.
+        let mut exact_single = StagePlayScript::example_clock_play();
+        exact_single.title_card_seconds = 0.0;
+        exact_single.fps = 60;
+        exact_single.max_duration_seconds = 1.45;
+        exact_single.narration.enabled = false;
+        exact_single.beats = vec![StageBeat::Sfx {
+            sound: spacewars_control::StageSfxKind::SadTrombone,
+            volume: 0.85,
+            pitch: 1.0,
+            wait: true,
+        }];
+        let mut sink_single = RecordingSink::default();
+        let out_single = run_stage_script(&exact_single, &mut sink_single, &mut narrator).unwrap();
+        assert!(out_single.result.ok, "{:?}", out_single.result.failure);
+        assert_eq!(out_single.result.sim_ticks, 87);
+
+        let mut exact_double = exact_single.clone();
+        exact_double.max_duration_seconds = 2.90;
+        exact_double.beats = vec![
+            StageBeat::Sfx {
+                sound: spacewars_control::StageSfxKind::SadTrombone,
+                volume: 0.85,
+                pitch: 1.0,
+                wait: true,
+            },
+            StageBeat::Sfx {
+                sound: spacewars_control::StageSfxKind::SadTrombone,
+                volume: 0.85,
+                pitch: 1.0,
+                wait: true,
+            },
+        ];
+        let mut sink_double = RecordingSink::default();
+        let out_double = run_stage_script(&exact_double, &mut sink_double, &mut narrator).unwrap();
+        assert!(out_double.result.ok, "{:?}", out_double.result.failure);
+        assert_eq!(out_double.result.sim_ticks, 174);
+
+        let mut exact_overlay = exact_single.clone();
+        exact_overlay.beats = vec![StageBeat::Sfx {
+            sound: spacewars_control::StageSfxKind::SadTrombone,
+            volume: 0.85,
+            pitch: 1.0,
+            wait: false,
+        }];
+        let mut sink_overlay = RecordingSink::default();
+        let out_overlay =
+            run_stage_script(&exact_overlay, &mut sink_overlay, &mut narrator).unwrap();
+        assert!(out_overlay.result.ok, "{:?}", out_overlay.result.failure);
+        assert_eq!(out_overlay.result.sim_ticks, 87);
     }
 }

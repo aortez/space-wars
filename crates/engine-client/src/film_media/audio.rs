@@ -1818,14 +1818,34 @@ struct CaptionEvent {
     start_video_tick: u64,
     subtitle_end_video_tick: u64,
     pcm: Option<Arc<[i16]>>,
+    is_speech: bool,
 }
 
-/// Unified subtitle + narration/dialogue audio scheduler operating in 60 Hz
-/// video timeline ticks (`video_tick = title_card_ticks + sim_tick`).
+/// Transparent soft-knee limiter for mixed PCM16 sums: exact 1:1 passthrough
+/// up to ±28,000, smoothly saturating asymptotically into ±32,767 when
+/// overlapping SFX and speech combine past headroom so mixes never harsh-clip.
+pub(crate) fn soft_limit_i16(sum: i32) -> i16 {
+    const KNEE: i32 = 28_000;
+    const HEADROOM: f64 = 4_767.0; // 32_767 - 28_000
+    let abs = sum.unsigned_abs();
+    if abs <= KNEE as u32 {
+        return sum as i16;
+    }
+    let excess = f64::from(abs - KNEE as u32);
+    let compressed = (KNEE as f64) + HEADROOM * (excess / (excess + HEADROOM));
+    let mag = compressed.round().min(32_767.0) as i32;
+    if sum < 0 { -mag as i16 } else { mag as i16 }
+}
+
+/// Unified subtitle + narration/dialogue + overlay SFX audio scheduler
+/// operating in 60 Hz video timeline ticks (`video_tick = title_card_ticks + sim_tick`).
 #[derive(Debug, Default)]
 pub struct CaptionTimeline {
     events: Vec<CaptionEvent>,
+    /// Monotonic speech serialization clock (captions + voiced character `say`).
     next_free_tick: u64,
+    /// Latest ending tick across any scheduled overlay SFX clip.
+    sfx_end_tick: u64,
 }
 
 impl CaptionTimeline {
@@ -1833,16 +1853,56 @@ impl CaptionTimeline {
         self.events.len()
     }
 
+    /// Returns `true` when any audio (spoken TTS or procedural SFX) was scheduled.
     pub fn has_audio(&self) -> bool {
         self.events
             .iter()
             .any(|event| event.pcm.as_ref().is_some_and(|p| !p.is_empty()))
     }
 
-    /// Monotonic 60 Hz video tick by which all scheduled captions and speech
-    /// clips have finished playing (including trailing pad).
-    pub fn drain_until_tick(&self) -> u64 {
+    /// Returns `true` when any spoken narration or voiced dialogue clip was scheduled.
+    pub fn has_speech_audio(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| event.is_speech && event.pcm.as_ref().is_some_and(|p| !p.is_empty()))
+    }
+
+    /// Monotonic 60 Hz video tick by which all scheduled spoken captions and
+    /// character dialogue clips have finished (used to serialize blocking speech
+    /// without stalling on trailing overlay SFX).
+    pub fn speech_drain_tick(&self) -> u64 {
         self.next_free_tick
+    }
+
+    /// Monotonic 60 Hz video tick by which all scheduled captions, speech clips,
+    /// and overlay SFX have finished playing (including trailing pad).
+    pub fn drain_until_tick(&self) -> u64 {
+        self.next_free_tick.max(self.sfx_end_tick)
+    }
+
+    /// Computes the end tick that an overlay SFX beat with `sample_count`
+    /// samples would reach when triggered at `now_video_tick`.
+    pub fn project_sfx_end(&self, now_video_tick: u64, sample_count: usize) -> u64 {
+        let clip_ticks = samples_to_sim_ticks_ceil(sample_count).max(1);
+        now_video_tick.saturating_add(clip_ticks)
+    }
+
+    /// Schedules a deterministic procedural SFX clip directly at `now_video_tick`
+    /// (overlaying speech and parallel action without pushing the speech clock),
+    /// returning the 60 Hz video tick when the SFX clip finishes.
+    pub fn schedule_sfx_shared(&mut self, now_video_tick: u64, pcm: Arc<[i16]>) -> u64 {
+        let end_tick = self.project_sfx_end(now_video_tick, pcm.len());
+        if !pcm.is_empty() {
+            self.events.push(CaptionEvent {
+                subtitle: None,
+                start_video_tick: now_video_tick,
+                subtitle_end_video_tick: now_video_tick,
+                pcm: Some(pcm),
+                is_speech: false,
+            });
+            self.sfx_end_tick = self.sfx_end_tick.max(end_tick);
+        }
+        end_tick
     }
 
     /// Computes the `(start_tick, end_tick)` that [`Self::schedule_shared`]
@@ -1950,6 +2010,7 @@ impl CaptionTimeline {
             start_video_tick: start_tick,
             subtitle_end_video_tick: subtitle_end,
             pcm,
+            is_speech: true,
         });
         self.next_free_tick = end_tick;
         end_tick
@@ -1992,6 +2053,7 @@ impl CaptionTimeline {
             start_video_tick: start_tick,
             subtitle_end_video_tick: start_tick,
             pcm: (!pcm.is_empty()).then_some(pcm),
+            is_speech: true,
         });
         self.next_free_tick = end_tick;
         (start_tick, end_tick)
@@ -2021,6 +2083,7 @@ impl CaptionTimeline {
     ) -> Result<usize, String> {
         let exact_samples = samples_for_video_frames(total_frames, fps);
         let mut accum = vec![0i32; exact_samples];
+        let mut active_tracks = vec![0u8; exact_samples];
         for event in &self.events {
             let Some(ref pcm) = event.pcm else {
                 continue;
@@ -2030,16 +2093,27 @@ impl CaptionTimeline {
                 continue;
             }
             let writable = pcm.len().min(exact_samples - start);
-            for (dst, &src) in accum[start..start + writable]
+            for ((dst, count), &src) in accum[start..start + writable]
                 .iter_mut()
+                .zip(active_tracks[start..start + writable].iter_mut())
                 .zip(pcm[..writable].iter())
             {
                 *dst = dst.saturating_add(i32::from(src));
+                *count = count.saturating_add(1);
             }
         }
+        // Apply soft-knee limiting only where multiple tracks overlap so
+        // isolated speech or isolated SFX preserve exact PCM16 peaks.
         let mixed: Vec<i16> = accum
             .into_iter()
-            .map(|sample| sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+            .zip(active_tracks)
+            .map(|(sample, tracks)| {
+                if tracks > 1 {
+                    soft_limit_i16(sample)
+                } else {
+                    sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                }
+            })
             .collect();
         write_pcm16_mono_22050_wav(path, &mixed)?;
         Ok(exact_samples)
@@ -2550,5 +2624,57 @@ time.sleep(30)
             poll_ret > 0 && (pfd.revents & libc::POLLIN) != 0,
             "grandchild {gc_pid} (with SIGTERM ignored before signal) survived terminate_process_tree"
         );
+    }
+
+    #[test]
+    fn sfx_overlays_without_stalling_speech_clock_and_soft_limits_peaks() {
+        let mut tl = CaptionTimeline::default();
+        assert!(!tl.has_audio());
+        assert!(!tl.has_speech_audio());
+
+        // Schedule a 1.0s SFX at tick 60 (ends at tick 120).
+        let sfx_end = tl.schedule_sfx_shared(60, Arc::from(vec![20_000i16; SAMPLE_RATE as usize]));
+        assert_eq!(sfx_end, 120);
+        assert!(tl.has_audio());
+        assert!(!tl.has_speech_audio());
+        assert_eq!(tl.speech_drain_tick(), 0);
+        assert_eq!(tl.drain_until_tick(), 120);
+
+        // Spoken dialogue scheduled at tick 60 starts immediately at tick 60 (overlapping SFX!).
+        let (say_start, say_end) = tl.schedule_dialogue_shared(
+            60,
+            Arc::from(vec![20_000i16; SAMPLE_RATE as usize / 2]),
+            0.0,
+            None,
+        );
+        assert_eq!(say_start, 60);
+        assert_eq!(say_end, 90);
+        assert!(tl.has_speech_audio());
+        assert_eq!(tl.speech_drain_tick(), 90);
+        assert_eq!(tl.drain_until_tick(), 120);
+
+        // Soft limiter passes <= 28_000 bit-for-bit and smoothly compresses 40_000 below 32_767.
+        assert_eq!(soft_limit_i16(28_000), 28_000);
+        assert_eq!(soft_limit_i16(-28_000), -28_000);
+        let compressed = soft_limit_i16(40_000);
+        assert!(compressed > 28_000 && compressed < 32_767);
+        assert_eq!(soft_limit_i16(-40_000), -compressed);
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("mix.wav");
+        tl.write_mixed_wav(&wav, 60, 30).unwrap(); // 2.0s @ 30fps
+        let parsed = parse_pcm16_mono_22050_wav(&fs::read(&wav).unwrap()).unwrap();
+        // At 1.0s (tick 60), both 20_000 speech + 20_000 SFX overlap -> soft-limited cleanly!
+        assert_eq!(parsed[tick_to_sample(60) + 10], compressed);
+        // At 1.75s (tick 105), speech has finished, SFX continues alone -> exact 20_000!
+        assert_eq!(parsed[tick_to_sample(105)], 20_000);
+
+        // Single-track loud speech peaks (32_767) pass through untouched without attenuation.
+        let mut solo = CaptionTimeline::default();
+        solo.schedule_dialogue_shared(0, Arc::from(vec![i16::MAX; 1000]), 0.0, None);
+        let solo_wav = dir.path().join("solo.wav");
+        solo.write_mixed_wav(&solo_wav, 30, 30).unwrap();
+        let solo_parsed = parse_pcm16_mono_22050_wav(&fs::read(&solo_wav).unwrap()).unwrap();
+        assert_eq!(solo_parsed[10], i16::MAX);
     }
 }

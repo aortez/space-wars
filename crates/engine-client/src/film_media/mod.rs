@@ -4,4 +4,5 @@
 pub mod audio;
 pub mod bubbles;
 pub mod encode;
+pub mod sfx;
 pub mod timeline;
