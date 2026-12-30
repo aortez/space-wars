@@ -393,13 +393,14 @@ const SHARED: Population = Owner::Visit
         joints: Owner::Spider.budget().joints,
     });
 
-// Tanks has a separate reservation for chunked terrain and cannot share a
-// visit, the spider or the chess visit. Its larger collider allowance must not
-// relax admissions for the existing visitor/event combinations. Crows perch on
-// the digits above the hills and a spaceling the hills leave behind takes its
-// place as they withdraw, so both keep their reserved room during Tanks.
+// Tanks has a separate reservation for chunked terrain and cannot share the
+// spider or the chess visit. Its larger collider allowance must not relax
+// admissions for the existing visitor/event combinations. Ducks (sharing
+// Tanks' hills or hosting Tanks on their own course), crows perching on the
+// digits, and a spaceling left behind as hills withdraw all keep reserved room.
 const TANKS_CAPACITY: Population = crate::events::tanks::POPULATION
     .plus(FLOOR_BUDGET)
+    .plus(Owner::Visit.budget())
     .plus(Owner::Crow.budget())
     .plus(Owner::Stranded.budget())
     .plus(Owner::Soil.budget())
@@ -495,11 +496,7 @@ pub(crate) fn admits(owners: &[Owner]) -> Result<(), Unavailable> {
         return Err(Unavailable::Residents);
     }
     let tanks = held.contains(&Owner::Event(ClockEventKind::Tanks));
-    if tanks
-        && (held.contains(&Owner::Visit)
-            || held.contains(&Owner::Spider)
-            || held.contains(&Owner::Chess))
-    {
+    if tanks && (held.contains(&Owner::Spider) || held.contains(&Owner::Chess)) {
         return Err(Unavailable::Capacity);
     }
     if !held.contains(&Owner::Crow) {
@@ -512,7 +509,7 @@ pub(crate) fn admits(owners: &[Owner]) -> Result<(), Unavailable> {
         held.push(Owner::Stranded);
     }
     let visit = held.contains(&Owner::Visit);
-    let floor = held.iter().any(|owner| owner.rests()) && !visit;
+    let floor = held.iter().any(|owner| owner.rests()) && (!visit || tanks);
     let floor = if floor {
         FLOOR_BUDGET
     } else {
@@ -1374,7 +1371,9 @@ impl ClockArena {
             return;
         }
         let slabs: Vec<_>;
-        let support = if self.holds(Owner::Visit) {
+        let visit_owns_floor = self.holds(Owner::Visit)
+            && !matches!(event, Some(ActiveEvent::Tanks(tanks)) if tanks.has_own_terrain());
+        let support = if visit_owns_floor {
             None
         } else {
             match event {
@@ -1459,7 +1458,13 @@ impl ClockArena {
         if let Some(fault) = world.identity_fault() {
             panic!("the arena's identities: {fault}");
         }
-        let floor = self.keeps_floor() && !self.holds(Owner::Visit);
+        let visit_has_floor = self.holds(Owner::Visit)
+            && (!self.holds(Owner::Event(ClockEventKind::Tanks))
+                || world.entity_ids().any(|e| {
+                    let v = e.value();
+                    ids::canonical::COURSE.contains(&v) || ids::canonical::HURDLES.contains(&v)
+                }));
+        let floor = self.keeps_floor() && !visit_has_floor;
         for entity in world.entity_ids() {
             let id = entity.value();
             #[cfg(test)]
@@ -1698,6 +1703,7 @@ mod tests {
                 assert_eq!(
                     admits(&[
                         Owner::Event(kind),
+                        Owner::Visit,
                         Owner::Crow,
                         Owner::Stranded,
                         Owner::Soil,
@@ -1705,7 +1711,7 @@ mod tests {
                     ]),
                     Ok(())
                 );
-                for other in [Owner::Visit, Owner::Spider, Owner::Chess] {
+                for other in [Owner::Spider, Owner::Chess] {
                     assert_eq!(
                         admits(&[Owner::Event(kind), other]),
                         Err(Unavailable::Capacity),

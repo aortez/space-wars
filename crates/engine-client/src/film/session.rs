@@ -3487,4 +3487,110 @@ mod tests {
         assert!(actors2.iter().any(|a| a.id == "clock.tank:0"));
         assert!(actors2.iter().any(|a| a.id == "clock.crow:0"));
     }
+
+    #[test]
+    fn stage_session_co_stages_tanks_and_duck_in_both_orders() {
+        // Order 1: Tanks first (with raised hills), then Duck joins on Tanks' hills!
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Tanks Then Duck","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        let (trig, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"trigger","event":"tanks"},
+                    {"type":"trigger","event":"duck"}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig.ok, "{:?}", trig.error);
+
+        // Let hills rise and Duck step through its hill-anchored door.
+        let (ready, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":3.5}"#).unwrap(),
+        );
+        assert!(ready.ok, "{ready:?}");
+        let actors = &ready.scene.as_ref().unwrap().actors;
+        assert!(actors.iter().any(|a| a.id == "clock.tank:0"));
+        assert!(actors.iter().any(|a| a.id == "clock.tank:1"));
+        assert!(actors.iter().any(|a| a.id == "clock.duck"));
+
+        // Directing the Duck to `floor(0)` during Tanks-with-hills must resolve
+        // onto the top of the raised hill, not buried underground at `floor_y`.
+        let (act, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.tank:0","goal":{"directive":"hold","ttl_ms":15000}},
+                    {"type":"direct","actor":"clock.duck","goal":{"directive":"go_to","target":"floor(0)","ttl_ms":15000},"save_lease_as":"duck_hill"},
+                    {"type":"hold","seconds":0.25}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(act.ok, "{:?}", act.error);
+        let duck_actor = act
+            .scene
+            .as_ref()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.duck")
+            .unwrap();
+        let goal_y = duck_actor
+            .current_goal
+            .as_ref()
+            .and_then(|g| g.pos)
+            .map(|p| p[1])
+            .expect("duck goal pos");
+        let floor_y = act
+            .scene
+            .as_ref()
+            .unwrap()
+            .clock
+            .as_ref()
+            .unwrap()
+            .floor_y
+            .unwrap();
+        assert!(
+            goal_y > floor_y + 2.0,
+            "directed Duck floor(0) target must sit on top of raised Tanks hills (goal_y={goal_y:.2}, floor_y={floor_y:.2})"
+        );
+
+        // Order 2: Duck first (with course platforms), then Tanks beams onto Duck's platforms!
+        let mut host2 = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Duck Then Tanks","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start2.ok, "{:?}", start2.error);
+        let (trig2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"trigger","event":"duck"},
+                    {"type":"trigger","event":"tanks"}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(
+            trig2.ok,
+            "same-tick Duck then Tanks staging must succeed: {:?}",
+            trig2.error
+        );
+        let (ready2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":3.5}"#).unwrap(),
+        );
+        assert!(ready2.ok, "{ready2:?}");
+        let actors2 = &ready2.scene.as_ref().unwrap().actors;
+        assert!(actors2.iter().any(|a| a.id == "clock.tank:0"));
+        assert!(actors2.iter().any(|a| a.id == "clock.tank:1"));
+        assert!(actors2.iter().any(|a| a.id == "clock.duck"));
+    }
 }

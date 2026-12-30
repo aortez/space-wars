@@ -440,16 +440,16 @@ fn the_chess_birds_keep_their_scene_from_the_menu_and_the_d_key_still_sends_them
 fn tanks_and_a_players_duck_keep_what_they_hold() {
     let mut state = ready(19);
     choose_now(&mut state, 1, Event(Kind::Tanks));
-    for activity in [
-        PlayDuck(1),
-        PlayDuck(2),
-        Event(Kind::Duck),
-        Event(Kind::Spider),
-    ] {
+    assert_eq!(
+        state.activity_outlook(Event(Kind::Spider)),
+        Outlook::Refused(Refusal::Tanks),
+        "spider still stays excluded from Tanks"
+    );
+    for activity in [PlayDuck(1), PlayDuck(2), Event(Kind::Duck)] {
         assert_eq!(
             state.activity_outlook(activity),
-            Outlook::Refused(Refusal::Tanks),
-            "{activity:?}"
+            Outlook::Ready(Outcome::Join(Kind::Tanks)),
+            "{activity:?} can join a live Tanks duel"
         );
     }
     assert_eq!(
@@ -460,13 +460,15 @@ fn tanks_and_a_players_duck_keep_what_they_hold() {
 
     let mut state = ready(19);
     choose_now(&mut state, 1, PlayDuck(1));
-    for kind in [Kind::Duck, Kind::Tanks] {
-        assert_eq!(
-            state.activity_outlook(Event(kind)),
-            Outlook::Refused(Refusal::PlayerDuck(1)),
-            "{kind:?}"
-        );
-    }
+    assert_eq!(
+        state.activity_outlook(Event(Kind::Duck)),
+        Outlook::Refused(Refusal::PlayerDuck(1)),
+    );
+    assert_eq!(
+        state.activity_outlook(Event(Kind::Tanks)),
+        Outlook::Ready(Outcome::Start),
+        "Tanks can start on the player duck's course"
+    );
     // A visit to the board turned away is kept with why, as for a preview,
     // and a look at the menu keeps nothing.
     let refusal = Refusal::Chess(chess::Refusal::Player);

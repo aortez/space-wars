@@ -134,6 +134,20 @@ impl DuckEvent {
         Some(duck)
     }
 
+    /// An automatic visit reclaiming vacant terrain still held by an active
+    /// shared event (such as `Tanks` fighting on an earlier Duck's course).
+    pub fn rejoin_visit(arena: &mut ClockArena, opacity: f32) -> Option<Self> {
+        let terrain = arena.vacant.take()?;
+        let world = arena.world_mut().expect("leased arena");
+        let mut duck = Self::on_terrain(terrain);
+        duck.arena_claimed = true;
+        duck.preserve_arena_opacity(opacity);
+        if duck.uses_portals() {
+            duck.sync_room_walls(world);
+        }
+        Some(duck)
+    }
+
     pub fn player_finished(&self) -> bool {
         self.phase == EventPhase::Resetting && self.phase_tick >= RESET_TICKS
     }

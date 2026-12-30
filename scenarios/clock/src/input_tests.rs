@@ -55,8 +55,8 @@ fn next_cycles_enabled_events_in_all_profiles_without_changing_preferences() {
     ] {
         let mut state = ready(profile);
         let settings = state.settings();
-        // The spider, Tanks and Chess wait for the duck and the crow, which
-        // visit throughout.
+        // The spider and Chess wait for the duck and the crow, which visit
+        // throughout; Tanks shares the arena with both.
         let enabled: Vec<_> = ClockEventKind::ALL
             .into_iter()
             .filter(|kind| {
@@ -64,7 +64,6 @@ fn next_cycles_enabled_events_in_all_profiles_without_changing_preferences() {
                     && !matches!(
                         kind,
                         ClockEventKind::Spider
-                            | ClockEventKind::Tanks
                             | ClockEventKind::Chess
                             | ClockEventKind::Cocoa
                             | ClockEventKind::Life

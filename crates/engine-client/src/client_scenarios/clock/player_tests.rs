@@ -135,7 +135,6 @@ fn player_duck_is_observable_and_renders_through_both_production_adapters() {
                 .collect::<Vec<_>>(),
             [
                 ClockEventKind::Duck,
-                ClockEventKind::Tanks,
                 ClockEventKind::Chess,
                 ClockEventKind::Cocoa,
                 ClockEventKind::Life,

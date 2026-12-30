@@ -17,6 +17,7 @@ use std::time::Duration;
 
 mod blocks;
 mod crow;
+mod duck;
 
 fn ready(aspect: f32, seed: u64, format: ClockTimeFormat) -> ClockState {
     let mut state = ClockScenario::init(
@@ -118,7 +119,7 @@ fn terrain_fills_the_width_and_transport_stays_below_the_face() {
             Duration::ZERO,
         );
         state.preview_event(ClockEventKind::Tanks);
-        let ground = event(&mut state).ground;
+        let ground = event(&mut state).ground.expect("Tanks own terrain");
         let (min, max) = state
             .arena
             .world()
@@ -457,50 +458,54 @@ fn start_fighting(state: &mut ClockState) {
 }
 
 #[test]
-fn visitors_and_player_ducks_are_excluded_in_both_directions() {
-    for visitor in [ClockEventKind::Duck, ClockEventKind::Spider] {
-        let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
-        state.preview_event(visitor);
-        let before = (
-            state.event_id(),
-            state.duck_state(),
-            state.crow_state(),
-            state.spider_state(),
-        );
-        state.preview_event(ClockEventKind::Tanks);
-        assert!(state.tanks_state().is_none());
-        assert_eq!(
-            before,
-            (
-                state.event_id(),
-                state.duck_state(),
-                state.crow_state(),
-                state.spider_state()
-            )
-        );
-        assert!(state.event_notice.is_some());
-    }
+fn spider_is_excluded_while_ducks_and_crows_share_tanks_in_both_directions() {
+    // Spider remains excluded in both directions.
+    let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
+    state.preview_event(ClockEventKind::Spider);
+    let before = (state.event_id(), state.spider_state());
+    state.preview_event(ClockEventKind::Tanks);
+    assert!(state.tanks_state().is_none());
+    assert_eq!(before, (state.event_id(), state.spider_state()));
+    assert!(state.event_notice.is_some());
+
+    // Automatic Duck + Tanks (Duck first -> Tanks beams onto Duck's platforms).
+    let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
+    state.preview_event(ClockEventKind::Duck);
+    state.preview_event(ClockEventKind::Tanks);
+    assert!(state.duck_state().is_some());
+    assert!(state.tanks_state().is_some());
+    assert!(!tanks(&state).has_own_terrain());
+
+    // Player Duck + Tanks (Player Duck first -> Tanks starts on player's course).
     let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
     state.toggle_player_duck(1);
     let session = state.player_duck_session();
     state.preview_event(ClockEventKind::Tanks);
     assert_eq!(state.player_duck_session(), session);
-    assert!(state.tanks_state().is_none());
+    assert!(state.tanks_state().is_some());
+    assert!(!tanks(&state).has_own_terrain());
+
+    // Tanks first -> Spider refused; Duck, player Duck, and Crow all join cleanly!
+    let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
+    state.preview_event(ClockEventKind::Tanks);
+    let before = state.tanks_state();
+    state.preview_event(ClockEventKind::Spider);
+    assert!(state.spider_state().is_none());
+    assert_eq!(state.tanks_state(), before);
+
+    state.preview_event(ClockEventKind::Crow);
+    assert!(state.crow_state().is_some());
+    assert_eq!(state.tanks_state(), before);
+
+    state.preview_event(ClockEventKind::Duck);
+    assert!(state.duck_state().is_some());
+    assert_eq!(state.tanks_state(), before);
 
     let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
     state.preview_event(ClockEventKind::Tanks);
     let before = state.tanks_state();
-    for visitor in [ClockEventKind::Duck, ClockEventKind::Spider] {
-        state.preview_event(visitor);
-        assert_eq!(state.tanks_state(), before);
-    }
     state.toggle_player_duck(1);
-    assert!(state.player_duck_session().is_none());
-    assert_eq!(state.tanks_state(), before);
-
-    // Crows share Tanks' arena in both start orders without replacing Tanks.
-    state.preview_event(ClockEventKind::Crow);
-    assert!(state.crow_state().is_some());
+    assert!(state.player_duck_session().is_some());
     assert_eq!(state.tanks_state(), before);
 }
 

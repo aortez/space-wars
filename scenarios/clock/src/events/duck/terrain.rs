@@ -26,6 +26,12 @@ pub(crate) struct ArenaTerrain {
     pub(super) responsive_floor: Option<ResponsiveFloor>,
     // A joined Falling keeps its original two banks and side walls.
     pub(crate) drain_floor: Option<DrainGeometry>,
+    // A Duck joining a live Tanks fight walks directly on Tanks' raised hills
+    // without inserting slabs of its own; stores `[left_door_y, right_door_y]`
+    // anchored to the live hill surface at each wall edge.
+    pub(super) tanks_terrain: Option<[f32; 2]>,
+    // Exact hill height under the Duck's spawn point while joining Tanks.
+    pub(super) tanks_spawn_y: Option<f32>,
 }
 
 impl ArenaTerrain {
@@ -69,6 +75,8 @@ impl ArenaTerrain {
             soil_navigation_owners: Vec::new(),
             responsive_floor: None,
             drain_floor: None,
+            tanks_terrain: None,
+            tanks_spawn_y: None,
         }
     }
 
@@ -82,10 +90,30 @@ impl ArenaTerrain {
         {
             let top = self.layout.floor_y + course.surfaces[portals.entrance.surface].height;
             Vec2::new(portals.entrance.x, top + self.radius * 1.05)
+        } else if self.tanks_terrain.is_some() {
+            let local_x = self.radius * 6.0;
+            let top = self
+                .tanks_spawn_y
+                .unwrap_or_else(|| self.door_floor(local_x));
+            Vec2::new(local_x, top + self.radius * 1.05)
         } else {
             Vec2::new(self.radius * 6.0, self.layout.floor_y + self.radius * 1.05)
         };
         self.render_position(course_pos)
+    }
+
+    pub fn uses_tanks_terrain(&self) -> bool {
+        self.tanks_terrain.is_some()
+    }
+
+    pub fn sync_tanks_doors(&mut self, left_y: f32, right_y: f32, spawn_y: Option<f32>) -> bool {
+        let next = [left_y, right_y];
+        let moved = self.tanks_terrain.is_none_or(|prev| {
+            (prev[0] - next[0]).abs() > 0.05 || (prev[1] - next[1]).abs() > 0.05
+        });
+        self.tanks_terrain = Some(next);
+        self.tanks_spawn_y = spawn_y;
+        moved
     }
 
     pub fn panels_mut(&mut self) -> Option<&mut ResponsiveFloor> {
@@ -121,6 +149,9 @@ impl ArenaTerrain {
     /// slabs or the hurdle layout. A drain-joined visit never needs this,
     /// because Falling's banks are already in the world it adopted.
     pub(super) fn insert_bodies(&self, world: &mut PhysicsWorld) {
+        if self.tanks_terrain.is_some() {
+            return;
+        }
         let pit = self.obstacles[1];
         let floor = self.layout.floor_y;
         let geometry = if let Some(responsive) = &self.responsive_floor {
@@ -220,6 +251,9 @@ impl ArenaTerrain {
                 .find(|(min, max)| min.x <= x && x <= max.x)
                 .map(|(_, max)| max.y);
         }
+        if self.tanks_terrain.is_some() {
+            return None;
+        }
         // The course and the hurdles run from 0 to `width` and are mirrored
         // by `direction`, as `insert_bodies` places them.
         let local = x * self.direction + self.width * 0.5;
@@ -249,6 +283,10 @@ impl ArenaTerrain {
     }
 
     pub fn door_floor(&self, local_x: f32) -> f32 {
+        if let Some([left_y, right_y]) = self.tanks_terrain {
+            let screen_x = self.render_position(Vec2::new(local_x, 0.0)).x;
+            return if screen_x < 0.0 { left_y } else { right_y };
+        }
         self.responsive_floor
             .as_ref()
             .map_or(self.layout.floor_y, |floor| {

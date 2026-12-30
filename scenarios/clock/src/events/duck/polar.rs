@@ -8,7 +8,7 @@ use engine_rapier::world::polar::{
 impl DuckEvent {
     /// Course order, independent of which edge the duck entered from.
     pub(super) fn wall_targets(&self) -> [Vec2; 3] {
-        let at = |x| self.render_position(Vec2::new(x, self.layout.floor_y + self.radius));
+        let at = |x| self.render_position(Vec2::new(x, self.terrain.door_floor(x) + self.radius));
         [
             at(3. * self.radius),
             at(self.width - 3. * self.radius),

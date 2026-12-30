@@ -153,72 +153,78 @@ impl Duel {
             config.demo = false;
             config.bombardment_seconds = 0;
         }
-        let field = if let Some(scene) = landscape {
-            scene.terrain()
-        } else if let Some(course) = config.course {
-            course.terrain()
-        } else if config.roof {
-            roof::terrain()
-        } else if config.hillside {
-            hillside::terrain(seed)
-        } else if config.drop_height.is_some() {
-            drop_test::floor()
-        } else if config.undercut {
-            bank::terrain()
+        let (mut terrain, mut initial_cells) = if placement.no_terrain && landscape.is_none() {
+            (Vec::new(), 0u64)
         } else {
-            Terrain::generate(
-                placement.terrain_width,
-                FIELD_HEIGHT,
-                CELL_SIZE * placement.scale,
-                vec![Material {
-                    id: DIRT,
-                    hardness: 100,
-                }],
-                |c| {
-                    let x = (c.x as f32 + 0.5 - placement.terrain_width as f32 * 0.5) * CELL_SIZE;
-                    let y = (c.y as f32 + 0.5 - FIELD_HEIGHT as f32 * 0.5) * CELL_SIZE;
-                    if y <= placement.hill(x, seed) {
-                        DIRT
+            let field = if let Some(scene) = landscape {
+                scene.terrain()
+            } else if let Some(course) = config.course {
+                course.terrain()
+            } else if config.roof {
+                roof::terrain()
+            } else if config.hillside {
+                hillside::terrain(seed)
+            } else if config.drop_height.is_some() {
+                drop_test::floor()
+            } else if config.undercut {
+                bank::terrain()
+            } else {
+                Terrain::generate(
+                    placement.terrain_width,
+                    FIELD_HEIGHT,
+                    CELL_SIZE * placement.scale,
+                    vec![Material {
+                        id: DIRT,
+                        hardness: 100,
+                    }],
+                    |c| {
+                        let x =
+                            (c.x as f32 + 0.5 - placement.terrain_width as f32 * 0.5) * CELL_SIZE;
+                        let y = (c.y as f32 + 0.5 - FIELD_HEIGHT as f32 * 0.5) * CELL_SIZE;
+                        if y <= placement.hill(x, seed) {
+                            DIRT
+                        } else {
+                            MaterialId::VOID
+                        }
+                    },
+                )
+                .expect("bounded hill field")
+            };
+            let initial_cells = field
+                .cells()
+                .iter()
+                .filter(|c| c.material != MaterialId::VOID)
+                .count() as u64;
+            let geometry = TerrainGeometry::with_surface(&field, TerrainSurface::Interpolated);
+            let assembly = TerrainAssembly::insert(
+                physics,
+                placement.ground(),
+                BodySpec {
+                    kind: if landscape.and_then(Landscape::arena).is_some() {
+                        BodyKind::KinematicPosition
                     } else {
-                        MaterialId::VOID
-                    }
+                        BodyKind::Fixed
+                    },
+                    position: placement.origin,
+                    ..Default::default()
+                },
+                &field,
+                &geometry,
+                TerrainSpec {
+                    surface: TerrainSurface::Interpolated,
+                    ..Default::default()
                 },
             )
-            .expect("bounded hill field")
-        };
-        let mut initial_cells = field
-            .cells()
-            .iter()
-            .filter(|c| c.material != MaterialId::VOID)
-            .count() as u64;
-        let geometry = TerrainGeometry::with_surface(&field, TerrainSurface::Interpolated);
-        let assembly = TerrainAssembly::insert(
-            physics,
-            placement.ground(),
-            BodySpec {
-                kind: if landscape.and_then(Landscape::arena).is_some() {
-                    BodyKind::KinematicPosition
-                } else {
-                    BodyKind::Fixed
-                },
-                position: placement.origin,
-                ..Default::default()
-            },
-            &field,
-            &geometry,
-            TerrainSpec {
-                surface: TerrainSurface::Interpolated,
-                ..Default::default()
-            },
-        )
-        .expect("valid ground");
-        let ground = TerrainFragment {
-            id: placement.ground(),
-            hash: field.hash(),
-            terrain: field,
-            geometry,
-            assembly,
-            edited_chunks: Vec::new(),
+            .expect("valid ground");
+            let ground = TerrainFragment {
+                id: placement.ground(),
+                hash: field.hash(),
+                terrain: field,
+                geometry,
+                assembly,
+                edited_chunks: Vec::new(),
+            };
+            (vec![ground], initial_cells)
         };
         let mut running_gear = Vec::with_capacity(2);
         let tanks = std::array::from_fn(|index| {
@@ -251,6 +257,8 @@ impl Duel {
                     } else {
                         -8.0
                     }
+                } else if let Some(ys) = placement.spawn_y {
+                    ys[index]
                 } else {
                     placement.hill(x, seed) + 2.0
                 },
@@ -282,7 +290,6 @@ impl Duel {
                 shots: 0,
             }
         });
-        let mut terrain = vec![ground];
         if let Some(height) = config.drop_height {
             let clump = drop_test::clump(physics, height);
             initial_cells += clump

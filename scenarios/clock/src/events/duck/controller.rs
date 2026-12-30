@@ -332,6 +332,41 @@ impl Controller {
         }
     }
 
+    /// Simple hill- and tank-aware traversal for scripted automatic Ducks
+    /// walking on live Tanks terrain (no authored course slabs). Uses the exact
+    /// same gait, jump, and energy rules as every other Duck controller.
+    pub fn decide_free_terrain(
+        &mut self,
+        observed: Observation,
+        exit_visible: bool,
+        obstacle_ahead: bool,
+        width: f32,
+        radius: f32,
+    ) -> Command {
+        let wall = radius * 3.0;
+        if exit_visible {
+            self.direction = 1.0;
+            self.behavior = ClockDuckBehavior::Exiting;
+        } else {
+            if observed.position.x >= width - wall {
+                self.direction = -1.0;
+            } else if observed.position.x <= wall {
+                self.direction = 1.0;
+            }
+            self.behavior = ClockDuckBehavior::Running;
+        }
+        let jump = observed.grounded && (observed.blocked || obstacle_ahead);
+        Command {
+            gait: if self.energy > 0.35 {
+                Gait::Run
+            } else {
+                Gait::Walk
+            },
+            direction: self.direction,
+            jump,
+        }
+    }
+
     pub fn decide(
         &mut self,
         observed: Observation,

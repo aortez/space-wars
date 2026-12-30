@@ -172,7 +172,6 @@ impl ClockState {
             && (matches!(
                 kind,
                 ClockEventKind::Duck
-                    | ClockEventKind::Tanks
                     | ClockEventKind::Chess
                     | ClockEventKind::Cocoa
                     | ClockEventKind::Santa
@@ -232,10 +231,6 @@ impl ClockState {
             || self.sheep_active()
             || self.calendar_active()
         {
-            return;
-        }
-        if self.event_kind() == Some(ClockEventKind::Tanks) {
-            self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
             return;
         }
         // The birds at the chess board make room for a player: they pack up
@@ -299,9 +294,6 @@ impl ClockState {
         if self.sheep_active() {
             return ActivityOutlook::Refused(Refusal::Sheep);
         }
-        if self.event_kind() == Some(ClockEventKind::Tanks) {
-            return ActivityOutlook::Refused(Refusal::Tanks);
-        }
         if let Some(visit) = &self.chess_visit {
             return ActivityOutlook::Refused(Refusal::ChessVisit {
                 packing: visit.packing(),
@@ -341,7 +333,10 @@ impl ClockState {
         ActivityOutlook::Ready(
             if vacant
                 || event.joins_into_arena()
-                || matches!(kind, ClockEventKind::Rain | ClockEventKind::NightSky)
+                || matches!(
+                    kind,
+                    ClockEventKind::Rain | ClockEventKind::NightSky | ClockEventKind::Tanks
+                )
             {
                 Outcome::Join(kind)
             } else if EVENT_CATALOG[kind as usize].uses_floor() {

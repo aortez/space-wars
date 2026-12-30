@@ -670,7 +670,6 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
             if matches!(
                 kind,
                 ClockEventKind::Spider
-                    | ClockEventKind::Tanks
                     | ClockEventKind::Chess
                     | ClockEventKind::Cocoa
                     | ClockEventKind::Life

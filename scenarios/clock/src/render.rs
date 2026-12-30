@@ -923,6 +923,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
         if shared
             || shared_mechanics_arena(state).is_some()
             || event.terrain.responsive_floor().is_some()
+            || event.terrain.uses_tanks_terrain()
         {
             duck::render_with_course(
                 frame,

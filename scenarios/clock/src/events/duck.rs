@@ -480,6 +480,96 @@ impl DuckEvent {
         event
     }
 
+    /// Automatic Duck visit joining a live `Tanks` fight directly on Tanks'
+    /// raised hills (no Duck course slabs; side doors track live hill heights).
+    pub fn new_tanks_visit(layout: Layout, seed: u64, door_y: [f32; 2]) -> Self {
+        let mut event = Self::new(layout, seed);
+        event.terrain.tanks_terrain = Some(door_y);
+        event.preserve_arena_opacity(1.0);
+        event
+    }
+
+    /// Player Duck joining a live `Tanks` fight directly on Tanks' raised hills.
+    pub fn new_tanks_player(
+        layout: Layout,
+        seed: u64,
+        session_id: u64,
+        seat: u8,
+        door_y: [f32; 2],
+    ) -> Self {
+        let mut event = Self::with_player(Self::new(layout, seed), session_id, seat);
+        event.terrain.tanks_terrain = Some(door_y);
+        event.preserve_arena_opacity(1.0);
+        event
+    }
+
+    /// Keeps side doorways and spawn height aligned with live Tanks hills as
+    /// they rise, get cratered, or withdraw.
+    pub(crate) fn sync_tanks_terrain(
+        &mut self,
+        arena: &mut ClockArena,
+        door_y: [f32; 2],
+        spawn_y: Option<f32>,
+    ) {
+        let moved = self.terrain.sync_tanks_doors(door_y[0], door_y[1], spawn_y);
+        if moved && let Some(world) = arena.held_mut(Owner::Visit) {
+            self.sync_room_walls(world);
+        }
+    }
+
+    /// Transitions a Duck still visiting on Tanks' hills back onto a clean flat
+    /// Clock floor when Tanks finishes and withdraws.
+    pub(crate) fn leave_tanks_terrain(&mut self, arena: &mut ClockArena) {
+        if !self.terrain.uses_tanks_terrain() {
+            return;
+        }
+        self.terrain.tanks_terrain = None;
+        self.terrain.tanks_spawn_y = None;
+        self.terrain.course = Some(planner::Course::flat_stage(self.width, self.radius));
+        if let Some(world) = arena.held_mut(Owner::Visit) {
+            self.terrain.insert_bodies(world);
+            if let Some(motion) = world.motion(DUCK_BODY) {
+                let min_y = self.layout.floor_y + self.radius * 1.05;
+                if motion.position.y < min_y {
+                    let _ = world.set_pose(
+                        DUCK_BODY,
+                        Vec2::new(motion.position.x, min_y),
+                        motion.angle,
+                        true,
+                    );
+                }
+            }
+            if world
+                .motion(BodyId::new(
+                    PhysicsId::new(canonical::ENTRANCE_WALL.start),
+                    BodyRole::PRIMARY,
+                ))
+                .is_some()
+            {
+                self.sync_room_walls(world);
+            }
+        }
+    }
+
+    /// Called when a Tanks shell hit or blast knocks the Duck so an active
+    /// ledge hang releases immediately instead of pinning it against the blow.
+    pub(crate) fn on_blast_knock(&mut self) {
+        if self.ledge_attached() {
+            self.reset_ledge();
+        }
+    }
+
+    /// World Y height of the Duck's exit doorway floor (`door_floor` at the
+    /// exit side), used by director targets so `exit` aims through raised hill
+    /// doors during Tanks.
+    pub(crate) fn exit_door_y(&self) -> f32 {
+        self.terrain.door_floor(self.width)
+    }
+
+    pub(crate) fn arena_claimed(&self) -> bool {
+        self.arena_claimed
+    }
+
     pub fn set_visit_id(&mut self, visit_id: u64) {
         self.visit_id = visit_id;
     }
@@ -711,7 +801,7 @@ impl DuckEvent {
         debug_assert_eq!(world.gravity().y, -self.movement.gravity);
         world.reserve(count + 2, count + 2, 0);
         self.terrain.insert_bodies(world);
-        if self.uses_portals() || self.player.is_some() {
+        if self.uses_portals() || self.player.is_some() || self.terrain.uses_tanks_terrain() {
             self.sync_room_walls(world);
         }
         world
@@ -781,7 +871,12 @@ impl DuckEvent {
         let mut wall = ColliderSpec::cuboid(collider_id, half_extents.x, half_extents.y);
         wall.local_position = local_offset;
         wall.friction = 0.0;
-        wall.collision_groups = crate::arena::FRAME;
+        // Let birds and Tank shells cross the frame edge without bursting on
+        // the Duck's side containment walls while still bounding the Duck.
+        wall.collision_groups = engine_rapier::world::CollisionGroups::new(
+            u32::MAX,
+            !(crate::arena::BIRDS | scenario_scorched_earth::host::SHELL),
+        );
         assert!(world.insert_body(
             id,
             BodySpec {
@@ -1142,7 +1237,7 @@ impl DuckEvent {
     /// The character's decisions and drive this tick, up to the arena's step.
     /// Returns whether a ledge moved it instead of its controller.
     fn run(&mut self, world: &mut PhysicsWorld, pools: &[Pool]) -> bool {
-        world.clear_forces();
+        world.clear_body_forces(DUCK_BODY);
         self.water_report = match (&self.buoyant, pools) {
             (Some(hull), pools) if !pools.is_empty() => hull
                 .apply_pool_forces(world, pools, BuoyancyConfig::default(), f64::from(DT))
@@ -1275,6 +1370,38 @@ impl DuckEvent {
             self.controller
                 .decide_water(observed, self.water_report.submerged_fraction, context)
                 .unwrap_or_else(|| self.controller.decide_course(observed, context))
+        } else if self.terrain.uses_tanks_terrain() {
+            let world_dir = self.controller.facing() * screen;
+            let obstacle_ahead = world
+                .cast_ray(
+                    motion.position + Vec2::new(0.0, self.radius * 0.2),
+                    Vec2::new(world_dir, 0.0),
+                    engine_rapier::world::RayCastOptions {
+                        max_distance: self.radius * 2.4,
+                        collision_groups: engine_rapier::world::CollisionGroups::new(
+                            u32::MAX,
+                            !(crate::arena::BIRDS
+                                | scenario_scorched_earth::host::SHELL
+                                | scenario_scorched_earth::host::SCENERY),
+                        ),
+                        exclude_entity: Some(DUCK_ENTITY),
+                        ..Default::default()
+                    },
+                )
+                .is_some_and(|hit| {
+                    let v = hit.collider.entity.value();
+                    !canonical::ENTRANCE_WALL.contains(&v)
+                        && !canonical::FAR_WALL.contains(&v)
+                        && !canonical::FLAPS.contains(&v)
+                        && hit.normal.y < 0.7
+                });
+            self.controller.decide_free_terrain(
+                observed,
+                self.exit_visible(),
+                obstacle_ahead,
+                self.width,
+                self.radius,
+            )
         } else {
             self.controller
                 .decide(observed, &self.terrain.obstacles, self.width, self.radius)
@@ -1522,7 +1649,7 @@ impl DuckEvent {
         // brain lease never leaves an invisible wall behind the open door flap.
         if self.phase == EventPhase::Exiting
             && self.exit_visible()
-            && self.player.is_some()
+            && (self.player.is_some() || self.terrain.uses_tanks_terrain())
             && !self.uses_portals()
             && let Some(world) = arena.held_mut(Owner::Visit)
         {
@@ -1576,6 +1703,7 @@ impl DuckEvent {
                     || position.y
                         < if self.terrain.responsive_floor.is_some()
                             || self.terrain.drain_floor.is_some()
+                            || self.terrain.uses_tanks_terrain()
                         {
                             self.layout.bounds_min.y - self.radius
                         } else {

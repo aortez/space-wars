@@ -35,6 +35,9 @@ impl Ground<'_> {
         physics: &mut PhysicsWorld,
         plans: Vec<(usize, PreparedRelease)>,
     ) -> Result<(), Refusal> {
+        if plans.is_empty() || self.terrain.is_empty() {
+            return Ok(());
+        }
         let ground = self.terrain[0].id;
         let mut grains = 0;
         let mut fragments = 0;
@@ -362,7 +365,7 @@ impl Duel {
     }
 
     pub(super) fn fracture_impacts(&mut self, physics: &mut PhysicsWorld) {
-        if !self.material_ids_available() {
+        if self.terrain.is_empty() || !self.material_ids_available() {
             return;
         }
         if self.loose.config().impact_fracture.is_none() {
@@ -397,7 +400,7 @@ impl Duel {
     ) {
         use engine_rapier::terrain::{ImpactFractureConfig, SlumpCommit};
         let scale = self.placement.scale;
-        if !self.material_ids_available() {
+        if self.terrain.is_empty() || !self.material_ids_available() {
             return;
         }
         let capacity = MAX_TERRAIN_FRAGMENTS.saturating_sub(self.terrain.len() - 1);
@@ -449,7 +452,7 @@ impl Duel {
     }
 
     pub(super) fn fracture_banks(&mut self, physics: &mut PhysicsWorld) {
-        if !self.material_ids_available() {
+        if self.terrain.is_empty() || !self.material_ids_available() {
             return;
         }
         if self.loose.config().cohesion.is_none() {
@@ -477,7 +480,7 @@ impl Duel {
     }
 
     pub(super) fn slump(&mut self, physics: &mut PhysicsWorld) {
-        if !self.material_ids_available() {
+        if self.terrain.is_empty() || !self.material_ids_available() {
             return;
         }
         let capacity = MAX_TERRAIN_FRAGMENTS.saturating_sub(self.terrain.len() - 1);

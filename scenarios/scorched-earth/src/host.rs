@@ -141,6 +141,13 @@ pub struct Placement {
     pub terrain_width: u32,
     /// Native horizontal landing positions on the generated hill.
     pub spawn_x: [f32; 2],
+    /// Optional native vertical landing positions (relative to `origin`).
+    /// Required when `no_terrain` is true so tanks spawn directly over host
+    /// geometry instead of the generated hill curve.
+    pub spawn_y: Option<[f32; 2]>,
+    /// When true, the duel inserts no chunked dirt hills of its own and fights
+    /// directly on the host's existing fixed surfaces.
+    pub no_terrain: bool,
     /// Shell retirement bounds, relative to `origin`, enclosing the hill field.
     pub bounds: Bounds,
     pub available: Budget,
@@ -156,6 +163,8 @@ impl Placement {
             scale: 1.0,
             terrain_width: FIELD_WIDTH,
             spawn_x: [-27.0, 27.0],
+            spawn_y: None,
+            no_terrain: false,
             bounds: Bounds {
                 min: Vec2::new(-100.0, -50.0),
                 max: Vec2::new(100.0, f32::MAX),
@@ -220,8 +229,13 @@ impl Placement {
     }
 
     pub fn landing_positions(&self, seed: u64) -> [Vec2; 2] {
-        self.spawn_x
-            .map(|x| self.point_to_world(Vec2::new(x, self.hill(x, seed) + 2.0)))
+        std::array::from_fn(|i| {
+            let x = self.spawn_x[i];
+            let y = self
+                .spawn_y
+                .map_or_else(|| self.hill(x, seed) + 2.0, |ys| ys[i]);
+            self.point_to_world(Vec2::new(x, y))
+        })
     }
 }
 
@@ -429,6 +443,10 @@ impl HostedDuel {
             || placement.spawn_x.iter().any(|x| {
                 !x.is_finite() || x.abs() > placement.terrain_width as f32 * CELL_SIZE * 0.5 - 2.0
             })
+            || (placement.no_terrain && placement.spawn_y.is_none())
+            || placement
+                .spawn_y
+                .is_some_and(|ys| ys.iter().any(|y| !y.is_finite()))
             || placement.spawn_x[1] - placement.spawn_x[0] < 8.0
             || !placement.origin.x.is_finite()
             || !placement.origin.y.is_finite()

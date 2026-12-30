@@ -618,7 +618,11 @@ impl ActiveEvent {
     /// player duck can join beside it (deliberate Duck previews still replace
     /// the active event under Clock's normal preview rule).
     pub fn leases_visit_arena(&self) -> bool {
-        self.shares_visit_arena() && !matches!(self, Self::NightSky(_))
+        match self {
+            Self::NightSky(_) => false,
+            Self::Tanks(event) => !event.has_own_terrain(),
+            _ => self.shares_visit_arena(),
+        }
     }
 
     /// Whether a player who joins this event brings it into the arena, so
@@ -698,6 +702,7 @@ impl ActiveEvent {
                 event.join_player(arena, seed, session, seat)
             }
             Self::Meltdown(event) => event.join_player(arena, layout, seed, session, seat),
+            Self::Tanks(event) => event.join_player(arena, layout, seed, session, seat),
             _ => None,
         }
     }
@@ -709,7 +714,7 @@ impl ActiveEvent {
             Self::Santa(event) => event.release(arena),
             Self::CountingSheep(event) => event.release(arena),
             Self::NightSky(event) => event.release(arena),
-            Self::Tanks(event) => event.release(arena),
+            Self::Tanks(event) => event.release(player, arena),
             Self::Aquarium(event) => event.release(player, arena),
             Self::Falling(event) => event.release(player, arena),
             Self::Explosion(event) | Self::Coins(event) => event.release(player, arena),

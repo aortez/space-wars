@@ -94,10 +94,17 @@ impl Duel {
                 },
             );
             let fixed_terrain = hit.is_some_and(|hit| {
-                self.terrain.iter().any(|fragment| {
-                    fragment.id == hit.collider.entity
-                        && physics.body_kind(fragment.assembly.body()) == Some(BodyKind::Fixed)
-                })
+                if self.terrain.is_empty() {
+                    physics
+                        .collider_body(hit.collider)
+                        .and_then(|body| physics.body_kind(body))
+                        == Some(BodyKind::Fixed)
+                } else {
+                    self.terrain.iter().any(|fragment| {
+                        fragment.id == hit.collider.entity
+                            && physics.body_kind(fragment.assembly.body()) == Some(BodyKind::Fixed)
+                    })
+                }
             });
             if !fixed_terrain {
                 return Some("loose firing footing");
