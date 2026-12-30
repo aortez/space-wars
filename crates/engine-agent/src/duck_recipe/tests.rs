@@ -542,3 +542,66 @@ fn curriculum_primary_fitness_outranks_review_exits_and_review_breaks_primary_ex
     let roundtrip: Fitness = serde_json::from_str(&json).unwrap();
     assert_eq!(roundtrip, plain);
 }
+
+#[test]
+fn review_fitness_ranks_exits_ahead_of_worse_side_sub_milestones_without_changing_primary() {
+    let score = |exits, crossings, gaps, gap_reached, progress, ticks| Score {
+        exits,
+        crossings,
+        gaps,
+        gap_reached,
+        progress,
+        ticks,
+    };
+
+    // Tied 4/4 primary clears: a 1/2 review clearer that dies early on the other
+    // review parity must outrank a 0/2 walker that dies later on both parities.
+    let review_walker = merged_with_review(
+        [[score(2, 0, 0, 0, 0, 10178), score(2, 0, 0, 0, 0, 10434)]],
+        [[score(0, 4, 2, 1, 742, 1412), score(0, 4, 2, 1, 746, 1435)]],
+    );
+    let one_side_review_clear = merged_with_review(
+        [[score(2, 0, 0, 0, 0, 10092), score(2, 0, 0, 0, 0, 10092)]],
+        [[score(0, 2, 0, 1, 125, 576), score(1, 0, 0, 0, 0, 5301)]],
+    );
+    let better_failing_side_review_clear = merged_with_review(
+        [[score(2, 0, 0, 0, 0, 10092), score(2, 0, 0, 0, 0, 10092)]],
+        [[score(0, 3, 0, 0, 200, 700), score(1, 0, 0, 0, 0, 5301)]],
+    );
+    let balanced_two_side_review_clear = merged_with_review(
+        [[score(2, 0, 0, 0, 0, 10000), score(2, 0, 0, 0, 0, 10000)]],
+        [[score(1, 0, 0, 0, 0, 5000), score(1, 0, 0, 0, 0, 5000)]],
+    );
+    let lopsided_two_review_clears = merged_with_review(
+        [[score(2, 0, 0, 0, 0, 10000), score(2, 0, 0, 0, 0, 10000)]],
+        [[score(0, 4, 2, 1, 900, 1500), score(2, 0, 0, 0, 0, 9000)]],
+    );
+
+    assert!(
+        one_side_review_clear > review_walker,
+        "1/2 review clear must beat 0/2 review walker with more worse-side zones"
+    );
+    assert!(
+        better_failing_side_review_clear > one_side_review_clear,
+        "among 1/2 review clearers, advancing the failing review side still wins"
+    );
+    assert!(
+        balanced_two_side_review_clear > lopsided_two_review_clears,
+        "balanced 1/1 review clears must still beat lopsided 0/2 review clears"
+    );
+    assert!(
+        lopsided_two_review_clears > better_failing_side_review_clear,
+        "0/2 better-side review clears still outrank 0/1"
+    );
+
+    // Primary fitness ordering remains unchanged: worse-side primary milestones
+    // still outrank a one-sided primary clear with fewer worse-side milestones.
+    let primary_balanced_climber =
+        merged([[score(0, 4, 0, 0, 500, 1200), score(0, 4, 0, 0, 500, 1200)]]);
+    let primary_one_sided_clear =
+        merged([[score(0, 2, 0, 0, 125, 600), score(1, 0, 0, 0, 0, 5000)]]);
+    assert!(
+        primary_balanced_climber > primary_one_sided_clear,
+        "primary fitness must preserve worse-side milestone priority"
+    );
+}

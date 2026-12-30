@@ -43,8 +43,8 @@ pub(super) enum ChartView {
     Doors,
     /// Population motor & skill rates over generations (`Skills` or `Motor`).
     Behavior,
-    /// Adaptive 5-arm mutation shares (`fine`, `base`, `explore`, `layer`, `head`)
-    /// with migration and champion-pin ticks.
+    /// Adaptive 8-arm mutation shares (`micro`, `fine`, `base`, `explore`,
+    /// `layer`, `head`, `unit`, `nes`) with migration and champion-pin ticks.
     Mutation,
     /// Raw worse-door lexicographic score terms (`Exits`..`Tick score`).
     Terms,
@@ -795,7 +795,7 @@ pub(super) fn build_view(
         ChartView::Mutation => {
             let any_mut = history.iter().any(|g| g.mutation_arms.is_some());
             let colors: [[u8; 3]; MutationArm::ALL.len()] =
-                [GREEN, MEAN, CORAL, VIOLET, CYAN, CHAMP, COURSE];
+                [NEW, GREEN, MEAN, CORAL, VIOLET, CYAN, CHAMP, COURSE];
             let series: Vec<Series> = (0..MutationArm::ALL.len())
                 .map(|arm_idx| Series {
                     values: chunks
@@ -1072,6 +1072,11 @@ pub(super) fn default_legend(
             ],
         },
         ChartView::Mutation => vec![
+            LegendSpec {
+                label: "Micro",
+                color: NEW,
+                dot: false,
+            },
             LegendSpec {
                 label: "Fine",
                 color: GREEN,
@@ -2076,7 +2081,7 @@ mod tests {
                         wall_jumps_per_visit: 0.0,
                         wall_slide_fraction: 0.0,
                     }),
-                    mutation_arms: Some([0.22, 0.18, 0.10, 0.14, 0.10, 0.12, 0.14]),
+                    mutation_arms: Some([0.10, 0.14, 0.16, 0.10, 0.14, 0.10, 0.12, 0.14]),
                     migrated: g == 25 || g == 50,
                     champion_pinned: g == 12,
                 }
@@ -2132,7 +2137,7 @@ mod tests {
         assert_eq!(motor.series.len(), 4);
         assert!(motor.maximum > 75.0);
 
-        // Mutation view plots all 7 arm shares, the floor guide, and migration/pin bottom ticks.
+        // Mutation view plots all 8 arm shares, the floor guide, and migration/pin bottom ticks.
         let mut_plot = build_view(
             &history,
             ChartView::Mutation,

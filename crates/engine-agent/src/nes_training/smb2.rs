@@ -2716,9 +2716,32 @@ impl NesGameAdapter for Smb2Adapter {
     }
 }
 
+/// Maps `(seed, variant)` onto the 24 title-screen start delays (`0..24`) while
+/// guaranteeing that paired draws (`variant = 0` vs. `variant = 1`) always land
+/// on opposite frame parities.
 fn smb2_title_wait_frames(seed: u64, variant: u8) -> usize {
-    let mixed = seed
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(u64::from(variant).wrapping_mul(1_442_695_040_888_963_407));
-    ((mixed >> 32) % 24) as usize
+    let base = ((seed.wrapping_mul(6_364_136_223_846_793_005) >> 32) % 24) as usize;
+    base ^ usize::from(variant & 1)
+}
+
+#[cfg(test)]
+mod title_wait_tests {
+    use super::smb2_title_wait_frames;
+
+    #[test]
+    fn title_wait_pairs_always_cover_opposite_parities_and_all_delays() {
+        let mut seen_v0 = [false; 24];
+        let mut seen_v1 = [false; 24];
+        for seed in 0..512_u64 {
+            let w0 = smb2_title_wait_frames(seed, 0);
+            let w1 = smb2_title_wait_frames(seed, 1);
+            assert!(w0 < 24 && w1 < 24);
+            assert_ne!(w0, w1, "seed {seed} collided");
+            assert_ne!(w0 & 1, w1 & 1, "seed {seed} shared parity ({w0} vs {w1})");
+            seen_v0[w0] = true;
+            seen_v1[w1] = true;
+        }
+        assert!(seen_v0.iter().all(|&seen| seen));
+        assert!(seen_v1.iter().all(|&seen| seen));
+    }
 }

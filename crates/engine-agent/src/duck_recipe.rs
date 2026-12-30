@@ -174,6 +174,11 @@ impl Score {
     fn milestones(self) -> [u32; 4] {
         [self.exits, self.crossings, self.gaps, self.gap_reached]
     }
+
+    /// Partial milestones achieved before a full clear.
+    fn sub_milestones(self) -> [u32; 3] {
+        [self.crossings, self.gaps, self.gap_reached]
+    }
 }
 impl Add for Score {
     type Output = Self;
@@ -210,10 +215,13 @@ pub struct ScorePair {
 ///
 /// Under auto-curriculum on tier > 0, `worse` and `better` hold only the active
 /// primary tier's paired visits while `review` carries earlier-tier retention
-/// visits. `review` milestones and progress rank strictly after primary-tier
-/// progress (so easy review exits can never veto primary-tier learning) and
-/// strictly before primary speed/survival ticks (so once primary clears tie,
-/// climbing toward or retaining earlier-tier exits beats faster primary ticks).
+/// visits. `review` ranks strictly after primary-tier progress (so easy review
+/// exits can never veto primary-tier learning) and strictly before primary
+/// speed/survival ticks (so once primary clears tie, climbing toward or
+/// retaining earlier-tier exits beats faster primary ticks). Within `review`,
+/// full clears across both sides `(worse.exits, better.exits)` outrank partial
+/// sub-milestones so a genome that clears one review side/parity is not buried
+/// behind non-clearing walkers that die slightly further along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fitness {
@@ -235,8 +243,10 @@ impl Ord for Fitness {
                 f.better.progress,
                 f.review.map(|r| {
                     (
-                        r.worse.milestones(),
-                        r.better.milestones(),
+                        r.worse.exits,
+                        r.better.exits,
+                        r.worse.sub_milestones(),
+                        r.better.sub_milestones(),
                         r.worse.progress,
                         r.better.progress,
                     )
