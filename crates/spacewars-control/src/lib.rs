@@ -44,10 +44,12 @@ pub use play::{
     STAGE_MIN_DURATION_SECONDS, STAGE_MIN_HEIGHT, STAGE_MIN_WAIT_TIMEOUT_SECONDS, STAGE_MIN_WIDTH,
     STAGE_NARRATION_DEFAULT_PAD_SECONDS, STAGE_NARRATION_DEFAULT_VOICE,
     STAGE_NARRATION_DEFAULT_WPM, STAGE_NARRATION_MAX_PAD_SECONDS, STAGE_NARRATION_MAX_WPM,
-    STAGE_NARRATION_MIN_WPM, STAGE_PLAY_SCHEMA_VERSION, STAGE_SUPPORTED_FPS, StageBeat,
-    StageBrainBinding, StageCameraMode, StageClockConfig, StageClockDate, StageClockTime,
-    StageLeaseBinding, StageNarrationConfig, StagePlanetOwnerFilter, StagePlayScript,
-    StageScenarioCapabilities, StageWaitCondition,
+    STAGE_NARRATION_MIN_WPM, STAGE_PLAY_SCHEMA_VERSION, STAGE_SFX_DEFAULT_PITCH,
+    STAGE_SFX_DEFAULT_VOLUME, STAGE_SFX_MAX_IN_PARALLEL, STAGE_SFX_MAX_PITCH, STAGE_SFX_MAX_VOLUME,
+    STAGE_SFX_MIN_PITCH, STAGE_SFX_MIN_VOLUME, STAGE_SUPPORTED_FPS, StageBeat, StageBrainBinding,
+    StageCameraMode, StageClockConfig, StageClockDate, StageClockTime, StageLeaseBinding,
+    StageNarrationConfig, StagePlanetOwnerFilter, StagePlayScript, StageScenarioCapabilities,
+    StageSfxKind, StageWaitCondition,
 };
 pub use scene::{
     DIRECTOR_DEFAULT_TTL_MS, DIRECTOR_MAX_TTL_MS, DIRECTOR_MIN_TTL_MS, DirectorDirective,
