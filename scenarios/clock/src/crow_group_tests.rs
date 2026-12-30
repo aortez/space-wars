@@ -151,9 +151,10 @@ fn crows_leave_one_at_a_time_and_the_last_ends_the_visit_once() {
             assert_eq!(state.crow_state().unwrap().member, remaining[0]);
             assert_eq!(state.event_ready_at_tick(ClockEventKind::Crow), ready_at);
             assert_eq!(state.arena_accounting().released, accounting.released);
-            for kind in [ClockEventKind::Crow, ClockEventKind::Tanks] {
+            for kind in [ClockEventKind::Crow, ClockEventKind::Chess] {
                 assert!(state.event_blocked_by_crow(kind));
             }
+            assert!(!state.event_blocked_by_crow(ClockEventKind::Tanks));
             assert!(state.event_blocked_by_spider(ClockEventKind::Spider));
             assert!(state.automatic_events_suspended());
             let id = state.event_id();

@@ -3,7 +3,8 @@ use super::*;
 pub const BEAM_HALF_WIDTH: f32 = 2.1;
 
 /// What the tanks' below-face lanes and hills need not be clear of: the floor,
-/// the event's own bodies, and a stranded spaceling with its perch, which its
+/// the event's own bodies, crows (whose ground excursions immediately lift off
+/// when Tanks starts), and a stranded spaceling with its perch, which its
 /// beam lifts out as the hills rise. A preview also skips the bodies that
 /// leave when this event replaces the current one.
 fn excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<PhysicsId> {
@@ -14,6 +15,9 @@ fn excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<Physics
             canonical::ARENA_FLOOR.contains(&id.value())
                 || canonical::TANKS.contains(&id.value())
                 || canonical::TANKS_DIGITS.contains(&id.value())
+                || canonical::CROW.contains(&id.value())
+                || canonical::CROW_PERCHES.contains(&id.value())
+                || canonical::CROW_DIGITS.contains(&id.value())
                 || canonical::STRANDED.contains(&id.value())
                 || canonical::STRANDED_THRUSTER.contains(&id.value())
                 || canonical::STRANDED_PERCHES.contains(&id.value())

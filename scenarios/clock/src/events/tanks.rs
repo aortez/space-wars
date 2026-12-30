@@ -9,7 +9,7 @@ use engine_common::{ClockEventKind, ClockTanksRebuildStage as Stage, ClockTanksS
 use engine_core::Vec2;
 use engine_rapier::{
     terrain::{GrainSeed, GrainShape, RadialImpulse, TerrainGrain, TerrainSpec},
-    world::{BodyId, BodyKind, BodyMotion, CollisionGroups, PhysicsId, PhysicsWorld},
+    world::{BodyId, BodyKind, BodyMotion, BodyRole, CollisionGroups, PhysicsId, PhysicsWorld},
 };
 use engine_terrain::{Cell, MaterialId};
 use scenario_scorched_earth::{
@@ -519,7 +519,7 @@ impl TanksEvent {
             Vec2::ZERO,
             0.0,
             &polygons,
-            CollisionGroups::ALL,
+            crate::arena::FRAME,
             &excluded,
         );
         for (cell, (clear, blockers)) in upcoming.into_iter().zip(obstacles) {
@@ -690,6 +690,13 @@ impl TanksEvent {
                         impact.velocity,
                     );
                 }
+                knock_crows_from_impact(
+                    world,
+                    impact.point,
+                    impact.velocity,
+                    impact.collider.entity,
+                    scale,
+                );
             }
         }
         if self.allows_face_breakup() {
@@ -1257,6 +1264,66 @@ impl TanksEvent {
         self.damage.cells(self.layout)
     }
 
+    pub(crate) fn standing_cells(
+        &self,
+    ) -> [Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT] {
+        self.damage.standing()
+    }
+
+    pub(crate) fn sync_crow_perches(
+        &mut self,
+        arena: &mut ClockArena,
+        perches: &[Option<crate::crow::Perch>; crate::crow::PERCH_COLUMNS],
+        crows: &[Option<Vec2>; crate::crow::MAX_CROWS],
+    ) {
+        if let Some(world) = arena.held_mut(OWNER) {
+            self.digits
+                .apply_crow_perches(world, self.layout, perches, crows);
+        }
+    }
+
+    pub(crate) fn clear_crow_perches(&mut self, arena: &mut ClockArena) {
+        if let Some(world) = arena.held_mut(OWNER) {
+            self.digits.clear_crow_perches(world);
+        }
+    }
+
+    /// Live terrain/floor surface height at world `x` during a Tanks duel, or
+    /// `None` if `x` is outside the room, blocked by a tank, or leaves too
+    /// little headroom under the digits for a crow to stand.
+    pub(crate) fn surface_y_at(&self, world: &PhysicsWorld, x: f32) -> Option<f32> {
+        let min_x = self.layout.bounds_min.x + self.layout.frame_width + self.layout.pitch * 0.5;
+        let max_x = self.layout.bounds_max.x - self.layout.frame_width - self.layout.pitch * 0.5;
+        if !(min_x..=max_x).contains(&x) {
+            return None;
+        }
+        let top = digits::bottom(self.layout) - 0.1;
+        let bottom = self.layout.floor_y - 0.5;
+        if top <= bottom {
+            return None;
+        }
+        let hit = world.cast_ray(
+            Vec2::new(x, top),
+            -Vec2::Y,
+            engine_rapier::world::RayCastOptions {
+                max_distance: top - bottom,
+                collision_groups: CollisionGroups::new(
+                    u32::MAX,
+                    !(crate::arena::BIRDS
+                        | 1
+                        | scenario_scorched_earth::host::SHELL
+                        | scenario_scorched_earth::host::SCENERY),
+                ),
+                exclude_entity: Some(digits::BODY),
+                ..Default::default()
+            },
+        )?;
+        let on_ground = hit.collider.entity == self.ground.entity
+            || canonical::ARENA_FLOOR.contains(&hit.collider.entity.value());
+        let headroom = self.layout.pitch * 0.9;
+        (on_ground && hit.distance >= headroom).then_some(hit.point.y)
+    }
+
     pub fn cracks(&self) -> impl Iterator<Item = (Vec2, Vec2, f32)> + '_ {
         self.damage.cracks()
     }
@@ -1324,6 +1391,56 @@ impl TanksEvent {
             survivors: [0, 1].map(|slot| self.survivors.state(slot)),
             rebuild: self.rebuild.as_ref().map(rebuild::Rebuild::state),
         }
+    }
+}
+
+/// How fast a direct cannon shell hit knocks a tough crow tumbling across the
+/// Clock, in the duel's units.
+const CROW_DIRECT_KNOCK_SPEED: f32 = 24.0;
+/// How far a shell burst's gust reaches to shove and startle nearby crows,
+/// matching the spaceling shove radius.
+const CROW_BLAST_REACH: f32 = 10.0;
+/// Peak gust speed at the center of a shell burst on nearby crows.
+const CROW_BLAST_SPEED: f32 = 22.0;
+
+/// Knocks live crows (scripted, C3, or player Joust) when a tank shell strikes
+/// one directly or bursts nearby. Crows are tough and invulnerable, so a hit
+/// sends them tumbling across the stage before their wings catch air again.
+fn knock_crows_from_impact(
+    world: &mut PhysicsWorld,
+    point: Vec2,
+    shell_velocity: Vec2,
+    hit_entity: PhysicsId,
+    scale: f32,
+) {
+    let direct_hit = canonical::CROW.contains(&hit_entity.value());
+    let mut nearby = Vec::new();
+    for entity in canonical::CROW.clone() {
+        let body = BodyId::new(PhysicsId::new(entity), BodyRole::PRIMARY);
+        if world.motion(body).is_none() {
+            continue;
+        }
+        if direct_hit && body.entity == hit_entity {
+            let along = if shell_velocity.length_squared() > 1e-6 {
+                shell_velocity.normalized()
+            } else {
+                Vec2::X
+            };
+            // Carry most of the shell's momentum with an upward pop so perched
+            // crows lift cleanly off their digit instead of grinding into it.
+            let dir = Vec2::new(along.x * 0.85, along.y.max(0.0) * 0.45 + 0.55).normalized();
+            world.apply_velocity_delta(body, dir * (CROW_DIRECT_KNOCK_SPEED * scale), true);
+        } else {
+            nearby.push(body);
+        }
+    }
+    if !nearby.is_empty() {
+        RadialImpulse {
+            center: point,
+            radius: CROW_BLAST_REACH * scale,
+            speed: CROW_BLAST_SPEED * scale,
+        }
+        .apply(world, nearby);
     }
 }
 

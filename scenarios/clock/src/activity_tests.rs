@@ -443,8 +443,8 @@ fn tanks_and_a_players_duck_keep_what_they_hold() {
     for activity in [
         PlayDuck(1),
         PlayDuck(2),
-        Event(Kind::Crow),
         Event(Kind::Duck),
+        Event(Kind::Spider),
     ] {
         assert_eq!(
             state.activity_outlook(activity),
@@ -452,6 +452,11 @@ fn tanks_and_a_players_duck_keep_what_they_hold() {
             "{activity:?}"
         );
     }
+    assert_eq!(
+        state.activity_outlook(Event(Kind::Crow)),
+        Outlook::Ready(Outcome::Start),
+        "crows can join a live Tanks duel"
+    );
 
     let mut state = ready(19);
     choose_now(&mut state, 1, PlayDuck(1));

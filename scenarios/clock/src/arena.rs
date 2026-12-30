@@ -394,13 +394,13 @@ const SHARED: Population = Owner::Visit
     });
 
 // Tanks has a separate reservation for chunked terrain and cannot share a
-// visit, the spider, the crow or the chess visit. Its larger collider
-// allowance must not relax admissions for the existing visitor/event
-// combinations. A spaceling its hills leave behind takes its place in the
-// arena as they withdraw, and one stranded earlier is still in its beam as
-// the next fight's hills rise.
+// visit, the spider or the chess visit. Its larger collider allowance must not
+// relax admissions for the existing visitor/event combinations. Crows perch on
+// the digits above the hills and a spaceling the hills leave behind takes its
+// place as they withdraw, so both keep their reserved room during Tanks.
 const TANKS_CAPACITY: Population = crate::events::tanks::POPULATION
     .plus(FLOOR_BUDGET)
+    .plus(Owner::Crow.budget())
     .plus(Owner::Stranded.budget())
     .plus(Owner::Soil.budget())
     .plus(Owner::Fixture(0).budget());
@@ -498,15 +498,15 @@ pub(crate) fn admits(owners: &[Owner]) -> Result<(), Unavailable> {
     if tanks
         && (held.contains(&Owner::Visit)
             || held.contains(&Owner::Spider)
-            || held.contains(&Owner::Crow)
             || held.contains(&Owner::Chess))
     {
         return Err(Unavailable::Capacity);
     }
-    for reserved in [Owner::Crow, Owner::Chess] {
-        if !tanks && !held.contains(&reserved) {
-            held.push(reserved);
-        }
+    if !held.contains(&Owner::Crow) {
+        held.push(Owner::Crow);
+    }
+    if !tanks && !held.contains(&Owner::Chess) {
+        held.push(Owner::Chess);
     }
     if !held.contains(&Owner::Stranded) {
         held.push(Owner::Stranded);
@@ -602,7 +602,7 @@ const FIRST_CROW: u32 = 1 << 1;
 
 /// The collision groups the birds belong to, and nothing else does: one for
 /// each crow a visit may hold.
-const BIRDS: u32 = ((1 << crate::crow::MAX_CROWS) - 1) * FIRST_CROW;
+pub(crate) const BIRDS: u32 = ((1 << crate::crow::MAX_CROWS) - 1) * FIRST_CROW;
 
 /// A bird, the magpie, a bird at the chess board or a visit's first crow: it
 /// meets everything there is but the frame and a visit's later crows.
@@ -1696,10 +1696,16 @@ mod tests {
         for kind in ClockEventKind::ALL {
             if kind == ClockEventKind::Tanks {
                 assert_eq!(
-                    admits(&[Owner::Event(kind), Owner::Soil, Owner::Fixture(0)]),
+                    admits(&[
+                        Owner::Event(kind),
+                        Owner::Crow,
+                        Owner::Stranded,
+                        Owner::Soil,
+                        Owner::Fixture(0),
+                    ]),
                     Ok(())
                 );
-                for other in [Owner::Visit, Owner::Spider, Owner::Crow, Owner::Chess] {
+                for other in [Owner::Visit, Owner::Spider, Owner::Chess] {
                     assert_eq!(
                         admits(&[Owner::Event(kind), other]),
                         Err(Unavailable::Capacity),

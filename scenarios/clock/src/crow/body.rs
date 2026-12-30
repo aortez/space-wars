@@ -235,6 +235,13 @@ impl Perches {
         layout: Layout,
     ) {
         let present = crows_where(crows, |_| true);
+        if world.contains_entity(PhysicsId::new(canonical::TANKS_DIGITS.start)) {
+            // Tanks' solid digit face holds scripted crows directly via
+            // `digits::Solids::apply_crow_perches`, avoiding duplicate perch
+            // colliders that would split loose-block or shell impacts.
+            self.clear(world);
+            return;
+        }
         for (column, ((placed, groups), wanted)) in self
             .placed
             .iter_mut()
@@ -274,9 +281,7 @@ impl Perches {
                 }
             }
             if let Some(perch) = placed {
-                let held = crows_where(crows, |feet| {
-                    feet.y >= perch.feet.y - layout.pitch * HELD_BELOW_TOP
-                });
+                let held = crows_holding_perch(crows, perch.feet, layout);
                 let meets = if held == present {
                     CollisionGroups::ALL
                 } else {
@@ -308,6 +313,18 @@ impl Perches {
     pub fn count(&self) -> usize {
         self.placed.iter().flatten().count()
     }
+}
+
+/// The union of the collision groups of scripted crows whose feet are at or
+/// above `perch_feet`, matching the one-way perch support threshold.
+pub(crate) fn crows_holding_perch(
+    crows: &[Option<Vec2>; MAX_CROWS],
+    perch_feet: Vec2,
+    layout: Layout,
+) -> u32 {
+    crows_where(crows, |feet| {
+        feet.y >= perch_feet.y - layout.pitch * HELD_BELOW_TOP
+    })
 }
 
 /// The union of the collision groups of the visit's crows whose feet, in

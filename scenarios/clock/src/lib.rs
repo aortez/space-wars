@@ -1504,14 +1504,40 @@ impl ClockState {
 
     /// Top lit anchored perch foot positions for digit `slot` (left to right),
     /// matching the physical perch colliders built by [`crow::CrowVisit`].
+    pub(crate) fn active_tanks_standing(
+        &self,
+    ) -> Option<[Option<fonts::CellMask>; DIGIT_SLOT_COUNT]> {
+        match &self.active_event {
+            Some(ActiveEvent::Tanks(tanks)) => Some(tanks.standing_cells()),
+            _ => None,
+        }
+    }
+
     pub fn scene_digit_perches(&self, slot: usize) -> Vec<engine_core::Vec2> {
         let layout = Layout::new(self.config.aspect_ratio);
-        crow::digit_perches(layout, &self.segments, self.event_kind(), slot)
+        crow::digit_perches(
+            layout,
+            &self.segments,
+            self.event_kind(),
+            self.active_tanks_standing(),
+            slot,
+        )
     }
 
     /// Canonical stage floor surface height in meters.
     pub fn scene_floor_y(&self) -> f32 {
         Layout::new(self.config.aspect_ratio).floor_y
+    }
+
+    /// Live walkable ground surface height at world `x` in meters. During
+    /// `Tanks`, resolves against the actual raised terrain or exposed floor
+    /// below the digits (returning `None` when obstructed or out of bounds).
+    pub fn scene_ground_y_at(&self, x: f32) -> Option<f32> {
+        if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event {
+            let world = self.arena.world()?;
+            return tanks.surface_y_at(world, x);
+        }
+        Some(self.scene_floor_y())
     }
 
     /// Holds or releases automatic background Clock event starts while a
@@ -2754,7 +2780,7 @@ impl ClockState {
     pub fn crow_state(&self) -> Option<engine_common::ClockCrowState> {
         self.crow_visit
             .as_ref()
-            .map(|visit| visit.first().diagnostics())
+            .and_then(|visit| visit.diagnostics().into_iter().next())
     }
 
     /// The first crow of the visit that has not left, if a crow visits.
@@ -2861,7 +2887,6 @@ impl ClockState {
         (matches!(
             kind,
             ClockEventKind::Crow
-                | ClockEventKind::Tanks
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Santa
@@ -2879,7 +2904,6 @@ impl ClockState {
         matches!(
             kind,
             ClockEventKind::Duck
-                | ClockEventKind::Crow
                 | ClockEventKind::Spider
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
@@ -3056,6 +3080,9 @@ impl ClockState {
     fn finish_crow_visit(&mut self) {
         if let Some(visit) = self.crow_visit.take() {
             self.last_crow_departures = Some((visit.visit_id(), visit.departed_physically()));
+            if let Some(ActiveEvent::Tanks(tanks)) = &mut self.active_event {
+                tanks.clear_crow_perches(&mut self.arena);
+            }
             self.arena.release(arena::Owner::Crow);
             self.schedule.retire(ClockEventKind::Crow);
             self.sync_event_schedule();
@@ -3315,7 +3342,15 @@ impl ClockState {
         flat_stage: bool,
         entry_right: Option<bool>,
     ) -> bool {
-        if !self.can_trigger_event_kind(kind) {
+        // Explicit director staging may start a timed event (e.g. Tanks) on
+        // the same tick after admitting a resident visitor (e.g. Crow) whose
+        // admission leaves `active_event == None` in `Cooldown`.
+        let staged_admissible = self.can_trigger_event_kind(kind)
+            || (self.heard_the_time()
+                && !self.event_blocked(kind)
+                && self.active_event.is_none()
+                && self.lifecycle() == EventLifecycle::Cooldown);
+        if !staged_admissible {
             self.trigger_event(kind);
             return false;
         }
@@ -3641,6 +3676,7 @@ impl ClockState {
             owners.push(arena::Owner::Crow);
             match self.arena.admit(&owners) {
                 Ok(()) => {
+                    let standing = self.active_tanks_standing();
                     let visit = crow::CrowVisit::new(
                         layout,
                         seed,
@@ -3650,6 +3686,7 @@ impl ClockState {
                         self.config.crow_water_tolerance,
                         &self.segments,
                         self.event_kind(),
+                        standing,
                     );
                     visit.enter(self.arena.claim_resident(arena::Owner::Crow, layout));
                     self.crow_visit = Some(visit);
@@ -4243,29 +4280,31 @@ impl ClockState {
         }
         // Water advances once, then the one duck mechanics world samples only
         // the floor or course basins, never runoff held on digit cells.
-        let water_pools = match &self.active_event {
-            Some(ActiveEvent::Rain(rain)) => {
-                if let Some(duck) = &mut self.duck_visit
-                    && let Some(floor) = rain.responsive_floor()
-                {
-                    duck.terrain.sync_responsive_floor(floor);
+        let visit = {
+            let water_pools = match &self.active_event {
+                Some(ActiveEvent::Rain(rain)) => {
+                    if let Some(duck) = &mut self.duck_visit
+                        && let Some(floor) = rain.responsive_floor()
+                    {
+                        duck.terrain.sync_responsive_floor(floor);
+                    }
+                    rain.floor_pools()
                 }
-                rain.floor_pools()
-            }
-            Some(ActiveEvent::Snow(event)) => event.water.pools(),
-            Some(ActiveEvent::Aquarium(event)) if shared.is_some() => event.water.pools(),
-            Some(ActiveEvent::Meltdown(event)) if shared.is_some() => event.water.pools(),
-            _ => &[],
-        };
-        let visit = match &mut self.duck_visit {
-            Some(duck) => {
-                Some(duck.pre_step(&mut self.arena, water_pools, panels, self.soil.as_mut()))
-            }
-            None => {
-                if self.arena.vacant.is_some() {
-                    events::duck::prepare_vacant(&mut self.arena, panels, self.soil.as_mut());
+                Some(ActiveEvent::Snow(event)) => event.water.pools(),
+                Some(ActiveEvent::Aquarium(event)) if shared.is_some() => event.water.pools(),
+                Some(ActiveEvent::Meltdown(event)) if shared.is_some() => event.water.pools(),
+                _ => &[],
+            };
+            match &mut self.duck_visit {
+                Some(duck) => {
+                    Some(duck.pre_step(&mut self.arena, water_pools, panels, self.soil.as_mut()))
                 }
-                None
+                None => {
+                    if self.arena.vacant.is_some() {
+                        events::duck::prepare_vacant(&mut self.arena, panels, self.soil.as_mut());
+                    }
+                    None
+                }
             }
         };
         // Soil with material is a resident of the arena, which it keeps for
@@ -4296,28 +4335,37 @@ impl ClockState {
             }
         }
         // The crows' perches take the face as the step will find it, and each
-        // crow's body the velocity it chose after the last step.
+        // crow's body the velocity it chose after the last step. During Tanks,
+        // `TANKS_DIGITS` holds scripted crows directly so there is only one
+        // physical collider per digit cell.
+        let tanks_standing = self.active_tanks_standing();
+        let event_kind = self.active_event.as_ref().map(ActiveEvent::kind);
+        let scripted_feet = self
+            .crow_visit
+            .as_ref()
+            .and_then(crow::CrowVisit::scripted_perch_feet);
         if let Some(crow) = &mut self.crow_visit {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Crow)
                 .expect("the crow's claim keeps a world");
-            crow.drive(
-                world,
-                &self.segments,
-                self.active_event.as_ref().map(ActiveEvent::kind),
-            );
+            crow.drive(world, &self.segments, event_kind, tanks_standing);
+        }
+        if let Some(ActiveEvent::Tanks(tanks)) = &mut self.active_event {
+            if let Some(feet) = scripted_feet {
+                let wanted =
+                    crow::perches_with_standing(layout, &self.segments, event_kind, tanks_standing);
+                tanks.sync_crow_perches(&mut self.arena, &wanted, &feet);
+            } else {
+                tanks.clear_crow_perches(&mut self.arena);
+            }
         }
         if let Some(crow) = &mut self.player_crow {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Crow)
                 .expect("the player crow's claim keeps a world");
-            crow.drive(
-                world,
-                &self.segments,
-                self.active_event.as_ref().map(ActiveEvent::kind),
-            );
+            crow.drive(world, &self.segments, event_kind);
         }
         // A stranded spaceling's perch goes where it stands or is going, and
         // its body takes what it does next.
@@ -4434,6 +4482,13 @@ impl ClockState {
         let fixture_left = self.arena_fixtures.len() < fixtures;
         let visit_finished = match (&mut self.duck_visit, visit) {
             (Some(duck), Some(step)) => {
+                let water_pools = match &self.active_event {
+                    Some(ActiveEvent::Rain(rain)) => rain.floor_pools(),
+                    Some(ActiveEvent::Snow(event)) => event.water.pools(),
+                    Some(ActiveEvent::Aquarium(event)) if shared.is_some() => event.water.pools(),
+                    Some(ActiveEvent::Meltdown(event)) if shared.is_some() => event.water.pools(),
+                    _ => &[],
+                };
                 let finished = duck.post_step(&mut self.arena, water_pools, step);
                 if let Some(departure) = duck.take_departure() {
                     self.pending_duck_departures.push(departure);
@@ -4660,6 +4715,7 @@ impl ClockState {
 
     pub(crate) fn crow_ground_available(&self) -> bool {
         self.duck_visit.is_none()
+            && !matches!(self.active_event, Some(ActiveEvent::Tanks(_)))
             && (self.floor.mode() == engine_common::ClockFloorMode::Closed
                 || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
                     && self
@@ -4688,6 +4744,7 @@ impl ClockState {
             return;
         }
         let ground_available = self.crow_ground_available();
+        let standing = self.active_tanks_standing();
         let Some(crow) = &mut self.crow_visit else {
             return;
         };
@@ -4705,11 +4762,11 @@ impl ClockState {
             .held_mut(arena::Owner::Crow)
             .expect("the crow's claim keeps a world");
         if advance {
-            if crow.step(&self.segments, kind, environment, world) {
+            if crow.step(&self.segments, kind, standing, environment, world) {
                 self.finish_crow_visit();
             }
         } else {
-            crow.synchronize(&self.segments, kind, environment, world);
+            crow.synchronize(&self.segments, kind, standing, environment, world);
         }
     }
 

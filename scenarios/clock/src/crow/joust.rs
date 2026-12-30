@@ -407,14 +407,23 @@ pub(crate) struct PlayerCrow {
 }
 
 impl PlayerCrow {
-    pub fn new(
+    #[cfg(test)]
+    pub(crate) fn set_test_air_velocity(&mut self, position: Vec2, velocity: Vec2) {
+        self.position = position;
+        self.velocity = velocity;
+        self.grounded = false;
+        self.phase = Phase::Flying;
+    }
+
+    pub fn new_with_standing(
         layout: Layout,
         session_id: u64,
         player: u8,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT]>,
     ) -> Self {
-        let candidates = super::perches(layout, segments, event);
+        let candidates = super::perches_with_standing(layout, segments, event, standing);
         // Prefer spawning cleanly perched near the center of the top digit
         // silhouette; otherwise start hovering in clear upper airspace.
         let spawn_perch = candidates.iter().flatten().copied().min_by(|a, b| {
@@ -807,8 +816,21 @@ impl PlayerCrow {
         } else {
             let max_air = AIR_MAX_SPEED_PITCHES * self.layout.pitch;
             if move_x.abs() > 1e-4 {
-                self.velocity.x += move_x * AIR_ACCEL_PITCHES * self.layout.pitch * DT;
-                self.velocity.x = self.velocity.x.clamp(-max_air, max_air);
+                let delta_x = move_x * AIR_ACCEL_PITCHES * self.layout.pitch * DT;
+                // Preserve high external knockback momentum (e.g. a tank shell
+                // hit) instead of clamping it down to `max_air` in a single
+                // tick, applying consistent coast drag before opposing
+                // countersteer so weak opposing input always slows faster than
+                // neutral coasting.
+                if self.velocity.x.abs() > max_air {
+                    let prev_sign = self.velocity.x.signum();
+                    self.velocity.x *= (1.0 - AIR_COAST_DRAG * DT).max(0.0);
+                    if delta_x * prev_sign < 0.0 {
+                        self.velocity.x += delta_x;
+                    }
+                } else {
+                    self.velocity.x = (self.velocity.x + delta_x).clamp(-max_air, max_air);
+                }
             } else {
                 self.velocity.x *= (1.0 - AIR_COAST_DRAG * DT).max(0.0);
             }
