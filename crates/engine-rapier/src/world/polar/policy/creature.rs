@@ -56,8 +56,8 @@ pub const CROW_EXTRA_FEATURES: [&str; 10] = [
 
 /// Extra tank-specific hull, wheel, turret, reload, combat-readiness and optional
 /// move/fire order flags appended after `CREATURE_SELF_FEATURES` under the
-/// `tank_polar_v4` schema (`31 + 20 = 51`).
-pub const TANK_EXTRA_FEATURES: [&str; 20] = [
+/// `tank_polar_v5` schema (`31 + 21 = 52`).
+pub const TANK_EXTRA_FEATURES: [&str; 21] = [
     "barrel_world_sin",
     "barrel_world_cos",
     "power_fraction",
@@ -78,6 +78,7 @@ pub const TANK_EXTRA_FEATURES: [&str; 20] = [
     "own_impact_y",
     "own_impact_recently",
     "goal_near_y",
+    "goal_near_x",
 ];
 
 /// Extra spaceling-specific suit, water, executive-order, and physical-hand
@@ -285,12 +286,12 @@ pub struct CreatureObservation {
     /// `goal_is_exit`, `goal_near_x`, `goal_near_y`, `settle_progress`).
     /// Ignored by non-crow encoders.
     pub crow_extras: [f32; CROW_EXTRA_FEATURES.len()],
-    /// Populated for `tank_polar_v4` (`barrel_world_sin`, `barrel_world_cos`,
+    /// Populated for `tank_polar_v5` (`barrel_world_sin`, `barrel_world_cos`,
     /// `power_fraction`, `reload_ready`, `reload_progress`,
     /// `target_health_fraction`, `own_shells_fraction`, `enemy_shells_fraction`,
     /// `last_shot_age`, `took_hit_recently`, `has_move_goal`, `has_fire_target`,
     /// hull pitch sine and cosine, left and right tire contact, the latest
-    /// own impact position and recency, and fine-scale goal height).
+    /// own impact position and recency, and fine-scale goal displacement).
     /// Ignored by non-tank encoders.
     pub tank_extras: [f32; TANK_EXTRA_FEATURES.len()],
     /// Populated for `spaceling_polar_v1` (`has_jetpack`, `jetpack_active`,

@@ -214,7 +214,7 @@ impl C3Lesion {
                 observation.crow_extras[4..10].fill(0.0);
                 observation.tank_extras[5] = 0.0;
                 observation.tank_extras[10..12].fill(0.0);
-                observation.tank_extras[19] = 0.;
+                observation.tank_extras[19..21].fill(0.);
                 observation.spaceling_extras[4..6].fill(0.0);
                 observation.spaceling_extras[9] = 0.0;
                 observation.ship_extras[0..2].fill(0.0);

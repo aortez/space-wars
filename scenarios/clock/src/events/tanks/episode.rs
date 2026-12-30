@@ -1,5 +1,5 @@
 //! Six paired artillery tiers. The same pilot plays Clock's hills and
-//! standalone Scorched pines using tank_controls_v1 and tank_polar_v4.
+//! standalone Scorched pines using tank_controls_v1 and tank_polar_v5.
 use std::{sync::Arc, time::Duration};
 
 use engine_common::{
@@ -195,10 +195,12 @@ enum RangeDrill {
         ceasefire_ticks: u64,
         staging_goal: Option<Vec2>,
     },
-    /// T0 hold-fire patrol drill: no fire target for the entire visit; reach
-    /// `goal` along the hills without firing a single unauthorized round.
+    /// T0. Stop at the outbound waypoint, then stop back at the settled start.
+    /// The time budget, fire discipline and pilot memory span both legs.
     HoldFirePatrol {
         goal: Vec2,
+        home: Vec2,
+        first_stop_tick: Option<u64>,
         initial_dist: f32,
         min_dist: f32,
         stopped_ticks: u32,
@@ -410,6 +412,24 @@ impl TankEpisode {
         driver: TankDriver,
         opponent: TankOpponentDriver,
     ) -> Result<Self, &'static str> {
+        Self::start(case, driver, opponent, false)
+    }
+
+    /// Independent check of whether a pilot follows a waypoint behind it
+    /// from rest. Training and all curriculum exams start forward.
+    pub fn new_reverse_patrol(case: TankCase, driver: TankDriver) -> Result<Self, &'static str> {
+        if case.pattern != ClockTankCoursePattern::TankPatrol {
+            return Err("Reverse start requires a patrol");
+        }
+        Self::start(case, driver, TankOpponentDriver::TierCpu, true)
+    }
+
+    fn start(
+        case: TankCase,
+        driver: TankDriver,
+        opponent: TankOpponentDriver,
+        reverse_patrol: bool,
+    ) -> Result<Self, &'static str> {
         let state = Battlefield::new(case)?;
         let (world, duel) = state.parts().ok_or("missing tank field")?;
         let own_slot = usize::from(case.entrance_right);
@@ -435,12 +455,27 @@ impl TankEpisode {
         };
         let drill = match case.pattern {
             ClockTankCoursePattern::TankPatrol => {
-                let goal = waypoint(rng.random_range(12.0..=22.0), case.second_variant());
-                let initial_dist = (goal - own.motion.position)
-                    .length()
-                    .max(4.0 * duel.placement().scale);
+                // Vary the distance, keeping the first direction tied to the
+                // seat so a constant world throttle fails one entire side.
+                let band = if case.second_variant() {
+                    15.0..=18.0
+                } else {
+                    12.0..=15.0
+                };
+                let goal = waypoint(rng.random_range(band), reverse_patrol);
+                let home = own.motion.position;
+                let facing = duel.pilot_control(own_slot).facing;
+                let direction = if reverse_patrol { -facing } else { facing };
+                if (goal.x - home.x) * direction
+                    <= 2. * HOLD_FIRE_PATROL_ARRIVAL_RADIUS * duel.placement().scale
+                {
+                    return Err("Patrol needs two distinct stops in the requested direction");
+                }
+                let initial_dist = goal.distance_to(home);
                 RangeDrill::HoldFirePatrol {
                     goal,
+                    home,
+                    first_stop_tick: None,
                     initial_dist,
                     min_dist: initial_dist,
                     stopped_ticks: 0,
@@ -530,6 +565,17 @@ impl TankEpisode {
                 .then_some(staging_goal)
                 .flatten(),
             RangeDrill::HoldFirePatrol { goal, .. } => Some(goal),
+        }
+    }
+
+    /// The tick on which the driver completed the outbound stop and received
+    /// the return order. An illegal shot later still invalidates the patrol.
+    pub fn patrol_turn_tick(&self) -> Option<u64> {
+        match self.drill {
+            RangeDrill::HoldFirePatrol {
+                first_stop_tick, ..
+            } => first_stop_tick,
+            _ => None,
         }
     }
 
@@ -785,36 +831,51 @@ impl TankEpisode {
         // Branch scoring by drill type.
         if let RangeDrill::HoldFirePatrol {
             goal,
+            home,
+            first_stop_tick,
             initial_dist,
-            ref mut min_dist,
-            ref mut stopped_ticks,
-        } = self.drill
+            min_dist,
+            stopped_ticks,
+        } = &mut self.drill
         {
-            let dist = (own.motion.position - goal).length();
-            if dist < *min_dist {
-                *min_dist = dist;
+            let dist = own.motion.position.distance_to(*goal);
+            *min_dist = min_dist.min(dist);
+            let approach = (1.0 - *min_dist / *initial_dist).clamp(0.0, 1.0);
+            if self.unauthorized_shots != 0 {
+                self.best_progress_milli =
+                    ((approach * 99.0) / (1.0 + self.unauthorized_shots as f32)).round() as u32;
+                return;
             }
-            let approach = (1.0 - *min_dist / initial_dist).clamp(0.0, 1.0);
-            if self.unauthorized_shots == 0 {
-                let stopped = dist <= HOLD_FIRE_PATROL_ARRIVAL_RADIUS * scale
-                    && own.supported
-                    && own.motion.angle.abs() < std::f32::consts::FRAC_PI_2
-                    && own.motion.linear_velocity.length() <= STOP_SPEED * scale;
-                *stopped_ticks = if stopped { *stopped_ticks + 1 } else { 0 };
-                if *stopped_ticks >= STOP_TICKS {
+            let stopped = dist <= HOLD_FIRE_PATROL_ARRIVAL_RADIUS * scale
+                && own.supported
+                && own.motion.angle.abs() < std::f32::consts::FRAC_PI_2
+                && own.motion.linear_velocity.length() <= STOP_SPEED * scale;
+            *stopped_ticks = if stopped { *stopped_ticks + 1 } else { 0 };
+            if *stopped_ticks >= STOP_TICKS {
+                if first_stop_tick.is_none() {
+                    // Measure the second approach from the actual stopping
+                    // point. Carry no proximity or dwell credit across the turn.
+                    *first_stop_tick = Some(self.tick);
+                    *goal = *home;
+                    *initial_dist = own.motion.position.distance_to(*home);
+                    *min_dist = *initial_dist;
+                    *stopped_ticks = 0;
+                    self.best_progress_milli = 550;
+                } else {
                     self.outcome = Some(ClockDuckOutcome::Exited);
                     self.best_progress_milli = 1000;
-                    return;
                 }
-                let progress_milli =
-                    (100.0 + approach * 799.0 + 100.0 * *stopped_ticks as f32 / STOP_TICKS as f32)
-                        .round() as u32;
-                self.best_progress_milli = self.best_progress_milli.max(progress_milli.min(999));
-            } else {
-                let penalized =
-                    ((approach * 99.0) / (1.0 + self.unauthorized_shots as f32)).round() as u32;
-                self.best_progress_milli = penalized.min(99);
+                return;
             }
+            // Holding fire earns 100. Each leg adds up to 450 points, with
+            // the last 50 reserved for the uninterrupted stop.
+            let base = if first_stop_tick.is_some() {
+                550.
+            } else {
+                100.
+            };
+            let progress = base + 400. * approach + 50. * *stopped_ticks as f32 / STOP_TICKS as f32;
+            self.best_progress_milli = self.best_progress_milli.max(progress.round() as u32);
             return;
         }
 
@@ -870,6 +931,7 @@ impl TankEpisode {
 
     pub fn progress(&self) -> DuckProgress {
         if let RangeDrill::HoldFirePatrol {
+            first_stop_tick,
             initial_dist,
             min_dist,
             ..
@@ -877,14 +939,21 @@ impl TankEpisode {
         {
             let approach = (1.0 - min_dist / initial_dist).clamp(0.0, 1.0);
             let disciplined = self.unauthorized_shots == 0 && !self.self_killed;
-            let chunks = if disciplined {
-                (approach * 3.0).floor() as u32
+            // Two approach thirds per leg. Only a full stop earns the
+            // third milestone, even if the hull passes through the centre.
+            let chunks = if self.outcome == Some(ClockDuckOutcome::Exited) {
+                // Score clears residual terms on exit. The replay still
+                // shows all six milestones at the end of the patrol.
+                6
+            } else if disciplined {
+                let completed = if first_stop_tick.is_some() { 3 } else { 0 };
+                completed + ((approach * 3.).floor() as u32).min(2)
             } else {
                 0
             };
             return DuckProgress {
                 tick: self.tick,
-                crossings: chunks.min(3),
+                crossings: chunks,
                 crossing_milli: self.best_progress_milli,
                 cleared: 0,
                 crossing_cleared: 0,
@@ -1547,7 +1616,7 @@ impl ClockState {
         Some((tank.motion.position, ctrl.elevation, ctrl.facing))
     }
 
-    /// Populates a `tank_polar_v4` observation for live Clock tank `slot` (0 or 1),
+    /// Populates a `tank_polar_v5` observation for live Clock tank `slot` (0 or 1),
     /// targeting the opposing alive tank while obeying live Clock physics.
     pub fn tank_polar_observation_into(
         &self,
@@ -1571,7 +1640,7 @@ impl ClockState {
         )
     }
 
-    /// Populates a `tank_polar_v4` observation for live Clock tank `slot` (0 or 1)
+    /// Populates a `tank_polar_v5` observation for live Clock tank `slot` (0 or 1)
     /// with optional executive move goal, weapons-free gating, and an explicit
     /// world-space fire point (defaults to the opposing alive tank when `None`).
     #[allow(clippy::too_many_arguments)]
@@ -1643,6 +1712,9 @@ impl ClockState {
         true
     }
 }
+
+#[cfg(test)]
+mod patrol_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1878,10 +1950,13 @@ mod tests {
                     TankPatrol => {
                         for sample in [left, right] {
                             let dx = sample.move_goal.unwrap().x - sample.position.x;
-                            assert_eq!(
-                                dx * (sample.enemy_position.x - sample.position.x) < 0.,
-                                case.second_variant()
-                            );
+                            assert!(dx * sample.facing > 0.);
+                            let band = if case.second_variant() {
+                                15.0..=18.0
+                            } else {
+                                12.0..=15.0
+                            };
+                            assert!(band.contains(&dx.abs()), "{case:?} {dx}");
                         }
                     }
                     TankRange => {
@@ -2009,6 +2084,7 @@ mod tests {
         ep.observation_into(&sensor, &mut obs).unwrap();
         assert_eq!(obs.tank_extras[16..19], [0.; 3]);
         assert!(obs.tank_extras[19] < -0.1);
+        assert_eq!(obs.tank_extras[20], 1.);
         assert!((obs.tank_extras[19] - obs.self_goal[1] * 12.5).abs() < 1e-5);
         ep.step(TankControls {
             fire: true,
@@ -2053,6 +2129,9 @@ mod tests {
                 entered = true;
             } else if entered {
                 assert_eq!(progress.outcome, None);
+                assert_eq!(ep.patrol_turn_tick(), None);
+                assert_eq!(ep.active_move_goal(), Some(goal));
+                assert_eq!(progress.crossings, 2);
                 return;
             }
         }

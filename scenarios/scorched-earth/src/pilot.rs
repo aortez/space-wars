@@ -1,4 +1,4 @@
-//! The tank_polar_v4 sensor contract shared by Clock, training and standalone duels.
+//! The tank_polar_v5 sensor contract shared by Clock, training and standalone duels.
 use engine_common::{ClockTankBrainMode, brain_controls::TankControls};
 use engine_core::Vec2;
 use engine_rapier::{
@@ -85,7 +85,7 @@ pub struct TankTargetMarker {
     pub health_fraction: f32,
 }
 
-/// Optional command channels for a neural tank (`tank_polar_v4`):
+/// Optional command channels for a neural tank (`tank_polar_v5`):
 /// - `move_goal`: optional drive/hold waypoint (`context.goal` + `tank_extras[10]`).
 /// - `fire_targets`: optional shootable targets (`ObjectKind::ClockExit` in `objects`,
 ///   `tank_extras[11]`, and `tank_extras[5]` nearest target health).
@@ -102,8 +102,8 @@ pub struct TankOrders<'a> {
     pub fire_point: Option<Vec2>,
 }
 
-/// Populates a `tank_polar_v4` [`CreatureObservation`] (`31` shared creature
-/// self features + `20` tank extras = `51`) from a live
+/// Populates a `tank_polar_v5` [`CreatureObservation`] (`31` shared creature
+/// self features + `21` tank extras = `52`) from a live
 /// [`Duel`] inside `world`, so both training (`TankEpisode`) and live
 /// autonomous neural tanks share the exact same observation contract.
 #[allow(clippy::too_many_arguments)]
@@ -147,7 +147,7 @@ impl Duel {
     }
 
     /// Reads turret, power, reload, and shell-count telemetry for tank `slot`,
-    /// used to construct `tank_polar_v4` observations without ballistic solvers.
+    /// used to construct `tank_polar_v5` observations without ballistic solvers.
     pub(super) fn tank_control_state(&self, slot: usize, next_shot: u64) -> TankControlState {
         let tank = self.tanks[slot];
         let min_power = cannon::MIN_POWER;
@@ -355,15 +355,17 @@ impl Duel {
                     1. - age as f32 / 120.,
                 )
             });
-        // The broad goal vector still spans 150 m. Also express its
-        // vertical component over three body lengths at hill scale.
-        let near_y = if orders.move_goal.is_some()
+        // Keep the 150 m vector and also report both world components
+        // over three body lengths. With no order, neither channel is active.
+        let has_goal = orders.move_goal.is_some()
             || primary_fire_target.is_some()
-            || orders.fire_point.is_some()
-        {
-            (out.self_goal[1] * (DISTANCE_SCALE / 3.)).clamp(-1., 1.)
-        } else {
-            0.
+            || orders.fire_point.is_some();
+        let near = |delta: f32| {
+            if has_goal {
+                (delta * (DISTANCE_SCALE / 3.)).clamp(-1., 1.)
+            } else {
+                0.
+            }
         };
         out.tank_extras = [
             barrel_dir.y,
@@ -398,7 +400,8 @@ impl Duel {
             impact.x,
             impact.y,
             recency,
-            near_y,
+            near(out.self_goal[1]),
+            near(out.self_goal[0]),
         ];
         Ok(())
     }

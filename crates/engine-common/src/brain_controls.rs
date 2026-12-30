@@ -10,7 +10,7 @@ pub const CROW_SENSES: &str = "crow_polar_v2";
 pub const CROW_SLOTS: [&str; 4] = ["move_x", "flap_y", "flap", "peck"];
 
 pub const TANK_PROFILE: &str = "tank_controls_v1";
-pub const TANK_SENSES: &str = "tank_polar_v4";
+pub const TANK_SENSES: &str = "tank_polar_v5";
 pub const TANK_SLOTS: [&str; 4] = ["drive", "aim", "power", "fire"];
 
 pub const SPACELING_PROFILE: &str = "spaceling_controls_v1";

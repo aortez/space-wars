@@ -3487,12 +3487,12 @@ impl ClockCrowCoursePattern {
 }
 
 /// Curriculum tiers for Clock Tanks / Scorched Earth (`tank_controls_v1` +
-/// `tank_polar_v4`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
+/// `tank_polar_v5`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
 /// patterns for untagged [`CoursePattern`] roundtrips.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockTankCoursePattern {
-    /// T0. Follow a move order, stop and hold fire.
+    /// T0. Stop at a waypoint and return to the start without firing.
     #[default]
     TankPatrol,
     /// T1. Shoot stationary targets at varying distances on level ground.

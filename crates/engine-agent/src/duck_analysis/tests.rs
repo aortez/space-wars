@@ -15,11 +15,15 @@ fn tank_pitch_and_contacts_belong_to_body_motion_and_leave_orders_alone() {
     observed.tank_extras[10..12].fill(1.);
     SensoryPathway::BodyMotion.substitute_for_senses(&mut observed, &source, TANK_SENSES);
     assert_eq!(observed.tank_extras[12..], source.tank_extras[12..]);
-    observed.tank_extras[19] = 0.75;
+    source.tank_extras[19..21].copy_from_slice(&[0.75, -0.4]);
+    source.tank_extras[10..12].fill(1.);
+    SensoryPathway::Goal.substitute_for_senses(&mut observed, &source, TANK_SENSES);
     SensoryPathway::BodyMotion.zero_for_senses(&mut observed, TANK_SENSES);
     assert_eq!(observed.tank_extras[12..19], [0.; 7]);
     assert_eq!(observed.tank_extras[10..12], [1.; 2]);
-    assert_eq!(observed.tank_extras[19], 0.75);
+    assert_eq!(observed.tank_extras[19..21], [0.75, -0.4]);
+    SensoryPathway::Goal.zero_for_senses(&mut observed, TANK_SENSES);
+    assert_eq!(observed.tank_extras[19..21], [0.; 2]);
 }
 
 fn train_tiny_run(

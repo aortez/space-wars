@@ -43,6 +43,9 @@ pub(crate) struct Options {
     /// Play 25-second trials on level ground, on hills and behind digits or pines.
     #[arg(long, conflicts_with_all=["seconds", "both_ready", "clock"])]
     range: bool,
+    /// Test two-stop patrols in both orders from each starting seat.
+    #[arg(long, conflicts_with_all=["seconds", "both_ready", "clock", "range"])]
+    patrol: bool,
     #[command(flatten)]
     sensors: SensorTest,
     #[arg(long, default_value_t=2, value_parser=clap::value_parser!(u32).range(1..=64))]
@@ -59,6 +62,9 @@ struct SensorTest {
     /// Mask only the fine vertical channel for this benchmark.
     #[arg(long)]
     without_height: bool,
+    /// Mask only the fine horizontal goal channel.
+    #[arg(long)]
+    without_near_x: bool,
     /// Mask only recent own impact coordinates and age for this benchmark.
     #[arg(long)]
     without_impact: bool,
@@ -68,6 +74,9 @@ impl SensorTest {
     fn apply(self, obs: &mut CreatureObservation) {
         if self.without_height {
             obs.tank_extras[19] = 0.;
+        }
+        if self.without_near_x {
+            obs.tank_extras[20] = 0.;
         }
         if self.without_impact {
             obs.tank_extras[16..19].fill(0.);
@@ -79,6 +88,7 @@ impl SensorTest {
 enum Fight {
     Hills(CpuPolicy, bool),
     Clock(ClockTankCoursePattern),
+    ReversePatrol,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize)]
@@ -123,6 +133,8 @@ struct Battle {
     side: &'static str,
     opponent: &'static str,
     ticks: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_stop_tick: Option<u64>,
     outcome: Outcome,
     shots: u64,
     unauthorized_shots: u32,
@@ -191,6 +203,7 @@ fn hills(
         side: SIDES[seat],
         opponent: config.cpu_label(enemy),
         ticks: game.tick,
+        first_stop_tick: None,
         outcome,
         shots: game.tank_summary(seat).3,
         unauthorized_shots: 0,
@@ -208,6 +221,7 @@ fn clock(
     seed: u64,
     seat: usize,
     pattern: ClockTankCoursePattern,
+    reverse_patrol: bool,
     sensors: SensorTest,
 ) -> Result<Battle, String> {
     let case = TankCase::seeded(seed, pattern, seat == 1);
@@ -219,12 +233,18 @@ fn clock(
     }
     .cpu_label(1 - seat);
     let opponent = match pattern {
+        ClockTankCoursePattern::TankPatrol if reverse_patrol => "Reverse first",
+        ClockTankCoursePattern::TankPatrol => "Forward first",
         ClockTankCoursePattern::TankCover if case.pines() => "Cover (pines)",
         ClockTankCoursePattern::TankCover => "Cover (digits)",
         p if !p.live_opponent() => p.label(),
         _ => opponent,
     };
-    let mut episode = TankEpisode::new(case, TankDriver::External)?;
+    let mut episode = if reverse_patrol {
+        TankEpisode::new_reverse_patrol(case, TankDriver::External)?
+    } else {
+        TankEpisode::new(case, TankDriver::External)?
+    };
     let initial = episode.tick_sample().ok_or("No starting positions")?;
     let start = episode.duel().ok_or("No starting duel")?.tick;
     let mut gunnery = Gunnery::start(initial.position.y - initial.enemy_position.y);
@@ -258,6 +278,7 @@ fn clock(
                 side: SIDES[seat],
                 opponent,
                 ticks: progress.tick,
+                first_stop_tick: episode.patrol_turn_tick(),
                 outcome,
                 shots: stats.shots,
                 unauthorized_shots: stats.unauthorized_shots,
@@ -292,7 +313,7 @@ fn play(
     if seeds.is_empty() {
         // The hill profile changes slowly with seed % 1000. Clock uses low
         // bits to choose the opponent and grain shape.
-        seeds = if opts.clock || opts.range {
+        seeds = if opts.clock || opts.range || opts.patrol {
             (0..40).map(|i| 42 + 101 * i).collect()
         } else {
             (0..20).map(|i| 42 + 50 * i).collect()
@@ -302,7 +323,12 @@ fn play(
     if seeds.windows(2).any(|p| p[0] == p[1]) {
         return Err("Duplicate tank seeds would overweight a battlefield".into());
     }
-    let fights: Vec<_> = if opts.range {
+    let fights: Vec<_> = if opts.patrol {
+        vec![
+            Fight::Clock(ClockTankCoursePattern::TankPatrol),
+            Fight::ReversePatrol,
+        ]
+    } else if opts.range {
         vec![
             Fight::Clock(ClockTankCoursePattern::TankRange),
             Fight::Clock(ClockTankCoursePattern::TankHills),
@@ -337,7 +363,17 @@ fn play(
                 let mut driver = pilot.clone_fresh();
                 let battle = match fight {
                     Fight::Hills(p, d) => hills(&mut driver, seed, seat, p, d, opts),
-                    Fight::Clock(pattern) => clock(&mut driver, seed, seat, pattern, opts.sensors),
+                    Fight::Clock(pattern) => {
+                        clock(&mut driver, seed, seat, pattern, false, opts.sensors)
+                    }
+                    Fight::ReversePatrol => clock(
+                        &mut driver,
+                        seed,
+                        seat,
+                        ClockTankCoursePattern::TankPatrol,
+                        true,
+                        opts.sensors,
+                    ),
                 }?;
                 if driver.invalid_decisions() != 0 {
                     return Err(format!(
@@ -353,14 +389,16 @@ fn play(
         genome_id: pilot.genome_id().to_owned(),
         generation,
         sensors: opts.sensors,
-        arena: if opts.range {
+        arena: if opts.patrol {
+            "patrol"
+        } else if opts.range {
             "range"
         } else if opts.clock {
             "clock"
         } else {
             "scorched-earth"
         },
-        seconds: if opts.clock || opts.range {
+        seconds: if opts.clock || opts.range || opts.patrol {
             VISIT_TICKS as u32 / FIXED_HZ
         } else {
             opts.seconds
@@ -388,8 +426,35 @@ fn table(report: &Report) -> String {
     if report.sensors.without_height {
         out.push_str("Fine goal height masked\n");
     }
+    if report.sensors.without_near_x {
+        out.push_str("Fine horizontal goal masked\n");
+    }
     if report.sensors.without_impact {
         out.push_str("Own impact memory masked\n");
+    }
+    if report.arena == "patrol" {
+        // Keep all four combinations separate. Aggregating either axis
+        // alone makes a pilot driving only left look balanced.
+        out.push_str("Order          Start  Visits  First stop  Round trip  Fired\n");
+        let mut groups = BTreeMap::<_, Vec<&Battle>>::new();
+        for b in &report.battles {
+            groups.entry((b.opponent, b.side)).or_default().push(b);
+        }
+        for ((order, side), visits) in groups {
+            writeln!(
+                out,
+                "{order:<14} {side:<5}  {:>6}  {:>10}  {:>10}  {:>5}",
+                visits.len(),
+                visits
+                    .iter()
+                    .filter(|v| v.first_stop_tick.is_some())
+                    .count(),
+                visits.iter().filter(|v| v.outcome == Outcome::Win).count(),
+                visits.iter().filter(|v| v.unauthorized_shots > 0).count(),
+            )
+            .unwrap();
+        }
+        return out;
     }
     let mut groups = BTreeMap::<&str, Vec<&Battle>>::new();
     for b in &report.battles {
@@ -650,14 +715,45 @@ mod tests {
     }
 
     #[test]
-    fn weapon_history_and_height_are_independently_removable() {
-        for (flag, height, impact) in [("--without-height", 0., 1.), ("--without-impact", 1., 0.)] {
+    fn patrol_checks_both_orders_in_both_seats() {
+        let mut args = opts(&["--patrol", "--workers", "1"]);
+        args.seeds.push(1067);
+        let pilot = pilot();
+        let report = play(&args, &pilot, None).unwrap();
+        assert_eq!(report.arena, "patrol");
+        assert_eq!(report.seconds, 25);
+        assert_eq!(report.battles.len(), 8);
+        for layout in report.battles.chunks_exact(4) {
+            for (i, b) in layout.iter().enumerate() {
+                assert_eq!(b.seed, layout[0].seed);
+                assert_eq!(b.side, SIDES[i % 2]);
+                assert_eq!(b.opponent, ["Forward first", "Reverse first"][i / 2]);
+                assert_eq!(b.shots, u64::from(b.unauthorized_shots));
+                if b.outcome == Outcome::Win {
+                    assert!(b.first_stop_tick.is_some_and(|tick| tick < b.ticks));
+                    assert_eq!(b.shots, 0);
+                }
+            }
+        }
+        assert_eq!(table(&report).matches("Reverse first").count(), 2);
+        args.workers = 2;
+        assert_eq!(report, play(&args, &pilot, None).unwrap());
+    }
+
+    #[test]
+    fn weapon_history_and_goal_channels_are_independently_removable() {
+        for (flag, height, horizontal, impact) in [
+            ("--without-height", 0., 1., 1.),
+            ("--without-near-x", 1., 0., 1.),
+            ("--without-impact", 1., 1., 0.),
+        ] {
             let mut obs = CreatureObservation::default();
             obs.tank_extras.fill(1.);
             opts(&[flag]).sensors.apply(&mut obs);
             assert_eq!(obs.tank_extras[..16], [1.; 16]);
             assert_eq!(obs.tank_extras[16..19], [impact; 3]);
             assert_eq!(obs.tank_extras[19], height);
+            assert_eq!(obs.tank_extras[20], horizontal);
         }
     }
 
@@ -671,6 +767,10 @@ mod tests {
             &["--clock", "--both-ready"],
             &["--clock", "--range"],
             &["--range", "--seconds", "10"],
+            &["--patrol", "--clock"],
+            &["--patrol", "--range"],
+            &["--patrol", "--both-ready"],
+            &["--patrol", "--seconds", "10"],
         ] {
             assert!(
                 crate::Args::try_parse_from(
