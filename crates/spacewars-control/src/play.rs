@@ -193,23 +193,29 @@ impl StageSfxKind {
         }
     }
 
-    /// Canonical synthesized clip length in seconds (shared by procedural DSP
-    /// synthesis and live IPC rehearsal pacing when `wait = true`).
-    pub const fn duration_seconds(self) -> f32 {
+    /// Canonical synthesized clip length in 60 Hz simulation ticks (shared by
+    /// procedural DSP synthesis, duration-budget checks, and live IPC rehearsal).
+    pub const fn duration_ticks(self) -> u64 {
         match self {
-            Self::Rimshot => 0.78,
-            Self::SadTrombone => 1.45,
-            Self::Boing => 0.46,
-            Self::Thunder => 1.60,
-            Self::Chime => 0.95,
-            Self::Fanfare => 1.15,
-            Self::DramaticSting => 1.10,
-            Self::Whoosh => 0.42,
-            Self::Spotlight => 0.22,
-            Self::Quack => 0.32,
-            Self::Caw => 0.46,
-            Self::Applause => 1.50,
+            Self::Rimshot => 48,       // 0.80 s
+            Self::SadTrombone => 87,   // 1.45 s
+            Self::Boing => 27,         // 0.45 s
+            Self::Thunder => 96,       // 1.60 s
+            Self::Chime => 57,         // 0.95 s
+            Self::Fanfare => 69,       // 1.15 s
+            Self::DramaticSting => 66, // 1.10 s
+            Self::Whoosh => 24,        // 0.40 s
+            Self::Spotlight => 12,     // 0.20 s
+            Self::Quack => 18,         // 0.30 s
+            Self::Caw => 27,           // 0.45 s
+            Self::Applause => 90,      // 1.50 s
         }
+    }
+
+    /// Canonical synthesized clip length in seconds, matching
+    /// [`Self::duration_ticks`] at 60 Hz.
+    pub const fn duration_seconds(self) -> f32 {
+        self.duration_ticks() as f32 / 60.0
     }
 }
 

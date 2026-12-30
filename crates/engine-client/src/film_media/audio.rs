@@ -2083,6 +2083,7 @@ impl CaptionTimeline {
     ) -> Result<usize, String> {
         let exact_samples = samples_for_video_frames(total_frames, fps);
         let mut accum = vec![0i32; exact_samples];
+        let mut active_tracks = vec![0u8; exact_samples];
         for event in &self.events {
             let Some(ref pcm) = event.pcm else {
                 continue;
@@ -2092,14 +2093,28 @@ impl CaptionTimeline {
                 continue;
             }
             let writable = pcm.len().min(exact_samples - start);
-            for (dst, &src) in accum[start..start + writable]
+            for ((dst, count), &src) in accum[start..start + writable]
                 .iter_mut()
+                .zip(active_tracks[start..start + writable].iter_mut())
                 .zip(pcm[..writable].iter())
             {
                 *dst = dst.saturating_add(i32::from(src));
+                *count = count.saturating_add(1);
             }
         }
-        let mixed: Vec<i16> = accum.into_iter().map(soft_limit_i16).collect();
+        // Apply soft-knee limiting only where multiple tracks overlap so
+        // isolated speech or isolated SFX preserve exact PCM16 peaks.
+        let mixed: Vec<i16> = accum
+            .into_iter()
+            .zip(active_tracks)
+            .map(|(sample, tracks)| {
+                if tracks > 1 {
+                    soft_limit_i16(sample)
+                } else {
+                    sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                }
+            })
+            .collect();
         write_pcm16_mono_22050_wav(path, &mixed)?;
         Ok(exact_samples)
     }
@@ -2653,5 +2668,13 @@ time.sleep(30)
         assert_eq!(parsed[tick_to_sample(60) + 10], compressed);
         // At 1.75s (tick 105), speech has finished, SFX continues alone -> exact 20_000!
         assert_eq!(parsed[tick_to_sample(105)], 20_000);
+
+        // Single-track loud speech peaks (32_767) pass through untouched without attenuation.
+        let mut solo = CaptionTimeline::default();
+        solo.schedule_dialogue_shared(0, Arc::from(vec![i16::MAX; 1000]), 0.0, None);
+        let solo_wav = dir.path().join("solo.wav");
+        solo.write_mixed_wav(&solo_wav, 30, 30).unwrap();
+        let solo_parsed = parse_pcm16_mono_22050_wav(&fs::read(&solo_wav).unwrap()).unwrap();
+        assert_eq!(solo_parsed[10], i16::MAX);
     }
 }

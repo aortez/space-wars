@@ -421,7 +421,7 @@ impl StageSessionRequest {
             "clock_config": "start.clock?: { time?:'HH:MM:SS' (default '20:00:00'; '00:00:00'=midnight), date?:'YYYY-MM-DD', time_format?:'12-hour'|'24-hour', show_date?:bool, theme?:'auto'|'normal'|'christmas', lamps?:'steady'|'lively' }",
             "workflow_tips": [
                 "JSON-lines stdin/stdout; time freezes between calls. sim_seconds=sim time, video_seconds=+title card, audio_drain_seconds=cumulative audio end watermark.",
-                "`camera` (wide/focus/follow, zoom 1..4, offset +y=up, ease 0=cut) & `sfx` (procedural stings, overlays speech unless wait=true) add cinema polish without changing physics. Bookmark to rewind."
+                "`camera` (wide/focus/follow, zoom 1..4, offset +y=up, ease 0=cut) & `sfx` (starts now over speech; wait=true steps through clip) add cinema polish. Bookmark to rewind."
             ],
             "example_cues": [
                 {"op": "start", "title": "Midnight Stage", "scenario": "clock", "clock": {"time": "00:00:00"}, "snapshot": true},

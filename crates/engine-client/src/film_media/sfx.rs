@@ -12,7 +12,7 @@ use spacewars_control::{
     StageSfxKind,
 };
 
-use super::audio::{SAMPLE_RATE, soft_limit_i16};
+use super::audio::{SAMPLE_RATE, tick_to_sample};
 
 /// Target peak amplitude at `volume = 1.0` (~-3.7 dBFS), balanced cleanly
 /// alongside Piper/espeak narration with comfortable headroom for overlays.
@@ -92,7 +92,11 @@ pub fn synthesize_sfx_pcm16(sound: StageSfxKind, volume: f32, pitch: f32) -> Vec
         1.0
     });
     let sr = f64::from(SAMPLE_RATE);
-    let len = ((f64::from(sound.duration_seconds()) * sr).round() as usize).max(64);
+    // Use `tick_to_sample(duration_ticks)` (floor at 60 Hz boundary) so odd tick
+    // counts like `sad_trombone` (87 ticks = 31,972.5 samples -> 31,972) always
+    // round-trip cleanly back to the exact canonical tick count under
+    // `samples_to_sim_ticks_ceil`.
+    let len = tick_to_sample(sound.duration_ticks()).max(64);
     let mut raw = vec![0.0f64; len];
 
     match sound {
@@ -122,10 +126,15 @@ pub fn synthesize_sfx_pcm16(sound: StageSfxKind, volume: f32, pitch: f32) -> Vec
     }
 
     let gain = (TARGET_PEAK_AT_UNITY / peak) * volume;
+    // TARGET_PEAK_AT_UNITY * STAGE_SFX_MAX_VOLUME (0.65 * 1.5 = 0.975 FS) fits
+    // cleanly within PCM16 without pre-limiting; overlap limiting runs once in
+    // `CaptionTimeline::write_mixed_wav` when multiple tracks sum.
     raw.into_iter()
         .map(|s| {
             let scaled = if s.is_finite() { s * gain } else { 0.0 };
-            soft_limit_i16(scaled.round() as i32)
+            scaled
+                .round()
+                .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
         })
         .collect()
 }
@@ -234,6 +243,7 @@ fn render_sad_trombone(buf: &mut [f64], sr: f64, pitch: f64) {
     ];
     let mut svf = StateVariableFilter::default();
     let mut phase = 0.0;
+    let mut last_cutoff = 500.0 * pitch.sqrt();
 
     for (i, out) in buf.iter_mut().enumerate() {
         let t = i as f64 / sr;
@@ -244,7 +254,9 @@ fn render_sad_trombone(buf: &mut [f64], sr: f64, pitch: f64) {
                 break;
             }
         }
-        let sample = if let Some((lt, dur, base_hz, droop)) = active {
+        // Apply the note envelope BEFORE the filter so note releases ring
+        // continuously into rests with zero sample discontinuities or clicks.
+        let (driven, cutoff) = if let Some((lt, dur, base_hz, droop)) = active {
             let progress = (lt / dur).clamp(0.0, 1.0);
             // Expressive trombone slide-in + sad droop on the final note.
             let scoop = 1.0 - 0.035 * (-lt / 0.045).exp();
@@ -261,14 +273,14 @@ fn render_sad_trombone(buf: &mut [f64], sr: f64, pitch: f64) {
             // Mute "wah" filter envelope opens briefly then closes nasally.
             let wah = 0.55 + 0.45 * (std::f64::consts::PI * progress.powf(0.7)).sin();
             let cutoff = (420.0 + 1350.0 * wah) * pitch.sqrt();
-            let (lp, bp, _) = svf.step(raw_horn, cutoff, 1.5, sr);
             let env = smooth_gate(lt, dur, 0.028, if droop { 0.14 } else { 0.05 });
-            (lp * 0.72 + bp * 0.35) * env
+            last_cutoff = cutoff;
+            (raw_horn * env, cutoff)
         } else {
-            let (lp, _, _) = svf.step(0.0, 500.0, 1.0, sr);
-            lp * 0.25
+            (0.0, last_cutoff)
         };
-        *out = sample;
+        let (lp, bp, _) = svf.step(driven, cutoff, 1.5, sr);
+        *out = lp * 0.72 + bp * 0.35;
     }
 }
 
@@ -594,9 +606,20 @@ mod tests {
             let b = synthesize_sfx_pcm16(sound, 0.85, 1.0);
             assert_eq!(a, b, "SFX {:?} must be bit-for-bit deterministic", sound);
 
-            let expected_len =
-                (f64::from(sound.duration_seconds()) * f64::from(SAMPLE_RATE)).round() as usize;
+            let expected_len = tick_to_sample(sound.duration_ticks());
             assert_eq!(a.len(), expected_len);
+            assert_eq!(
+                super::super::audio::samples_to_sim_ticks_ceil(a.len()),
+                sound.duration_ticks(),
+                "SFX {:?} sample length must match exact canonical tick count",
+                sound.as_str()
+            );
+            assert_eq!(
+                super::super::audio::seconds_to_sim_ticks(sound.duration_seconds()),
+                sound.duration_ticks(),
+                "SFX {:?} duration_seconds must match duration_ticks",
+                sound.as_str()
+            );
 
             let peak = a.iter().map(|&s| i32::from(s).abs()).max().unwrap_or(0);
             assert!(
@@ -660,5 +683,26 @@ mod tests {
             zc(&low),
             zc(&high)
         );
+    }
+
+    #[test]
+    fn sad_trombone_note_releases_have_no_internal_click_discontinuities() {
+        let pcm = synthesize_sfx_pcm16(StageSfxKind::SadTrombone, 0.85, 1.0);
+        // Check around all four note releases (0.27s, 0.56s, 0.85s, 1.43s):
+        // adjacent sample jumps must stay smooth rather than jumping thousands of units.
+        for release_s in [0.27, 0.56, 0.85, 1.43] {
+            let center = (release_s * f64::from(SAMPLE_RATE)) as usize;
+            let lo = center.saturating_sub(220);
+            let hi = (center + 220).min(pcm.len() - 1);
+            let max_step = pcm[lo..=hi]
+                .windows(2)
+                .map(|w| (i32::from(w[1]) - i32::from(w[0])).abs())
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_step < 1_500,
+                "sad_trombone release near {release_s}s had click jump of {max_step} PCM units"
+            );
+        }
     }
 }

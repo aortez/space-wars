@@ -639,6 +639,7 @@ impl StageWorld {
         self.timeline.drain_until_tick()
     }
 
+    #[cfg(test)]
     pub(crate) fn has_audio(&self) -> bool {
         self.timeline.has_audio()
     }
@@ -2351,5 +2352,58 @@ mod tests {
             "expected overlapping Thunder+Say to finish around 96 ticks (1.6s), got {}",
             overlap_out.result.sim_ticks
         );
+
+        // B1 regression: odd-tick `sad_trombone` (87 ticks = 1.45s exact) must fit an
+        // exact 1.45s max_duration_seconds budget (single), exact 2.90s budget (two back-to-back),
+        // and exact 1.45s overlay drain budget without drifting by +1 tick.
+        let mut exact_single = StagePlayScript::example_clock_play();
+        exact_single.title_card_seconds = 0.0;
+        exact_single.fps = 60;
+        exact_single.max_duration_seconds = 1.45;
+        exact_single.narration.enabled = false;
+        exact_single.beats = vec![StageBeat::Sfx {
+            sound: spacewars_control::StageSfxKind::SadTrombone,
+            volume: 0.85,
+            pitch: 1.0,
+            wait: true,
+        }];
+        let mut sink_single = RecordingSink::default();
+        let out_single = run_stage_script(&exact_single, &mut sink_single, &mut narrator).unwrap();
+        assert!(out_single.result.ok, "{:?}", out_single.result.failure);
+        assert_eq!(out_single.result.sim_ticks, 87);
+
+        let mut exact_double = exact_single.clone();
+        exact_double.max_duration_seconds = 2.90;
+        exact_double.beats = vec![
+            StageBeat::Sfx {
+                sound: spacewars_control::StageSfxKind::SadTrombone,
+                volume: 0.85,
+                pitch: 1.0,
+                wait: true,
+            },
+            StageBeat::Sfx {
+                sound: spacewars_control::StageSfxKind::SadTrombone,
+                volume: 0.85,
+                pitch: 1.0,
+                wait: true,
+            },
+        ];
+        let mut sink_double = RecordingSink::default();
+        let out_double = run_stage_script(&exact_double, &mut sink_double, &mut narrator).unwrap();
+        assert!(out_double.result.ok, "{:?}", out_double.result.failure);
+        assert_eq!(out_double.result.sim_ticks, 174);
+
+        let mut exact_overlay = exact_single.clone();
+        exact_overlay.beats = vec![StageBeat::Sfx {
+            sound: spacewars_control::StageSfxKind::SadTrombone,
+            volume: 0.85,
+            pitch: 1.0,
+            wait: false,
+        }];
+        let mut sink_overlay = RecordingSink::default();
+        let out_overlay =
+            run_stage_script(&exact_overlay, &mut sink_overlay, &mut narrator).unwrap();
+        assert!(out_overlay.result.ok, "{:?}", out_overlay.result.failure);
+        assert_eq!(out_overlay.result.sim_ticks, 87);
     }
 }
