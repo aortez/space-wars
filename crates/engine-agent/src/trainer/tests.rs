@@ -1324,7 +1324,9 @@ fn incumbent_champion_skips_self_robust_check_and_graduation_exam_scores_pure_ti
     );
 
     // Primary-tier graduation exam runs GRADUATION_EXAM_CASES mirrored pairs (16 visits).
-    let (_exam_fit, exam_visits) = job.graduation_exam(&config, 2, 1, &champ).unwrap();
+    let (_exam_fit, exam_categories_ok, exam_visits) =
+        job.graduation_exam(&config, 2, 1, &champ).unwrap();
+    assert!(exam_categories_ok);
     assert_eq!(exam_visits, GRADUATION_EXAM_CASES * 2);
 }
 

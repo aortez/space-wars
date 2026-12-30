@@ -920,6 +920,48 @@ fn meets_curriculum_grad_threshold(
     thresholds.primary_met(&fitness) && thresholds.review_met(&fitness)
 }
 
+/// Enforces per-category skill coverage during `NesSmbGym` graduation exams so
+/// an aggregate 75% score cannot graduate while failing every switchback (T0),
+/// underground corridor (T1), moving-lift stage (T1), or combo variant.
+/// Requires at least one full paired clear (both mirrored sides/phases `Exited`)
+/// in every obstacle category present in the exam; returns `true` for other tasks.
+pub(crate) fn graduation_exam_categories_met(task: CreatureTask, visits: &[Visit]) -> bool {
+    let (pairs, _) = visits.as_chunks::<2>();
+    graduation_exam_pair_outcomes_met(
+        task,
+        pairs
+            .iter()
+            .map(|[a, b]| (a.case, a.progress.outcome, b.progress.outcome)),
+    )
+}
+
+pub(crate) fn graduation_exam_pair_outcomes_met(
+    task: CreatureTask,
+    pairs: impl IntoIterator<
+        Item = (
+            CreatureCase,
+            Option<ClockDuckOutcome>,
+            Option<ClockDuckOutcome>,
+        ),
+    >,
+) -> bool {
+    if task != CreatureTask::NesSmbGym {
+        return true;
+    }
+    let mut present = 0_u32;
+    let mut cleared = 0_u32;
+    for (case, out_a, out_b) in pairs {
+        if let Some(cat) = creature_task::smb_gym_exam_category(case) {
+            let bit = 1_u32 << u32::from(cat);
+            present |= bit;
+            if out_a == Some(ClockDuckOutcome::Exited) && out_b == Some(ClockDuckOutcome::Exited) {
+                cleared |= bit;
+            }
+        }
+    }
+    (present & !cleared) == 0
+}
+
 /// Index of the protected exploratory ("wild") island when running multiple
 /// islands. Never overwritten by champion pins or stagnant migrations.
 const fn wild_island(num_islands: usize) -> Option<usize> {
@@ -1984,10 +2026,10 @@ impl Trainer {
             && tier < max_tier
             && let Some((cand_genome, cand_id, cand_fitness, cand_gen)) = exam_candidate
         {
-            let (exam_fitness, exam_visits) =
+            let (exam_fitness, exam_categories_ok, exam_visits) =
                 self.graduation_exam(&config, generation, tier, &cand_genome)?;
             checked += exam_visits;
-            if exam_fitness.worse.exits >= exam_threshold {
+            if exam_fitness.worse.exits >= exam_threshold && exam_categories_ok {
                 let next_t = tier + 1;
                 if champion.genome != cand_id {
                     champion = Champion {
@@ -2532,13 +2574,15 @@ impl Trainer {
 
     /// Scores `champion` on `GRADUATION_EXAM_CASES` pure primary-tier pairs
     /// (zero easier review courses) before advancing `curriculum_tier`.
+    /// For `NesSmbGym`, also enforces at least one full paired clear (both
+    /// sides/phases exited) in every major obstacle category present in the exam.
     fn graduation_exam(
         &self,
         config: &TrainerConfig,
         generation: u32,
         tier: u8,
         champion: &Arc<C3Genome>,
-    ) -> Result<(Fitness, usize), String> {
+    ) -> Result<(Fitness, bool, usize), String> {
         let cases: Vec<CreatureCase> = creature_task::curriculum_graduation_cases(
             config.task,
             config.seed,
@@ -2559,7 +2603,8 @@ impl Trainer {
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((merged(&visits), visits.len()))
+        let categories_ok = graduation_exam_categories_met(config.task, &visits);
+        Ok((merged(&visits), categories_ok, visits.len()))
     }
 
     /// The genomes a generation scores: the kept ones laid out by island, then

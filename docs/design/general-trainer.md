@@ -1121,15 +1121,21 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
     underground `$1F` sideways exit pipes, staircases over pits, elevated
     islands + horizontal patrol lifts (`0x28`), and tight obstacle combos /
     overhang switchbacks (~20% Big Mario starts).
-  - **T2 (`smb-gym-real`)**: perturbed 3–4 screen slices drawn from all 23
-    unique dry non-maze SMB1 stages (`1-1..8-3`, excluding water `2-2`/`7-2`
-    and maze loops `4-4`/`7-4`/`8-4`), mixing ~70% sampled standable 2D
-    waypoint targets with ~30% authentic stage endings.
-  Both `nes-smb` and `nes-smb-gym` report jump-efficiency and left-movement
-  metrics (`jumps_per_visit`, `jumps_per_clear`, `left_move_fraction`) without
-  penalizing the fitness score, and `engine-agent analyze` automatically appends
-  a held-out zero-shot transfer table on unmodified `1-1`..`1-4` for every
-  `nes-smb-gym` run.
+  - **T2 (`smb-gym-real`)**: perturbed 3–4 screen slices drawn from all 19
+    unique dry non-maze Worlds 2–8 SMB1 stages (`2-1..8-3`, holding out World 1
+    `1-1..1-4` for genuinely unseen zero-shot transfer, excluding water
+    `2-2`/`7-2` and maze loops `4-4`/`7-4`/`8-4`, and skipping windows whose
+    post-spawn opening starts with an impassable 5+ tile sheer wall), mixing
+    ~70% sampled standable 2D waypoint targets with ~30% authentic stage endings.
+  Graduation exams require both the overall 75% worse-side exit threshold and at
+  least one full paired clear in every major obstacle category (`T0`: pit, pipe,
+  switchback, scrolling; `T1`: underground `$1F` pipe, staircases, islands +
+  lift, tight combos, overhang switchback). Both `nes-smb` and `nes-smb-gym`
+  report jump-efficiency and left-movement metrics (`jumps_per_visit`,
+  `jumps_per_clear`, `left_move_fraction`) without penalizing the fitness score,
+  and `engine-agent analyze` automatically appends a held-out zero-shot transfer
+  table on unseen unmodified World 1 (`1-1`..`1-4`) across all 16 distinct start
+  delays for every `nes-smb-gym` run.
 - **`nes-contra`** targets user-supplied US NTSC *Contra* (Mapper 2 / UxROM,
   128 KiB PRG, CHR-RAM) `.nes` ROMs—never committed to the repository—supplied
   via `--rom <PATH>`, `SPACEWARS_NES_CONTRA_ROM`, or auto-discovered in

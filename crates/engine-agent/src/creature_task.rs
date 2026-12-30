@@ -2099,6 +2099,34 @@ pub const fn is_left_move_active(task: CreatureTask, move_milli: i16) -> bool {
     }
 }
 
+/// Returns the major obstacle category index for an SMB Gym case so the
+/// graduation exam can require at least one paired clear per category in
+/// addition to the overall 75% worse-side exit threshold:
+/// - T0 (`GymBasics`): `0` = 1-Screen Pit, `1` = 1-Screen Pipe,
+///   `2` = 1-Screen Switchback, `3` = 4-Screen Scrolling.
+/// - T1 (`GymCombos`): `0` = Underground Ceiling & `$1F` Pipe,
+///   `1` = Staircases, `2` = Islands & Patrol Lift, `3` = Tight Combos,
+///   `4` = Overhang Switchback.
+pub(crate) const fn smb_gym_exam_category(case: CreatureCase) -> Option<u8> {
+    match case {
+        CreatureCase::NesSmbGym(c) => match c.pattern {
+            NesSmbGymCoursePattern::GymBasics => {
+                if (c.seed & 1) == 1 {
+                    Some(3)
+                } else {
+                    Some(crate::nes_training::smb::gym::gym_t0_room_archetype(c.seed))
+                }
+            }
+            NesSmbGymCoursePattern::GymCombos => {
+                let (motif, overhang) = crate::nes_training::smb::gym::gym_t1_motif(c.seed);
+                Some(if motif == 3 && overhang { 4 } else { motif })
+            }
+            NesSmbGymCoursePattern::GymRealSlices => None,
+        },
+        _ => None,
+    }
+}
+
 /// Balances `NesSmbGym` subtypes within each tier (`GymBasics` 50/50 1-screen
 /// bidirectional vs 4-screen scrolling with exact 3-archetype rotation in bits
 /// `1..=2`; `GymCombos` balanced across all 4 motifs with uncorrelated motif-3

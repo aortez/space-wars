@@ -316,16 +316,20 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         let _ = writeln!(out);
     }
 
-    // Held-out zero-shot transfer to unmodified real SMB1 (`1-1`..`1-4`) for SMB Gym runs.
+    // Held-out zero-shot transfer to unseen unmodified World 1 (`1-1`..`1-4`) for SMB Gym runs.
     if !run.real_smb_transfer.is_empty() {
         let sample_note = run
             .real_smb_transfer_pairs
             .map_or_else(String::new, |pairs| {
-                format!(" ({pairs} pairs / {} visits per stage)", pairs * 2)
+                let pair_word = if pairs == 1 { "pair" } else { "pairs" };
+                format!(
+                    "; {pairs} {pair_word} / {} start delays per stage",
+                    pairs * 2
+                )
             });
         let _ = writeln!(
             out,
-            "### Held-Out Real SMB1 Transfer (Unmodified 1-1..1-4){sample_note}"
+            "### Held-Out Real SMB1 Transfer (Unseen World 1: 1-1..1-4{sample_note})"
         );
         let _ = writeln!(out);
         let _ = writeln!(

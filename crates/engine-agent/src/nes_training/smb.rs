@@ -29,7 +29,7 @@
 //!   9 misc projectile slots (Hammer Bro & Bowser hammers when `state & 0x80 != 0`)
 //! - `$046B..$047C`: 5 whirlpool current records when `$0704 != 0`
 
-pub(super) mod gym;
+pub(crate) mod gym;
 
 use super::{
     NesGameAdapter,
@@ -1706,12 +1706,16 @@ impl SmbAdapter {
             });
         }
 
-        // Honest objective direction: gym 2D waypoint (clamped horizontally to
-        // SMB1's 12-tile lookahead horizon when off-screen), or flagpole / castle
-        // axe / sideways exit pipe when in view, otherwise straight ahead right.
-        let goal = if let Some(wp) = gym_waypoint {
-            let clamped_dx = (wp.x - player_pos.x).clamp(-12.0 * SMB_TILE_PX, 12.0 * SMB_TILE_PX);
-            Vec2::new(player_pos.x + clamped_dx, wp.y)
+        // Honest objective direction: once a gym 2D waypoint is inside the
+        // visible tile window, report its exact `(x, y)` (matching visible
+        // flagpoles/axes/pipes); while off-screen, expose only horizontal
+        // direction at neutral height `player_pos.y` so distant target Y never
+        // leaks before scrolling into view.
+        let goal = if let Some(wp) = visible_waypoint {
+            wp
+        } else if let Some(wp) = gym_waypoint {
+            let dir = if wp.x >= player_pos.x { 1.0 } else { -1.0 };
+            Vec2::new(player_pos.x + dir * 12.0 * SMB_TILE_PX, player_pos.y)
         } else {
             goal_pos.unwrap_or_else(|| Vec2::new(player_pos.x + 12.0 * SMB_TILE_PX, player_pos.y))
         };
@@ -1936,9 +1940,6 @@ impl SmbAdapter {
             {
                 let (player_pos, _) = Self::mario_pos_and_vel(ram);
                 let target = Vec2::new(x, y);
-                if (player_pos.x - x).abs() <= 14.0 && (player_pos.y - y).abs() <= 18.0 {
-                    self.cleared = true;
-                }
                 let total_progress = if bidirectional {
                     if let Some(step) = progress_step {
                         let step_pos = Vec2::new(step.x, step.surface_y + 8.0);
@@ -1988,6 +1989,13 @@ impl SmbAdapter {
                         .saturating_add(stage_delta)
                         .saturating_add(vert_bonus)
                 };
+                // Switchback rooms require reaching the intermediate step ledge
+                // before waypoint arrival can credit a clear (preventing vertical
+                // ceiling-shortcut clears without crossing and reversing).
+                let step_ok = progress_step.is_none() || gym_rt.step_reached;
+                if step_ok && (player_pos.x - x).abs() <= 14.0 && (player_pos.y - y).abs() <= 18.0 {
+                    self.cleared = true;
+                }
                 if total_progress > self.max_progress_px {
                     self.max_progress_px = total_progress;
                 }
@@ -2445,9 +2453,30 @@ impl NesGameAdapter for SmbAdapter {
 /// guaranteeing that paired draws (`variant = 0` vs. `variant = 1`) always land
 /// on opposite frame parities so single-parity SMB1 policies cannot clear both
 /// halves of a pair on lucky carry-free seeds.
-fn smb_title_wait_frames(seed: u64, variant: u8) -> usize {
+pub(crate) fn smb_title_wait_frames(seed: u64, variant: u8) -> usize {
     let base = ((seed.wrapping_mul(6_364_136_223_846_793_005) >> 32) % 16) as usize;
     base ^ usize::from(variant & 1)
+}
+
+/// Returns `pairs` deterministic SMB1 seeds whose mirrored `(false, true)`
+/// variants cover `2 * pairs` **distinct** title-screen start delays without
+/// collision (for `pairs == 8`, an exact bijection onto all 16 delays `0..16`).
+pub(crate) fn smb_delay_covering_seeds(seed: u64, pairs: usize) -> Vec<u64> {
+    let start_bucket = (seed % 8) as usize;
+    let mut out = Vec::with_capacity(pairs);
+    for i in 0..pairs {
+        let target_bucket = (start_bucket + i) % 8;
+        let base = seed.wrapping_add((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut s = base;
+        loop {
+            if (smb_title_wait_frames(s, 0) / 2) == target_bucket {
+                out.push(s);
+                break;
+            }
+            s = s.wrapping_add(1);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

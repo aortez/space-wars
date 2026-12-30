@@ -2304,26 +2304,52 @@ pub fn analyze_runs_cancellable(
         };
 
     // 7a. For any analyzed `NesSmbGym` run (independent of suite or directory order),
-    // evaluate zero-shot transfer on unmodified real SMB1 (`1-1..1-4`).
+    // evaluate zero-shot transfer on unseen unmodified World 1 (`1-1..1-4`).
+    // Default analysis (`cases_per_pattern >= 4`) tests all 8 pairs = all 16 distinct
+    // SMB1 start delays (`0..15`) with zero collisions; smaller test configs scale down.
     check_cancelled(cancel)?;
     let gym_champs: Vec<Arc<C3Genome>> = plans
         .iter()
         .filter(|p| p.snapshot.config.task == CreatureTask::NesSmbGym)
         .filter_map(|p| p.champion_genome.clone())
         .collect();
-    let transfer_pairs = config.cases_per_pattern.min(2);
+    let transfer_pairs = if config.cases_per_pattern >= 4 {
+        8
+    } else {
+        config.cases_per_pattern.clamp(1, 8)
+    };
     let real_smb_transfer_data = if !gym_champs.is_empty() {
+        use crate::nes_training::NesSmbCase;
         use engine_common::NesSmbCoursePattern;
-        let real_stages = vec![
-            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
-            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_2),
-            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_3),
-            CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_4),
+        let real_patterns = [
+            NesSmbCoursePattern::Smb1_1,
+            NesSmbCoursePattern::Smb1_2,
+            NesSmbCoursePattern::Smb1_3,
+            NesSmbCoursePattern::Smb1_4,
         ];
-        Some(evaluate_pattern_ladder(
-            CreatureTask::NesSmb,
+        let real_stages: Vec<CoursePattern> = real_patterns
+            .iter()
+            .map(|&p| CoursePattern::NesSmb(p))
+            .collect();
+        let delay_seeds =
+            crate::nes_training::smb::smb_delay_covering_seeds(config.seed, transfer_pairs);
+        let tier_cases: Vec<Vec<[CreatureCase; 2]>> = real_patterns
+            .iter()
+            .map(|&p| {
+                delay_seeds
+                    .iter()
+                    .map(|&s| {
+                        [
+                            CreatureCase::NesSmb(NesSmbCase::seeded(s, p, false)),
+                            CreatureCase::NesSmb(NesSmbCase::seeded(s, p, true)),
+                        ]
+                    })
+                    .collect()
+            })
+            .collect();
+        Some(evaluate_tier_cases_ladder(
             real_stages,
-            config.seed,
+            tier_cases,
             transfer_pairs,
             &untrained_genomes,
             &gym_champs,
@@ -2945,16 +2971,38 @@ fn evaluate_pattern_ladder(
     pool: Option<&EpisodePool>,
     cancel: Option<&AtomicBool>,
 ) -> Result<LadderData, String> {
-    check_cancelled(cancel)?;
     let tier_cases: Vec<Vec<[CreatureCase; 2]>> = tiers
         .iter()
         .map(|&p| creature_task::qualification_cases(task, seed, cases_per_pattern, &[p]))
         .collect();
+    evaluate_tier_cases_ladder(
+        tiers,
+        tier_cases,
+        cases_per_pattern,
+        untrained,
+        champions,
+        external_rom,
+        pool,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_tier_cases_ladder(
+    tiers: Vec<CoursePattern>,
+    tier_cases: Vec<Vec<[CreatureCase; 2]>>,
+    pairs_per_tier: usize,
+    untrained: &[Arc<C3Genome>],
+    champions: &[Arc<C3Genome>],
+    external_rom: Option<&Arc<engine_nes::CartridgeImage>>,
+    pool: Option<&EpisodePool>,
+    cancel: Option<&AtomicBool>,
+) -> Result<LadderData, String> {
+    check_cancelled(cancel)?;
     let all_flat: Vec<CreatureCase> = tier_cases
         .iter()
         .flat_map(|pairs| pairs.iter().flatten().copied())
         .collect();
-    let pairs_per_tier = cases_per_pattern;
 
     let mut unique: BTreeMap<String, Arc<C3Genome>> = BTreeMap::new();
     for g in untrained.iter().chain(champions.iter()) {

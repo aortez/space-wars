@@ -4117,8 +4117,9 @@ pub enum NesSmbGymCoursePattern {
     /// over pits, elevated islands with moving lifts, and tight obstacle combos.
     #[serde(rename = "smb-gym-combos")]
     GymCombos,
-    /// Tier 2: perturbed 3–4 screen slices drawn from all 23 unique dry non-maze
-    /// SMB1 stages with random reachable 2D waypoints and authentic endings.
+    /// Tier 2: perturbed 3–4 screen slices drawn from all 19 unique dry non-maze
+    /// Worlds 2–8 SMB1 stages (holding out World 1 for zero-shot transfer) with
+    /// random reachable 2D waypoints and authentic endings.
     #[serde(rename = "smb-gym-real")]
     GymRealSlices,
 }
