@@ -190,6 +190,7 @@ pub(crate) struct DuckEvent {
     wall_jumps: u32,
     wall_slide_ticks: u32,
     wall_sliding: bool,
+    blast_knocks: u32,
     /// Unified regenerating organism energy in `[0.0, 1.0]` shared across
     /// running, jumping, wall-jumping, and ledge hanging.
     energy: f32,
@@ -562,6 +563,7 @@ impl DuckEvent {
     /// stamina, catch/release counters, cooldown, rearm requirement, and
     /// physical velocity).
     pub(crate) fn on_blast_knock(&mut self) {
+        self.blast_knocks = self.blast_knocks.saturating_add(1);
         self.disrupt_ledge();
     }
 
@@ -677,6 +679,7 @@ impl DuckEvent {
             wall_jumps: 0,
             wall_slide_ticks: 0,
             wall_sliding: false,
+            blast_knocks: 0,
             energy: 1.0,
             outcome: None,
             player: None,
@@ -1067,6 +1070,10 @@ impl DuckEvent {
 
     pub fn wall_sliding(&self) -> bool {
         self.wall_sliding
+    }
+
+    pub fn blast_knocks(&self) -> u32 {
+        self.blast_knocks
     }
 
     fn contact_rel_normal_vel(

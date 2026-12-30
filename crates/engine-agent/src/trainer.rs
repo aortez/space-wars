@@ -558,6 +558,8 @@ pub struct GenerationBehavior {
     pub wall_jumps_per_visit: f32,
     #[serde(default)]
     pub wall_slide_fraction: f32,
+    #[serde(default)]
+    pub blast_knocks_per_visit: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -737,6 +739,7 @@ fn summarize_generation_behavior<'a>(
     let mut goal_push = 0_u64;
     let mut wall_jumps = 0_u64;
     let mut wall_slide = 0_u64;
+    let mut blast_knocks = 0_u64;
 
     for visit in visits {
         total_visits += 1;
@@ -766,6 +769,7 @@ fn summarize_generation_behavior<'a>(
             goal_push += u64::from(b.goal_push_ticks);
             wall_jumps += u64::from(b.wall_jumps);
             wall_slide += u64::from(b.wall_slide_ticks);
+            blast_knocks += u64::from(b.blast_knocks);
         }
     }
     if active == 0 && tank.is_none() {
@@ -798,6 +802,7 @@ fn summarize_generation_behavior<'a>(
         right_exit_fraction: ratio(right_exits, right_total),
         wall_jumps_per_visit: ratio(wall_jumps, total_visits),
         wall_slide_fraction: ratio(wall_slide, active),
+        blast_knocks_per_visit: ratio(blast_knocks, total_visits),
     })
 }
 

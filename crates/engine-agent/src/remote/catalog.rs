@@ -584,9 +584,19 @@ pub fn expected_legs_per_visit(
             tier_legs(active_tier)
         }
         CreatureTask::ClockDuck => {
-            let is_2d = auto_curriculum
-                || (!case_mix.is_empty() && case_mix.iter().all(|p| p.curriculum_tier().is_some()));
-            if is_2d { 4.0 } else { 3.0 }
+            let is_tanks = (auto_curriculum && tier == Some(5))
+                || (!auto_curriculum
+                    && !case_mix.is_empty()
+                    && case_mix
+                        .iter()
+                        .all(|p| *p == CoursePattern::ClockDuck(ClockDuckCoursePattern::Tanks)));
+            if is_tanks {
+                3.0
+            } else {
+                let is_2d =
+                    auto_curriculum || (!case_mix.is_empty() && case_mix.iter().all(|p| p.is_2d()));
+                if is_2d { 4.0 } else { 3.0 }
+            }
         }
     }
 }
@@ -696,7 +706,8 @@ fn short_mix_label(
                 1 => "Overhangs",
                 2 => "Forks",
                 3 => "Parkour 2D",
-                _ => "Dense 2D",
+                4 => "Dense 2D",
+                _ => "Tanks",
             },
             CreatureTask::ClockCrow => engine_common::ClockCrowCoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::ClockCrowCoursePattern::CrowForage)
@@ -761,6 +772,7 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Forks) => "Forks",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour2d) => "Parkour 2D",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Tanks) => "Tanks",
             CoursePattern::ClockCrow(p) => p.label(),
             CoursePattern::ClockTank(p) => p.label(),
             CoursePattern::Spaceling(p) => p.short_label(),

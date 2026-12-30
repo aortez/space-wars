@@ -110,6 +110,8 @@ pub struct DuckTickSample {
     /// True while in wall-slide posture (airborne, descending, and pushing into
     /// a steep vertical wall; downward braking engages above the slide cap).
     pub wall_sliding: bool,
+    /// Cumulative Tanks shell hits / nearby blast knocks suffered during this visit.
+    pub blast_knocks: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,15 +159,6 @@ impl DuckEpisode {
         {
             return Err("invalid duck case dimensions or clock reading");
         }
-        let mut state = ClockScenario::init(
-            ClockConfig {
-                aspect_ratio: aspect,
-                event_profile: ClockEventProfile::Off,
-                duck_course_pattern: Some(case.pattern),
-                ..Default::default()
-            },
-            case.seed,
-        );
         let seconds = case.clock_second;
         let reading = ClockReading::new(
             (seconds / 3600) as u8,
@@ -173,21 +166,36 @@ impl DuckEpisode {
             (seconds % 60) as u8,
         )
         .ok_or("invalid clock reading")?;
-        ClockScenario::step(
-            &mut state,
-            &[
-                ClockAction::set_reading(reading),
-                ClockAction::preview_event(ClockEventKind::Duck),
-            ],
-            Duration::ZERO,
-        );
-        let visit = state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
-        visit.face(if case.entrance_right { -1. } else { 1. });
-        if driver == DuckDriver::External {
-            // A brain's exit has no timer. `step` opens it after a lap (1D) or
-            // once all waypoints are claimed (2D portal courses).
-            visit.player = Some(PlayerControl::new(None, 1.0, u64::MAX, &visit.movement));
-        }
+        let state = if case.pattern == ClockDuckCoursePattern::Tanks {
+            Self::init_tanks_state(aspect, reading, case, driver)?
+        } else {
+            let mut state = ClockScenario::init(
+                ClockConfig {
+                    aspect_ratio: aspect,
+                    event_profile: ClockEventProfile::Off,
+                    duck_course_pattern: Some(case.pattern),
+                    ..Default::default()
+                },
+                case.seed,
+            );
+            ClockScenario::step(
+                &mut state,
+                &[
+                    ClockAction::set_reading(reading),
+                    ClockAction::preview_event(ClockEventKind::Duck),
+                ],
+                Duration::ZERO,
+            );
+            let visit = state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
+            visit.face(if case.entrance_right { -1. } else { 1. });
+            if driver == DuckDriver::External {
+                // A brain's exit has no timer. `step` opens it after a lap (1D) or
+                // once all waypoints are claimed (2D portal courses).
+                visit.player = Some(PlayerControl::new(None, 1.0, u64::MAX, &visit.movement));
+            }
+            state
+        };
+        let visit = state.duck_visit.as_ref().ok_or("duck visit unavailable")?;
         let portal_routing = visit.terrain.course.as_ref().and_then(|course| {
             let portals = course.portals?;
             let caps = planner::courses_2d::conservative_2d(visit.width, visit.radius);
@@ -223,6 +231,127 @@ impl DuckEpisode {
             on_floor: false,
             portal_routing,
         })
+    }
+
+    /// Initializes a live Clock Tanks + Duck coexistence episode with Tanks
+    /// already fast-forwarded into `Fighting` using Scorched Earth's built-in
+    /// plotted CPU bots (completely isolated from `ClockTank` C3 training).
+    ///
+    /// Even seeds run Tanks-first raised hills; odd seeds run Duck-first
+    /// `Platforms` with Tanks beamed onto its wooden shelves (falling back to
+    /// raised hills if a narrow aspect declines platform placement).
+    fn init_tanks_state(
+        aspect: f32,
+        reading: ClockReading,
+        case: DuckCase,
+        driver: DuckDriver,
+    ) -> Result<ClockState, &'static str> {
+        let step_dt = Duration::from_nanos(16_666_667);
+        if case.seed & 1 == 1 {
+            let mut state = ClockScenario::init(
+                ClockConfig {
+                    aspect_ratio: aspect,
+                    event_profile: ClockEventProfile::Off,
+                    duck_course_pattern: Some(ClockDuckCoursePattern::Platforms),
+                    ..Default::default()
+                },
+                case.seed,
+            );
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::set_reading(reading)],
+                Duration::ZERO,
+            );
+            if state.trigger_staged_event(
+                ClockEventKind::Duck,
+                None,
+                false,
+                Some(case.entrance_right),
+            ) {
+                // Step once so the Duck inserts its `Platforms` course slabs into the arena.
+                ClockScenario::step(&mut state, &[], step_dt);
+                state.preview_event(ClockEventKind::Tanks);
+                if state.event_kind() == Some(ClockEventKind::Tanks) {
+                    // Vacate the Duck while Tanks beams down and settles onto
+                    // its platforms, then reclaim the exact same course at
+                    // Duck tick 0 so the visit starts in live `Fighting`.
+                    state.finish_duck_visit();
+                    let max_intro = (crate::events::tanks::BEAM_DOWN_TICKS
+                        + crate::events::tanks::SETTLE_TICKS
+                        + 30) as usize;
+                    for _ in 0..max_intro {
+                        if state.event_phase() == Some(EventPhase::Fighting) {
+                            break;
+                        }
+                        ClockScenario::step(&mut state, &[], step_dt);
+                    }
+                    if state.event_phase() == Some(EventPhase::Fighting)
+                        && state.trigger_staged_event(
+                            ClockEventKind::Duck,
+                            None,
+                            false,
+                            Some(case.entrance_right),
+                        )
+                    {
+                        if driver == DuckDriver::External {
+                            let visit =
+                                state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
+                            visit.player =
+                                Some(PlayerControl::new(None, 1.0, u64::MAX, &visit.movement));
+                            if let Some(world) = state.arena.held_mut(Owner::Visit) {
+                                visit.sync_room_walls(world);
+                            }
+                        }
+                        return Ok(state);
+                    }
+                }
+            }
+        }
+
+        // Tanks-first raised hills: fast-forward Raising + BeamDown + Settling
+        // into live Fighting before the Duck enters from the requested door.
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: aspect,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: None,
+                ..Default::default()
+            },
+            case.seed,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(reading),
+                ClockAction::preview_event(ClockEventKind::Tanks),
+            ],
+            Duration::ZERO,
+        );
+        if state.event_kind() != Some(ClockEventKind::Tanks) {
+            return Err("tanks unavailable for duck aspect ratio");
+        }
+        let max_intro = (crate::events::tanks::RAISE_TICKS
+            + crate::events::tanks::BEAM_DOWN_TICKS
+            + crate::events::tanks::SETTLE_TICKS
+            + 30) as usize;
+        for _ in 0..max_intro {
+            if state.event_phase() == Some(EventPhase::Fighting) {
+                break;
+            }
+            ClockScenario::step(&mut state, &[], step_dt);
+        }
+        if state.event_phase() != Some(EventPhase::Fighting) {
+            return Err("tanks failed to enter fighting phase");
+        }
+        if !state.trigger_staged_event(ClockEventKind::Duck, None, false, Some(case.entrance_right))
+        {
+            return Err("duck visit unavailable on tanks hills");
+        }
+        if driver == DuckDriver::External {
+            let visit = state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
+            visit.player = Some(PlayerControl::new(None, 1.0, u64::MAX, &visit.movement));
+        }
+        Ok(state)
     }
 
     pub fn progress(&self) -> DuckProgress {
@@ -266,6 +395,14 @@ impl DuckEpisode {
             .is_some_and(|v| v.wall_sliding())
     }
 
+    /// Cumulative Tanks shell hits / nearby blast knocks suffered so far.
+    pub fn blast_knocks(&self) -> u32 {
+        self.state
+            .duck_visit
+            .as_ref()
+            .map_or(0, |v| v.blast_knocks())
+    }
+
     /// Read-only world-space kinematic sample for offline behavioral analysis.
     /// Returns `None` before the body spawns or after the arena is released.
     pub fn tick_sample(&self) -> Option<DuckTickSample> {
@@ -283,6 +420,7 @@ impl DuckEpisode {
             wall_jumps: duck.wall_jumps(),
             wall_slide_ticks: duck.wall_slide_ticks(),
             wall_sliding: duck.wall_sliding(),
+            blast_knocks: duck.blast_knocks(),
         })
     }
 
@@ -1204,6 +1342,102 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn tanks_episode_starts_in_fighting_in_both_hills_and_platform_modes_from_both_doors() {
+        for seed in 0..8u64 {
+            let expect_platforms = seed & 1 == 1;
+            for entrance_right in [false, true] {
+                let case = DuckCase {
+                    pattern: ClockDuckCoursePattern::Tanks,
+                    entrance_right,
+                    ..DuckCase::seeded(seed)
+                };
+                let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+                assert_eq!(
+                    episode.state.event_kind(),
+                    Some(ClockEventKind::Tanks),
+                    "Tanks course seed={seed} entrance_right={entrance_right} must start live Tanks"
+                );
+                assert_eq!(
+                    episode.state.event_phase(),
+                    Some(EventPhase::Fighting),
+                    "Tanks course seed={seed} entrance_right={entrance_right} must fast-forward into Fighting"
+                );
+                let tanks_diag = episode.state.tanks_state().expect("tanks state");
+                assert_eq!(
+                    tanks_diag.terrain_ids.is_empty(),
+                    expect_platforms,
+                    "seed={seed} entrance_right={entrance_right} terrain mode mismatch"
+                );
+                assert!(
+                    tanks_diag.present.iter().all(|&p| p),
+                    "both tanks must be present at episode start (seed={seed})"
+                );
+                let duck = episode.state.duck_visit.as_ref().expect("duck visit");
+                assert_eq!(duck.tick, 0, "duck must start at tick 0 after Tanks intro");
+                assert_eq!(duck.terrain.course.is_some(), expect_platforms);
+                assert_eq!(duck.direction < 0.0, entrance_right);
+
+                // Step until controls activate and verify PolarSensor observation + tick sample.
+                while !episode.controls_active() {
+                    episode.step(DuckControls::default());
+                }
+                let sensor = episode.sensor().expect("duck polar sensor");
+                let obs = episode.observation(&sensor).expect("polar observation");
+                assert!(
+                    obs.self_goal.iter().all(|v| v.is_finite()),
+                    "finite self_goal on Tanks course"
+                );
+                let sample = episode.tick_sample().expect("active tick sample");
+                assert!(sample.position.x.is_finite() && sample.position.y.is_finite());
+                assert_eq!(sample.position.x > 0.0, entrance_right);
+            }
+        }
+    }
+
+    #[test]
+    fn tanks_episode_is_deterministic_and_scripted_runs_cleanly_in_both_modes() {
+        for seed in [2u64, 3u64] {
+            for entrance_right in [false, true] {
+                let case = DuckCase {
+                    pattern: ClockDuckCoursePattern::Tanks,
+                    entrance_right,
+                    ..DuckCase::seeded(seed)
+                };
+                // Determinism check for identical seed and external controls.
+                let mut a = DuckEpisode::new(case, DuckDriver::External).unwrap();
+                let mut b = DuckEpisode::new(case, DuckDriver::External).unwrap();
+                let dir = if entrance_right { -1000_i16 } else { 1000_i16 };
+                for tick in 0..360 {
+                    let ctrl = DuckControls {
+                        move_milli: dir,
+                        run: true,
+                        jump: tick % 40 == 0,
+                        dive: false,
+                    };
+                    let pa = a.step(ctrl);
+                    let pb = b.step(ctrl);
+                    assert_eq!(pa, pb, "determinism mismatch at tick {tick} seed={seed}");
+                    if pa.outcome.is_some() {
+                        break;
+                    }
+                }
+                assert_eq!(a.blast_knocks(), b.blast_knocks());
+
+                // Scripted reference baseline runs to clean terminal outcome without panicking.
+                let mut scripted = DuckEpisode::new(case, DuckDriver::Scripted).unwrap();
+                let mut progress = scripted.progress();
+                while progress.outcome.is_none() {
+                    progress = scripted.step(DuckControls::default());
+                }
+                assert!(
+                    progress.outcome.is_some(),
+                    "scripted Duck must reach terminal outcome on Tanks course (seed={seed}, right={entrance_right})"
+                );
             }
         }
     }

@@ -5697,6 +5697,7 @@ mod tests {
             ("forks", ClockDuckCoursePattern::Forks),
             ("parkour-2d", ClockDuckCoursePattern::Parkour2d),
             ("dense-2d", ClockDuckCoursePattern::Dense2d),
+            ("tanks", ClockDuckCoursePattern::Tanks),
         ] {
             assert_eq!(duck_course_pattern(Some(value)), Some(pattern));
         }

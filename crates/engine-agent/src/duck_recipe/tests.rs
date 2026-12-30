@@ -394,14 +394,14 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
                 && r.pattern == ClockDuckCoursePattern::Steps)
     );
 
-    for tier in 1..=4u8 {
-        let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
+    for tier in 1..=5u8 {
+        let primary = ClockDuckCoursePattern::from_tier(tier).unwrap();
         let cases = curriculum_training_cases(7, 1, tier, 4).unwrap();
         assert_eq!(cases.len(), 4);
         let primary_count = cases.iter().filter(|[c, _]| c.pattern == primary).count();
         let review_count = cases
             .iter()
-            .filter(|[c, _]| c.pattern.tier_2d().is_some_and(|t| t < tier))
+            .filter(|[c, _]| c.pattern.tier().is_some_and(|t| t < tier))
             .count();
         assert_eq!(primary_count, 3, "tier {tier} should draw 75% primary");
         assert_eq!(review_count, 1, "tier {tier} should draw 25% review");
@@ -411,7 +411,7 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
         let six = curriculum_training_cases(7, 1, tier, 6).unwrap();
         assert_eq!(six.len(), 6);
         let six_primary = six.iter().filter(|[c, _]| c.pattern == primary).count();
-        let prev = ClockDuckCoursePattern::from_tier_2d(tier - 1).unwrap();
+        let prev = ClockDuckCoursePattern::from_tier(tier - 1).unwrap();
         assert!(
             six.iter().any(|[c, _]| c.pattern == prev),
             "tier {tier} 6-case batch must always include preceding tier {prev:?}"
@@ -423,7 +423,7 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
             );
             assert!(
                 six.iter()
-                    .any(|[c, _]| c.pattern.tier_2d().is_some_and(|t| t < tier - 1)),
+                    .any(|[c, _]| c.pattern.tier().is_some_and(|t| t < tier - 1)),
                 "tier {tier} 6-case batch must also include an earlier tier < {}",
                 tier - 1
             );
@@ -435,19 +435,24 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
         }
     }
 
-    // Qualification suites work on 2D patterns as well.
-    let qual = qualification_cases(9, 4, &[ClockDuckCoursePattern::Overhangs]);
-    assert_eq!(qual.len(), 4);
-    assert!(
-        qual.iter()
-            .all(|[l, r]| l.pattern == ClockDuckCoursePattern::Overhangs
-                && r.pattern == ClockDuckCoursePattern::Overhangs)
-    );
+    // Qualification suites work on 2D and Tanks patterns as well.
+    for pat in [
+        ClockDuckCoursePattern::Overhangs,
+        ClockDuckCoursePattern::Tanks,
+    ] {
+        let qual = qualification_cases(9, 4, &[pat]);
+        assert_eq!(qual.len(), 4);
+        assert!(
+            qual.iter()
+                .all(|[l, r]| l.pattern == pat && r.pattern == pat),
+            "qualification_cases must match requested pattern {pat:?}"
+        );
+    }
 
     // Primary-tier graduation exams draw exclusively from the target tier with
     // seeds disjoint from training, normal robust, and qualification courses.
-    for tier in 0..=4u8 {
-        let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
+    for tier in 0..=5u8 {
+        let primary = ClockDuckCoursePattern::from_tier(tier).unwrap();
         let exam = curriculum_graduation_cases(7, 1, tier, 8).unwrap();
         assert_eq!(exam.len(), 8);
         assert!(
@@ -604,4 +609,26 @@ fn review_fitness_ranks_exits_ahead_of_worse_side_sub_milestones_without_changin
         primary_balanced_climber > primary_one_sided_clear,
         "primary fitness must preserve worse-side milestone priority"
     );
+}
+
+#[test]
+fn tanks_course_runs_c3_model_and_scripted_reference_cleanly() {
+    let genome = C3Genome::random(77, 0);
+    for seed in [2u64, 3u64] {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Tanks,
+            entrance_right: false,
+            ..DuckCase::seeded(seed)
+        };
+        let visit = run_model(case, &genome, true).expect("C3 model runs on Tanks course");
+        assert!(visit.progress.outcome.is_some());
+        assert!(
+            visit.behavior.is_some_and(|b| b.active_ticks > 0),
+            "C3 model visit on Tanks course must record active VisitBehavior"
+        );
+        assert!(!visit.controls.is_empty(), "capture must record controls");
+        let scripted = run_reference(case, Reference::Scripted, false)
+            .expect("scripted baseline runs on Tanks course");
+        assert!(scripted.progress.outcome.is_some());
+    }
 }

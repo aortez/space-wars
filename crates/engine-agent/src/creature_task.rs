@@ -1076,6 +1076,23 @@ impl CreatureEpisode {
         }
     }
 
+    pub fn blast_knocks(&self) -> u32 {
+        match self {
+            Self::ClockDuck(ep) => ep.blast_knocks(),
+            Self::ClockCrow(_)
+            | Self::ClockTank(_)
+            | Self::Spaceling(_)
+            | Self::SpacewarsShip(_)
+            | Self::NesFalling(_)
+            | Self::NesSmb(_)
+            | Self::NesContra(_)
+            | Self::NesSmb2(_)
+            | Self::NesBubbleBobble(_)
+            | Self::NesSmb3(_)
+            | Self::NesLifeForce(_) => 0,
+        }
+    }
+
     pub fn shared_sensor(&self) -> Result<Arc<PolarSensor>, &'static str> {
         match self {
             Self::ClockDuck(ep) => ep.shared_sensor(),
@@ -1661,6 +1678,7 @@ pub fn labeled_behavior(
             m.insert("right_exit_fraction".into(), r(b.right_exit_fraction));
             m.insert("wall_jumps_per_visit".into(), r(b.wall_jumps_per_visit));
             m.insert("wall_slide_fraction".into(), r(b.wall_slide_fraction));
+            m.insert("blast_knocks_per_visit".into(), r(b.blast_knocks_per_visit));
         }
         CreatureTask::SpacewarsShip => {
             m.insert("thrust_fraction".into(), r(b.jump_fraction));
@@ -2267,9 +2285,9 @@ pub fn qualification_cases(
         return Vec::new();
     }
     if task == CreatureTask::ClockDuck
-        && patterns
-            .iter()
-            .all(|p| matches!(p, CoursePattern::ClockDuck(d) if !d.is_2d()))
+        && patterns.iter().all(|p| {
+            matches!(p, CoursePattern::ClockDuck(d) if ClockDuckCoursePattern::LEGACY.contains(d))
+        })
     {
         let duck_patterns: Vec<ClockDuckCoursePattern> = patterns
             .iter()

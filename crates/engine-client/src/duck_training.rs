@@ -3527,7 +3527,8 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             1 => "Overhangs",
             2 => "Forks",
             3 => "Parkour 2D",
-            _ => "Dense 2D",
+            4 => "Dense 2D",
+            _ => "Tanks",
         },
         CreatureTask::ClockCrow => match tier {
             0 => "Flight",
@@ -3631,8 +3632,13 @@ fn behavior_summary_and_alert(
             } else {
                 String::new()
             };
+            let bk = if b.blast_knocks_per_visit >= 0.05 {
+                format!(" · BK {:.1}", b.blast_knocks_per_visit)
+            } else {
+                String::new()
+            };
             format!(
-                "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}%{wj}{ws} · Goal {:.0}% · Fall {:.0}%",
+                "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}%{wj}{ws}{bk} · Goal {:.0}% · Fall {:.0}%",
                 b.run_fraction * 100.0,
                 b.jump_press_hz,
                 b.grounded_jump_fraction * 100.0,
@@ -5012,12 +5018,14 @@ mod tests {
                 right_exit_fraction: 0.2,
                 wall_jumps_per_visit: 0.0,
                 wall_slide_fraction: 0.0,
+                blast_knocks_per_visit: 0.0,
             }),
         );
         assert!(summary.contains("Run 99%"));
         assert!(summary.contains("Ledge 0%"));
         assert!(!summary.contains("WJ "));
         assert!(!summary.contains("WS "));
+        assert!(!summary.contains("BK "));
         assert_eq!(alert, "Dive 100% latched");
         assert_eq!(tone, 2);
 
@@ -5039,11 +5047,12 @@ mod tests {
                 right_exit_fraction: 0.5,
                 wall_jumps_per_visit: 1.4,
                 wall_slide_fraction: 0.04,
+                blast_knocks_per_visit: 0.6,
             }),
         );
         assert!(
-            wall_summary.contains("· WJ 1.4 · WS 4%"),
-            "expected WJ and WS tokens in summary: {wall_summary}"
+            wall_summary.contains("· WJ 1.4 · WS 4% · BK 0.6"),
+            "expected WJ, WS, and BK tokens in summary: {wall_summary}"
         );
         assert_eq!(wall_alert, "");
         assert_eq!(wall_tone, 0);
@@ -5076,7 +5085,11 @@ mod tests {
         );
         assert_eq!(
             curriculum_badge(&auto_2d, Some(4), Some((4, 6, baseline))),
-            "2D Auto · T4 Dense 2D (max)"
+            "2D Auto · T4 Dense 2D (2/3 for T5)"
+        );
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(5), Some((5, 6, baseline))),
+            "2D Auto · T5 Tanks (max)"
         );
     }
 

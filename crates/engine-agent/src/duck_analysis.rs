@@ -1017,6 +1017,7 @@ fn run_profiled_model_with_options(
                 action.as_telemetry_controls(),
                 &mut prev_jump,
             );
+            behavior.blast_knocks = behavior.blast_knocks.max(episode.blast_knocks());
             Ok((action, invalid))
         })?
     };

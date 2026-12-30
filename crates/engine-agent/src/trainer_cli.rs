@@ -2869,7 +2869,7 @@ mod tests {
             "train",
             "duck-clock",
             "--case-mix",
-            "steps,overhangs,forks,parkour-2d,dense-2d",
+            "steps,overhangs,forks,parkour-2d,dense-2d,tanks",
             "--auto-curriculum",
             "true",
             "--out",
@@ -3581,6 +3581,7 @@ mod tests {
             right_exit_fraction: 0.5,
             wall_jumps_per_visit: 0.0,
             wall_slide_fraction: 0.0,
+            blast_knocks_per_visit: 0.0,
         };
 
         let ship = creature_task::labeled_behavior(CreatureTask::SpacewarsShip, sample);
