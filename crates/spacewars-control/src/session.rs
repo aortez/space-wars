@@ -154,9 +154,10 @@ pub enum StageSessionRequest {
         beats: Vec<StageBeat>,
         #[serde(default)]
         snapshot: bool,
-        /// Optional multi-frame PNG contact sheet (`2..=4` panels) sampled
-        /// across this cue (capturing mid-speech bubbles, emotes, and camera
-        /// motion alongside the end frame). Mutually exclusive with `snapshot`.
+        /// Optional multi-frame PNG contact sheet (up to `2..=4` panels)
+        /// sampled across this cue (capturing mid-speech bubbles, emotes, and
+        /// camera motion alongside the end frame; falls back to 1 full-res
+        /// frame on 0–1 tick instant cues). Mutually exclusive with `snapshot`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot_strip: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,8 +178,9 @@ pub enum StageSessionRequest {
         label: Option<String>,
         #[serde(default)]
         snapshot: bool,
-        /// Optional multi-frame PNG contact sheet (`2..=4` panels) sampled
-        /// across this step window. Mutually exclusive with `snapshot`.
+        /// Optional multi-frame PNG contact sheet (up to `2..=4` panels)
+        /// sampled across this step window (falls back to 1 full-res frame on
+        /// 1-tick steps). Mutually exclusive with `snapshot`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot_strip: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,7 +433,7 @@ impl StageSessionRequest {
             "schema_version": STAGE_SESSION_SCHEMA_VERSION,
             "ops": [
                 "start: { op:'start', title, subtitle?, scenario?='clock', seed?=42, width?=1280, height?=720, fps?=30, max_duration_seconds?=180, title_card_seconds?=2.5, clock?, initial_brains?, narration?, snapshot_dir?, snapshot?=false }",
-                "cue: { op:'cue', beat?|beats?, snapshot?=false, snapshot_strip?(2..=4) } — atomic beats; snapshot_strip=2..4-panel contact sheet (mid-speech & motion)",
+                "cue: { op:'cue', beat?|beats?, snapshot?=false, snapshot_strip?(2..=4) } — atomic beats; snapshot_strip=up to 4-panel sheet (1 frame if instant)",
                 "step: { op:'step', ticks?|seconds?|until?(wait.condition,+timeout_seconds?=15,label?), snapshot?=false, snapshot_strip?(2..=4) } — timeout: ok=true, condition_matched=false",
                 "snapshot: { op:'snapshot' } — render frozen PNG",
                 "state: { op:'state' } — inspect tick, scene (actors/coords/bounds/leases), bookmarks, history",
@@ -442,7 +444,7 @@ impl StageSessionRequest {
             ],
             "clock_config": "start.clock?: { time?:'HH:MM:SS' (default '20:00:00'; '00:00:00'=midnight), date?:'YYYY-MM-DD', time_format?:'12-hour'|'24-hour', show_date?:bool, theme?:'auto'|'normal'|'christmas', lamps?:'steady'|'lively' }",
             "workflow_tips": [
-                "Time freezes between calls. Watch lease_alerts (expired/disturbed/low-TTL) & active_audio. Use snapshot_strip=3..4 on say/emote/camera cues.",
+                "Time freezes between calls. Watch lease_alerts (expired/disturbed/low-TTL) & active_audio. Use snapshot_strip=3..4 on multi-tick say/hold/step cues.",
                 "camera(wide/focus/follow, zoom 1..4, offset +y=up, ease 0=cut) & sfx(starts now over speech; wait=true steps clip). Bookmark before retakes."
             ],
             "example_cues": [

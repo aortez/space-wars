@@ -3466,8 +3466,18 @@ impl HostedScenario {
         }
     }
 
-    pub(crate) fn has_active_speech(&self) -> bool {
-        !self.speech.borrow().table.is_empty()
+    /// Compact deterministic signature of currently live speech bubble entries
+    /// (actor IDs and texts) so rehearsal contact sheets detect dialogue
+    /// transitions without cloning the full `SceneState`.
+    pub(crate) fn speech_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let speech = self.speech.borrow();
+        if speech.table.is_empty() {
+            return 0;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        speech.revision.hash(&mut hasher);
+        hasher.finish().max(1)
     }
 
     pub(crate) fn annotate_scene_state(&self, state: &mut spacewars_control::SceneState) {
@@ -3639,6 +3649,18 @@ impl HostedScenario {
         viewport: Viewport,
         camera_override: Option<&crate::client_scenarios::CameraOverrideFn<'_>>,
     ) -> Vec<RenderFrame> {
+        self.render_frames_with_camera_and_bubbles(viewport, camera_override)
+            .0
+    }
+
+    /// Renders frames with an optional per-pane camera override and also
+    /// returns the viewport-pixel bounding boxes `[x0, y0, x1, y1]` of every
+    /// speech bubble actually rendered on screen.
+    pub(crate) fn render_frames_with_camera_and_bubbles(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&crate::client_scenarios::CameraOverrideFn<'_>>,
+    ) -> (Vec<RenderFrame>, Vec<[f32; 4]>) {
         let mut frames = if let Some(transform) = camera_override {
             self.inner
                 .render_frames_with_camera(viewport, Some(transform))
@@ -3652,13 +3674,14 @@ impl HostedScenario {
             self.inner.render_frames(viewport)
         };
         let layout = self.frame_layout();
+        let mut bubble_rects = Vec::new();
         if !self.speech.borrow().table.is_empty()
             && let Some(state) = self.inner.scene_state()
         {
             self.sync_worker_speech_for_tick(state.tick);
             let speech = self.speech.borrow();
             if !speech.table.is_empty() {
-                crate::director::overlay_speech_bubbles(
+                bubble_rects = crate::director::overlay_speech_bubbles(
                     &mut frames,
                     viewport,
                     layout,
@@ -3667,7 +3690,7 @@ impl HostedScenario {
                 );
             }
         }
-        frames
+        (frames, bubble_rects)
     }
 
     /// Renders per-guest tailored views with the same host-level speech bubble

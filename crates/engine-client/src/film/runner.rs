@@ -199,14 +199,27 @@ impl SlintOffscreenCanvas {
         caption: Option<&str>,
         camera: Option<&StageCameraTransform>,
     ) -> &[u8] {
+        self.render_stage_frame_with_bubbles(scenario, caption, camera)
+            .0
+    }
+
+    /// Renders a stage frame and returns `(rgb24_bytes, rendered_bubble_rects)`
+    /// where `rendered_bubble_rects` holds viewport-pixel `[x0, y0, x1, y1]`
+    /// boxes for every speech bubble actually drawn on screen.
+    pub(crate) fn render_stage_frame_with_bubbles(
+        &mut self,
+        scenario: &HostedScenario,
+        caption: Option<&str>,
+        camera: Option<&StageCameraTransform>,
+    ) -> (&[u8], Vec<[f32; 4]>) {
         self.ui.set_film_title_card_visible(false);
-        let frames = if let Some(transform) = camera {
+        let (frames, bubble_rects) = if let Some(transform) = camera {
             let apply = |pane_idx: usize, base: engine_common::Camera2, pane: Viewport| {
                 transform.apply(pane_idx, base, pane)
             };
-            scenario.render_frames_with_camera(self.viewport, Some(&apply))
+            scenario.render_frames_with_camera_and_bubbles(self.viewport, Some(&apply))
         } else {
-            scenario.render_frames(self.viewport)
+            scenario.render_frames_with_camera_and_bubbles(self.viewport, None)
         };
         let layout = scenario.frame_layout();
         // Disable multi-frame minimap overview caching so headless snapshots
@@ -237,7 +250,7 @@ impl SlintOffscreenCanvas {
             self.ui.set_film_caption_visible(false);
             self.ui.set_film_caption_text(SharedString::default());
         }
-        self.redraw_pixels()
+        (self.redraw_pixels(), bubble_rects)
     }
 
     pub(crate) fn write_stage_png_to_file(
@@ -650,8 +663,20 @@ impl StageWorld {
         self.timeline.active_audio(self.video_tick)
     }
 
-    pub(crate) fn has_active_speech(&self) -> bool {
-        self.scenario.has_active_speech()
+    /// Compact deterministic signature of active speech bubbles and bottom
+    /// subtitle text (`0` when neither is active), used by rehearsal strips
+    /// to detect dialogue transitions cheaply.
+    pub(crate) fn speech_or_caption_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let bubble_sig = self.scenario.speech_signature();
+        let subtitle = self.active_subtitle();
+        if bubble_sig == 0 && subtitle.is_none() {
+            return 0;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bubble_sig.hash(&mut hasher);
+        subtitle.hash(&mut hasher);
+        hasher.finish().max(1)
     }
 
     #[cfg(test)]
@@ -707,13 +732,27 @@ impl StageWorld {
         self.leases
             .iter()
             .map(|(alias, binding)| {
+                // Exclude terminal completed transfers (e.g. Spacewars `exit_ship`
+                // that intentionally retain an actor-side lease record) before
+                // reporting live remaining TTL.
                 let live: Vec<(&str, u32)> = state
                     .actors
                     .iter()
                     .filter(|a| spacewars_control::actor_id_matches(&a.id, &binding.actor))
-                    .filter_map(|a| a.lease.as_ref())
-                    .filter(|l| l.lease_id == binding.lease_id)
-                    .map(|l| (l.status.as_str(), l.remaining_ms))
+                    .filter_map(|a| {
+                        let lease = a.lease.as_ref()?;
+                        if lease.lease_id != binding.lease_id {
+                            return None;
+                        }
+                        let already_completed = state.completed_leases.iter().any(|c| {
+                            c.lease_id == lease.lease_id
+                                && spacewars_control::actor_id_matches(&a.id, &c.actor)
+                        });
+                        if already_completed {
+                            return None;
+                        }
+                        Some((lease.status.as_str(), lease.remaining_ms))
+                    })
                     .collect();
                 let (status, remaining_ms) = if !live.is_empty() {
                     let status = if live.iter().any(|(s, _)| *s == "active") {

@@ -758,15 +758,18 @@ fn circle_points(cx: f32, cy: f32, r: f32) -> Vec<RenderPoint> {
 /// Uses each player pane's actual viewport from [`crate::render::frame_viewports`],
 /// skips minimaps and full-window HUD overlay frames, and scales/clamps bubble
 /// geometry safely even on very small landscape or portrait viewports.
+/// Returns viewport-pixel bounding boxes `[x0, y0, x1, y1]` for every speech
+/// bubble actually rendered on screen (omitting culled offscreen actors).
 pub(crate) fn overlay_speech_bubbles(
     frames: &mut [RenderFrame],
     viewport: Viewport,
     layout: crate::render::FrameLayout,
     state: &SceneState,
     bubbles: &SpeechBubbleTable,
-) {
+) -> Vec<[f32; 4]> {
+    let mut rendered_rects = Vec::new();
     if bubbles.is_empty() || frames.is_empty() {
-        return;
+        return rendered_rects;
     }
     let panes = crate::render::frame_viewports(viewport, frames.len(), layout);
     let player_pane_limit = match layout {
@@ -967,6 +970,12 @@ pub(crate) fn overlay_speech_bubbles(
             }
 
             // Main comic bubble body (laid out upright in pane pixels, projected to world).
+            rendered_rects.push([
+                pane.x + cx - hw,
+                pane.y + cy - hh,
+                pane.x + cx + hw,
+                pane.y + cy + hh,
+            ]);
             let body_pts = rounded_rect_points(cx, cy, hw, hh, corner_r)
                 .into_iter()
                 .map(|p| to_world(p.x, p.y))
@@ -993,6 +1002,7 @@ pub(crate) fn overlay_speech_bubbles(
             }
         }
     }
+    rendered_rects
 }
 
 /// Conservative glyph-width approximation in logical pixels so comic speech

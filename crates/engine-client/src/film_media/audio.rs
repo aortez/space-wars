@@ -1923,16 +1923,27 @@ impl CaptionTimeline {
 
     /// Returns currently sounding or queued-ahead audio clips extending past
     /// `now_video_tick` (capped to 8 entries for compact session telemetry).
+    /// Currently sounding clips (`start_video_tick <= now_video_tick`) are
+    /// prioritized ahead of queued upcoming clips so a long speech queue never
+    /// hides an immediately playing SFX.
     pub fn active_audio(
         &self,
         now_video_tick: u64,
     ) -> Vec<spacewars_control::StageSessionActiveAudio> {
-        self.events
+        let mut active: Vec<&CaptionEvent> = self
+            .events
             .iter()
             .filter(|event| {
                 event.pcm.as_ref().is_some_and(|p| !p.is_empty())
                     && event.audio_end_video_tick > now_video_tick
             })
+            .collect();
+        active.sort_by_key(|event| {
+            let queued = event.start_video_tick > now_video_tick;
+            (queued, event.start_video_tick, event.audio_end_video_tick)
+        });
+        active
+            .into_iter()
             .take(8)
             .map(|event| {
                 let rem_ticks = event.audio_end_video_tick.saturating_sub(now_video_tick);
@@ -2764,6 +2775,33 @@ time.sleep(30)
         assert_eq!(active_at_45[1].kind, "sfx");
         assert_eq!(active_at_45[1].label, "thunder");
         assert!(solo.active_audio(120).is_empty());
+
+        // S1: Currently sounding SFX must appear ahead of queued upcoming
+        // captions even when >= 8 non-blocking captions are already queued.
+        let mut queued = CaptionTimeline::default();
+        for idx in 0..9 {
+            queued.schedule_shared(
+                0,
+                format!("Queued caption {idx}"),
+                Some(Arc::from(vec![500i16; SAMPLE_RATE as usize])),
+                0.0,
+                None,
+            );
+        }
+        queued.schedule_sfx_labeled_shared(
+            0,
+            "thunder",
+            Arc::from(vec![10_000i16; SAMPLE_RATE as usize]),
+        );
+        let active_now = queued.active_audio(0);
+        assert_eq!(active_now.len(), 8);
+        assert!(
+            active_now
+                .iter()
+                .take(2)
+                .any(|item| item.kind == "sfx" && item.label == "thunder"),
+            "immediately sounding thunder SFX must surface ahead of queued captions: {active_now:?}"
+        );
 
         let mut solo_peak = CaptionTimeline::default();
         solo_peak.schedule_dialogue_shared(0, Arc::from(vec![i16::MAX; 1000]), 0.0, None);
