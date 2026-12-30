@@ -1626,6 +1626,40 @@ fn clock_tank_patrol_and_kill_have_distinct_counts_even_when_scores_reset() {
 }
 
 #[test]
+fn clock_tank_progress_counts_both_patrol_stops_in_training_and_review() {
+    use crate::remote::catalog::{
+        continuous_progress_percent_from_terms, continuous_review_progress_percent,
+        expected_legs_per_visit,
+    };
+    use scenario_clock::tank_training::{TankCase, TankDriver, TankEpisode};
+
+    let task = CreatureTask::ClockTank;
+    let case = TankCase::seeded(42, ClockTankCoursePattern::TankPatrol, false);
+    let mut patrol = TankEpisode::new(case, TankDriver::Scripted).unwrap();
+    while patrol.patrol_turn_tick().is_none() {
+        assert!(patrol.controls_active());
+        patrol.step(Default::default());
+    }
+    let turn = Score::of_for_case(patrol.progress(), case.into()).terms();
+    let primary = continuous_progress_percent_from_terms(task, 1, Some(0), &[], true, turn, 0.95);
+    let review = continuous_review_progress_percent(task, 1, 1, turn, 0.92).unwrap();
+    while patrol.controls_active() {
+        patrol.step(Default::default());
+    }
+    let complete = patrol.progress();
+    assert_eq!(complete.outcome, Some(ClockDuckOutcome::Exited));
+    let expected = (3.0 + 0.55) / f64::from(complete.crossings) * 100.0;
+    assert_eq!(primary, expected);
+    assert_eq!(review, expected);
+
+    let mix = [
+        CoursePattern::ClockTank(case.pattern),
+        CoursePattern::ClockTank(ClockTankCoursePattern::TankRange),
+    ];
+    assert_eq!(expected_legs_per_visit(task, None, &mix, false), 5.0);
+}
+
+#[test]
 fn clock_tank_exams_balance_real_combat_and_patrols_stay_in_their_own_tier() {
     use crate::remote::catalog::expected_legs_per_visit;
     let cfg = TrainerConfig::clock_tank();
@@ -1633,13 +1667,14 @@ fn clock_tank_exams_balance_real_combat_and_patrols_stay_in_their_own_tier() {
     for (tier, p) in ClockTankCoursePattern::ALL.into_iter().enumerate() {
         let tier = tier as u8;
         assert_eq!(p.tier(), tier);
-        let legs = if tier == 0 { 3.0 } else { 4.0 };
+        let legs = if tier == 0 { 6.0 } else { 4.0 };
         assert_eq!(
             expected_legs_per_visit(cfg.task, Some(tier), &cfg.case_mix, true),
             legs
         );
         let mix = [CoursePattern::ClockTank(p)];
         assert_eq!(expected_legs_per_visit(cfg.task, None, &mix, true), legs);
+        assert_eq!(expected_legs_per_visit(cfg.task, None, &mix, false), legs);
         assert_eq!(ClockTankCoursePattern::parse_slug(p.slug()), Some(p));
         let cases = creature_task::curriculum_graduation_cases(cfg.task, 1, 22, tier, 8).unwrap();
         let mut second = 0;

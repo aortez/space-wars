@@ -466,9 +466,10 @@ impl TankEpisode {
                 let home = own.motion.position;
                 let facing = duel.pilot_control(own_slot).facing;
                 let direction = if reverse_patrol { -facing } else { facing };
-                if (goal.x - home.x) * direction
-                    <= 2. * HOLD_FIRE_PATROL_ARRIVAL_RADIUS * duel.placement().scale
-                {
+                // Even the closest valid first stop must start the return
+                // outside the radius that awards proximity to home.
+                let clearance = HOLD_FIRE_PATROL_ARRIVAL_RADIUS + HOLD_FIRE_PATROL_NEAR_RADIUS;
+                if (goal.x - home.x) * direction <= clearance * duel.placement().scale {
                     return Err("Patrol needs two distinct stops in the requested direction");
                 }
                 let initial_dist = goal.distance_to(home);
