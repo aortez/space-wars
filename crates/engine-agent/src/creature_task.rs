@@ -49,7 +49,7 @@ pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
-pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v4";
+pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v5";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v3";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";

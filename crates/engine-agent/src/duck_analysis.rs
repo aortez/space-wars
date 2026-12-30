@@ -366,7 +366,7 @@ impl SensoryPathway {
                 dst.spaceling_extras[9] = src.spaceling_extras[9];
                 dst.ship_extras[..2].copy_from_slice(&src.ship_extras[..2]);
                 dst.ship_extras[4] = src.ship_extras[4];
-                dst.ship_extras[12..20].copy_from_slice(&src.ship_extras[12..20]);
+                dst.ship_extras[12..].copy_from_slice(&src.ship_extras[12..]);
                 dst.contra_extras[10] = src.contra_extras[10];
                 dst.smb2_extras[10..12].copy_from_slice(&src.smb2_extras[10..12]);
                 dst.bb_extras[12] = src.bb_extras[12];
@@ -442,7 +442,7 @@ impl SensoryPathway {
                 dst.spaceling_extras[9] = 0.0;
                 dst.ship_extras[..2].fill(0.0);
                 dst.ship_extras[4] = 0.0;
-                dst.ship_extras[12..20].fill(0.0);
+                dst.ship_extras[12..].fill(0.0);
                 dst.contra_extras[10] = 0.0;
                 dst.smb2_extras[10..12].fill(0.0);
                 dst.bb_extras[12] = 0.0;

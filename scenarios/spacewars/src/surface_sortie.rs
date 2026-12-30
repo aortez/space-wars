@@ -701,7 +701,7 @@ impl SurfaceSortieState {
     }
 
     /// True when `player` is currently aboard a live full starship that can be
-    /// driven by the `ship_polar_v1` C3 controller (excludes escape pods).
+    /// driven by the `ship_polar_v2` C3 controller (excludes escape pods).
     pub fn can_drive_ship_c3(&self, player: usize) -> bool {
         self.ship_live_orders(player).is_some()
     }

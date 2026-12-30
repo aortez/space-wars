@@ -18,7 +18,7 @@ pub const SPACELING_SENSES: &str = "spaceling_polar_v1";
 pub const SPACELING_SLOTS: [&str; 4] = ["move", "jump", "grip", "tool"];
 
 pub const SHIP_PROFILE: &str = "ship_controls_v1";
-pub const SHIP_SENSES: &str = "ship_polar_v1";
+pub const SHIP_SENSES: &str = "ship_polar_v2";
 pub const SHIP_SLOTS: [&str; 6] = ["turn", "thrust", "brake", "wings", "cannon", "laser"];
 
 pub const CONTRA_PROFILE: &str = "contra_controls_v1";

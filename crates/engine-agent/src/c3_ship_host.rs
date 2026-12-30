@@ -5,7 +5,7 @@
 //! control, observation, and handback logic:
 //!
 //! - Pairs `MissionBot`'s strategic executive (`ShipOrders`) with a unified C3
-//!   ship brain (`ship_polar_v1` / `ship_controls_v1`).
+//!   ship brain (`ship_polar_v2` / `ship_controls_v1`).
 //! - Switches the seat to [`FlightControlMode::Learned`] while C3 flies using
 //!   ordinary Spacewars controls (`encode_ship_controls`).
 //! - Restores [`FlightControlMode::Standard`] and resets recurrent state

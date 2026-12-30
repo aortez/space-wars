@@ -715,11 +715,45 @@ fn random_baselines_six_action_ship_analysis_and_seed_binding_validation() {
     let mut obs_b = ship_prof.observations[0].clone();
     obs_a.ship_extras[14] = 1.0; // weapons_free
     obs_a.ship_extras[15] = 0.7; // fire_pos.x
+    obs_a.ship_extras[20] = 0.6; // goal_vel_near_x
     obs_a.ship_extras[9] = 1.0; // prev cannon
     obs_b.ship_extras[14] = 0.0;
     obs_b.ship_extras[15] = -0.6;
+    obs_b.ship_extras[20] = -0.5; // goal_vel_near_x
     obs_b.ship_extras[10] = 1.0; // prev laser
     let probes = vec![obs_a, obs_b];
+
+    // Goal pathway swap (2-probe) and zero (1-probe) must independently cover
+    // settle_progress (`4`) and fine goal_vel_near_x/y (`20`, `21`) without leaking into BodyMotion.
+    for (slot, a_val, b_val) in [(4usize, 0.8_f32, 0.1_f32), (20, 0.8, -0.7), (21, -0.6, 0.5)] {
+        let mut base = engine_rapier::world::polar::policy::CreatureObservation::default();
+        base.geometry.cells = vec![[0.0; 2]; 1472];
+        base.geometry.rays = vec![[0.0; 4]; 128];
+        let mut p_a = base.clone();
+        let mut p_b = base;
+        p_a.ship_extras[slot] = a_val;
+        p_b.ship_extras[slot] = b_val;
+        let (_, two_prof) = analyze_sensory_sensitivity(&ship_a, &[p_a.clone(), p_b]).unwrap();
+        assert!(
+            two_prof.get(SensoryPathway::Goal).unwrap().mean_l1 > 0.0,
+            "2-probe Goal sensitivity must detect ship_extras[{slot}]"
+        );
+        assert_eq!(
+            two_prof.get(SensoryPathway::BodyMotion).unwrap().mean_l1,
+            0.0,
+            "2-probe BodyMotion sensitivity must ignore ship_extras[{slot}]"
+        );
+        let (_, one_prof) = analyze_sensory_sensitivity(&ship_a, &[p_a]).unwrap();
+        assert!(
+            one_prof.get(SensoryPathway::Goal).unwrap().mean_l1 > 0.0,
+            "1-probe zeroing Goal sensitivity must detect ship_extras[{slot}]"
+        );
+        assert_eq!(
+            one_prof.get(SensoryPathway::BodyMotion).unwrap().mean_l1,
+            0.0,
+            "1-probe zeroing BodyMotion sensitivity must ignore ship_extras[{slot}]"
+        );
+    }
 
     let (raw_a, prof_a) = analyze_sensory_sensitivity(&ship_a, &probes).unwrap();
     let (raw_b, _) = analyze_sensory_sensitivity(&ship_b, &probes).unwrap();

@@ -1,7 +1,7 @@
 # Spacewars Ship: Unified Learned Brain Design
 
 This document specifies the unified learned-brain control profile
-(`ship_controls_v1`), observation schema (`ship_polar_v1`), multi-tier flight
+(`ship_controls_v1`), observation schema (`ship_polar_v2`), multi-tier flight
 and combat curriculum (`T0`–`T4`, plus future `T5` Clock Arena), and staged
 integration for **Spacewars ships** on the general **C3 v5 neuroevolution
 stack** (`C3Genome` + `PolarSensor` + `framework.local` remote trainer).
@@ -28,7 +28,7 @@ All controls and physics follow the repository rules:
 - **One world scale:** Spacewars ships (`FLIGHT_BODY_LENGTH = 8.0 m`) and the
   Clock (`18.0 m/s²` gravity, metric coordinates) share `engine-rapier` and
   `PolarSensor::shared_for_body_length(8.0)`, so the same `ship_controls_v1` +
-  `ship_polar_v1` contract transfers directly to future Clock Ship arenas.
+  `ship_polar_v2` contract transfers directly to future Clock Ship arenas.
 - **Multi-level brain boundary:** Strategic planning remains above the brain.
   The planner (or training tier) supplies explicit navigation and weapon
   orders (`has_nav_goal`, `want_land`, `weapons_free`, and target coordinates);
@@ -65,7 +65,7 @@ value releases all six channels to neutral and marks the decision invalid.
 
 ---
 
-## 2. Senses: `ship_polar_v1`
+## 2. Senses: `ship_polar_v2`
 
 ### Ship-body observation frame
 
@@ -91,7 +91,7 @@ local `+y`, starboard = local `+x`):
   projectiles, asteroids, loose terrain chunks, and in future `T5` Clock arenas,
   falling digit blocks).
 
-### Self, weapon & executive-order features (`31 + 20 = 51` scalars)
+### Self, weapon & executive-order features (`31 + 22 = 53` scalars)
 
 On top of the 31 shared `CREATURE_SELF_FEATURES` (built in the ship-body frame
 with `goal_com`, `target_minus_com_velocity`, COM/origin velocities, spin,
@@ -99,7 +99,7 @@ local gravity, planet control-frame velocity & spin, remaining time, health,
 grounded contact, weapon energy fraction, hull dimensions, cruise speed, thrust
 limit, gravity magnitude, capability flags, and previous flight controls
 `[prev_turn, prev_thrust, prev_brake, prev_wings]`), `SHIP_EXTRA_FEATURES`
-appends 20 factual channels:
+appends 22 factual channels:
 
 | Index | Feature | Range / Meaning |
 | --- | --- | --- |
@@ -123,8 +123,10 @@ appends 20 factual channels:
 | `17` | `fire_target_rel_vx` | Local combat target relative velocity `x / 70 m/s` (enables learned lead-aiming without a solver). |
 | `18` | `fire_target_rel_vy` | Local combat target relative velocity `y / 70 m/s`. |
 | `19` | `fire_target_health` | Combat target remaining health fraction in `[0, 1]` (`0.0` when none). |
+| `20` | `goal_vel_near_x` | Fine-scale ship-frame relative nav velocity `x` clamped to `[-1, 1]` over `8 m/s` (`nav_goal_velocity - flight.ship.velocity`, matching the arrival dwell & brake origin frame; zero when `!has_nav_goal`). |
+| `21` | `goal_vel_near_y` | Fine-scale ship-frame relative nav velocity `y` clamped to `[-1, 1]` over `8 m/s` (`0.0` when `!has_nav_goal`). |
 
-`31 + 20 = 51` self features fits directly inside `CompiledCreatureEncoder`'s
+`31 + 22 = 53` self features fits directly inside `CompiledCreatureEncoder`'s
 existing `MAX_SELF_WIDTH = 64` buffer with zero encoder layout changes.
 
 ---
@@ -143,7 +145,13 @@ cannot cheat by turning or orbiting in one direction only.
 | **T2** | `ship-landing` | Touchdown onto marked planet surface pads (`want_land=1`) AND grounded/tilted/crater lift-off to an ascent waypoint (`want_land=0`). `weapons_free=0`. | Upright feet-down descent (`LandingPhase::Landed` for `0.5 s` with zero hull damage) and jammed/tilted surface recovery without hull damage. |
 | **T3** | `ship-gunnery` | Armed intercept & firing range around a planet/asteroids (`weapons_free=1`) against stationary and moving/evading target ships + mixed `weapons_free=0` hold-fire retention cases. | Nose aiming, rocket lead vs. continuous laser beam, energy/reload budgeting, collision avoidance while firing, retaining hold-fire discipline. |
 | **T4** | `ship-dogfight` | Full 1v1 combat around planet terrain + asteroids vs. scripted Spacewars combat bots (`RulePilotV4`) **and** self-play against hall-of-fame / cross-island ship brains (matching Clock Tanks T2). | Evasive maneuvering, terrain cover, swept-wing pursuit/disengagement, counter-fire, and multi-island combat styles. |
-| **T5** *(future)* | `ship-clock` | Ships flying, dodging, and dogfighting around the giant destructible Clock digits under `18 m/s²` gravity using the identical `ship_controls_v1` + `ship_polar_v1` contract. | Tight indoor-gravity maneuvering, shooting through/around destructible numerals, Clock arena dogfights. |
+| **T5** *(future)* | `ship-clock` | Ships flying, dodging, and dogfighting around the giant destructible Clock digits under `18 m/s²` gravity using the identical `ship_controls_v1` + `ship_polar_v2` contract. | Tight indoor-gravity maneuvering, shooting through/around destructible numerals, Clock arena dogfights. |
+
+Current training recipe: **`spacewars_ship_v5`** (`ship_polar_v2` + `ship_controls_v1`,
+default `6` mirrored pairs/generation across `4` islands, `20 s` / `1200`-tick visits),
+with T0 (`ship-flight`) stabilization shaping tightened to a `5.0 m/s` relative-speed
+scale and `0.25/0.25/0.50` speed/spin/joint weights while T1 and T2 ascent retain the
+`14.0 m/s` (`0.40/0.40/0.20`) schedule.
 
 ---
 

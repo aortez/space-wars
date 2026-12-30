@@ -1034,7 +1034,8 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.tank_extras[12..].fill(0.0);
                     scratch.spaceling_extras[..4].fill(0.0);
                     scratch.spaceling_extras[6..9].fill(0.0);
-                    scratch.ship_extras[2..9].fill(0.0);
+                    scratch.ship_extras[2..4].fill(0.0);
+                    scratch.ship_extras[5..9].fill(0.0);
                     scratch.ship_extras[11] = 0.0;
                     scratch.contra_extras[..10].fill(0.0);
                     scratch.contra_extras[11] = 0.0;
@@ -1061,7 +1062,8 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.spaceling_extras[4..6].fill(0.0);
                     scratch.spaceling_extras[9] = 0.0;
                     scratch.ship_extras[..2].fill(0.0);
-                    scratch.ship_extras[12..20].fill(0.0);
+                    scratch.ship_extras[4] = 0.0;
+                    scratch.ship_extras[12..].fill(0.0);
                     scratch.contra_extras[10] = 0.0;
                     scratch.smb2_extras[10..12].fill(0.0);
                     scratch.bb_extras[12] = 0.0;
@@ -2498,5 +2500,38 @@ mod tests {
             !zero_img.as_slice().contains(&gold),
             "zero goal must not emit any gold accent pixels"
         );
+    }
+
+    #[test]
+    fn ship_goal_vel_near_contributes_to_goal_attribution_only() {
+        use engine_common::brain_controls::BrainBinding;
+        use engine_rapier::world::polar::policy::CreatureObservation;
+
+        let genome = C3Genome::random_for_binding(61, 0, BrainBinding::ship());
+        let state = C3State::default();
+        for (slot, val) in [(4usize, 0.5_f32), (20, 0.75), (21, -0.60)] {
+            let mut obs = CreatureObservation::default();
+            obs.geometry.cells = vec![[0.0; 2]; 1472];
+            obs.geometry.rays = vec![[0.0; 4]; 128];
+            obs.self_goal[19] = 1.0; // neutral energy_fraction baseline for Body ablation
+            obs.ship_extras[slot] = val;
+            let (raw, count) = genome
+                .infer_actions_with_lesioned_state(&obs, &state, C3Lesion::None)
+                .unwrap();
+            assert_eq!(count, 6);
+            let attr =
+                compute_single_tick_attribution(&genome, &obs, &state, C3Lesion::None, raw, count)
+                    .unwrap();
+            let body_delta: f32 = attr[1][..6].iter().map(|v| v.abs()).sum();
+            let goal_delta: f32 = attr[3][..6].iter().map(|v| v.abs()).sum();
+            assert!(
+                goal_delta > 1e-4,
+                "Goal attribution must detect ship_extras[{slot}] independently (got {goal_delta})"
+            );
+            assert!(
+                body_delta < 1e-6,
+                "Body attribution must not mask ship_extras[{slot}] (got {body_delta})"
+            );
+        }
     }
 }

@@ -718,7 +718,7 @@ impl MaterialMissionPilot {
         self.leg
     }
     /// Orthogonal executive [`ShipOrders`] derived from the last mission tick
-    /// for a unified C3 ship brain (`ship_polar_v1` / `ship_controls_v1`), or
+    /// for a unified C3 ship brain (`ship_polar_v2` / `ship_controls_v1`), or
     /// `None` when the tick belongs to scripted on-foot, escape-pod, tank, or
     /// hatch-exit control.
     pub fn ship_orders(

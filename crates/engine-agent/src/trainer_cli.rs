@@ -2147,7 +2147,7 @@ fn brain_contract_for_task(task: CreatureTask) -> BrainContractSummary {
             "spaceling_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + jetpack/water/carry/task extras"
         }
         CreatureTask::SpacewarsShip => {
-            "ship_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL, 300 m), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + heading/spin/fuel/heat/target/task extras"
+            "ship_polar_v2: 23x64 polar solid + hazard occupancy (0..37.5 BL, 300 m), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + fine near-goal pos/vel, wing/feet/heat/weapon/order extras"
         }
         CreatureTask::NesContra => {
             "contra_polar_v1: 23x64 polar solid + hazard occupancy (288 px horizon), 128 depth rays, nearest solid point, 32 hazard-first ego objects (4-head attention), 31 self/goal + aim/weapon/scroll/boss extras"

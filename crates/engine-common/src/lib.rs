@@ -3604,7 +3604,7 @@ impl SpacelingCoursePattern {
 }
 
 /// Curriculum tiers for the unified Spacewars Ship C3 brain
-/// (`ship_controls_v1` + `ship_polar_v1`). Serde slugs stay disjoint from
+/// (`ship_controls_v1` + `ship_polar_v2`). Serde slugs stay disjoint from
 /// Duck, Crow, Tank, and Spaceling patterns for untagged [`CoursePattern`]
 /// roundtrips.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
