@@ -1567,6 +1567,11 @@ impl SurfaceSortieState {
         if !self.world.terrain.evergreens.is_empty() {
             return self.world.terrain.evergreens.trees.len();
         }
+        // Cap revolute locked-axis Baumgarte softness for orbiting trees so
+        // sub-millimeter `f32` quantization at 1000–3500 m orbital coordinates
+        // never explodes into impulses during short CCD remainder substeps
+        // while keeping full rigidity (`erp ≈ 0.94`) on ordinary 60 Hz steps.
+        self.world.physics.world.set_hinge_softness(2000.0, 5.0);
         let mut rng = seeded_rng(seed ^ EVERGREEN_SEED_SALT);
         let planet_count = self.world.planets.len();
         let mut planted = 0usize;

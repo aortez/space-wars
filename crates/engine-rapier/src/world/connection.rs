@@ -393,7 +393,7 @@ impl PhysicsWorld {
                 // A force-based spring, so that its stiffness is a real moment
                 // per radian rather than an acceleration scaled by the bodies'
                 // masses.
-                GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+                let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
                     .local_frame1(root_pose.inverse() * frame)
                     .local_frame2(body_pose.inverse() * frame)
                     .contacts_enabled(false)
@@ -404,7 +404,11 @@ impl PhysicsWorld {
                         stiffness,
                         2.0 * ratio * (stiffness * inertia).sqrt(),
                     )
-                    .build()
+                    .build();
+                if let Some((freq, damping)) = self.hinge_softness {
+                    let _ = joint.set_softness(SpringCoefficients::new(freq, damping));
+                }
+                joint
             }
             Joining::Anchor | Joining::FlexibleAnchor => {
                 let (pull, turn) = (anchor_stiffness(&connection), hinge_stiffness(&connection));

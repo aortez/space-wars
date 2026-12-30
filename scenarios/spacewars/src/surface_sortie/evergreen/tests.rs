@@ -587,3 +587,53 @@ fn harvested_75kg_evergreen_timber_fuels_heavy_tank_via_fuel_press_and_bot() {
         "consumed timber block must be removed from terrain.wood"
     );
 }
+
+#[test]
+fn seeded_evergreens_survive_base_placement_storms_and_ccd_substeps() {
+    use crate::surface_sortie::MatchRoster;
+    let mut state =
+        SurfaceSortieScenario::init_material_match_roster(7, MatchRoster::free_for_all(4));
+    state.enable_seeded_atmospheres(7);
+    state.enable_seeded_wind(7);
+    state.enable_seeded_storms(7);
+    state.enable_seeded_planet_water(7);
+    state.enable_water_cycle(MatchClimate::Varied);
+    assert!(state.enable_planetary_start());
+    state.enable_lake_wildlife();
+    state.enable_match_plants_with_climate(MatchClimate::Varied);
+    let planted = state.enable_planetary_evergreens(7);
+    assert!(
+        planted >= 4,
+        "expected seeded evergreen forest, got {planted}"
+    );
+
+    // Drive seat 0 through homeworld claim, Base placement (which inserts a
+    // CCD-enabled Base body and triggers multi-substep CCD), and ORE mining.
+    let mut launcher = state
+        .foundry_controller_for(0)
+        .expect("seat 0 foundry launcher");
+    for _ in 0..1_200 {
+        let actions = state.foundry_actions(&mut launcher).unwrap_or_default();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+    }
+
+    assert!(
+        state.base(0).is_some(),
+        "seat 0 should claim homeworld and place its Base within 1200 ticks"
+    );
+    let after = state.evergreen_trees();
+    assert_eq!(after.len(), planted);
+    for tree in &after {
+        assert!(
+            tree.rooted && tree.alive && tree.breaks == 0,
+            "tree {} must survive storms, Base CCD substeps, and mining intact: {tree:?}",
+            tree.slot
+        );
+    }
+    let audit = state.terrain_diagnostics();
+    assert!(audit.issues.is_empty(), "terrain audit failed: {audit:?}");
+    assert!(
+        audit.max_speed < 60.0,
+        "evergreen hinges must not explode on CCD substeps: {audit:?}"
+    );
+}

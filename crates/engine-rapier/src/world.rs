@@ -959,6 +959,7 @@ pub struct PhysicsWorld {
     /// Optional `(natural_frequency_hz, damping_ratio)` softness applied to new
     /// rigid welds (`Joining::Weld`); `None` keeps Rapier's `joint_defaults()`.
     weld_softness: Option<(f32, f32)>,
+    hinge_softness: Option<(f32, f32)>,
 }
 
 impl Clone for PhysicsWorld {
@@ -1009,6 +1010,7 @@ impl Clone for PhysicsWorld {
                 severed_connections: Vec::new(),
                 compound_summaries: self.compound_summaries.clone(),
                 weld_softness: self.weld_softness,
+                hinge_softness: self.hinge_softness,
             }
         };
         // Match snapshot restoration: report current contacts, without replaying
@@ -1159,6 +1161,7 @@ impl PhysicsWorld {
             severed_connections: Vec::new(),
             compound_summaries: FastMap::default(),
             weld_softness: None,
+            hinge_softness: None,
         }
     }
 
@@ -2691,6 +2694,23 @@ impl PhysicsWorld {
             return false;
         }
         self.weld_softness = Some((natural_frequency, damping_ratio));
+        true
+    }
+
+    /// Cap Baumgarte softness on future hinge/flexure locked axes
+    /// (`Joining::Hinge` / `Joining::Flexure`) so sub-millimeter `f32`
+    /// quantization on distant orbiting bodies does not amplify into explosive
+    /// impulses during short CCD remainder substeps. Rejected without mutating
+    /// unless both parameters are finite and positive.
+    pub fn set_hinge_softness(&mut self, natural_frequency: f32, damping_ratio: f32) -> bool {
+        if !natural_frequency.is_finite()
+            || natural_frequency <= 0.0
+            || !damping_ratio.is_finite()
+            || damping_ratio <= 0.0
+        {
+            return false;
+        }
+        self.hinge_softness = Some((natural_frequency, damping_ratio));
         true
     }
 
@@ -4861,6 +4881,7 @@ impl PhysicsWorld {
             severed_connections: Vec::new(),
             compound_summaries,
             weld_softness: None,
+            hinge_softness: None,
         };
         if world
             .loading

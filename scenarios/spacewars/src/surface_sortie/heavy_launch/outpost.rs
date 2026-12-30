@@ -438,10 +438,6 @@ impl SurfaceSortieState {
                 .field
                 .replace_material(&vein_coords, crate::terrain::ORE);
             crate::terrain::refresh_planet_terrain(&mut self.world, planet_index);
-            if self.world.physics.material_queries_dirty {
-                let _ = self.world.physics.world.step(1e-6);
-                self.world.physics.material_queries_dirty = false;
-            }
             let local_up = pad_up.rotate_radians(-frame.angle);
             let local_theta = libm::atan2f(local_up.y, local_up.x);
             self.world
@@ -1158,17 +1154,19 @@ impl SurfaceSortieState {
         let Some(planet_index) = suit
             .support
             .and_then(|s| {
-                physics::planet_surface_support_index(s.collider).or_else(|| {
-                    self.world
-                        .terrain
-                        .forward_outposts
-                        .iter()
-                        .find(|o| {
-                            s.collider.entity == o.ids.foundry
-                                || s.collider.entity == o.ids.defense_turret
-                        })
-                        .map(|o| o.planet)
-                })
+                physics::planet_surface_support_index(s.collider)
+                    .or_else(|| {
+                        self.world
+                            .terrain
+                            .forward_outposts
+                            .iter()
+                            .find(|o| {
+                                s.collider.entity == o.ids.foundry
+                                    || s.collider.entity == o.ids.defense_turret
+                            })
+                            .map(|o| o.planet)
+                    })
+                    .or(Some(self.pilots[player].planet))
             })
             .filter(|&p| p < self.world.planets.len())
         else {
@@ -1920,6 +1918,43 @@ impl ForwardOutpostBuilder {
         action
     }
 
+    /// Walk along the curved surface toward `dx`, firing a controlled jetpack
+    /// hop whenever net horizontal progress stalls (including oscillating
+    /// inside a sloped mine pit where single-tick `|dx - last_x|` stays nonzero).
+    fn walk_or_hop_toward(
+        &mut self,
+        dx: f32,
+        walk_speed: f32,
+        hop_speed: f32,
+        hop_ticks: u8,
+        suit: &engine_rapier::spaceling::SpacelingSnapshot,
+        jetpack_charge: f32,
+    ) -> SurfaceSortieAction {
+        let dir = dx.signum();
+        if self.hop_ticks > 0 {
+            return self.step_jetpack_hop(dir * hop_speed, hop_ticks);
+        }
+        let mut action = SurfaceSortieAction {
+            horizontal: dir * walk_speed,
+            ..Default::default()
+        };
+        if self.stuck_ticks == 0 || dx.abs() + 0.18 < self.last_x.abs() {
+            self.last_x = dx;
+            self.stuck_ticks = 1;
+        } else {
+            self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+        }
+        if self.stuck_ticks > 26
+            && (suit.grounded() || self.stuck_ticks > 40)
+            && jetpack_charge >= 0.45
+        {
+            self.hop_ticks = hop_ticks;
+            self.stuck_ticks = 0;
+            action = self.step_jetpack_hop(dir * hop_speed, hop_ticks);
+        }
+        action
+    }
+
     fn walk_and_board_ship(
         &mut self,
         state: &SurfaceSortieState,
@@ -2450,26 +2485,20 @@ impl ForwardOutpostBuilder {
                 )
                 .is_some();
             if bedrock_ok {
-                if t_dist > defense::TURRET_REACH_RANGE - 0.10 {
+                let reach = if turret.anchoring_elapsed > 0.0 {
+                    defense::TURRET_REACH_RANGE - 0.10
+                } else {
+                    defense::TURRET_REACH_RANGE - 0.50
+                };
+                if t_dist > reach {
                     let dx = (t_pose.position - suit.motion.position).dot(suit_right);
-                    if self.hop_ticks > 0 {
-                        action = self.step_jetpack_hop(dx.signum() * 0.70, 22);
-                        return (action, fasten_held, mining);
-                    }
-                    action.horizontal = dx.signum() * 0.85;
-                    if (dx - self.last_x).abs() < 0.01 {
-                        self.stuck_ticks = self.stuck_ticks.saturating_add(1);
-                    } else {
-                        self.stuck_ticks = 0;
-                    }
-                    self.last_x = dx;
-                    if self.stuck_ticks > 14 && suit.grounded() && jetpack_charge >= 0.45 {
-                        self.hop_ticks = 22;
-                        self.stuck_ticks = 0;
-                        action = self.step_jetpack_hop(dx.signum() * 0.70, 22);
-                    }
+                    action = self.walk_or_hop_toward(dx, 0.85, 0.70, 22, &suit, jetpack_charge);
                 } else {
                     self.hop_ticks = 0;
+                    self.stuck_ticks = 0;
+                    if suit.relative_speed.abs() > 0.10 {
+                        action.horizontal = (-suit.relative_speed * 1.4).clamp(-0.35, 0.35);
+                    }
                     fasten_held = true;
                 }
                 return (action, fasten_held, mining);
@@ -2621,8 +2650,9 @@ impl ForwardOutpostBuilder {
             if outpost.active_recipe(world, base_needs_minerals) != Some(target_recipe) {
                 if dist > 1.75 {
                     let dx = (hearth_pos - suit.motion.position).dot(suit_right);
-                    action.horizontal = dx.signum() * 0.85;
+                    action = self.walk_or_hop_toward(dx, 0.85, 0.70, 20, &suit, jetpack_charge);
                 } else if self.recipe_cycle_cooldown == 0 {
+                    self.stuck_ticks = 0;
                     mining.cycle = true;
                     self.recipe_cycle_cooldown = 10;
                 }
@@ -2642,22 +2672,7 @@ impl ForwardOutpostBuilder {
             let reach = super::super::foundry::FOUNDRY_REACH_RANGE - 0.05;
             if dist > reach {
                 let dx = (hearth_pos - suit.motion.position).dot(suit_right);
-                if self.hop_ticks > 0 {
-                    action = self.step_jetpack_hop(dx.signum() * 0.70, 20);
-                    return (action, fasten_held, mining);
-                }
-                action.horizontal = dx.signum() * 0.85;
-                if (dx - self.last_x).abs() < 0.01 {
-                    self.stuck_ticks = self.stuck_ticks.saturating_add(1);
-                } else {
-                    self.stuck_ticks = 0;
-                }
-                self.last_x = dx;
-                if self.stuck_ticks > 15 && suit.grounded() && jetpack_charge >= 0.45 {
-                    self.hop_ticks = 20;
-                    self.stuck_ticks = 0;
-                    action = self.step_jetpack_hop(dx.signum() * 0.70, 20);
-                }
+                action = self.walk_or_hop_toward(dx, 0.85, 0.70, 20, &suit, jetpack_charge);
             } else if !bed_clear {
                 let away = if along.abs() > 0.05 {
                     along.signum()
@@ -2679,6 +2694,9 @@ impl ForwardOutpostBuilder {
                 // finish the full 1.5 s induction pour without hitting the
                 // low-energy cutoff and resetting in a 1-tick sawtooth loop.
                 self.canopy_blocked_ticks = 0;
+                if suit.relative_speed.abs() > 0.10 {
+                    action.horizontal = (-suit.relative_speed * 1.4).clamp(-0.35, 0.35);
+                }
                 fasten_held = true;
             }
             return (action, fasten_held, mining);
@@ -2792,8 +2810,18 @@ impl ForwardOutpostBuilder {
                         self.carry_settled_ticks = 0;
                     }
                     let spec = SurfaceSortieState::spec();
-                    let goal_pos =
-                        hearth_pos + pad_up * (FOUNDRY_HALF.y + spec.half_height() + 0.06);
+                    // When near the hearth, compensate for lateral hand offset
+                    // so a carried 75 kg ingot/boulder lands centered over the
+                    // crucible rather than dangling off the near lip.
+                    let hand_offset_x = if to_hopper.abs() < 2.2 {
+                        (b_pos - suit.motion.position)
+                            .dot(pad_right)
+                            .clamp(-0.55, 0.55)
+                    } else {
+                        0.0
+                    };
+                    let goal_pos = hearth_pos - pad_right * hand_offset_x
+                        + pad_up * (FOUNDRY_HALF.y + spec.half_height() + 0.06);
                     let goal_vel = motion::point_velocity(frame, goal_pos);
                     let ctrl = carry.control(
                         &suit,
@@ -2809,6 +2837,17 @@ impl ForwardOutpostBuilder {
                     );
                     action.horizontal = ctrl.walk;
                     action.primary_held = ctrl.jump_held;
+                    // On a sloped mine-pit floor, brace gently against surface
+                    // slip so `Carry`'s steady-takeoff gate (`|v| <= 0.25`) can
+                    // settle and launch cleanly.
+                    if !carry.launched()
+                        && suit.grounded()
+                        && ctrl.walk == 0.0
+                        && !ctrl.jump_held
+                        && suit.relative_speed.abs() > 0.18
+                    {
+                        action.horizontal = (-suit.relative_speed * 1.5).clamp(-0.55, 0.55);
+                    }
                 } else {
                     action.horizontal = to_hopper.signum() * 0.85;
                 }

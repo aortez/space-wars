@@ -670,6 +670,9 @@ fn three_seat_uneven_one_vs_two_legacy_bots_play_cleanly() {
 #[derive(Debug, Default)]
 struct PlanetaryMatchSummary {
     seats_launched: Vec<Option<u32>>,
+    seat_final_stage: Vec<Option<String>>,
+    homeworlds_claimed: Vec<Option<u32>>,
+    premature_halts: Vec<(usize, u32, String)>,
     pads_crippled_by_enemy: u32,
     canopies_forged: Vec<bool>,
     turrets_armed: Vec<bool>,
@@ -679,17 +682,28 @@ struct PlanetaryMatchSummary {
     repairs_started: u32,
     colonize_started: u32,
     colonize_completed: u32,
+    colonize_end_reasons: Vec<(String, u32)>,
     forward_outposts_anchored: usize,
     forward_strongholds: usize,
     total_sorties: u32,
+    evergreens_planted: usize,
+    evergreens_alive: usize,
+    evergreens_rooted: usize,
+    evergreens_breaks: usize,
+    evergreens_offcuts: usize,
+    bases_built: usize,
+    bases_searching: usize,
+    terrain_issues: usize,
+    max_speed: f32,
     executed_ticks: u32,
 }
 
-fn run_planetary_multi_seat_bot_match(
+fn run_planetary_multi_seat_bot_match_inner(
     seed: u64,
     roster: MatchRoster,
     max_ticks: u32,
     with_water_and_plants: bool,
+    panic_on_halt: bool,
 ) -> PlanetaryMatchSummary {
     use crate::mission_pilot::MissionGoal;
     use scenario_spacewars::surface_sortie::{ForwardOutpostBuilder, FoundryStage, PilotLocation};
@@ -703,6 +717,7 @@ fn run_planetary_multi_seat_bot_match(
     state.set_match_time_limit(None);
     state.enable_seeded_atmospheres(seed);
     state.enable_seeded_wind(seed);
+    state.enable_seeded_storms(seed);
     if with_water_and_plants {
         state.enable_seeded_planet_water(seed);
         state.enable_water_cycle(Default::default());
@@ -711,8 +726,11 @@ fn run_planetary_multi_seat_bot_match(
         state.enable_planetary_start(),
         "seed {seed} ({seat_count} seats) must initialize Planetary Start cleanly"
     );
+    let mut evergreens_planted = 0usize;
     if with_water_and_plants {
+        state.enable_lake_wildlife();
         state.enable_match_plants_with_climate(Default::default());
+        evergreens_planted = state.enable_planetary_evergreens(seed);
     }
 
     let mut launchers: Vec<_> = (0..seat_count)
@@ -738,8 +756,11 @@ fn run_planetary_multi_seat_bot_match(
 
     let mut summary = PlanetaryMatchSummary {
         seats_launched: vec![None; seat_count],
+        seat_final_stage: vec![None; seat_count],
+        homeworlds_claimed: vec![None; seat_count],
         canopies_forged: vec![false; seat_count],
         turrets_armed: vec![false; seat_count],
+        evergreens_planted,
         ..Default::default()
     };
     let mut seat_flak_max = vec![0u32; seat_count];
@@ -771,27 +792,44 @@ fn run_planetary_multi_seat_bot_match(
                     }
                     if launcher.stage() == FoundryStage::Stopped {
                         let obs = state.heavy_launch(seat);
+                        let any_rival_launched = summary
+                            .seats_launched
+                            .iter()
+                            .enumerate()
+                            .any(|(other, t)| other != seat && t.is_some());
                         if obs.is_some_and(|o| o.launch_phase_complete()) {
                             launchers[seat] = None;
                             summary.seats_launched[seat].get_or_insert(tick);
                         } else if obs.is_some_and(|o| {
-                            o.rival_in_orbit
-                                && (o.broken
-                                    || o.foundry.is_some_and(|f| !f.anchored)
-                                    || o.sills.iter().any(|s| s.is_none())
-                                    || o.height < -1.0)
+                            let cratered_destroyed = o.foundry.is_some_and(|f| !f.anchored)
+                                && o.sills.iter().all(|s| s.is_none())
+                                && o.height < -2.0;
+                            cratered_destroyed
+                                || ((o.rival_in_orbit || any_rival_launched)
+                                    && (o.broken
+                                        || o.foundry.is_some_and(|f| !f.anchored)
+                                        || o.sills.iter().any(|s| s.is_none())
+                                        || o.height < -1.0))
                         }) {
-                            // Rival orbital bombardment genuinely cratered or
-                            // unbolted this launch complex before liftoff.
+                            // Rival orbital bombardment or a direct asteroid
+                            // impact genuinely cratered or unbolted this launch
+                            // complex before liftoff.
                             launchers[seat] = None;
                             summary.pads_crippled_by_enemy += 1;
                         } else {
                             let suit = state.spaceling_snapshot(seat);
                             let hand = state.hand(seat);
                             let p_winds = state.planet_winds();
-                            panic!(
-                                "seed={seed} seat={seat} FoundryLauncher halted prematurely on intact pad at tick={tick}: suit={suit:?}, hand={hand:?}, winds={p_winds:?}, obs={obs:?}"
+                            let detail = format!(
+                                "suit={suit:?}, hand={hand:?}, winds={p_winds:?}, obs={obs:?}"
                             );
+                            if panic_on_halt {
+                                panic!(
+                                    "seed={seed} seat={seat} FoundryLauncher halted prematurely on intact pad at tick={tick}: {detail}"
+                                );
+                            }
+                            summary.premature_halts.push((seat, tick, detail));
+                            launchers[seat] = None;
                         }
                     } else {
                         launchers[seat] = Some(launcher);
@@ -903,6 +941,15 @@ fn run_planetary_multi_seat_bot_match(
                 if obs.boarded {
                     summary.seats_launched[seat].get_or_insert(tick + 1);
                 }
+                if summary.homeworlds_claimed[seat].is_none() {
+                    let o = state.observation(seat);
+                    if o.planet_claims
+                        .iter()
+                        .any(|c| c.owner == Some(PlayerId::from_index(seat).unwrap()))
+                    {
+                        summary.homeworlds_claimed[seat] = Some(tick + 1);
+                    }
+                }
                 if obs.canopy.is_some_and(|c| c.anchored) {
                     summary.canopies_forged[seat] = true;
                 }
@@ -916,23 +963,48 @@ fn run_planetary_multi_seat_bot_match(
         }
         if (tick + 1) % 300 == 0 || state.match_outcome().is_some() {
             let audit = state.terrain_diagnostics();
-            assert!(
-                audit.issues.is_empty(),
-                "seed={seed} tick={} terrain audit failed: {audit:?}",
-                tick + 1
-            );
-            assert!(
-                audit.max_speed < 600.0,
-                "seed={seed} tick={} unstable physics velocity: {audit:?}",
-                tick + 1
-            );
+            summary.max_speed = summary.max_speed.max(audit.max_speed);
+            if !audit.issues.is_empty() {
+                summary.terrain_issues += audit.issues.len();
+                if panic_on_halt {
+                    assert!(
+                        audit.issues.is_empty(),
+                        "seed={seed} tick={} terrain audit failed: {audit:?}",
+                        tick + 1
+                    );
+                }
+            }
+            if panic_on_halt {
+                assert!(
+                    audit.max_speed < 600.0,
+                    "seed={seed} tick={} unstable physics velocity: {audit:?}",
+                    tick + 1
+                );
+            }
         }
         if state.match_outcome().is_some() {
             break;
         }
     }
 
+    for seat in 0..seat_count {
+        summary.seat_final_stage[seat] = launchers[seat].map(|l| format!("{:?}", l.stage()));
+    }
+    let trees = state.evergreen_trees();
+    summary.evergreens_alive = trees.iter().filter(|t| t.alive).count();
+    summary.evergreens_rooted = trees.iter().filter(|t| t.rooted).count();
+    summary.evergreens_breaks = trees.iter().map(|t| t.breaks).sum();
+    summary.evergreens_offcuts = state.evergreen_offcuts().len();
+    for p in 0..state.observation(0).planet_claims.len() {
+        if state.base(p).is_some() {
+            summary.bases_built += 1;
+        } else if state.base_search(p).is_some() {
+            summary.bases_searching += 1;
+        }
+    }
+
     summary.flak_shots = seat_flak_max.iter().sum();
+    let mut col_reasons: std::collections::BTreeMap<String, u32> = Default::default();
     for bot in &bots {
         let t = bot.telemetry();
         summary.total_sorties += t.completed_sorties;
@@ -942,10 +1014,15 @@ fn run_planetary_multi_seat_bot_match(
                 "repair_started" => summary.repairs_started += 1,
                 "colonize_started" => summary.colonize_started += 1,
                 "colonize_completed" => summary.colonize_completed += 1,
+                "colonize_ended" => {
+                    let key = e.reason.unwrap_or("none").to_string();
+                    *col_reasons.entry(key).or_default() += 1;
+                }
                 _ => {}
             }
         }
     }
+    summary.colonize_end_reasons = col_reasons.into_iter().collect();
     for out in state.forward_outpost_observations() {
         if out.foundry.anchored {
             summary.forward_outposts_anchored += 1;
@@ -963,6 +1040,15 @@ fn run_planetary_multi_seat_bot_match(
     summary
 }
 
+fn run_planetary_multi_seat_bot_match(
+    seed: u64,
+    roster: MatchRoster,
+    max_ticks: u32,
+    with_water_and_plants: bool,
+) -> PlanetaryMatchSummary {
+    run_planetary_multi_seat_bot_match_inner(seed, roster, max_ticks, with_water_and_plants, true)
+}
+
 #[test]
 fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly() {
     let ffa = run_planetary_multi_seat_bot_match(42, MatchRoster::free_for_all(4), 36_000, true);
@@ -978,6 +1064,12 @@ fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly
     assert!(
         ffa.total_sorties > 0 || ffa.repairs_started > 0,
         "launched orbital bots in 4-seat FFA must actively capture planets or field-repair: {ffa:?}"
+    );
+    assert!(
+        ffa.evergreens_planted > 0
+            && ffa.evergreens_rooted == ffa.evergreens_planted
+            && ffa.evergreens_alive == ffa.evergreens_planted,
+        "living planetary evergreen forests must stay rooted and alive across full-ecosystem FFA play: {ffa:?}"
     );
 }
 
@@ -998,5 +1090,11 @@ fn four_seat_five_planet_two_vs_two_planetary_start_bots_launch_and_cooperate_cl
     assert!(
         team.total_sorties > 0,
         "launched 2v2 orbital bots must capture planets cooperatively without targeting teammates: {team:?}"
+    );
+    assert!(
+        team.evergreens_planted > 0
+            && team.evergreens_rooted == team.evergreens_planted
+            && team.evergreens_alive == team.evergreens_planted,
+        "living planetary evergreen forests must stay rooted and alive across full-ecosystem 2v2 play: {team:?}"
     );
 }

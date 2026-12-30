@@ -653,9 +653,15 @@ fn site_overlaps_water(
     if s.world.planetary_water().is_none() {
         return false;
     }
-    for xi in -13..=4 {
+    let min_xi = if surface_radius < 45.0 {
+        -(surface_radius * 0.30).clamp(9.2, 12.0).ceil() as i32 - 1
+    } else {
+        -13
+    };
+    for xi in min_xi..=4 {
         let x = xi as f32;
-        let pt = frame.position + pad_up * (surface_radius - 0.5) + right * x;
+        let radial = (pad_up * surface_radius + right * x).normalized();
+        let pt = frame.position + radial * (surface_radius - 0.5);
         if s.world.is_world_point_wet(planet_index, pt, 1.5) {
             return true;
         }
@@ -2091,18 +2097,36 @@ impl SurfaceSortieState {
                         true,
                     );
                 }
+                self.world.snap_planet_water_poses();
                 self.world.physics.material_queries_dirty = true;
+            }
+        }
+        // Ensure every neutral / non-homeworld planet in a Planetary Start
+        // match also carries a natural dry golden `ORE` deposit so orbital
+        // expansion to a second planet can mine and smelt locally. Runs via
+        // pure terrain-grid scan before the single tick-0 query-pipeline
+        // refresh and before any dynamic homeworld hardware is inserted so no
+        // micro-step ever slams orbiting hardware against a stationary planet.
+        let seat_count = self.player_count();
+        let home_planets: Vec<usize> = (0..seat_count).map(|s| self.pilots[s].planet).collect();
+        for planet_index in 0..self.world.planets.len() {
+            if !home_planets.contains(&planet_index) {
+                self.ensure_planetary_ore_deposit(planet_index);
             }
         }
         // Refresh Rapier's broad-phase query pipeline at tick 0 so
         // `material_ground_ray` sees the final terrain colliders (including
-        // any lake basins carved right before this call) without advancing tick.
+        // any lake basins or neutral ORE seams updated right before this call)
+        // without advancing tick.
         if self.world.physics.material_queries_dirty {
             let _ = self.world.physics.world.step(1e-6);
             self.world.physics.material_queries_dirty = false;
         }
 
-        let seat_count = self.player_count();
+        // Scout/enrich all homeworld sites BEFORE inserting any dynamic
+        // homeworld hardware so any fallback vein refresh micro-step cannot
+        // disturb another seat's already-spawned foundry or sills.
+        let mut seat_sites = Vec::with_capacity(seat_count);
         for seat in 0..seat_count {
             let planet_index = self.pilots[seat].planet;
             if planet_index >= self.world.planets.len() {
@@ -2112,19 +2136,11 @@ impl SurfaceSortieState {
             else {
                 return false;
             };
+            seat_sites.push((seat, planet_index, pad_up, ore_quarry_x));
+        }
+        for (seat, planet_index, pad_up, ore_quarry_x) in seat_sites {
             if !self.install_planetary_foundry_site(seat, planet_index, pad_up, ore_quarry_x) {
                 return false;
-            }
-        }
-        // Ensure every neutral / non-homeworld planet in a Planetary Start
-        // match also carries a natural dry golden `ORE` deposit so orbital
-        // expansion to a second planet can mine and smelt locally. Runs after
-        // homeworld hardware allocation with zero extra physics micro-steps so
-        // homeworld handles and trajectories stay bit-exact across all seeds.
-        let home_planets: Vec<usize> = (0..seat_count).map(|s| self.pilots[s].planet).collect();
-        for planet_index in 0..self.world.planets.len() {
-            if !home_planets.contains(&planet_index) {
-                self.ensure_planetary_ore_deposit(planet_index);
             }
         }
         self.world.physics.material_queries_dirty = true;

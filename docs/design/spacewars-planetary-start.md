@@ -360,10 +360,15 @@ Uses the standard Spacewars surface-sortie and ship flight controls:
   starship main thruster.
 - **Down / S**: tap to grip or release ore boulders, cast piers, truss deck,
   tank, or crawler sled; unlatch crew harness in flight; brake aboard ship.
+- **F (P1) / Insert (P2) / D-pad Up**: hold `3.0 s` grounded and steady on dry
+  rock to plant and raise your planet flag (or lower a rival flag within
+  `3.0 m`).
 - **J / RB**: hold `1.0 s` grounded & steady to bolt the foundry, rail sills,
   gantry piers, truss deck, sled lock, tank clamp, fuel press, or crew harness;
-  hold `1.5 s` beside the anchored foundry with a staged `75 kg` ore boulder
-  to smelt and cast the next hardware mold.
+  hold `1.2 s` beside an evergreen bough or fallen log to saw a `75 kg` timber
+  fuel block; hold `1.5 s` beside a battlefield wreck to plasma torch-cut a
+  salvage ingot, or beside the anchored foundry with a staged `75 kg` ore or
+  salvage charge to smelt and cast the next hardware mold.
 - **E / RT**: aim & fire mining beam (`T / Y` cycles cut width, or cycles the
   Field Foundry's active casting mold while standing beside an anchored hearth).
 - **K / X**: fire heavy booster main engine when harnessed and ready.

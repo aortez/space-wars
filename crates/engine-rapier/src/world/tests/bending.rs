@@ -757,3 +757,121 @@ fn a_hinge_holds_a_stone_dropped_low_but_breaks_when_it_falls_from_high() {
         }
     }
 }
+
+#[test]
+fn hinge_softness_keeps_distant_orbiting_hinge_stable_under_ccd_substeps() {
+    use engine_material::WOOD;
+    let col = |n: u64| ColliderId::new(PhysicsId::new(n), ColliderRole::PRIMARY, 0);
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        max_ccd_substeps: 4,
+        ..PhysicsWorldConfig::default()
+    });
+    assert!(!world.set_hinge_softness(0.0, 5.0));
+    assert!(!world.set_hinge_softness(-1.0, 5.0));
+    assert!(!world.set_hinge_softness(2000.0, 0.0));
+    assert!(!world.set_hinge_softness(f32::NAN, 5.0));
+    assert!(!world.set_hinge_softness(2000.0, f32::INFINITY));
+    assert!(world.set_hinge_softness(2000.0, 5.0));
+
+    // Distant kinematic anchor moving at orbital speed + spinning, with a
+    // WOOD-hinged branch attached at x = 2600 m (where f32 ULP is ~2.4e-4 m).
+    let origin = Vec2::new(2600.0, 2400.0);
+    let vel = Vec2::new(10.0, -15.0);
+    let spin = 0.035_f32;
+    let root = body(PhysicsId::new(1));
+    let branch = body(PhysicsId::new(2));
+    assert!(world.insert_body(
+        root,
+        BodySpec {
+            kind: BodyKind::KinematicVelocity,
+            position: origin,
+            linear_velocity: vel,
+            angular_velocity: spin,
+            can_sleep: false,
+            ..BodySpec::default()
+        },
+        &[ColliderSpec::cuboid(col(1), 0.5, 0.5)],
+    ));
+    let offset = Vec2::new(0.0, 1.0);
+    let branch_pos = origin + offset;
+    let branch_vel = vel + Vec2::new(-spin * offset.y, spin * offset.x);
+    let wood_beam = Beam::new(0.20, 0.20, 1.0);
+    assert!(world.insert_body(
+        branch,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position: branch_pos,
+            linear_velocity: branch_vel,
+            angular_velocity: spin,
+            can_sleep: false,
+            additional_solver_iterations: 4,
+            ..BodySpec::default()
+        },
+        &[ColliderSpec {
+            density: WOOD.density,
+            ..ColliderSpec::cuboid(col(2), 0.10, 0.50)
+        }],
+    ));
+    world
+        .insert_connection(
+            weld_id(PhysicsId::new(2)),
+            ConnectionSpec {
+                root_body: root,
+                body: branch,
+                root: origin + Vec2::new(0.0, 0.5),
+                axis: Vec2::Y,
+                connection: Connection::new(WOOD, wood_beam).unwrap(),
+                bends: true,
+            },
+        )
+        .unwrap();
+
+    // Unrelated fast CCD ball striking a wall nearby to force multi-substep
+    // CCD ticks across the entire physics world.
+    let wall = body(PhysicsId::new(10));
+    let ball = body(PhysicsId::new(11));
+    assert!(world.insert_body(
+        wall,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(10.0, 0.0),
+            ..BodySpec::default()
+        },
+        &[ColliderSpec::cuboid(col(10), 0.5, 10.0)],
+    ));
+    assert!(world.insert_body(
+        ball,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position: Vec2::new(0.0, 0.0),
+            linear_velocity: Vec2::new(300.0, 0.0),
+            can_sleep: false,
+            ccd_enabled: true,
+            ..BodySpec::default()
+        },
+        &[ColliderSpec {
+            restitution: 1.0,
+            ..ColliderSpec::ball(col(11), 0.25)
+        }],
+    ));
+
+    let mut saw_ccd_substeps = false;
+    for _ in 0..30 {
+        let metrics = world.step(DT);
+        saw_ccd_substeps |= metrics.ccd_substeps > 1;
+        assert!(
+            world.severed_connections().is_empty(),
+            "CCD substeps must not snap distant softened WOOD hinge"
+        );
+        let speed = world.motion(branch).unwrap().linear_velocity.length();
+        assert!(
+            speed < 35.0,
+            "distant softened WOOD hinge must remain at orbital speed, got {speed:.2}"
+        );
+    }
+    assert!(
+        saw_ccd_substeps,
+        "test fixture must actually exercise multi-substep CCD"
+    );
+}
