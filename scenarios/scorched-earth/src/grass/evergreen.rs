@@ -41,6 +41,7 @@ pub(crate) struct Grove {
     combat: combat::Combat,
     pub(crate) last_hit: Option<(&'static str, u64)>,
     pub(crate) cuts: u8,
+    pub(crate) wood_hits: u64,
 }
 
 #[derive(Clone)]
@@ -206,7 +207,7 @@ impl Grove {
                 "shaded":p.shaded,"queries":p.queries,"deferred":p.deferred,
             })
         }).collect();
-        json!({"cuts":self.cuts, "last_hit":self.last_hit, "weapon_work":self.combat.weapon_work,
+        json!({"cuts":self.cuts,"wood_hits":self.wood_hits, "last_hit":self.last_hit, "weapon_work":self.combat.weapon_work,
             "push_energy":self.combat.push_energy, "crown_work":self.combat.crown_work,
             "contact_work":self.combat.contact_work, "foliage_lost":self.foliage_lost(), "target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
             "limits_per_tree":{"wood":MAX_WOOD,"roots":MAX_ROOTS,"foliage":MAX_FOLIAGE,

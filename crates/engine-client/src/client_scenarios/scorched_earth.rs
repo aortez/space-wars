@@ -57,6 +57,10 @@ fn create(
                 config.grass = Preset::Bare;
                 None
             }
+            "pines" => {
+                config.grass = Preset::Pines;
+                None
+            }
             "grass-only" => {
                 config.grass = Preset::GrassOnly;
                 None
@@ -186,6 +190,9 @@ impl ClientScenario for ScorchedClient {
             "scorched_two_player={}\nscorched_t1_hp={hp1:.0}\nscorched_t2_hp={hp2:.0}\nscorched_t1_elev_deg={elev1:.1}\nscorched_t2_elev_deg={elev2:.1}\nscorched_t1_shots={shots1}\nscorched_t2_shots={shots2}",
             self.state.config.two_player
         );
+        if self.state.config.grass == Preset::Pines {
+            status.push_str("\nscorched_pine_duel=true");
+        }
         if let Some(trial) = self.state.grass() {
             status.push_str(&format!("\nscorched_grass={}", trial.inspection()));
         }
@@ -195,6 +202,10 @@ impl ClientScenario for ScorchedClient {
             let report = serde_json::json!({
                 "tick": self.state.tick, "bodies": self.state.body_count(),
                 "colliders": self.state.collider_count(), "fragments": self.state.fragment_count(),
+                "joints": self.state.world().joint_count(), "contacts": self.state.last_physics.contacts,
+                "contact_pairs": self.state.last_physics.contact_pairs,
+                "rejected_batches": self.state.contact_diagnostics().rejected_batches,
+                "unpriced": self.state.contact_diagnostics().unpriced,
                 "loose": self.state.loose_cells(), "deposited": self.state.deposited_cells(),
                 "impacts": self.state.impacts, "rejected": self.state.rejected_blasts,
                 "spans": profile.samples()
@@ -303,6 +314,7 @@ mod tests {
             Preset::Recovering,
             Preset::GrassOnly,
             Preset::Living,
+            Preset::Pines,
         ] {
             let mut client = ScorchedClient {
                 state: ScorchedScenario::init(
@@ -333,9 +345,17 @@ mod tests {
                 assert_eq!(g["recovery"].is_object(), grass != Preset::Sparse);
                 assert_eq!(
                     g["seeds"].is_object(),
-                    matches!(grass, Preset::Living | Preset::GrassOnly)
+                    matches!(grass, Preset::Living | Preset::Pines | Preset::GrassOnly)
                 );
-                assert_eq!(g["moss"].is_object(), grass == Preset::Living);
+                assert_eq!(
+                    g["moss"].is_object(),
+                    matches!(grass, Preset::Living | Preset::Pines)
+                );
+                assert_eq!(g["evergreen"].is_object(), grass == Preset::Pines);
+                assert_eq!(
+                    report.contains("scorched_pine_duel=true"),
+                    grass == Preset::Pines
+                );
             }
             let (_, json) = report.rsplit_once("scorched_profile=").unwrap();
             let profile: serde_json::Value = serde_json::from_str(json).unwrap();

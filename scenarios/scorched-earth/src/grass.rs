@@ -38,6 +38,8 @@ mod tests;
 pub enum Preset {
     /// Ordinary hills. Grass can flower and re-root alongside moss.
     Living,
+    /// Opt-in ordinary duel with two established pine sites on the mixed hills.
+    Pines,
     /// The same duel and grass lifecycle without the three starter mats.
     GrassOnly,
     /// The clipping recovery comparison, before seed dispersal.
@@ -132,14 +134,14 @@ impl ScorchedState {
         }
         self.duel.loose.track_release_origins(true);
         let mut grass = Trial::new(&self.duel, &self.physics);
-        if c.grass == Preset::Evergreen {
-            self.duel.firing = false;
+        if matches!(c.grass, Preset::Pines | Preset::Evergreen) {
             grass.grove = Some(evergreen::Grove::plant(
                 &self.duel,
                 &mut self.physics,
                 &grass,
             ));
-        } else if matches!(c.grass, Preset::Trial | Preset::Moss) {
+        }
+        if matches!(c.grass, Preset::Trial | Preset::Moss | Preset::Evergreen) {
             self.duel.firing = false;
         } else {
             grass.enable_damage();
@@ -236,11 +238,11 @@ impl Trial {
     fn new(duel: &Duel, world: &PhysicsWorld) -> Self {
         let flowering = matches!(
             duel.config.grass,
-            Preset::Living | Preset::GrassOnly | Preset::Evergreen
+            Preset::Living | Preset::Pines | Preset::GrassOnly | Preset::Evergreen
         );
         let mixed = matches!(
             duel.config.grass,
-            Preset::Living | Preset::Moss | Preset::Evergreen
+            Preset::Living | Preset::Pines | Preset::Moss | Preset::Evergreen
         );
         let config = plants::Config {
             max_organisms: PATCHES

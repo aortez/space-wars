@@ -346,6 +346,11 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
             response::water(&mut frame, water);
         }
     }
+    // Draw the canopy before the tanks and shot trails on shared layers.
+    let grove = state.grass().and_then(|g| g.grove.as_ref());
+    if let Some(grove) = grove {
+        evergreen::trees(&mut frame, &state.physics, grove);
+    }
     for grain in state.loose.iter() {
         let m = state.physics.motion(grain.body()).unwrap();
         let color = if grain.cell().material == DIRT {
@@ -487,7 +492,11 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     text(
         &mut frame,
         Vec2::new(0.0, 28.0),
-        "SCORCHED EARTH",
+        if grove.is_some() {
+            "SCORCHED EARTH   /   PINES"
+        } else {
+            "SCORCHED EARTH"
+        },
         24.0,
         INK,
     );
@@ -668,6 +677,15 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                     " · speed {:.1}/{:.1}",
                     g.actual_speed, g.desired_speed
                 )),
+            )
+        } else if let Some(grove) = grove {
+            let grips = grove.trees.iter().map(|p| p.anchors.len()).sum::<usize>();
+            let breaks = grove.trees.iter().map(|p| p.breaks()).sum::<u64>();
+            format!(
+                "Pines {}  ·  Root grips {grips}  ·  Wood hits {}  ·  Breaks {breaks}  ·  Loose {}",
+                grove.trees.len(),
+                grove.wood_hits,
+                state.loose_cells()
             )
         } else {
             format!(
