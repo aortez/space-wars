@@ -1815,7 +1815,10 @@ fn write_pcm16_mono_wav_at_rate(
 #[derive(Debug, Clone)]
 struct CaptionEvent {
     subtitle: Option<String>,
+    kind: &'static str,
+    label: String,
     start_video_tick: u64,
+    audio_end_video_tick: u64,
     subtitle_end_video_tick: u64,
     pcm: Option<Arc<[i16]>>,
     is_speech: bool,
@@ -1891,11 +1894,24 @@ impl CaptionTimeline {
     /// (overlaying speech and parallel action without pushing the speech clock),
     /// returning the 60 Hz video tick when the SFX clip finishes.
     pub fn schedule_sfx_shared(&mut self, now_video_tick: u64, pcm: Arc<[i16]>) -> u64 {
+        self.schedule_sfx_labeled_shared(now_video_tick, "sfx", pcm)
+    }
+
+    /// Schedules a labeled deterministic procedural SFX clip at `now_video_tick`.
+    pub fn schedule_sfx_labeled_shared(
+        &mut self,
+        now_video_tick: u64,
+        label: &str,
+        pcm: Arc<[i16]>,
+    ) -> u64 {
         let end_tick = self.project_sfx_end(now_video_tick, pcm.len());
         if !pcm.is_empty() {
             self.events.push(CaptionEvent {
                 subtitle: None,
+                kind: "sfx",
+                label: label.to_owned(),
                 start_video_tick: now_video_tick,
+                audio_end_video_tick: end_tick,
                 subtitle_end_video_tick: now_video_tick,
                 pcm: Some(pcm),
                 is_speech: false,
@@ -1903,6 +1919,32 @@ impl CaptionTimeline {
             self.sfx_end_tick = self.sfx_end_tick.max(end_tick);
         }
         end_tick
+    }
+
+    /// Returns currently sounding or queued-ahead audio clips extending past
+    /// `now_video_tick` (capped to 8 entries for compact session telemetry).
+    pub fn active_audio(
+        &self,
+        now_video_tick: u64,
+    ) -> Vec<spacewars_control::StageSessionActiveAudio> {
+        self.events
+            .iter()
+            .filter(|event| {
+                event.pcm.as_ref().is_some_and(|p| !p.is_empty())
+                    && event.audio_end_video_tick > now_video_tick
+            })
+            .take(8)
+            .map(|event| {
+                let rem_ticks = event.audio_end_video_tick.saturating_sub(now_video_tick);
+                let remaining_seconds =
+                    ((rem_ticks as f64 / SIM_HZ as f64) * 100.0).round() / 100.0;
+                spacewars_control::StageSessionActiveAudio {
+                    kind: event.kind.to_owned(),
+                    label: event.label.clone(),
+                    remaining_seconds,
+                }
+            })
+            .collect()
     }
 
     /// Computes the `(start_tick, end_tick)` that [`Self::schedule_shared`]
@@ -2005,9 +2047,16 @@ impl CaptionTimeline {
             .saturating_add(pad_ticks / 2)
             .min(end_tick);
 
+        let audio_end = pcm.as_ref().map_or(start_tick, |samples| {
+            start_tick.saturating_add(samples_to_sim_ticks_ceil(samples.len()).max(1))
+        });
+        let label: String = text.trim().chars().take(28).collect();
         self.events.push(CaptionEvent {
             subtitle: Some(text),
+            kind: "caption",
+            label,
             start_video_tick: start_tick,
+            audio_end_video_tick: audio_end,
             subtitle_end_video_tick: subtitle_end,
             pcm,
             is_speech: true,
@@ -2041,16 +2090,41 @@ impl CaptionTimeline {
         pad_seconds: f32,
         explicit_hold_seconds: Option<f32>,
     ) -> (u64, u64) {
+        self.schedule_dialogue_labeled_shared(
+            now_video_tick,
+            "dialogue",
+            pcm,
+            pad_seconds,
+            explicit_hold_seconds,
+        )
+    }
+
+    pub fn schedule_dialogue_labeled_shared(
+        &mut self,
+        now_video_tick: u64,
+        label: &str,
+        pcm: Arc<[i16]>,
+        pad_seconds: f32,
+        explicit_hold_seconds: Option<f32>,
+    ) -> (u64, u64) {
         let (start_tick, end_tick) = self.project_dialogue_interval(
             now_video_tick,
             pcm.len(),
             pad_seconds,
             explicit_hold_seconds,
         );
+        let audio_end = if pcm.is_empty() {
+            start_tick
+        } else {
+            start_tick.saturating_add(samples_to_sim_ticks_ceil(pcm.len()).max(1))
+        };
 
         self.events.push(CaptionEvent {
             subtitle: None,
+            kind: "say",
+            label: label.to_owned(),
             start_video_tick: start_tick,
+            audio_end_video_tick: audio_end,
             subtitle_end_video_tick: start_tick,
             pcm: (!pcm.is_empty()).then_some(pcm),
             is_speech: true,
@@ -2671,9 +2745,30 @@ time.sleep(30)
 
         // Single-track loud speech peaks (32_767) pass through untouched without attenuation.
         let mut solo = CaptionTimeline::default();
-        solo.schedule_dialogue_shared(0, Arc::from(vec![i16::MAX; 1000]), 0.0, None);
+        solo.schedule_dialogue_labeled_shared(
+            0,
+            "clock.duck",
+            Arc::from(vec![i16::MAX; SAMPLE_RATE as usize]),
+            0.0,
+            None,
+        );
+        solo.schedule_sfx_labeled_shared(
+            30,
+            "thunder",
+            Arc::from(vec![10_000i16; SAMPLE_RATE as usize]),
+        );
+        let active_at_45 = solo.active_audio(45);
+        assert_eq!(active_at_45.len(), 2);
+        assert_eq!(active_at_45[0].kind, "say");
+        assert_eq!(active_at_45[0].label, "clock.duck");
+        assert_eq!(active_at_45[1].kind, "sfx");
+        assert_eq!(active_at_45[1].label, "thunder");
+        assert!(solo.active_audio(120).is_empty());
+
+        let mut solo_peak = CaptionTimeline::default();
+        solo_peak.schedule_dialogue_shared(0, Arc::from(vec![i16::MAX; 1000]), 0.0, None);
         let solo_wav = dir.path().join("solo.wav");
-        solo.write_mixed_wav(&solo_wav, 30, 30).unwrap();
+        solo_peak.write_mixed_wav(&solo_wav, 30, 30).unwrap();
         let solo_parsed = parse_pcm16_mono_22050_wav(&fs::read(&solo_wav).unwrap()).unwrap();
         assert_eq!(solo_parsed[10], i16::MAX);
     }

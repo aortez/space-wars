@@ -3466,6 +3466,10 @@ impl HostedScenario {
         }
     }
 
+    pub(crate) fn has_active_speech(&self) -> bool {
+        !self.speech.borrow().table.is_empty()
+    }
+
     pub(crate) fn annotate_scene_state(&self, state: &mut spacewars_control::SceneState) {
         self.sync_worker_speech_for_tick(state.tick);
         self.speech.borrow().table.annotate_scene(state);

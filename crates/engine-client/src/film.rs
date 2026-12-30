@@ -22,6 +22,7 @@ use engine_client::film_media::{audio, encode};
 mod camera;
 mod runner;
 mod session;
+mod strip;
 
 #[derive(Args, Debug, Clone, Default)]
 #[group(id = "film_options")]

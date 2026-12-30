@@ -25,6 +25,9 @@ pub const STAGE_SESSION_MAX_BOOKMARK_CHARS: usize = 64;
 pub const STAGE_SESSION_MAX_CUES_PER_CALL: usize = 32;
 pub const STAGE_SESSION_MAX_STEP_TICKS: u64 = 10_800; // 180 s at 60 Hz
 pub const STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS: f32 = 15.0;
+pub const STAGE_SESSION_MIN_SNAPSHOT_STRIP: u8 = 2;
+pub const STAGE_SESSION_MAX_SNAPSHOT_STRIP: u8 = 4;
+pub const STAGE_SESSION_LOW_LEASE_TTL_MS: u32 = 5_000;
 
 fn default_scenario() -> String {
     "clock".into()
@@ -143,7 +146,7 @@ pub enum StageSessionRequest {
     /// Initialize a fresh deterministic 60 Hz stage session at tick 0.
     Start(Box<StageSessionStartConfig>),
     /// Apply one or more stage cues (`trigger`, `direct`, `say`, `caption`,
-    /// `clear`, `brain`, `parallel`, `hold`, `wait`) at the current tick.
+    /// `clear`, `brain`, `camera`, `sfx`, `parallel`, `hold`, `wait`) at the current tick.
     Cue {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         beat: Option<StageBeat>,
@@ -151,6 +154,11 @@ pub enum StageSessionRequest {
         beats: Vec<StageBeat>,
         #[serde(default)]
         snapshot: bool,
+        /// Optional multi-frame PNG contact sheet (`2..=4` panels) sampled
+        /// across this cue (capturing mid-speech bubbles, emotes, and camera
+        /// motion alongside the end frame). Mutually exclusive with `snapshot`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot_strip: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<u64>,
     },
@@ -169,6 +177,10 @@ pub enum StageSessionRequest {
         label: Option<String>,
         #[serde(default)]
         snapshot: bool,
+        /// Optional multi-frame PNG contact sheet (`2..=4` panels) sampled
+        /// across this step window. Mutually exclusive with `snapshot`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot_strip: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<u64>,
     },
@@ -261,7 +273,13 @@ impl StageSessionRequest {
             Self::Start(cfg) => {
                 cfg.validate()?;
             }
-            Self::Cue { beat, beats, .. } => {
+            Self::Cue {
+                beat,
+                beats,
+                snapshot,
+                snapshot_strip,
+                ..
+            } => {
                 let count = usize::from(beat.is_some()) + beats.len();
                 if count == 0 {
                     return Err(ProtocolError::InvalidInput(
@@ -278,12 +296,15 @@ impl StageSessionRequest {
                         "cue exceeds maximum {STAGE_SESSION_MAX_CUES_PER_CALL} beats per call"
                     )));
                 }
+                validate_snapshot_strip(*snapshot, *snapshot_strip)?;
             }
             Self::Step {
                 ticks,
                 seconds,
                 until,
                 timeout_seconds,
+                snapshot,
+                snapshot_strip,
                 ..
             } => {
                 let modes = usize::from(ticks.is_some())
@@ -320,6 +341,7 @@ impl StageSessionRequest {
                         "step timeout_seconds {timeout} out of range (0.05..=180.0)"
                     )));
                 }
+                validate_snapshot_strip(*snapshot, *snapshot_strip)?;
             }
             Self::Bookmark { name, .. } => validate_bookmark_name(name)?,
             Self::Rewind {
@@ -409,8 +431,8 @@ impl StageSessionRequest {
             "schema_version": STAGE_SESSION_SCHEMA_VERSION,
             "ops": [
                 "start: { op:'start', title, subtitle?, scenario?='clock', seed?=42, width?=1280, height?=720, fps?=30, max_duration_seconds?=180, title_card_seconds?=2.5, clock?, initial_brains?, narration?, snapshot_dir?, snapshot?=false }",
-                "cue: { op:'cue', beat?|beats?, snapshot?=false } — atomic beats at current tick",
-                "step: { op:'step', ticks?|seconds?|until?(wait.condition, e.g. {actor_present:'clock.duck'} or {lease_ref:'k',lease_status:'arrived'}, +timeout_seconds?=15,label?), snapshot?=false } — timeout -> ok=true, condition_matched=false",
+                "cue: { op:'cue', beat?|beats?, snapshot?=false, snapshot_strip?(2..=4) } — atomic beats; snapshot_strip=2..4-panel contact sheet (mid-speech & motion)",
+                "step: { op:'step', ticks?|seconds?|until?(wait.condition,+timeout_seconds?=15,label?), snapshot?=false, snapshot_strip?(2..=4) } — timeout: ok=true, condition_matched=false",
                 "snapshot: { op:'snapshot' } — render frozen PNG",
                 "state: { op:'state' } — inspect tick, scene (actors/coords/bounds/leases), bookmarks, history",
                 "bookmark: { op:'bookmark', name } — save checkpoint",
@@ -420,8 +442,8 @@ impl StageSessionRequest {
             ],
             "clock_config": "start.clock?: { time?:'HH:MM:SS' (default '20:00:00'; '00:00:00'=midnight), date?:'YYYY-MM-DD', time_format?:'12-hour'|'24-hour', show_date?:bool, theme?:'auto'|'normal'|'christmas', lamps?:'steady'|'lively' }",
             "workflow_tips": [
-                "JSON-lines stdin/stdout; time freezes between calls. sim_seconds=sim time, video_seconds=+title card, audio_drain_seconds=cumulative audio end watermark.",
-                "`camera` (wide/focus/follow, zoom 1..4, offset +y=up, ease 0=cut) & `sfx` (starts now over speech; wait=true steps through clip) add cinema polish. Bookmark to rewind."
+                "Time freezes between calls. Watch lease_alerts (expired/disturbed/low-TTL) & active_audio. Use snapshot_strip=3..4 on say/emote/camera cues.",
+                "camera(wide/focus/follow, zoom 1..4, offset +y=up, ease 0=cut) & sfx(starts now over speech; wait=true steps clip). Bookmark before retakes."
             ],
             "example_cues": [
                 {"op": "start", "title": "Midnight Stage", "scenario": "clock", "clock": {"time": "00:00:00"}, "snapshot": true},
@@ -436,6 +458,26 @@ impl StageSessionRequest {
             ]
         })
     }
+}
+
+fn validate_snapshot_strip(
+    snapshot: bool,
+    snapshot_strip: Option<u8>,
+) -> Result<(), ProtocolError> {
+    if let Some(panels) = snapshot_strip {
+        if snapshot {
+            return Err(ProtocolError::InvalidInput(
+                "cannot set both `snapshot` and `snapshot_strip`; use `snapshot: true` for 1 frame or `snapshot_strip: 2..=4` for a multi-frame contact sheet".into(),
+            ));
+        }
+        if !(STAGE_SESSION_MIN_SNAPSHOT_STRIP..=STAGE_SESSION_MAX_SNAPSHOT_STRIP).contains(&panels)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "snapshot_strip {panels} out of range ({STAGE_SESSION_MIN_SNAPSHOT_STRIP}..={STAGE_SESSION_MAX_SNAPSHOT_STRIP})"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_bookmark_name(name: &str) -> Result<(), ProtocolError> {
@@ -481,6 +523,22 @@ pub struct StageSessionLeaseSummary {
     pub lease_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Remaining simulation milliseconds on this live lease (minimum across
+    /// flock members), omitted once completed or expired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_ms: Option<u32>,
+}
+
+/// One currently sounding or queued audio clip extending past the current
+/// `video_tick`, helping the director time overlays without guesswork.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageSessionActiveAudio {
+    /// `"caption"`, `"say"`, or `"sfx"`.
+    pub kind: String,
+    /// Compact identifier (SFX sound name, actor ID, or caption preview).
+    pub label: String,
+    /// Seconds remaining until this clip finishes past `video_tick`.
+    pub remaining_seconds: f64,
 }
 
 /// Live summary of the headless stage film camera on the primary stage pane
@@ -531,12 +589,23 @@ pub struct StageSessionResponse {
     pub history_len: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_path: Option<String>,
+    /// Exact `sim_seconds` timestamps of each panel in a `snapshot_strip`
+    /// contact sheet (ordered left-to-right, top-to-bottom).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshot_strip_seconds: Vec<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<SceneState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<StageSessionCameraSummary>,
+    /// Actionable alerts when a director lease expired, was disturbed
+    /// (`arrived -> active`/`blocked`/`target_lost`), or has low remaining TTL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lease_alerts: Vec<String>,
+    /// Currently ringing or queued speech/SFX clips extending past `video_tick`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_audio: Vec<StageSessionActiveAudio>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolved_brains: Vec<FilmResolvedBrain>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -574,9 +643,12 @@ impl StageSessionResponse {
             entries_removed: None,
             history_len: None,
             snapshot_path: None,
+            snapshot_strip_seconds: Vec::new(),
             snapshot_error: None,
             scene: None,
             camera: None,
+            lease_alerts: Vec::new(),
+            active_audio: Vec::new(),
             resolved_brains: Vec::new(),
             leases: BTreeMap::new(),
             bookmarks: Vec::new(),
@@ -607,9 +679,12 @@ impl StageSessionResponse {
             entries_removed: None,
             history_len: None,
             snapshot_path: None,
+            snapshot_strip_seconds: Vec::new(),
             snapshot_error: None,
             scene: None,
             camera: None,
+            lease_alerts: Vec::new(),
+            active_audio: Vec::new(),
             resolved_brains: Vec::new(),
             leases: BTreeMap::new(),
             bookmarks: Vec::new(),
@@ -682,6 +757,36 @@ mod tests {
         assert!(
             StageSessionRequest::from_json_line(
                 r#"{"op":"cue","beat":{"type":"hold","seconds":0.5}}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"hold","seconds":0.5},"snapshot_strip":4}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"hold","seconds":0.5},"snapshot":true,"snapshot_strip":3}"#
+            )
+            .is_err()
+        );
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"hold","seconds":0.5},"snapshot_strip":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","seconds":1.0,"snapshot_strip":5}"#
+            )
+            .is_err()
+        );
+        assert!(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","seconds":1.0,"snapshot_strip":2}"#
             )
             .is_ok()
         );
