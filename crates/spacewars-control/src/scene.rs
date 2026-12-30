@@ -333,7 +333,7 @@ impl fmt::Display for DirectorExitSide {
     }
 }
 
-const DIRECTOR_TARGET_HINT: &str = "valid DirectorTarget JSON: {\"kind\":\"floor\",\"x\":0}, {\"kind\":\"digit\",\"slot\":0}, {\"kind\":\"actor\",\"id\":\"clock.duck\"}, {\"kind\":\"point\",\"pos\":[x,y]}, {\"kind\":\"exit\",\"side\":\"left\"|\"right\"|\"auto\"}, {\"kind\":\"planet\",\"id\":0}, {\"kind\":\"nearest_unowned_planet\"}, {\"kind\":\"self\"} (or shorthand strings like \"floor(0)\", \"actor(clock.duck)\", \"digit(2)\", \"self\")";
+const DIRECTOR_TARGET_HINT: &str = "valid DirectorTarget JSON: {\"kind\":\"floor\",\"x\":0}, {\"kind\":\"digit\",\"slot\":0}, {\"kind\":\"actor\",\"id\":\"clock.duck\"}, {\"kind\":\"point\",\"pos\":[0,-10]}, {\"kind\":\"exit\",\"side\":\"left\"}, {\"kind\":\"planet\",\"id\":0}, {\"kind\":\"nearest_unowned_planet\"}, {\"kind\":\"self\"} (or shorthand strings like \"floor(0)\", \"actor(clock.duck)\", \"digit(2)\", \"self\")";
 
 /// Semantic or world-coordinate target resolved every 60 Hz tick by the host.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -410,20 +410,39 @@ impl<'de> Deserialize<'de> for DirectorTarget {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        match value {
-            serde_json::Value::String(raw) => Self::parse(&raw).map_err(|error| {
-                serde::de::Error::custom(format!("{error}; {DIRECTOR_TARGET_HINT}"))
-            }),
-            serde_json::Value::Object(_) => serde_json::from_value::<DirectorTargetTagged>(value)
-                .map(Self::from)
-                .map_err(|error| {
-                    serde::de::Error::custom(format!("{error}; {DIRECTOR_TARGET_HINT}"))
-                }),
-            _ => Err(serde::de::Error::custom(format!(
-                "expected DirectorTarget object or shorthand string; {DIRECTOR_TARGET_HINT}"
-            ))),
+        struct DirectorTargetVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for DirectorTargetVisitor {
+            type Value = DirectorTarget;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(
+                    formatter,
+                    "DirectorTarget object or shorthand string ({DIRECTOR_TARGET_HINT})"
+                )
+            }
+
+            fn visit_str<E>(self, raw: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                DirectorTarget::parse(raw)
+                    .map_err(|error| E::custom(format!("{error}; {DIRECTOR_TARGET_HINT}")))
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                DirectorTargetTagged::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(DirectorTarget::from)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("{error}; {DIRECTOR_TARGET_HINT}"))
+                    })
+            }
         }
+
+        deserializer.deserialize_any(DirectorTargetVisitor)
     }
 }
 
@@ -630,12 +649,26 @@ pub struct DirectorGoal {
     pub brightness: Option<f32>,
 }
 
+#[derive(Default)]
+enum OptionalGoalTarget {
+    #[default]
+    Missing,
+    Present(DirectorTarget),
+}
+
+fn deserialize_present_goal_target<'de, D>(deserializer: D) -> Result<OptionalGoalTarget, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    DirectorTarget::deserialize(deserializer).map(OptionalGoalTarget::Present)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DirectorGoalWire {
     directive: DirectorDirective,
-    #[serde(default)]
-    target: Option<DirectorTarget>,
+    #[serde(default, deserialize_with = "deserialize_present_goal_target")]
+    target: OptionalGoalTarget,
     #[serde(default = "default_director_ttl_ms")]
     ttl_ms: u32,
     #[serde(default)]
@@ -661,8 +694,8 @@ impl<'de> Deserialize<'de> for DirectorGoal {
     {
         let wire = DirectorGoalWire::deserialize(deserializer)?;
         let target = match wire.target {
-            Some(target) => target,
-            None => wire.directive.default_target().ok_or_else(|| {
+            OptionalGoalTarget::Present(target) => target,
+            OptionalGoalTarget::Missing => wire.directive.default_target().ok_or_else(|| {
                 serde::de::Error::custom(format!(
                     "directive {:?} requires `target`; {DIRECTOR_TARGET_HINT}",
                     wire.directive.as_str()
@@ -2422,13 +2455,50 @@ mod tests {
             "expected valid DirectorTarget hint in: {missing}"
         );
 
-        // Malformed object targets include valid tagged-object examples in the error.
+        // Malformed object targets include concrete copy-pasteable examples in the error.
         let bad_point = serde_json::from_str::<DirectorTarget>(r#"{"kind":"point","x":0,"y":0}"#)
             .unwrap_err()
             .to_string();
         assert!(
-            bad_point.contains(r#"{"kind":"point","pos":[x,y]}"#),
+            bad_point.contains(r#"{"kind":"point","pos":[0,-10]}"#),
             "expected point target hint in: {bad_point}"
         );
+
+        // B1: Duplicate object keys MUST be rejected (not silently collapsed via serde_json::Value).
+        assert!(
+            serde_json::from_str::<DirectorTarget>(r#"{"kind":"floor","x":1,"x":2}"#).is_err(),
+            "duplicate x field must be rejected"
+        );
+        assert!(
+            serde_json::from_str::<DirectorTarget>(r#"{"kind":"floor","kind":"self"}"#).is_err(),
+            "duplicate kind field must be rejected"
+        );
+        assert!(
+            serde_json::from_str::<DirectorTarget>(r#"{"kind":"actor","id":"a","id":"b"}"#)
+                .is_err(),
+            "duplicate id field must be rejected"
+        );
+        assert!(
+            serde_json::from_str::<DirectorGoal>(
+                r#"{"directive":"hold","face":{"kind":"floor","x":1,"x":2}}"#
+            )
+            .is_err(),
+            "duplicate key inside nested face target must be rejected"
+        );
+
+        // Explicit `"target": null` must NOT silently substitute directive defaults.
+        assert!(
+            serde_json::from_str::<DirectorGoal>(r#"{"directive":"hold","target":null}"#).is_err(),
+            "explicit null target on hold must be rejected"
+        );
+        assert!(
+            serde_json::from_str::<DirectorGoal>(r#"{"directive":"land_on","target":null}"#)
+                .is_err(),
+            "explicit null target on land_on must be rejected"
+        );
+
+        // Legacy undocumented positional tuple inputs remain rejected.
+        assert!(serde_json::from_str::<DirectorTarget>(r#"["floor",5]"#).is_err());
+        assert!(serde_json::from_str::<DirectorTarget>(r#"["self"]"#).is_err());
     }
 }

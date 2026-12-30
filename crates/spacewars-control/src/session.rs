@@ -408,27 +408,29 @@ impl StageSessionRequest {
         serde_json::json!({
             "schema_version": STAGE_SESSION_SCHEMA_VERSION,
             "ops": [
-                "start: { op:'start', title, subtitle?, scenario?='clock', seed?=42, width?=1280, height?=720, fps?=30, max_duration_seconds?=180, title_card_seconds?=2.5, clock?, initial_brains?, narration?, snapshot?=false }",
+                "start: { op:'start', title, subtitle?, scenario?='clock', seed?=42, width?=1280, height?=720, fps?=30, max_duration_seconds?=180, title_card_seconds?=2.5, clock?, initial_brains?, narration?, snapshot_dir?, snapshot?=false }",
                 "cue: { op:'cue', beat?|beats?, snapshot?=false } — atomic beats at current tick",
                 "step: { op:'step', ticks?|seconds?|until?(wait.condition, e.g. {actor_present:'clock.duck'} or {lease_ref:'k',lease_status:'arrived'}, +timeout_seconds?=15,label?), snapshot?=false } — timeout -> ok=true, condition_matched=false",
                 "snapshot: { op:'snapshot' } — render frozen PNG",
                 "state: { op:'state' } — inspect tick, scene (actors/coords/bounds/leases), bookmarks, history",
                 "bookmark: { op:'bookmark', name } — save checkpoint",
-                "rewind: { op:'rewind', back_ticks?|back_seconds?|to_tick?|to_seconds?|to_bookmark?|undo_entries?, snapshot?=false } — <1s replay",
-                "finish: { op:'finish' } — render MP4 (keeps session open until close)",
+                "rewind: { op:'rewind', back_ticks?|back_seconds?|to_tick?|to_seconds?|to_bookmark?|undo_entries?, snapshot?=false } — deterministic replay from tick 0",
+                "finish: { op:'finish', output?, film_dir?, overwrite?=false, save_script? } — render MP4 (keeps session open until close)",
                 "close: { op:'close' } — exit & clean temp files"
             ],
             "clock_config": "start.clock?: { time?:'HH:MM:SS' (default '20:00:00'; '00:00:00'=midnight), date?:'YYYY-MM-DD', time_format?:'12-hour'|'24-hour', show_date?:bool, theme?:'auto'|'normal'|'christmas', lamps?:'steady'|'lively' }",
             "workflow_tips": [
-                "World time stays frozen between calls. sim_seconds=sim time, video_seconds=includes title card, audio_drain_seconds=cumulative video-time watermark where scheduled audio ends.",
-                "Bookmark before risky stunts/timing beats to rewind in <1s; pass snapshot=true on key beats/steps."
+                "JSON-lines on stdin/stdout; world freezes between calls. sim_seconds=sim time, video_seconds=includes title card, audio_drain_seconds=cumulative video-time watermark where scheduled audio ends.",
+                "Bookmark before risky stunts/timing beats to rewind cleanly; pass snapshot=true on key beats/steps."
             ],
             "example_cues": [
                 {"op": "start", "title": "Midnight Stage", "scenario": "clock", "clock": {"time": "00:00:00"}, "snapshot": true},
                 {"op": "cue", "beats": [
-                    {"type": "direct", "actor": "clock.duck", "goal": {"directive": "go_to", "target": {"kind": "floor", "x": -10}, "arrival_radius": 1.5, "ttl_ms": 20000}, "save_lease_as": "duck_mark"},
-                    {"type": "direct", "actor": "clock.crow:0", "goal": {"directive": "perch", "target": {"kind": "digit", "slot": 2}, "face": {"kind": "actor", "id": "clock.duck"}, "ttl_ms": 25000}},
-                    {"type": "direct", "actor": "clock.lamp:left", "goal": {"directive": "follow", "target": {"kind": "actor", "id": "clock.duck"}, "narrow": 0.85, "brightness": 1.15, "ttl_ms": 25000}}
+                    {"type": "trigger", "event": "duck", "flat_stage": true, "entry_side": "left"},
+                    {"type": "trigger", "event": "crow", "crow_count": 1},
+                    {"type": "direct", "actor": "clock.duck", "goal": {"directive": "go_to", "target": "floor(-10)", "arrival_radius": 1.5, "ttl_ms": 20000}, "save_lease_as": "duck_mark"},
+                    {"type": "direct", "actor": "clock.crow:0", "goal": {"directive": "perch", "target": "digit(2)", "face": "actor(clock.duck)", "ttl_ms": 25000}},
+                    {"type": "direct", "actor": "clock.lamp:left", "goal": {"directive": "follow", "target": "actor(clock.duck)", "narrow": 0.85, "brightness": 1.15, "ttl_ms": 25000}}
                 ]},
                 {"op": "step", "until": {"lease_ref": "duck_mark", "lease_status": "arrived"}, "timeout_seconds": 10.0, "snapshot": true}
             ]

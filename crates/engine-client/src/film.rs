@@ -162,12 +162,33 @@ fn build_film_schema_json(options: &Options) -> serde_json::Value {
     guide
 }
 
-fn build_stage_session_schema_json(options: &Options) -> serde_json::Value {
+const STAGE_SESSION_SCHEMA_MAX_PIPER_VOICES: usize = 6;
+
+fn build_stage_session_schema_with_tts(
+    default_backend: &str,
+    piper_available: bool,
+    piper_voices: &[&str],
+) -> serde_json::Value {
     let mut guide = StageSessionRequest::schema_guide();
-    let film_guide = build_film_schema_json(options);
+    let film_guide = StagePlayScript::schema_guide();
+    let shown_voices: Vec<&str> = piper_voices
+        .iter()
+        .copied()
+        .take(STAGE_SESSION_SCHEMA_MAX_PIPER_VOICES)
+        .collect();
+    let mut tts = serde_json::json!({
+        "default_backend": default_backend,
+        "piper_available": piper_available,
+        "piper_voices": shown_voices,
+        "espeak_prefix_example": "espeak:en-us+f3",
+    });
+    if piper_voices.len() > STAGE_SESSION_SCHEMA_MAX_PIPER_VOICES {
+        tts["piper_voices_total"] = serde_json::json!(piper_voices.len());
+        tts["note"] = serde_json::json!("full voice list returned in start.available_tts");
+    }
     if let Some(obj) = guide.as_object_mut() {
+        obj.insert("available_tts".into(), tts);
         for key in [
-            "available_tts",
             "beats",
             "directives",
             "emotes",
@@ -184,6 +205,25 @@ fn build_stage_session_schema_json(options: &Options) -> serde_json::Value {
     guide
 }
 
+fn build_stage_session_schema_json(options: &Options) -> serde_json::Value {
+    let tts_cfg = audio::TtsConfig::from_env_and_args(
+        options.film_tts.unwrap_or_default(),
+        options.film_piper_bin.clone(),
+        options.film_piper_model.clone(),
+    );
+    let avail = audio::discover_tts(&tts_cfg);
+    let piper_voices: Vec<&str> = avail.piper_voices.iter().map(|m| m.name.as_str()).collect();
+    build_stage_session_schema_with_tts(
+        avail.default_backend,
+        avail.piper_binary.is_some() && !piper_voices.is_empty(),
+        &piper_voices,
+    )
+}
+
+fn serialize_stage_session_schema(guide: &serde_json::Value) -> Result<String, serde_json::Error> {
+    serde_json::to_string(guide)
+}
+
 pub(crate) fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if options.film_schema {
         let guide = build_film_schema_json(options);
@@ -193,7 +233,7 @@ pub(crate) fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
 
     if options.stage_session_schema {
         let guide = build_stage_session_schema_json(options);
-        println!("{}", serde_json::to_string_pretty(&guide)?);
+        println!("{}", serialize_stage_session_schema(&guide)?);
         return Ok(());
     }
 
@@ -494,11 +534,42 @@ mod tests {
                 "stage session schema missing key {key:?}"
             );
         }
-        let compact = serde_json::to_string(&schema).unwrap();
+        let compact = serialize_stage_session_schema(&schema).unwrap();
         assert!(
             compact.len() <= 6800,
-            "compact stage session schema grew too large ({} bytes > 6800); keep under single-call LLM tool budget",
+            "stage session CLI schema grew too large ({} bytes > 6800); keep under single-call LLM tool budget",
             compact.len()
+        );
+
+        // N2: Even with a large Piper voice inventory (12 voices), CLI output stays bounded <= 6800 B.
+        let many_voices = [
+            "en_GB-northern_english_male-medium",
+            "en_US-lessac-medium",
+            "en_US-ryan-high",
+            "en_US-amy-medium",
+            "en_GB-alba-medium",
+            "en_GB-cori-high",
+            "en_US-joe-medium",
+            "en_US-kristin-medium",
+            "en_US-ljspeech-high",
+            "en_GB-aru-medium",
+            "en_GB-jenny_dioco-medium",
+            "en_US-arctic-medium",
+        ];
+        let bounded = build_stage_session_schema_with_tts("piper", true, &many_voices);
+        assert_eq!(
+            bounded["available_tts"]["piper_voices"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert_eq!(bounded["available_tts"]["piper_voices_total"], 12);
+        let bounded_cli = serialize_stage_session_schema(&bounded).unwrap();
+        assert!(
+            bounded_cli.len() <= 6800,
+            "bounded multi-voice stage session CLI schema grew too large ({} bytes > 6800)",
+            bounded_cli.len()
         );
     }
 }
