@@ -1933,4 +1933,43 @@ mod tests {
             .expect("I/O error must propagate");
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
+
+    #[test]
+    fn published_example_cues_execute_and_match_duck_arrival() {
+        let guide = StageSessionRequest::schema_guide();
+        let cues = guide["example_cues"]
+            .as_array()
+            .expect("schema guide must include example_cues array");
+        assert_eq!(cues.len(), 3);
+
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let mut last_resp = None;
+        for (idx, cue) in cues.iter().enumerate() {
+            let mut req_val = cue.clone();
+            // Avoid writing PNGs during the unit test while keeping the exact published beats/targets.
+            if let Some(obj) = req_val.as_object_mut() {
+                obj.insert("snapshot".into(), serde_json::json!(false));
+            }
+            let req = StageSessionRequest::from_json_line(&req_val.to_string())
+                .unwrap_or_else(|e| panic!("example_cues[{idx}] failed to parse: {e}"));
+            let (resp, should_exit) = host.handle_request(req);
+            assert!(!should_exit);
+            assert!(resp.ok, "example_cues[{idx}] failed: {:?}", resp.error);
+            last_resp = Some(resp);
+        }
+        let step_resp = last_resp.unwrap();
+        assert_eq!(
+            step_resp.condition_matched,
+            Some(true),
+            "published example_cues step must match duck_mark arrival"
+        );
+        let duck_lease = step_resp
+            .leases
+            .get("duck_mark")
+            .expect("duck_mark lease summary present");
+        assert_eq!(duck_lease.status.as_deref(), Some("arrived"));
+        let (close_resp, should_exit) =
+            host.handle_request(StageSessionRequest::Close { request_id: None });
+        assert!(close_resp.ok && should_exit);
+    }
 }
