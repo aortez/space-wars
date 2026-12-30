@@ -11,16 +11,17 @@
 //! from tick 0 using cached TTS audio. `finish` renders the surviving take in
 //! one clean single pass into an atomic H.264/AAC MP4 outside Git repositories.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use spacewars_control::{
-    STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS, STAGE_SESSION_MAX_ENTRIES,
-    STAGE_SESSION_MAX_REQUEST_BYTES, StageBeat, StagePlayScript, StageScenarioCapabilities,
-    StageSessionRequest, StageSessionResponse, StageSessionStartConfig,
+    STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS, STAGE_SESSION_LOW_LEASE_TTL_MS,
+    STAGE_SESSION_MAX_ENTRIES, STAGE_SESSION_MAX_REQUEST_BYTES, SceneState, StageBeat,
+    StagePlayScript, StageScenarioCapabilities, StageSessionRequest, StageSessionResponse,
+    StageSessionStartConfig, actor_id_matches,
 };
 
 use engine_client::film_media::audio::{
@@ -32,7 +33,10 @@ use engine_client::film_media::timeline::{SessionOp, SessionTimeline, summarize_
 
 use crate::creature_brain_host::SessionBrainPinGuard;
 
-use super::runner::{CanvasFilmSink, SlintOffscreenCanvas, StageWorld};
+use super::runner::{CanvasFilmSink, SlintOffscreenCanvas, StageTickObserver, StageWorld};
+use super::strip::StripCollector;
+
+const STAGE_SESSION_MAX_LEASE_ALERTS: usize = 6;
 
 struct ActiveStageSession {
     template: StagePlayScript,
@@ -69,11 +73,11 @@ impl ActiveStageSession {
             }
             match &entry.op {
                 SessionOp::StepTicks(ticks) => {
-                    fresh.step_ticks(*ticks, None)?;
+                    fresh.step_ticks(*ticks, None, None)?;
                 }
                 SessionOp::Beat(beat) => {
                     replay_narrator.load_clips(&entry.pinned_audio);
-                    fresh.execute_beat(beat, &mut replay_narrator, None)?;
+                    fresh.execute_beat(beat, &mut replay_narrator, None, None)?;
                     if replay_narrator.remaining() != 0 {
                         return Err(format!(
                             "replay divergence at entry {idx}: {} unused pinned audio clip(s)",
@@ -94,6 +98,15 @@ impl ActiveStageSession {
     }
 
     fn populate_response(&self, resp: &mut StageSessionResponse, include_history: bool) {
+        self.populate_response_with_tracker(resp, include_history, None);
+    }
+
+    fn populate_response_with_tracker(
+        &self,
+        resp: &mut StageSessionResponse,
+        include_history: bool,
+        tracker: Option<&LeaseAlertTracker>,
+    ) {
         let scene = self.world.scene_snapshot();
         resp.sim_tick = Some(self.world.sim_tick());
         resp.sim_seconds = Some(self.world.sim_tick() as f64 / SIM_HZ as f64);
@@ -102,6 +115,11 @@ impl ActiveStageSession {
         resp.history_len = Some(self.history.len());
         resp.leases = self.world.lease_summaries(&scene);
         resp.camera = self.world.camera_summary();
+        resp.lease_alerts = match tracker {
+            Some(t) => t.finalize_alerts(&scene),
+            None => LeaseAlertTracker::low_ttl_alerts(&scene),
+        };
+        resp.active_audio = self.world.active_audio();
         resp.bookmarks = self.history.bookmarks().to_vec();
         resp.resolved_brains = self.world.resolved_brains().to_vec();
         if include_history {
@@ -222,13 +240,14 @@ impl StageSessionHost {
                 beat,
                 beats,
                 snapshot,
+                snapshot_strip,
                 ..
             } => {
                 let list = match beat {
                     Some(single) => vec![single],
                     None => beats,
                 };
-                (self.handle_cue(list, snapshot), false)
+                (self.handle_cue(list, snapshot, snapshot_strip), false)
             }
             StageSessionRequest::Step {
                 ticks,
@@ -237,6 +256,7 @@ impl StageSessionHost {
                 timeout_seconds,
                 label,
                 snapshot,
+                snapshot_strip,
                 ..
             } => (
                 self.handle_step(
@@ -246,6 +266,7 @@ impl StageSessionHost {
                     timeout_seconds,
                     label,
                     snapshot,
+                    snapshot_strip,
                 ),
                 false,
             ),
@@ -379,7 +400,12 @@ impl StageSessionHost {
         resp
     }
 
-    fn handle_cue(&mut self, beats: Vec<StageBeat>, snapshot: bool) -> StageSessionResponse {
+    fn handle_cue(
+        &mut self,
+        beats: Vec<StageBeat>,
+        snapshot: bool,
+        snapshot_strip: Option<u8>,
+    ) -> StageSessionResponse {
         let Some(session) = self.active.as_mut() else {
             return StageSessionResponse::err("cue", "no active stage session; call `start` first");
         };
@@ -404,16 +430,37 @@ impl StageSessionHost {
             }
         }
 
+        let pre_scene = session.world.scene_snapshot();
+        let mut lease_tracker = LeaseAlertTracker::new(&pre_scene);
         let pre_len = session.history.len();
         let pre_tick = session.world.sim_tick();
         let mut failure: Option<String> = None;
+
+        let mut strip_init_err: Option<String> = None;
+        let mut strip_collector = if let Some(panels) = snapshot_strip {
+            let width = session.template.width;
+            let height = session.template.height;
+            match ensure_canvas(&mut self.canvas, width, height) {
+                Ok(c) => Some(StripCollector::new(c, width, height, panels)),
+                Err(error) => {
+                    strip_init_err = Some(error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         for (idx, beat) in beats.into_iter().enumerate() {
             let start_tick = session.world.sim_tick();
             match beat {
                 StageBeat::Hold { seconds } => {
                     let ticks = seconds_to_sim_ticks(seconds);
-                    if let Err(error) = session.world.step_ticks(ticks, None) {
+                    let mut obs = CompositeObserver {
+                        tracker: &mut lease_tracker,
+                        strip: strip_collector.as_mut(),
+                    };
+                    if let Err(error) = session.world.step_ticks(ticks, None, Some(&mut obs)) {
                         failure = Some(format!("cue[{idx}] (hold): {error}"));
                         break;
                     }
@@ -435,7 +482,14 @@ impl StageSessionHost {
                     label,
                 } => {
                     let timeout_ticks = seconds_to_sim_ticks(timeout_seconds);
-                    match session.world.step_until(&condition, timeout_ticks, None) {
+                    let mut obs = CompositeObserver {
+                        tracker: &mut lease_tracker,
+                        strip: strip_collector.as_mut(),
+                    };
+                    match session
+                        .world
+                        .step_until(&condition, timeout_ticks, None, Some(&mut obs))
+                    {
                         Ok((true, stepped)) => {
                             let end_tick = session.world.sim_tick();
                             if stepped > 0 {
@@ -468,11 +522,28 @@ impl StageSessionHost {
                     }
                 }
                 other => {
+                    let may_mutate_leases = matches!(
+                        other,
+                        StageBeat::Direct { .. }
+                            | StageBeat::Clear { .. }
+                            | StageBeat::Parallel { .. }
+                    );
                     let summary = summarize_beat(&other);
                     let mut recorder = RecordingNarrator::new(&mut session.narrator);
-                    if let Err(error) = session.world.execute_beat(&other, &mut recorder, None) {
+                    let mut obs = CompositeObserver {
+                        tracker: &mut lease_tracker,
+                        strip: strip_collector.as_mut(),
+                    };
+                    if let Err(error) =
+                        session
+                            .world
+                            .execute_beat(&other, &mut recorder, None, Some(&mut obs))
+                    {
                         failure = Some(format!("cue[{idx}] ({}): {error}", other.kind_name()));
                         break;
+                    }
+                    if may_mutate_leases {
+                        lease_tracker.sync_after_mutation(&session.world.scene_snapshot());
                     }
                     let pinned_audio = recorder.into_captured();
                     let end_tick = session.world.sim_tick();
@@ -491,6 +562,8 @@ impl StageSessionHost {
         }
 
         if let Some(message) = failure {
+            drop(strip_collector);
+            drop(lease_tracker);
             // Atomic rollback so failed cues never leave half-applied state.
             session.history.truncate_to_len(pre_len);
             match ActiveStageSession::replay_timeline(&session.template, &session.history) {
@@ -515,16 +588,36 @@ impl StageSessionHost {
 
         let mut resp = StageSessionResponse::ok("cue");
         resp.steps_taken = Some(session.world.sim_tick().saturating_sub(pre_tick));
-        if snapshot {
+        if let Some(collector) = strip_collector {
+            match encode::create_exclusive_png_in_dir(
+                &session.snapshot_dir,
+                session.world.sim_tick(),
+            ) {
+                Ok((path, file)) => match collector.finish_to_png(&session.world, file, &path) {
+                    Ok(seconds) => {
+                        resp.snapshot_path = Some(path.display().to_string());
+                        resp.snapshot_strip_seconds = seconds;
+                    }
+                    Err(error) => {
+                        let _ = fs::remove_file(&path);
+                        resp.snapshot_error = Some(error);
+                    }
+                },
+                Err(error) => resp.snapshot_error = Some(error),
+            }
+        } else if let Some(error) = strip_init_err {
+            resp.snapshot_error = Some(error);
+        } else if snapshot {
             match session.render_snapshot(&mut self.canvas) {
                 Ok(path) => resp.snapshot_path = Some(path),
                 Err(error) => resp.snapshot_error = Some(error),
             }
         }
-        session.populate_response(&mut resp, false);
+        session.populate_response_with_tracker(&mut resp, false, Some(&lease_tracker));
         resp
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_step(
         &mut self,
         ticks: Option<u64>,
@@ -533,6 +626,7 @@ impl StageSessionHost {
         timeout_seconds: Option<f32>,
         label: Option<String>,
         snapshot: bool,
+        snapshot_strip: Option<u8>,
     ) -> StageSessionResponse {
         let Some(session) = self.active.as_mut() else {
             return StageSessionResponse::err(
@@ -549,9 +643,26 @@ impl StageSessionHost {
             );
         }
 
+        let pre_scene = session.world.scene_snapshot();
+        let mut lease_tracker = LeaseAlertTracker::new(&pre_scene);
         let start_tick = session.world.sim_tick();
         let mut condition_matched = None;
         let mut diagnostic = None;
+
+        let mut strip_init_err: Option<String> = None;
+        let mut strip_collector = if let Some(panels) = snapshot_strip {
+            let width = session.template.width;
+            let height = session.template.height;
+            match ensure_canvas(&mut self.canvas, width, height) {
+                Ok(c) => Some(StripCollector::new(c, width, height, panels)),
+                Err(error) => {
+                    strip_init_err = Some(error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         if let Some(cond) = until {
             let aliases = session.known_lease_aliases();
@@ -579,11 +690,18 @@ impl StageSessionHost {
             }
             let budget_capped = requested_ticks > remaining_budget;
             let effective_timeout = requested_ticks.min(remaining_budget);
-            let (matched, stepped) = match session.world.step_until(&cond, effective_timeout, None)
-            {
-                Ok(res) => res,
-                Err(error) => return StageSessionResponse::err("step", error),
+            let mut obs = CompositeObserver {
+                tracker: &mut lease_tracker,
+                strip: strip_collector.as_mut(),
             };
+            let (matched, stepped) =
+                match session
+                    .world
+                    .step_until(&cond, effective_timeout, None, Some(&mut obs))
+                {
+                    Ok(res) => res,
+                    Err(error) => return StageSessionResponse::err("step", error),
+                };
             if stepped > 0 {
                 let tag = label.as_deref().unwrap_or("step_until");
                 if let Err(error) = session.history.push(
@@ -626,7 +744,11 @@ impl StageSessionHost {
                     ),
                 );
             }
-            if let Err(error) = session.world.step_ticks(requested, None) {
+            let mut obs = CompositeObserver {
+                tracker: &mut lease_tracker,
+                strip: strip_collector.as_mut(),
+            };
+            if let Err(error) = session.world.step_ticks(requested, None, Some(&mut obs)) {
                 return StageSessionResponse::err("step", error);
             }
             if let Err(error) = session.history.push(
@@ -647,13 +769,32 @@ impl StageSessionHost {
         resp.steps_taken = Some(session.world.sim_tick().saturating_sub(start_tick));
         resp.condition_matched = condition_matched;
         resp.diagnostic = diagnostic;
-        if snapshot {
+        if let Some(collector) = strip_collector {
+            match encode::create_exclusive_png_in_dir(
+                &session.snapshot_dir,
+                session.world.sim_tick(),
+            ) {
+                Ok((path, file)) => match collector.finish_to_png(&session.world, file, &path) {
+                    Ok(seconds) => {
+                        resp.snapshot_path = Some(path.display().to_string());
+                        resp.snapshot_strip_seconds = seconds;
+                    }
+                    Err(error) => {
+                        let _ = fs::remove_file(&path);
+                        resp.snapshot_error = Some(error);
+                    }
+                },
+                Err(error) => resp.snapshot_error = Some(error),
+            }
+        } else if let Some(error) = strip_init_err {
+            resp.snapshot_error = Some(error);
+        } else if snapshot {
             match session.render_snapshot(&mut self.canvas) {
                 Ok(path) => resp.snapshot_path = Some(path),
                 Err(error) => resp.snapshot_error = Some(error),
             }
         }
-        session.populate_response(&mut resp, false);
+        session.populate_response_with_tracker(&mut resp, false, Some(&lease_tracker));
         resp
     }
 
@@ -899,11 +1040,17 @@ impl StageSessionHost {
                 break;
             }
             let step_res = match &entry.op {
-                SessionOp::StepTicks(ticks) => render_world.step_ticks(*ticks, Some(&mut sink)),
+                SessionOp::StepTicks(ticks) => {
+                    render_world.step_ticks(*ticks, Some(&mut sink), None)
+                }
                 SessionOp::Beat(beat) => {
                     replay_narrator.load_clips(&entry.pinned_audio);
-                    let res =
-                        render_world.execute_beat(beat, &mut replay_narrator, Some(&mut sink));
+                    let res = render_world.execute_beat(
+                        beat,
+                        &mut replay_narrator,
+                        Some(&mut sink),
+                        None,
+                    );
                     if res.is_ok() && replay_narrator.remaining() != 0 {
                         Err(format!(
                             "final render divergence at entry {idx}: {} unused pinned audio clip(s)",
@@ -1006,6 +1153,257 @@ impl StageSessionHost {
         resp.history_len = Some(session.history.len());
         resp.bookmarks = session.history.bookmarks().to_vec();
         resp
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrackedLease {
+    lease_id: u64,
+    directive: String,
+    status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum LeaseAlertKind {
+    Expired,
+    Ended(String),
+    Disturbed(String),
+    Status(String),
+}
+
+/// Observes per-tick lease transitions across a `cue` or `step` without
+/// mutating simulation state.
+///
+/// Intentional replacements (`Direct`) and clears (`Clear`, even with
+/// unnormalized whitespace) resync `prev` silently from the scenario's
+/// canonical state, while pure-tick lease disappearances or ID fallbacks
+/// (e.g. an individual crow lease expiring onto an underlying flock lease)
+/// are captured immediately with their true `lease_id` and `directive`.
+struct LeaseAlertTracker {
+    prev: BTreeMap<String, TrackedLease>,
+    events: BTreeMap<(u64, LeaseAlertKind), BTreeSet<String>>,
+}
+
+impl LeaseAlertTracker {
+    fn new(pre_scene: &SceneState) -> Self {
+        Self {
+            prev: snapshot_live_leases(pre_scene),
+            events: BTreeMap::new(),
+        }
+    }
+
+    fn sync_after_mutation(&mut self, scene: &SceneState) {
+        self.prev = snapshot_live_leases(scene);
+    }
+
+    fn record_event(&mut self, lease_id: u64, kind: LeaseAlertKind, actor_id: &str) {
+        self.events
+            .entry((lease_id, kind))
+            .or_default()
+            .insert(actor_id.to_owned());
+    }
+
+    fn observe_scene(&mut self, scene: &SceneState) {
+        let cur = snapshot_live_leases(scene);
+        let prev = std::mem::replace(&mut self.prev, cur);
+        for (actor_id, prev_lease) in &prev {
+            match self.prev.get(actor_id) {
+                Some(cur_lease) if cur_lease.lease_id == prev_lease.lease_id => {
+                    if prev_lease.directive != "emote" {
+                        if prev_lease.status == "arrived" && cur_lease.status != "arrived" {
+                            self.record_event(
+                                cur_lease.lease_id,
+                                LeaseAlertKind::Disturbed(cur_lease.status.clone()),
+                                actor_id,
+                            );
+                        } else if prev_lease.status == "active"
+                            && matches!(cur_lease.status.as_str(), "blocked" | "target_lost")
+                        {
+                            self.record_event(
+                                cur_lease.lease_id,
+                                LeaseAlertKind::Status(cur_lease.status.clone()),
+                                actor_id,
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(comp_status) =
+                        completed_lease_status(scene, actor_id, prev_lease.lease_id)
+                    {
+                        if comp_status == "expired" && prev_lease.directive != "emote" {
+                            self.record_event(
+                                prev_lease.lease_id,
+                                LeaseAlertKind::Expired,
+                                actor_id,
+                            );
+                        } else if matches!(
+                            comp_status,
+                            "blocked" | "target_lost" | "human_override"
+                        ) {
+                            self.record_event(
+                                prev_lease.lease_id,
+                                LeaseAlertKind::Ended(comp_status.to_owned()),
+                                actor_id,
+                            );
+                        }
+                    } else {
+                        let actor_still_present = scene.actors.iter().any(|a| a.id == *actor_id);
+                        if actor_still_present && prev_lease.directive != "emote" {
+                            self.record_event(
+                                prev_lease.lease_id,
+                                LeaseAlertKind::Expired,
+                                actor_id,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn low_ttl_alerts(post_scene: &SceneState) -> Vec<String> {
+        let mut alerts = Vec::new();
+        append_low_ttl_alerts(post_scene, &mut alerts);
+        alerts.truncate(STAGE_SESSION_MAX_LEASE_ALERTS);
+        alerts
+    }
+
+    fn finalize_alerts(&self, post_scene: &SceneState) -> Vec<String> {
+        let ended_ids: BTreeSet<u64> = self
+            .events
+            .keys()
+            .filter_map(|(id, kind)| {
+                matches!(kind, LeaseAlertKind::Expired | LeaseAlertKind::Ended(_)).then_some(*id)
+            })
+            .collect();
+
+        let mut terminal_alerts = Vec::new();
+        let mut status_alerts = Vec::new();
+        for ((lease_id, kind), actors) in &self.events {
+            let actor_label = format_actor_group(actors);
+            match kind {
+                LeaseAlertKind::Expired => {
+                    terminal_alerts.push(format!("{actor_label} lease #{lease_id} expired"));
+                }
+                LeaseAlertKind::Ended(reason) => {
+                    terminal_alerts
+                        .push(format!("{actor_label} lease #{lease_id} ended ({reason})"));
+                }
+                LeaseAlertKind::Disturbed(status) => {
+                    if !ended_ids.contains(lease_id) {
+                        status_alerts.push(format!(
+                            "{actor_label} lease #{lease_id} disturbed (arrived -> {status})"
+                        ));
+                    }
+                }
+                LeaseAlertKind::Status(status) => {
+                    if !ended_ids.contains(lease_id) {
+                        status_alerts.push(format!("{actor_label} lease #{lease_id} {status}"));
+                    }
+                }
+            }
+        }
+
+        let mut alerts = terminal_alerts;
+        alerts.extend(status_alerts);
+        append_low_ttl_alerts(post_scene, &mut alerts);
+        alerts.truncate(STAGE_SESSION_MAX_LEASE_ALERTS);
+        alerts
+    }
+}
+
+impl StageTickObserver for LeaseAlertTracker {
+    fn observe_tick(&mut self, world: &StageWorld) {
+        self.observe_scene(&world.scene_snapshot());
+    }
+}
+
+struct CompositeObserver<'a, 'b> {
+    tracker: &'a mut LeaseAlertTracker,
+    strip: Option<&'a mut StripCollector<'b>>,
+}
+
+impl StageTickObserver for CompositeObserver<'_, '_> {
+    fn observe_tick(&mut self, world: &StageWorld) {
+        self.tracker.observe_tick(world);
+        if let Some(strip) = self.strip.as_deref_mut() {
+            strip.observe_tick(world);
+        }
+    }
+}
+
+fn completed_lease_status<'a>(
+    scene: &'a SceneState,
+    actor_id: &str,
+    lease_id: u64,
+) -> Option<&'a str> {
+    scene
+        .completed_leases
+        .iter()
+        .rev()
+        .find(|c| c.lease_id == lease_id && actor_id_matches(actor_id, &c.actor))
+        .map(|c| c.status.as_str())
+}
+
+fn snapshot_live_leases(scene: &SceneState) -> BTreeMap<String, TrackedLease> {
+    let mut map = BTreeMap::new();
+    for actor in &scene.actors {
+        let Some(lease) = actor.lease.as_ref() else {
+            continue;
+        };
+        // Terminal completed transfers (e.g. Spacewars `exit_ship`) retain
+        // their actor-side lease record until TTL drain; treat them as already
+        // finished rather than live leases.
+        if completed_lease_status(scene, &actor.id, lease.lease_id).is_some() {
+            continue;
+        }
+        map.insert(
+            actor.id.clone(),
+            TrackedLease {
+                lease_id: lease.lease_id,
+                directive: lease.directive.clone(),
+                status: lease.status.clone(),
+            },
+        );
+    }
+    map
+}
+
+fn format_actor_group(actors: &BTreeSet<String>) -> String {
+    let mut iter = actors.iter();
+    let first = iter.next().map(String::as_str).unwrap_or("actor");
+    let extra = actors.len().saturating_sub(1);
+    if extra == 0 {
+        first.to_owned()
+    } else {
+        format!("{first} (+{extra})")
+    }
+}
+
+fn append_low_ttl_alerts(post_scene: &SceneState, alerts: &mut Vec<String>) {
+    let mut low_groups: BTreeMap<u64, (BTreeSet<String>, u32)> = BTreeMap::new();
+    for actor in &post_scene.actors {
+        let Some(lease) = actor.lease.as_ref() else {
+            continue;
+        };
+        if lease.directive == "emote" || lease.remaining_ms > STAGE_SESSION_LOW_LEASE_TTL_MS {
+            continue;
+        }
+        if completed_lease_status(post_scene, &actor.id, lease.lease_id).is_some() {
+            continue;
+        }
+        let entry = low_groups
+            .entry(lease.lease_id)
+            .or_insert_with(|| (BTreeSet::new(), lease.remaining_ms));
+        entry.0.insert(actor.id.clone());
+        entry.1 = entry.1.min(lease.remaining_ms);
+    }
+    for (lease_id, (actors, min_rem_ms)) in low_groups {
+        let actor_label = format_actor_group(&actors);
+        alerts.push(format!(
+            "{actor_label} lease #{lease_id} low TTL ({min_rem_ms}ms left; renew with direct)"
+        ));
     }
 }
 
@@ -1213,6 +1611,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_trig.ok, "trigger failed: {:?}", r_trig.error);
@@ -1227,6 +1626,7 @@ mod tests {
             timeout_seconds: Some(3.0),
             label: Some("duck appears".into()),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_step1.ok);
@@ -1248,6 +1648,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_step2.ok);
@@ -1287,6 +1688,7 @@ mod tests {
                 },
             ],
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_say.ok, "say cue failed: {:?}", r_say.error);
@@ -1312,6 +1714,7 @@ mod tests {
                 },
             ],
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(!r_bad.ok);
@@ -1342,6 +1745,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_step2_again.ok);
@@ -1373,6 +1777,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_say_cached.ok);
@@ -1393,6 +1798,7 @@ mod tests {
             timeout_seconds: Some(0.2),
             label: Some("no crow".into()),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_timeout.ok);
@@ -1513,6 +1919,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_step.ok);
@@ -1588,6 +1995,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: true,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(
@@ -1642,6 +2050,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_trig.ok);
@@ -1656,6 +2065,7 @@ mod tests {
             timeout_seconds: Some(3.0),
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_enter.ok && r_enter.condition_matched == Some(true));
@@ -1673,6 +2083,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_take1.ok);
@@ -1712,6 +2123,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_take2.ok);
@@ -1754,6 +2166,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_c0.ok, "{:?}", r_c0.error);
@@ -1778,6 +2191,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(!r_over.ok);
@@ -1805,6 +2219,7 @@ mod tests {
                 }),
                 beats: Vec::new(),
                 snapshot: false,
+                snapshot_strip: None,
                 request_id: None,
             });
             assert!(r_ci.ok, "filler {i} failed: {:?}", r_ci.error);
@@ -1844,6 +2259,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_trig.ok, "{:?}", r_trig.error);
@@ -1858,6 +2274,7 @@ mod tests {
             timeout_seconds: Some(3.0),
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_enter.ok && r_enter.condition_matched == Some(true));
@@ -1874,6 +2291,7 @@ mod tests {
             }),
             beats: Vec::new(),
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_dir.ok, "{:?}", r_dir.error);
@@ -1885,6 +2303,7 @@ mod tests {
             timeout_seconds: None,
             label: None,
             snapshot: false,
+            snapshot_strip: None,
             request_id: None,
         });
         assert!(r_step.ok);
@@ -2374,5 +2793,581 @@ mod tests {
         // Even with narration disabled (force_no_narration = true), SFX produces real mixed audio!
         let active = host.active.as_ref().unwrap();
         assert!(active.world.has_audio());
+    }
+
+    #[test]
+    fn rehearsal_ergonomics_strip_captures_mid_speech_bubbles_lease_alerts_and_active_audio() {
+        let snap_dir = tempfile::tempdir().unwrap();
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let start_json = format!(
+            r#"{{"op":"start","title":"Rehearsal Ergonomics","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"snapshot_dir":{:?},"clock":{{"time":"00:00:00"}}}}"#,
+            snap_dir.path().display().to_string()
+        );
+        let (start, _) =
+            host.handle_request(StageSessionRequest::from_json_line(&start_json).unwrap());
+        assert!(start.ok, "{:?}", start.error);
+        assert!(start.lease_alerts.is_empty());
+        assert!(start.active_audio.is_empty());
+
+        // Trigger duck + wait for arrival.
+        let (trig, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"trigger","event":"duck","flat_stage":true,"entry_side":"left"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig.ok);
+        let (arr, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor_present":"clock.duck"},"timeout_seconds":6.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(arr.ok && arr.condition_matched == Some(true));
+
+        // 1. Lease health: give duck a short 4.0s TTL hold lease -> immediately shows
+        //    `remaining_ms` in `leases` AND a low-TTL alert!
+        let (short_dir, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"direct","actor":"clock.duck","goal":{"directive":"hold","ttl_ms":4000},"save_lease_as":"duck_hold"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(short_dir.ok, "{:?}", short_dir.error);
+        let hold_summary = short_dir.leases.get("duck_hold").expect("duck_hold lease");
+        assert!(
+            hold_summary
+                .remaining_ms
+                .is_some_and(|ms| ms > 3000 && ms <= 4000),
+            "expected remaining_ms ~4000, got {:?}",
+            hold_summary.remaining_ms
+        );
+        assert!(
+            short_dir
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains("clock.duck") && a.contains("low TTL")),
+            "expected low-TTL alert, got {:?}",
+            short_dir.lease_alerts
+        );
+
+        // 2. Multi-frame contact sheet (`snapshot_strip: 4`) on a zoomed blocking `say`
+        //    captures a 2x2 PNG with mid-speech panels BEFORE the bubble clears,
+        //    plus `active_audio` reports the trailing `thunder` SFX!
+        let (strip_cue, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"camera","mode":"focus","target":"actor(clock.duck)","zoom":2.0,"ease_seconds":0.4},
+                    {"type":"say","actor":"clock.duck","text":"Mid-speech bubble check!","ttl_ms":1200,"wait":true},
+                    {"type":"sfx","sound":"thunder","volume":1.0,"wait":false}
+                ],"snapshot_strip":4}"#,
+            )
+            .unwrap(),
+        );
+        assert!(strip_cue.ok, "{:?}", strip_cue.error);
+        assert_eq!(strip_cue.snapshot_strip_seconds.len(), 4);
+        assert!(
+            strip_cue
+                .snapshot_strip_seconds
+                .windows(2)
+                .all(|w| w[0] <= w[1]),
+            "strip timestamps must be chronological: {:?}",
+            strip_cue.snapshot_strip_seconds
+        );
+        let strip_path = PathBuf::from(strip_cue.snapshot_path.as_deref().unwrap());
+        assert!(strip_path.is_file());
+        // Decode PNG header to verify exact 2x2 contact-sheet geometry (320*2 + 2 x 180*2 + 2).
+        let decoder = png::Decoder::new(BufReader::new(fs::File::open(&strip_path).unwrap()));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().width, 642);
+        assert_eq!(reader.info().height, 362);
+
+        // Active audio must list the trailing `thunder` SFX (~1.6s remaining)!
+        assert!(
+            strip_cue
+                .active_audio
+                .iter()
+                .any(|a| a.kind == "sfx" && a.label == "thunder" && a.remaining_seconds >= 1.5),
+            "expected active thunder SFX readout, got {:?}",
+            strip_cue.active_audio
+        );
+
+        // 3. Stepping past the 4.0s hold lease expiration fires an `expired` lease alert
+        //    and clears `active_audio` once thunder finishes.
+        let (step_exp, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","seconds":3.5,"snapshot_strip":2}"#,
+            )
+            .unwrap(),
+        );
+        assert!(step_exp.ok, "{:?}", step_exp.error);
+        assert!(
+            step_exp
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains("clock.duck") && a.contains("expired")),
+            "expected lease expiry alert, got {:?}",
+            step_exp.lease_alerts
+        );
+        assert!(
+            step_exp.active_audio.is_empty(),
+            "active_audio must clear once thunder finishes, got {:?}",
+            step_exp.active_audio
+        );
+        assert_eq!(step_exp.snapshot_strip_seconds.len(), 2);
+        let strip2_path = PathBuf::from(step_exp.snapshot_path.as_deref().unwrap());
+        let dec2 = png::Decoder::new(BufReader::new(fs::File::open(&strip2_path).unwrap()));
+        let info2 = dec2.read_info().unwrap();
+        assert_eq!(info2.info().width, 642);
+        assert_eq!(info2.info().height, 180);
+
+        // 4. Failed cue with `snapshot_strip` must roll back cleanly and write ZERO extra PNGs!
+        let png_count_before = fs::read_dir(snap_dir.path()).unwrap().count();
+        let (bad_strip, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[{"type":"hold","seconds":0.4},{"type":"say","actor":"clock.crow:3","text":"Missing!"}],"snapshot_strip":3}"#,
+            )
+            .unwrap(),
+        );
+        assert!(!bad_strip.ok);
+        assert!(bad_strip.snapshot_path.is_none());
+        let png_count_after = fs::read_dir(snap_dir.path()).unwrap().count();
+        assert_eq!(
+            png_count_before, png_count_after,
+            "rolled-back cue with snapshot_strip must not leave orphaned PNG files"
+        );
+    }
+
+    fn decode_rgb_png(path: &Path) -> (u32, u32, Vec<u8>) {
+        let decoder = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        buf.truncate(info.buffer_size());
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        (info.width, info.height, buf)
+    }
+
+    #[test]
+    fn lease_alerts_handle_same_cue_expiry_replacement_flock_fallback_emotes_clears_and_dedup() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Lease Alerts Regression","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+
+        // B1(1): Lease created and expired inside a single multi-beat cue.
+        let (same_cue_exp, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.lamp:left","goal":{"directive":"hold","ttl_ms":500},"save_lease_as":"lamp_short"},
+                    {"type":"hold","seconds":1.0}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(same_cue_exp.ok, "{:?}", same_cue_exp.error);
+        let short_id = same_cue_exp.leases.get("lamp_short").unwrap().lease_id;
+        assert!(
+            same_cue_exp
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains(&format!("clock.lamp:left lease #{short_id} expired"))),
+            "B1(1): same-cue expiry must report exact lease #{short_id}, got {:?}",
+            same_cue_exp.lease_alerts
+        );
+
+        // B1(2): Replacing a 60s lease (#old) with a 500ms lease (#new) and holding 1s
+        // must report #new expired, NOT #old!
+        let (long_dir, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"direct","actor":"clock.lamp:left","goal":{"directive":"hold","ttl_ms":60000},"save_lease_as":"lamp_long"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(long_dir.ok, "{:?}", long_dir.error);
+        let old_id = long_dir.leases.get("lamp_long").unwrap().lease_id;
+
+        let (replace_and_exp, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.lamp:left","goal":{"directive":"hold","ttl_ms":500},"save_lease_as":"lamp_repl"},
+                    {"type":"hold","seconds":1.0}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(replace_and_exp.ok, "{:?}", replace_and_exp.error);
+        let new_id = replace_and_exp.leases.get("lamp_repl").unwrap().lease_id;
+        assert_ne!(old_id, new_id);
+        assert!(
+            replace_and_exp
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains(&format!("clock.lamp:left lease #{new_id} expired"))),
+            "B1(2): replacement expiry must report #{new_id}, got {:?}",
+            replace_and_exp.lease_alerts
+        );
+        assert!(
+            !replace_and_exp
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains(&format!("#{old_id}"))),
+            "B1(2): replaced lease #{old_id} must NOT be reported expired, got {:?}",
+            replace_and_exp.lease_alerts
+        );
+
+        // N2(2): Clearing an actor with leading/trailing whitespace must NOT emit
+        // a false expiration alert!
+        let (set_pad, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"direct","actor":"clock.lamp:left","goal":{"directive":"hold","ttl_ms":20000}}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(set_pad.ok);
+        let (clear_pad, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"clear","actor":" clock.lamp:left "}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(clear_pad.ok, "{:?}", clear_pad.error);
+        assert!(
+            clear_pad.lease_alerts.is_empty(),
+            "N2(2): whitespace-padded clear must emit zero alerts, got {:?}",
+            clear_pad.lease_alerts
+        );
+
+        // Spawn duck and wait for it to settle so we can test N2(1) hop emote.
+        let (trig_duck, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"trigger","event":"duck","flat_stage":true,"entry_side":"left"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig_duck.ok);
+        let (duck_in, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor_present":"clock.duck"},"timeout_seconds":6.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(duck_in.ok && duck_in.condition_matched == Some(true));
+        let (duck_settle, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":0.5}"#).unwrap(),
+        );
+        assert!(duck_settle.ok);
+
+        // N2(1): Settled duck performing a `hop` emote must NOT emit `disturbed`!
+        let (hop_cue, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.duck","goal":{"directive":"emote","emote":"hop","ttl_ms":2000}},
+                    {"type":"hold","seconds":0.4}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(hop_cue.ok, "{:?}", hop_cue.error);
+        assert!(
+            hop_cue.lease_alerts.is_empty(),
+            "N2(1): ordinary hop emote must not emit disturbed/low-TTL alerts, got {:?}",
+            hop_cue.lease_alerts
+        );
+
+        // Spawn 4 crows to verify B1(3) individual expiry onto flock lease AND N3 flock dedup.
+        let (trig_crows, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"trigger","event":"crow","crow_count":4}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig_crows.ok, "{:?}", trig_crows.error);
+        let (crows_in, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor_present":"clock.crow:3"},"timeout_seconds":6.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(crows_in.ok && crows_in.condition_matched == Some(true));
+
+        // B1(3): Give flock a long 20s lease, then give clock.crow:0 a 200ms individual lease
+        // and step 0.5s. Expiring clock.crow:0's individual lease uncovers the flock lease
+        // underneath and MUST report clock.crow:0's individual lease expired!
+        let (flock_dir, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"direct","actor":"clock.crow","goal":{"directive":"hold","ttl_ms":20000},"save_lease_as":"flock_base"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(flock_dir.ok, "{:?}", flock_dir.error);
+        let flock_id = flock_dir.leases.get("flock_base").unwrap().lease_id;
+
+        let (crow0_short, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.crow:0","goal":{"directive":"hold","ttl_ms":200},"save_lease_as":"crow0_solo"},
+                    {"type":"hold","seconds":0.5}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(crow0_short.ok, "{:?}", crow0_short.error);
+        let solo_id = crow0_short.leases.get("crow0_solo").unwrap().lease_id;
+        assert_ne!(solo_id, flock_id);
+        assert!(
+            crow0_short
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains(&format!("clock.crow:0 lease #{solo_id} expired"))),
+            "B1(3): expiring individual crow lease #{solo_id} over flock lease #{flock_id} must alert, got {:?}",
+            crow0_short.lease_alerts
+        );
+        assert!(
+            !crow0_short
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains(&format!("#{flock_id}"))),
+            "B1(3): underlying flock lease #{flock_id} must not be reported expired, got {:?}",
+            crow0_short.lease_alerts
+        );
+
+        // N3: 4-crow flock + duck + BOTH lamps with 1000ms TTL must deduplicate the 4 crows
+        // into ONE aggregated alert so BOTH lamp warnings survive the 6-alert cap!
+        let (many_low, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.crow","goal":{"directive":"hold","ttl_ms":1000},"save_lease_as":"flock_low"},
+                    {"type":"direct","actor":"clock.duck","goal":{"directive":"hold","ttl_ms":1000}},
+                    {"type":"direct","actor":"clock.lamp:left","goal":{"directive":"hold","ttl_ms":1000}},
+                    {"type":"direct","actor":"clock.lamp:right","goal":{"directive":"hold","ttl_ms":1000}}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(many_low.ok, "{:?}", many_low.error);
+        let flock_low_id = many_low.leases.get("flock_low").unwrap().lease_id;
+        assert_eq!(
+            many_low
+                .lease_alerts
+                .iter()
+                .filter(|a| a.contains(&format!("#{flock_low_id}")))
+                .count(),
+            1,
+            "N3: 4-crow flock low-TTL warning must be deduplicated into 1 entry: {:?}",
+            many_low.lease_alerts
+        );
+        assert!(
+            many_low
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains("clock.crow:0 (+3)")),
+            "N3: aggregated flock alert should summarize extra members: {:?}",
+            many_low.lease_alerts
+        );
+        assert!(
+            many_low
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains("clock.lamp:left"))
+                && many_low
+                    .lease_alerts
+                    .iter()
+                    .any(|a| a.contains("clock.lamp:right")),
+            "N3: both lamp warnings must survive the cap: {:?}",
+            many_low.lease_alerts
+        );
+
+        // Step past expiry: flock expiration must ALSO be deduplicated so both lamps appear!
+        let (many_exp, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":1.5}"#).unwrap(),
+        );
+        assert!(many_exp.ok, "{:?}", many_exp.error);
+        assert_eq!(
+            many_exp
+                .lease_alerts
+                .iter()
+                .filter(|a| a.contains(&format!("#{flock_low_id}")))
+                .count(),
+            1,
+            "N3: 4-crow flock expiration must deduplicate into 1 entry: {:?}",
+            many_exp.lease_alerts
+        );
+        assert!(
+            many_exp
+                .lease_alerts
+                .iter()
+                .any(|a| a.contains("clock.lamp:left") && a.contains("expired"))
+                && many_exp
+                    .lease_alerts
+                    .iter()
+                    .any(|a| a.contains("clock.lamp:right") && a.contains("expired")),
+            "N3: both lamp expirations must survive the cap: {:?}",
+            many_exp.lease_alerts
+        );
+    }
+
+    #[test]
+    fn spacewars_completed_exit_ship_omits_remaining_ms_and_renewal_alerts() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"N1 Exit Ship","scenario":"spacewars","seed":17,"width":640,"height":360,"title_card_seconds":0.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+
+        // Let ship 0 settle onto the starting planet surface so it is landed.
+        let (land, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":90}"#).unwrap(),
+        );
+        assert!(land.ok, "{:?}", land.error);
+
+        // Issue 3000ms `exit_ship` and step until it reaches completed `arrived`.
+        let (exit_cue, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"direct","actor":"spacewars.ship:0","goal":{"directive":"exit_ship","target":"self","ttl_ms":3000},"save_lease_as":"disembark"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(exit_cue.ok, "{:?}", exit_cue.error);
+
+        let (done, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":35}"#).unwrap(),
+        );
+        assert!(done.ok, "{:?}", done.error);
+        let disembark = done.leases.get("disembark").expect("disembark alias");
+        assert_eq!(
+            disembark.status.as_deref(),
+            Some("completed:arrived"),
+            "N1: completed exit_ship must report completed:arrived, got {disembark:?}"
+        );
+        assert_eq!(
+            disembark.remaining_ms, None,
+            "N1: completed exit_ship must omit remaining_ms, got {disembark:?}"
+        );
+        assert!(
+            done.lease_alerts.is_empty(),
+            "N1: completed exit_ship must not emit low-TTL renewal advice, got {:?}",
+            done.lease_alerts
+        );
+
+        // Stepping past the original 3000ms TTL must ALSO emit zero false expiration alerts.
+        let (after_ttl, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":3.5}"#).unwrap(),
+        );
+        assert!(after_ttl.ok, "{:?}", after_ttl.error);
+        assert!(
+            after_ttl.lease_alerts.is_empty(),
+            "N1: already-completed exit_ship draining TTL must not emit expired alert, got {:?}",
+            after_ttl.lease_alerts
+        );
+    }
+
+    #[test]
+    fn strip_avoids_occluding_left_lamp_bubble_tracks_offscreen_culling_and_preserves_exact_timestamps()
+     {
+        let snap_dir = tempfile::tempdir().unwrap();
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let start_json = format!(
+            r#"{{"op":"start","title":"Strip Pixel Regressions","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"snapshot_dir":{:?},"clock":{{"time":"00:00:00"}}}}"#,
+            snap_dir.path().display().to_string()
+        );
+        let (start, _) =
+            host.handle_request(StageSessionRequest::from_json_line(&start_json).unwrap());
+        assert!(start.ok, "{:?}", start.error);
+
+        // S2: 0-tick instant cue with `snapshot_strip: 4` returns 1 full-res frame at exact tick 0.
+        let (zero_tick, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"say","actor":"clock.lamp:left","text":"Hey!","ttl_ms":500,"wait":false},"snapshot_strip":4}"#,
+            )
+            .unwrap(),
+        );
+        assert!(zero_tick.ok, "{:?}", zero_tick.error);
+        assert_eq!(zero_tick.snapshot_strip_seconds, vec![0.0]);
+        let (w0, h0, _) = decode_rgb_png(Path::new(zero_tick.snapshot_path.as_deref().unwrap()));
+        assert_eq!((w0, h0), (640, 360));
+
+        // B2(1) + S2: 10-tick step at 640x360 while `clock.lamp:left` says "Hey!"
+        // must produce 4 panels AND move the timestamp badge away from the top-left
+        // speech bubble so the bright bubble pixels remain visible in every panel!
+        let (left_strip, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":10,"snapshot_strip":4}"#)
+                .unwrap(),
+        );
+        assert!(left_strip.ok, "{:?}", left_strip.error);
+        assert_eq!(
+            left_strip.snapshot_strip_seconds.len(),
+            4,
+            "S2: 10-tick step with snapshot_strip:4 must fill all 4 panels: {:?}",
+            left_strip.snapshot_strip_seconds
+        );
+        let (sw, sh, srgb) =
+            decode_rgb_png(Path::new(left_strip.snapshot_path.as_deref().unwrap()));
+        assert_eq!((sw, sh), (642, 362));
+
+        // Check panel 0's top-left quadrant (where left-lamp bubble sits at 640x360):
+        // it must contain bright speech-bubble fill pixels (luminance > 200) rather
+        // than being completely painted over by the dark badge box (12, 14, 24).
+        let mut bright_pixels = 0usize;
+        for y in 4..60u32 {
+            for x in 4..90u32 {
+                let idx = ((y * sw + x) * 3) as usize;
+                let r = srgb[idx];
+                let g = srgb[idx + 1];
+                let b = srgb[idx + 2];
+                if r > 200 && g > 200 && b > 200 {
+                    bright_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            bright_pixels >= 120,
+            "B2(1): left-lamp \"Hey!\" bubble pixels in top-left of panel 0 were occluded by badge (bright_pixels={bright_pixels})"
+        );
+
+        // N5: Step to tick 32 (22 more ticks) and verify exact unrounded f64 timestamp `32.0 / 60.0`.
+        let (tick32, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":22,"snapshot_strip":2}"#)
+                .unwrap(),
+        );
+        assert!(tick32.ok, "{:?}", tick32.error);
+        assert_eq!(tick32.sim_tick, Some(32));
+        assert_eq!(
+            *tick32.snapshot_strip_seconds.last().unwrap(),
+            32.0 / 60.0,
+            "N5: final strip timestamp must match exact unrounded sim_seconds"
+        );
+
+        // B2(2): Right-lamp bubble visible for 250ms before a hard camera cut to
+        // `clock.lamp:left` moves the right lamp offscreen while its TTL is still live.
+        // A 2-panel strip must select the earlier visible-bubble frame, NOT an
+        // offscreen-culled frame!
+        let pre_cut_seconds = tick32.sim_seconds.unwrap();
+        let (cut_strip, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"say","actor":"clock.lamp:right","text":"Catch me before the cut!","ttl_ms":2000,"wait":false},
+                    {"type":"hold","seconds":0.25},
+                    {"type":"camera","mode":"focus","target":"actor(clock.lamp:left)","zoom":2.4,"ease_seconds":0.0},
+                    {"type":"hold","seconds":1.0}
+                ],"snapshot_strip":2}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cut_strip.ok, "{:?}", cut_strip.error);
+        assert_eq!(cut_strip.snapshot_strip_seconds.len(), 2);
+        let first_offset = cut_strip.snapshot_strip_seconds[0] - pre_cut_seconds;
+        assert!(
+            first_offset <= 0.25 + 1e-6,
+            "B2(2): 2-panel strip must pick the visible right-lamp bubble frame before the 0.25s camera cut, got offset {first_offset:.3}s ({:?})",
+            cut_strip.snapshot_strip_seconds
+        );
     }
 }

@@ -64,12 +64,13 @@ pub use scene::{
     actor_id_matches,
 };
 pub use session::{
-    STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS, STAGE_SESSION_MAX_BOOKMARK_CHARS,
-    STAGE_SESSION_MAX_BOOKMARKS, STAGE_SESSION_MAX_CUES_PER_CALL, STAGE_SESSION_MAX_ENTRIES,
-    STAGE_SESSION_MAX_REQUEST_BYTES, STAGE_SESSION_MAX_STEP_TICKS, STAGE_SESSION_SCHEMA_VERSION,
-    StageSessionBookmark, StageSessionCameraSummary, StageSessionHistoryEntry,
-    StageSessionLeaseSummary, StageSessionRequest, StageSessionResponse, StageSessionStartConfig,
-    validate_bookmark_name,
+    STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS, STAGE_SESSION_LOW_LEASE_TTL_MS,
+    STAGE_SESSION_MAX_BOOKMARK_CHARS, STAGE_SESSION_MAX_BOOKMARKS, STAGE_SESSION_MAX_CUES_PER_CALL,
+    STAGE_SESSION_MAX_ENTRIES, STAGE_SESSION_MAX_REQUEST_BYTES, STAGE_SESSION_MAX_SNAPSHOT_STRIP,
+    STAGE_SESSION_MAX_STEP_TICKS, STAGE_SESSION_MIN_SNAPSHOT_STRIP, STAGE_SESSION_SCHEMA_VERSION,
+    StageSessionActiveAudio, StageSessionBookmark, StageSessionCameraSummary,
+    StageSessionHistoryEntry, StageSessionLeaseSummary, StageSessionRequest, StageSessionResponse,
+    StageSessionStartConfig, validate_bookmark_name,
 };
 
 pub use client::{ControlClient, ControlClientError, UiStatePredicate};

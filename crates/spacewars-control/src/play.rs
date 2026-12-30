@@ -2496,17 +2496,17 @@ impl StagePlayScript {
                 "say: { type, actor, text, ttl_ms?=4000, style?=\"speech\"|\"thought\"|\"shout\", voice?, rate_wpm?, wait?=false, hold_seconds? }",
                 "clear: { type, actor? }",
                 "brain: { type, actor, brain }",
-                "camera: { type, mode?:'wide'|'focus'|'follow', target?, zoom?(1..=4), offset?:[dx,dy](+y=up), ease_seconds?(0..=10,0=cut) }",
+                "camera: { type, mode?:'wide'|'focus'|'follow', target?:'actor(id)'|'floor(x)'|'digit(0..3)'|'point(x,y)', zoom?(1..=4), offset?:[dx,dy](+y=up), ease_seconds?(0..=10,0=cut) }",
                 "sfx: { type, sound:'rimshot'|'sad_trombone'|'boing'|'thunder'|'chime'|'fanfare'|'dramatic_sting'|'whoosh'|'spotlight'|'quack'|'caw'|'applause', volume?(0.05..=1.5), pitch?(0.5..=2), wait?=false }",
                 "wait: { type, condition: { all?, any?, actor?, actor_present?:'<id>', actor_absent?:'<id>', lease_ref?, lease_status?, posture?, controller?, brain?, event_kind?, event_idle?:bool, clock_lifecycle?, clock_phase?, planet_id?, planet_owner?, match_over?:bool }, timeout_seconds?=20.0, label? }",
                 "hold: { type, seconds }",
                 "parallel: { type, beats: [trigger|direct|say|clear|brain|camera|sfx] }"
             ],
             "pacing_rules": [
-                "Pace dialogue: set wait=true on standalone say beats (holds & clears bubble), or add hold (2-3.5s) after parallel {direct+say}.",
+                "Pace dialogue: wait=true on standalone say (holds & clears bubble), or hold(2-3.5s) after parallel {direct+say}.",
                 "Use parallel silent say beats only for crosstalk.",
-                "Keep leases alive across dialogue acts (ttl_ms up to 300000, e.g. 90000-180000, or renew) so autonomy does not drift actors.",
-                "say.voice: omit for silent bubble; set Piper name or 'espeak:<voice>' (e.g. 'espeak:en-us+f3') for voiced synced bubble (wait=true advances through speech+pad)."
+                "Keep leases alive across dialogue (ttl_ms 90000-180000 or renew) so autonomy does not drift actors.",
+                "say.voice: omit for silent bubble; Piper name or 'espeak:<voice>' (e.g. 'espeak:en-us+f3') for voiced synced bubble."
             ],
             "directives": DirectorDirective::ALL.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
             "emotes": DirectorEmote::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>(),

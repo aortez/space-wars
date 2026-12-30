@@ -20,7 +20,8 @@ use spacewars_control::{
     FilmResult, SCENE_STATE_SCHEMA_VERSION, STAGE_PLAY_SCHEMA_VERSION, SceneBrainRequest,
     SceneClearRequest, SceneDirectRequest, SceneSayRequest, SceneState, StageBeat,
     StageClockConfig, StageClockDate, StageClockTime, StageLeaseBinding, StagePlayScript,
-    StageSessionCameraSummary, StageSessionLeaseSummary, StageWaitCondition,
+    StageSessionActiveAudio, StageSessionCameraSummary, StageSessionLeaseSummary,
+    StageWaitCondition,
 };
 
 use super::camera::{StageCameraController, StageCameraTransform};
@@ -86,6 +87,12 @@ pub(crate) trait StageFrameSink {
         caption: Option<&str>,
         camera: Option<&StageCameraTransform>,
     ) -> Result<(), String>;
+}
+
+/// Read-only tick observer used by interactive rehearsal contact sheets
+/// (`snapshot_strip`) without ever mutating simulation or frame counters.
+pub(crate) trait StageTickObserver {
+    fn observe_tick(&mut self, world: &StageWorld);
 }
 
 thread_local! {
@@ -192,14 +199,27 @@ impl SlintOffscreenCanvas {
         caption: Option<&str>,
         camera: Option<&StageCameraTransform>,
     ) -> &[u8] {
+        self.render_stage_frame_with_bubbles(scenario, caption, camera)
+            .0
+    }
+
+    /// Renders a stage frame and returns `(rgb24_bytes, rendered_bubble_rects)`
+    /// where `rendered_bubble_rects` holds viewport-pixel `[x0, y0, x1, y1]`
+    /// boxes for every speech bubble actually drawn on screen.
+    pub(crate) fn render_stage_frame_with_bubbles(
+        &mut self,
+        scenario: &HostedScenario,
+        caption: Option<&str>,
+        camera: Option<&StageCameraTransform>,
+    ) -> (&[u8], Vec<[f32; 4]>) {
         self.ui.set_film_title_card_visible(false);
-        let frames = if let Some(transform) = camera {
+        let (frames, bubble_rects) = if let Some(transform) = camera {
             let apply = |pane_idx: usize, base: engine_common::Camera2, pane: Viewport| {
                 transform.apply(pane_idx, base, pane)
             };
-            scenario.render_frames_with_camera(self.viewport, Some(&apply))
+            scenario.render_frames_with_camera_and_bubbles(self.viewport, Some(&apply))
         } else {
-            scenario.render_frames(self.viewport)
+            scenario.render_frames_with_camera_and_bubbles(self.viewport, None)
         };
         let layout = scenario.frame_layout();
         // Disable multi-frame minimap overview caching so headless snapshots
@@ -230,7 +250,7 @@ impl SlintOffscreenCanvas {
             self.ui.set_film_caption_visible(false);
             self.ui.set_film_caption_text(SharedString::default());
         }
-        self.redraw_pixels()
+        (self.redraw_pixels(), bubble_rects)
     }
 
     pub(crate) fn write_stage_png_to_file(
@@ -639,6 +659,26 @@ impl StageWorld {
         self.timeline.drain_until_tick()
     }
 
+    pub(crate) fn active_audio(&self) -> Vec<StageSessionActiveAudio> {
+        self.timeline.active_audio(self.video_tick)
+    }
+
+    /// Compact deterministic signature of active speech bubbles and bottom
+    /// subtitle text (`0` when neither is active), used by rehearsal strips
+    /// to detect dialogue transitions cheaply.
+    pub(crate) fn speech_or_caption_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let bubble_sig = self.scenario.speech_signature();
+        let subtitle = self.active_subtitle();
+        if bubble_sig == 0 && subtitle.is_none() {
+            return 0;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bubble_sig.hash(&mut hasher);
+        subtitle.hash(&mut hasher);
+        hasher.finish().max(1)
+    }
+
     #[cfg(test)]
     pub(crate) fn has_audio(&self) -> bool {
         self.timeline.has_audio()
@@ -692,27 +732,44 @@ impl StageWorld {
         self.leases
             .iter()
             .map(|(alias, binding)| {
-                let live_statuses: Vec<&str> = state
+                // Exclude terminal completed transfers (e.g. Spacewars `exit_ship`
+                // that intentionally retain an actor-side lease record) before
+                // reporting live remaining TTL.
+                let live: Vec<(&str, u32)> = state
                     .actors
                     .iter()
                     .filter(|a| spacewars_control::actor_id_matches(&a.id, &binding.actor))
-                    .filter_map(|a| a.lease.as_ref())
-                    .filter(|l| l.lease_id == binding.lease_id)
-                    .map(|l| l.status.as_str())
+                    .filter_map(|a| {
+                        let lease = a.lease.as_ref()?;
+                        if lease.lease_id != binding.lease_id {
+                            return None;
+                        }
+                        let already_completed = state.completed_leases.iter().any(|c| {
+                            c.lease_id == lease.lease_id
+                                && spacewars_control::actor_id_matches(&a.id, &c.actor)
+                        });
+                        if already_completed {
+                            return None;
+                        }
+                        Some((lease.status.as_str(), lease.remaining_ms))
+                    })
                     .collect();
-                let status = if !live_statuses.is_empty() {
-                    if live_statuses.contains(&"active") {
+                let (status, remaining_ms) = if !live.is_empty() {
+                    let status = if live.iter().any(|(s, _)| *s == "active") {
                         Some("active".to_owned())
                     } else {
-                        Some(live_statuses[0].to_owned())
-                    }
+                        Some(live[0].0.to_owned())
+                    };
+                    let min_rem = live.iter().map(|(_, rem)| *rem).min();
+                    (status, min_rem)
                 } else {
-                    state
+                    let completed = state
                         .completed_leases
                         .iter()
                         .rev()
                         .find(|c| c.lease_id == binding.lease_id)
-                        .map(|c| format!("completed:{}", c.status))
+                        .map(|c| format!("completed:{}", c.status));
+                    (completed, None)
                 };
                 (
                     alias.clone(),
@@ -720,15 +777,17 @@ impl StageWorld {
                         actor: binding.actor.clone(),
                         lease_id: binding.lease_id,
                         status,
+                        remaining_ms,
                     },
                 )
             })
             .collect()
     }
 
-    pub(crate) fn step_one_tick<'a>(
+    pub(crate) fn step_one_tick<'a, 'b>(
         &mut self,
         sink: Option<&mut (dyn StageFrameSink + 'a)>,
+        observer: Option<&mut (dyn StageTickObserver + 'b)>,
     ) -> Result<(), String> {
         if self.video_tick >= self.max_video_ticks {
             return Err(format!(
@@ -754,6 +813,10 @@ impl StageWorld {
             self.camera.step_tick(self.sim_tick, &scene);
         }
 
+        if let Some(obs) = observer {
+            obs.observe_tick(self);
+        }
+
         if self.sim_tick.is_multiple_of(self.frame_stride)
             && let Some(sink_ref) = sink
         {
@@ -771,28 +834,36 @@ impl StageWorld {
         Ok(())
     }
 
-    pub(crate) fn step_ticks<'a>(
+    pub(crate) fn step_ticks<'a, 'b>(
         &mut self,
         ticks: u64,
         mut sink: Option<&mut (dyn StageFrameSink + 'a)>,
+        mut observer: Option<&mut (dyn StageTickObserver + 'b)>,
     ) -> Result<(), String> {
         for _ in 0..ticks {
-            self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+            self.step_one_tick(
+                sink.as_mut().map(|s| &mut **s),
+                observer.as_mut().map(|o| &mut **o),
+            )?;
         }
         Ok(())
     }
 
-    pub(crate) fn step_until<'a>(
+    pub(crate) fn step_until<'a, 'b>(
         &mut self,
         condition: &StageWaitCondition,
         timeout_ticks: u64,
         mut sink: Option<&mut (dyn StageFrameSink + 'a)>,
+        mut observer: Option<&mut (dyn StageTickObserver + 'b)>,
     ) -> Result<(bool, u64), String> {
         let mut matched =
             condition.matches(&self.scenario.scene_state_snapshot(1, false), &self.leases);
         let mut stepped = 0u64;
         while !matched && stepped < timeout_ticks {
-            self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+            self.step_one_tick(
+                sink.as_mut().map(|s| &mut **s),
+                observer.as_mut().map(|o| &mut **o),
+            )?;
             stepped += 1;
             matched =
                 condition.matches(&self.scenario.scene_state_snapshot(1, false), &self.leases);
@@ -800,11 +871,12 @@ impl StageWorld {
         Ok((matched, stepped))
     }
 
-    pub(crate) fn execute_beat<'a>(
+    pub(crate) fn execute_beat<'a, 'b>(
         &mut self,
         beat: &StageBeat,
         narrator: &mut dyn Narrator,
         mut sink: Option<&mut (dyn StageFrameSink + 'a)>,
+        mut observer: Option<&mut (dyn StageTickObserver + 'b)>,
     ) -> Result<(), String> {
         match beat {
             StageBeat::Parallel { beats } => {
@@ -867,11 +939,16 @@ impl StageWorld {
                         self.script.max_duration_seconds
                     ));
                 }
-                let end_tick = self.timeline.schedule_sfx_shared(self.video_tick, pcm);
+                let end_tick =
+                    self.timeline
+                        .schedule_sfx_labeled_shared(self.video_tick, sound.as_str(), pcm);
                 self.dirty_since_last_emit = true;
                 if *wait {
                     while self.video_tick < end_tick {
-                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                        self.step_one_tick(
+                            sink.as_mut().map(|s| &mut **s),
+                            observer.as_mut().map(|o| &mut **o),
+                        )?;
                     }
                 }
                 Ok(())
@@ -889,7 +966,10 @@ impl StageWorld {
                 if *wait && voice.is_some() && self.script.narration.enabled {
                     let ready_tick = self.timeline.speech_drain_tick();
                     while self.video_tick < ready_tick {
-                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                        self.step_one_tick(
+                            sink.as_mut().map(|s| &mut **s),
+                            observer.as_mut().map(|o| &mut **o),
+                        )?;
                     }
                 }
                 let voice_interval = if let Some(voice_name) = voice
@@ -915,12 +995,14 @@ impl StageWorld {
                                 self.script.max_duration_seconds
                             ));
                         }
-                        let (start_tick, end_tick) = self.timeline.schedule_dialogue_shared(
-                            self.video_tick,
-                            pcm,
-                            self.script.narration.pad_seconds,
-                            *hold_seconds,
-                        );
+                        let (start_tick, end_tick) =
+                            self.timeline.schedule_dialogue_labeled_shared(
+                                self.video_tick,
+                                actor,
+                                pcm,
+                                self.script.narration.pad_seconds,
+                                *hold_seconds,
+                            );
                         Some((start_tick, end_tick))
                     } else {
                         None
@@ -947,7 +1029,10 @@ impl StageWorld {
                     self.dirty_since_last_emit = true;
                     if *wait {
                         while self.video_tick < end_tick {
-                            self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                            self.step_one_tick(
+                                sink.as_mut().map(|s| &mut **s),
+                                observer.as_mut().map(|o| &mut **o),
+                            )?;
                         }
                     }
                     Ok(())
@@ -979,7 +1064,10 @@ impl StageWorld {
                     )?;
                     self.dirty_since_last_emit = true;
                     while self.video_tick < target_end {
-                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                        self.step_one_tick(
+                            sink.as_mut().map(|s| &mut **s),
+                            observer.as_mut().map(|o| &mut **o),
+                        )?;
                     }
                     Ok(())
                 } else {
@@ -1040,14 +1128,17 @@ impl StageWorld {
                 self.dirty_since_last_emit = true;
                 if *wait {
                     while self.video_tick < end_tick {
-                        self.step_one_tick(sink.as_mut().map(|s| &mut **s))?;
+                        self.step_one_tick(
+                            sink.as_mut().map(|s| &mut **s),
+                            observer.as_mut().map(|o| &mut **o),
+                        )?;
                     }
                 }
                 Ok(())
             }
             StageBeat::Hold { seconds } => {
                 let ticks = seconds_to_sim_ticks(*seconds);
-                self.step_ticks(ticks, sink)
+                self.step_ticks(ticks, sink, observer)
             }
             StageBeat::Wait {
                 condition,
@@ -1055,7 +1146,7 @@ impl StageWorld {
                 label: _,
             } => {
                 let timeout_ticks = seconds_to_sim_ticks(*timeout_seconds);
-                let (matched, _) = self.step_until(condition, timeout_ticks, sink)?;
+                let (matched, _) = self.step_until(condition, timeout_ticks, sink, observer)?;
                 if matched {
                     Ok(())
                 } else {
@@ -1084,7 +1175,7 @@ impl StageWorld {
         if failure.is_none() {
             let drain_target = self.timeline.drain_until_tick();
             while self.video_tick < drain_target {
-                if let Err(message) = self.step_one_tick(Some(sink)) {
+                if let Err(message) = self.step_one_tick(Some(sink), None) {
                     failure = Some(FilmBeatFailure {
                         beat_index: total_beats.saturating_sub(1),
                         beat_type: "drain".into(),
@@ -1168,7 +1259,7 @@ pub(crate) fn run_stage_script(
     let mut failure: Option<FilmBeatFailure> = None;
 
     for (beat_index, beat) in script.beats.iter().enumerate() {
-        if let Err(message) = world.execute_beat(beat, narrator, Some(sink)) {
+        if let Err(message) = world.execute_beat(beat, narrator, Some(sink), None) {
             let label = match beat {
                 StageBeat::Wait { label, .. } => label.clone(),
                 _ => None,
@@ -1315,8 +1406,9 @@ fn execute_instant_beat(
                             script.max_duration_seconds
                         ));
                     }
-                    let (start_tick, end_tick) = timeline.schedule_dialogue_shared(
+                    let (start_tick, end_tick) = timeline.schedule_dialogue_labeled_shared(
                         video_tick,
+                        actor,
                         pcm,
                         script.narration.pad_seconds,
                         None,
@@ -1414,7 +1506,7 @@ fn execute_instant_beat(
                     script.max_duration_seconds
                 ));
             }
-            timeline.schedule_sfx_shared(video_tick, pcm);
+            timeline.schedule_sfx_labeled_shared(video_tick, sound.as_str(), pcm);
             Ok(())
         }
         other => Err(format!(
