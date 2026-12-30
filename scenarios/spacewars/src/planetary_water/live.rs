@@ -452,6 +452,31 @@ impl SpacewarsState {
         )
     }
 
+    /// Snaps every planetary water slot's start and end pose to the planet's
+    /// current Rapier/orbital pose without creating a step-motion splash. Call
+    /// after shifting planet orbits at tick 0 (e.g. Planetary Start corridor
+    /// widening) before any tick-0 dry-site or evergreen water queries run.
+    pub(crate) fn snap_planet_water_poses(&mut self) {
+        let Some(water) = self.planetary_water.as_deref() else {
+            return;
+        };
+        let updates: Vec<(usize, PlanetPose)> = water
+            .slots
+            .iter()
+            .map(|slot| {
+                (
+                    slot.water_index,
+                    completed_planet_pose(self, slot.planet_index),
+                )
+            })
+            .collect();
+        if let Some(water) = self.planetary_water.as_deref_mut() {
+            for (water_index, pose) in updates {
+                let _ = water.world.snap_planet_pose(water_index, pose);
+            }
+        }
+    }
+
     /// Synchronizes an already-enabled planet's water bed and terrain hash
     /// silently after world-generation terrain carving (no crater splash or
     /// crater-sync diagnostic bump).

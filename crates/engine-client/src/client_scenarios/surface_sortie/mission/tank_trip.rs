@@ -71,6 +71,18 @@ impl Drivers {
         );
     }
 
+    fn transfer_seat(&mut self, game: &mut dyn ClientScenario, seat: usize) {
+        if let Some(pads) = &self.pads {
+            let mut both = [neutral(), neutral()];
+            both[seat].east = true;
+            pads.borrow_mut().replace_seats(both);
+            let actions = game.map_input(&mut self.input, false);
+            game.step(&actions, DT);
+        } else {
+            self.hold(game, 1, &[TRANSFER[seat]], neutral());
+        }
+    }
+
     fn brake(&mut self, game: &mut dyn ClientScenario, ticks: usize) {
         self.hold(
             game,
@@ -358,6 +370,16 @@ pub(crate) fn visit(
     drivers.wait(game, 90);
     prompt(game, "At your hatch");
     drivers.transfer(game);
+    // A loose dirt clod thrown by the tank shells can settle back into terrain
+    // on the exact transfer tick, deferring that seat's transfer by one step
+    // (`TransferResult::ExitBlocked`) until the broad-phase index refreshes.
+    for seat in 0..2 {
+        let p = state(game).observation(seat);
+        if p.location == PilotLocation::OnFoot && p.last_transfer == TransferResult::ExitBlocked {
+            drivers.wait(game, 1);
+            drivers.transfer_seat(game, seat);
+        }
+    }
     drivers.wait(game, 24);
     for (seat, job) in jobs.into_iter().enumerate() {
         let p = state(game).observation(seat);

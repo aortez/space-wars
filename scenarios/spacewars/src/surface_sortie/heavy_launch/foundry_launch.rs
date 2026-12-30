@@ -290,6 +290,21 @@ impl FoundryLauncher {
         if launch_staging_active {
             return None;
         }
+        // Never preempt to cast a new defense while a freshly cast structural
+        // part is still sitting unbolted on the casting bed (it blocks
+        // `bed_clear` and deadlocks smelting the defense).
+        let world = &state.world.physics.world;
+        let pad_origin = obs.pad_origin;
+        let unbolted_cast_on_pad = (obs.piers[0].is_none()
+            && heavy.recipe_part_exists(world, pad_origin, FoundryRecipe::FrontPier, true))
+            || (obs.piers[1].is_none()
+                && heavy.recipe_part_exists(world, pad_origin, FoundryRecipe::RearPier, true))
+            || (!obs.deck_bolted
+                && heavy.recipe_part_exists(world, pad_origin, FoundryRecipe::TrussDeck, true))
+            || (obs.tank_cast && !obs.tank_on_gantry && !obs.mounted);
+        if unbolted_cast_on_pad {
+            return None;
+        }
         if obs.canopy.is_none() && heavy.canopy_casts < MAX_AUTO_DEFENSE_CASTS {
             return Some(Self::foundry_stage_for(
                 state,
@@ -504,13 +519,17 @@ impl FoundryLauncher {
             if matches!(
                 next_stage,
                 IsruRescueStage::Stopped | IsruRescueStage::Rendezvous(RendezvousStage::Stopped)
-            ) && state.combat_enabled()
-                && !obs.airborne
-                && !obs.boarded
-                && (obs.target_ship.is_some() || obs.scratch_ship)
-                && self.try_repair_resume(state)
-            {
-                return Some(neutral());
+            ) {
+                if state.combat_enabled()
+                    && !obs.airborne
+                    && !obs.boarded
+                    && (obs.target_ship.is_some() || obs.scratch_ship)
+                    && self.try_repair_resume(state)
+                {
+                    return Some(neutral());
+                }
+                self.stage = FoundryStage::Stopped;
+                return Some(actions);
             }
             self.stage = FoundryStage::HandOff(next_stage);
             return Some(actions);
@@ -594,12 +613,21 @@ impl FoundryLauncher {
             }
             let scratch = self.scratch.as_mut()?;
             let actions = state.scratch_pad_actions(scratch)?;
-            if scratch.stage() == ScratchPadStage::Stopped {
-                if !self.try_repair_resume(state) {
-                    self.stage = FoundryStage::Stopped;
+            match scratch.stage() {
+                ScratchPadStage::Stopped => {
+                    if !self.try_repair_resume(state) {
+                        self.stage = FoundryStage::Stopped;
+                    }
                 }
-            } else {
-                self.stage = FoundryStage::Erect(scratch.stage());
+                ScratchPadStage::HandOff(_) => {
+                    // `ScratchPadLauncher` hands off once `deck_bolted` is true.
+                    // `FoundryLauncher` owns casting the tank/core and its own
+                    // `IsruRescueLauncher` handoff, so return control here.
+                    self.advance_to_next_missing(state);
+                }
+                other => {
+                    self.stage = FoundryStage::Erect(other);
+                }
             }
             return Some(actions);
         }
@@ -1063,11 +1091,18 @@ impl FoundryLauncher {
                         && here.x > -3.35
                         && here.x < if state.combat_enabled() { -2.18 } else { -2.35 }
                         && here.y < 1.08 + half_h;
+                    let over_shifted_foundry = shifted_foundry
+                        && here.x < fx + FOUNDRY_HALF.x + 0.55
+                        && here.y < SILL_TOP + 0.45 + half_h;
                     let brake = state.combat_enabled()
                         && (windy || shifted_foundry)
                         && !suit.grounded()
                         && vy < -2.2;
-                    let need_lift = in_vent || over_front_pier || over_rear_pier || brake;
+                    let need_lift = in_vent
+                        || over_front_pier
+                        || over_rear_pier
+                        || over_shifted_foundry
+                        || brake;
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: -0.58,

@@ -74,11 +74,11 @@ pub(crate) const PLANETARY_REGISTRATION: ScenarioRegistration = ScenarioRegistra
     controls_help: concat!(
         "Spacewars Planetary Start: every pilot begins stranded on foot atop an unbolted\n",
         "Field Foundry on their own orbiting planet with zero pre-placed ship in orbit.\n",
-        "Anchor foundry & rail sills (J / RB, 1s), quarry golden ORE (E / RT), smelt gantry\n",
-        "& 45 kg tank, dig the blast trench, fuel, smelt & bolt the 45 kg Starship Core,\n",
-        "ignite through the atmosphere, and press X / B in space to deploy your Starship!\n",
-        "Pad: A jump/jetpack, Down grip/unlatch, RB tool/smelt, RT mine, X fire, B deploy.\n",
-        "P1:  A/D move, Space jump/jetpack, S grip/unlatch, J tool/smelt, E mine, K fire, X deploy."
+        "Anchor foundry & rail sills (J / RB, 1s), claim planet (F / D-pad Up, 3s),\n",
+        "quarry golden ORE (E / RT), smelt gantry & 45 kg tank (T / Y cycles mold),\n",
+        "dig the blast trench, fuel, bolt the 45 kg Starship Core, ignite, and press X / B in space!\n",
+        "Pad: A jump/jetpack, Down grip/unlatch, Up claim, RB tool/smelt, RT mine, Y cycle, X fire, B deploy.\n",
+        "P1:  A/D move, Space jump/jetpack, S grip/unlatch, F claim, J tool/smelt, E mine, T cycle, K fire, X deploy."
     ),
     create: create_planetary_match,
     ..ARENA_REGISTRATION

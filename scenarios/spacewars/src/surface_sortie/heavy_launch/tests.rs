@@ -3951,3 +3951,32 @@ fn planetary_start_bot_deliberately_claims_homeworld_and_idle_pauses_never_raise
     assert_eq!(claimed.owner, Some(PlayerId::PLAYER_1));
     assert!(claimed.flag.is_some());
 }
+
+#[test]
+fn planetary_start_snaps_water_poses_after_orbit_widening_so_no_seat_spawns_wet() {
+    use crate::surface_sortie::MatchRoster;
+    for seed in [7u64, 13, 42, 99] {
+        let mut state =
+            SurfaceSortieScenario::init_material_match_roster(seed, MatchRoster::free_for_all(4));
+        state.enable_seeded_atmospheres(seed);
+        state.enable_seeded_wind(seed);
+        state.enable_seeded_storms(seed);
+        state.enable_seeded_planet_water(seed);
+        state.enable_water_cycle(Default::default());
+        assert!(
+            state.enable_planetary_start(),
+            "seed {seed} must initialize 4-seat Planetary Start"
+        );
+        state.enable_lake_wildlife();
+        state.enable_match_plants_with_climate(Default::default());
+        let _ = state.enable_planetary_evergreens(seed);
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        for seat in 0..4 {
+            let suit = state.spaceling_snapshot(seat).expect("seat pilot on foot");
+            assert!(
+                !suit.swimming,
+                "seed {seed} seat {seat} spawned underwater after orbit widening: {suit:?}"
+            );
+        }
+    }
+}
