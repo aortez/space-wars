@@ -2304,4 +2304,75 @@ mod tests {
         let cam = decoded.camera.unwrap();
         assert!(cam.center[0].is_finite() && cam.center[1].is_finite());
     }
+
+    #[test]
+    fn interactive_sfx_overlays_blocks_rewinds_and_works_without_narration() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"SFX Test","scenario":"clock","seed":42,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        assert_eq!(start.audio_drain_seconds, Some(0.0));
+
+        // Non-blocking SFX inside parallel advances sim_tick by 0, but raises audio_drain_seconds.
+        let (par, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"parallel","beats":[{"type":"trigger","event":"duck","flat_stage":true,"entry_side":"left"},{"type":"sfx","sound":"thunder","volume":1.0,"pitch":0.9}]}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(par.ok, "{:?}", par.error);
+        assert_eq!(par.sim_tick, Some(0));
+        assert!(
+            par.audio_drain_seconds.unwrap() >= 1.5,
+            "expected thunder drain >= 1.5s, got {:?}",
+            par.audio_drain_seconds
+        );
+
+        let (bm, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"before_rimshot"}"#)
+                .unwrap(),
+        );
+        assert!(bm.ok);
+
+        // Blocking SFX (`wait: true`) advances sim_tick by exact clip duration (~0.78s = 47 ticks).
+        let (rim, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"sfx","sound":"rimshot","volume":0.9,"wait":true}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(rim.ok, "{:?}", rim.error);
+        let rim_tick = rim.sim_tick.unwrap();
+        assert!(
+            (45..=50).contains(&rim_tick),
+            "expected rimshot wait ~47 ticks, got {rim_tick}"
+        );
+
+        // Rewinding into the middle of blocking rimshot snaps cleanly to tick 0.
+        let (snap_rw, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"rewind","to_tick":20}"#).unwrap(),
+        );
+        assert!(snap_rw.ok, "{:?}", snap_rw.error);
+        assert_eq!(snap_rw.sim_tick, Some(0));
+        assert_eq!(snap_rw.snapped_from_tick, Some(20));
+
+        // Re-applying blocking rimshot reaches the exact same tick & audio drain watermark.
+        let (rim2, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"sfx","sound":"rimshot","volume":0.9,"wait":true}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(rim2.ok);
+        assert_eq!(rim2.sim_tick, Some(rim_tick));
+        assert_eq!(rim2.audio_drain_seconds, rim.audio_drain_seconds);
+
+        // Even with narration disabled (force_no_narration = true), SFX produces real mixed audio!
+        let active = host.active.as_ref().unwrap();
+        assert!(active.world.has_audio());
+    }
 }

@@ -708,6 +708,29 @@ fn execute_live_beat(
             }
             Ok(())
         }
+        StageBeat::Sfx {
+            sound,
+            volume,
+            pitch,
+            wait,
+        } => {
+            if !json {
+                eprintln!(
+                    "[sfx] {} (vol={volume:.2}, pitch={pitch:.2}; rendered in --film/--stage-session)",
+                    sound.as_str()
+                );
+            }
+            if *wait {
+                sleep_checking_revision(
+                    client,
+                    revision,
+                    Duration::from_secs_f32(sound.duration_seconds()),
+                    overall_deadline,
+                    json,
+                )?;
+            }
+            Ok(())
+        }
         StageBeat::Caption {
             text,
             wait,

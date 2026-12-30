@@ -63,6 +63,14 @@ pub const STAGE_CAMERA_MAX_EASE_SECONDS: f32 = 10.0;
 pub const STAGE_CAMERA_DEFAULT_EASE_SECONDS: f32 = 0.6;
 pub const STAGE_CAMERA_MAX_OFFSET: f32 = 500.0;
 
+pub const STAGE_SFX_MIN_VOLUME: f32 = 0.05;
+pub const STAGE_SFX_MAX_VOLUME: f32 = 1.5;
+pub const STAGE_SFX_DEFAULT_VOLUME: f32 = 0.85;
+pub const STAGE_SFX_MIN_PITCH: f32 = 0.5;
+pub const STAGE_SFX_MAX_PITCH: f32 = 2.0;
+pub const STAGE_SFX_DEFAULT_PITCH: f32 = 1.0;
+pub const STAGE_SFX_MAX_IN_PARALLEL: usize = 2;
+
 const STAGE_MAX_TITLE_CHARS: usize = 120;
 const STAGE_MAX_SUBTITLE_CHARS: usize = 180;
 const STAGE_MAX_ALIAS_CHARS: usize = 64;
@@ -123,6 +131,92 @@ fn default_narration_rate_wpm() -> u16 {
 
 fn default_stage_camera_ease_seconds() -> f32 {
     STAGE_CAMERA_DEFAULT_EASE_SECONDS
+}
+
+fn default_stage_sfx_volume() -> f32 {
+    STAGE_SFX_DEFAULT_VOLUME
+}
+
+fn default_stage_sfx_pitch() -> f32 {
+    STAGE_SFX_DEFAULT_PITCH
+}
+
+/// Built-in deterministic procedural sound effects and comedic/cinematic stings
+/// synthesized in-process at 22,050 Hz PCM16 for `--film` and `--stage-session`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageSfxKind {
+    Rimshot,
+    SadTrombone,
+    Boing,
+    Thunder,
+    Chime,
+    Fanfare,
+    DramaticSting,
+    Whoosh,
+    Spotlight,
+    Quack,
+    Caw,
+    Applause,
+}
+
+impl StageSfxKind {
+    pub const ALL: [Self; 12] = [
+        Self::Rimshot,
+        Self::SadTrombone,
+        Self::Boing,
+        Self::Thunder,
+        Self::Chime,
+        Self::Fanfare,
+        Self::DramaticSting,
+        Self::Whoosh,
+        Self::Spotlight,
+        Self::Quack,
+        Self::Caw,
+        Self::Applause,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rimshot => "rimshot",
+            Self::SadTrombone => "sad_trombone",
+            Self::Boing => "boing",
+            Self::Thunder => "thunder",
+            Self::Chime => "chime",
+            Self::Fanfare => "fanfare",
+            Self::DramaticSting => "dramatic_sting",
+            Self::Whoosh => "whoosh",
+            Self::Spotlight => "spotlight",
+            Self::Quack => "quack",
+            Self::Caw => "caw",
+            Self::Applause => "applause",
+        }
+    }
+
+    /// Canonical synthesized clip length in 60 Hz simulation ticks (shared by
+    /// procedural DSP synthesis, duration-budget checks, and live IPC rehearsal).
+    pub const fn duration_ticks(self) -> u64 {
+        match self {
+            Self::Rimshot => 48,       // 0.80 s
+            Self::SadTrombone => 87,   // 1.45 s
+            Self::Boing => 27,         // 0.45 s
+            Self::Thunder => 96,       // 1.60 s
+            Self::Chime => 57,         // 0.95 s
+            Self::Fanfare => 69,       // 1.15 s
+            Self::DramaticSting => 66, // 1.10 s
+            Self::Whoosh => 24,        // 0.40 s
+            Self::Spotlight => 12,     // 0.20 s
+            Self::Quack => 18,         // 0.30 s
+            Self::Caw => 27,           // 0.45 s
+            Self::Applause => 90,      // 1.50 s
+        }
+    }
+
+    /// Canonical synthesized clip length in seconds, matching
+    /// [`Self::duration_ticks`] at 60 Hz.
+    pub const fn duration_seconds(self) -> f32 {
+        self.duration_ticks() as f32 / 60.0
+    }
 }
 
 /// Framing mode for a purely visual headless stage-film camera beat.
@@ -1287,6 +1381,19 @@ pub enum StageBeat {
         #[serde(default = "default_stage_camera_ease_seconds")]
         ease_seconds: f32,
     },
+    /// Deterministic built-in procedural sound effect or sting mixed directly
+    /// onto the film audio track at the current tick (overlays cleanly over
+    /// speech and parallel action; when `wait = true`, advances simulation
+    /// through the clip duration).
+    Sfx {
+        sound: StageSfxKind,
+        #[serde(default = "default_stage_sfx_volume")]
+        volume: f32,
+        #[serde(default = "default_stage_sfx_pitch")]
+        pitch: f32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+    },
     /// Step the simulation until `condition` matches or `timeout_seconds` elapses.
     Wait {
         condition: Box<StageWaitCondition>,
@@ -1298,7 +1405,7 @@ pub enum StageBeat {
     /// Step the simulation unconditionally for `seconds`.
     Hold { seconds: f32 },
     /// Execute a flat non-conflicting list of instant cues (`Trigger`, `Direct`,
-    /// `Say`, `Clear`, `Brain`) in order on the same simulation tick.
+    /// `Say`, `Clear`, `Brain`, `Camera`, `Sfx`) in order on the same simulation tick.
     Parallel { beats: Vec<StageBeat> },
 }
 
@@ -1312,6 +1419,7 @@ impl StageBeat {
             Self::Clear { .. } => "clear",
             Self::Brain { .. } => "brain",
             Self::Camera { .. } => "camera",
+            Self::Sfx { .. } => "sfx",
             Self::Wait { .. } => "wait",
             Self::Hold { .. } => "hold",
             Self::Parallel { .. } => "parallel",
@@ -1392,6 +1500,12 @@ impl StagePlayScript {
             if self.beats.iter().any(beat_has_character_voice) {
                 features.push("spoken character dialogue audio");
             }
+        }
+        if self.beats.iter().any(beat_has_camera) {
+            features.push("camera framing beats");
+        }
+        if self.beats.iter().any(beat_has_sfx) {
+            features.push("procedural sound effects (sfx)");
         }
         features
     }
@@ -1890,6 +2004,32 @@ impl StagePlayScript {
                     StageCameraMode::Focus => {}
                 }
             }
+            StageBeat::Sfx {
+                sound: _,
+                volume,
+                pitch,
+                wait,
+            } => {
+                if in_parallel && *wait {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: sfx beat inside parallel cannot set wait=true; place a hold beat after parallel instead"
+                    )));
+                }
+                if !volume.is_finite()
+                    || !(STAGE_SFX_MIN_VOLUME..=STAGE_SFX_MAX_VOLUME).contains(volume)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: sfx volume {volume} out of range ({STAGE_SFX_MIN_VOLUME}..={STAGE_SFX_MAX_VOLUME})"
+                    )));
+                }
+                if !pitch.is_finite()
+                    || !(STAGE_SFX_MIN_PITCH..=STAGE_SFX_MAX_PITCH).contains(pitch)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: sfx pitch {pitch} out of range ({STAGE_SFX_MIN_PITCH}..={STAGE_SFX_MAX_PITCH})"
+                    )));
+                }
+            }
             StageBeat::Wait {
                 condition,
                 timeout_seconds,
@@ -1942,6 +2082,7 @@ impl StagePlayScript {
                 let mut brain_actors: Vec<&str> = Vec::new();
                 let mut trigger_events: BTreeSet<&'static str> = BTreeSet::new();
                 let mut camera_count = 0usize;
+                let mut sfx_sounds: BTreeSet<StageSfxKind> = BTreeSet::new();
 
                 for sub in beats {
                     self.validate_beat(
@@ -2035,6 +2176,19 @@ impl StagePlayScript {
                             if camera_count > 1 {
                                 return Err(ProtocolError::InvalidInput(format!(
                                     "beat {index}: at most one camera beat is allowed inside parallel"
+                                )));
+                            }
+                        }
+                        StageBeat::Sfx { sound, .. } => {
+                            if !sfx_sounds.insert(*sound) {
+                                return Err(ProtocolError::InvalidInput(format!(
+                                    "beat {index}: duplicate sfx sound {:?} inside parallel",
+                                    sound.as_str()
+                                )));
+                            }
+                            if sfx_sounds.len() > STAGE_SFX_MAX_IN_PARALLEL {
+                                return Err(ProtocolError::InvalidInput(format!(
+                                    "beat {index}: at most {STAGE_SFX_MAX_IN_PARALLEL} sfx beats are allowed inside parallel"
                                 )));
                             }
                         }
@@ -2342,29 +2496,23 @@ impl StagePlayScript {
                 "say: { type, actor, text, ttl_ms?=4000, style?=\"speech\"|\"thought\"|\"shout\", voice?, rate_wpm?, wait?=false, hold_seconds? }",
                 "clear: { type, actor? }",
                 "brain: { type, actor, brain }",
-                "camera: { type, mode?:'wide'|'focus'|'follow', target?, zoom?(1..=4), offset?:[dx,dy], ease_seconds?(0..=10,0=cut) }",
+                "camera: { type, mode?:'wide'|'focus'|'follow', target?, zoom?(1..=4), offset?:[dx,dy](+y=up), ease_seconds?(0..=10,0=cut) }",
+                "sfx: { type, sound:'rimshot'|'sad_trombone'|'boing'|'thunder'|'chime'|'fanfare'|'dramatic_sting'|'whoosh'|'spotlight'|'quack'|'caw'|'applause', volume?(0.05..=1.5), pitch?(0.5..=2), wait?=false }",
                 "wait: { type, condition: { all?, any?, actor?, actor_present?:'<id>', actor_absent?:'<id>', lease_ref?, lease_status?, posture?, controller?, brain?, event_kind?, event_idle?:bool, clock_lifecycle?, clock_phase?, planet_id?, planet_owner?, match_over?:bool }, timeout_seconds?=20.0, label? }",
                 "hold: { type, seconds }",
-                "parallel: { type, beats: [trigger|direct|say|clear|brain|camera] }"
+                "parallel: { type, beats: [trigger|direct|say|clear|brain|camera|sfx] }"
             ],
             "pacing_rules": [
                 "Pace dialogue: set wait=true on standalone say beats (holds & clears bubble), or add hold (2-3.5s) after parallel {direct+say}.",
                 "Use parallel silent say beats only for crosstalk.",
                 "Keep leases alive across dialogue acts (ttl_ms up to 300000, e.g. 90000-180000, or renew) so autonomy does not drift actors.",
-                "say.voice optional: omit for SILENT bubble (wait=true holds hold_seconds/ttl_ms); set Piper name or 'espeak:<voice>' (e.g. 'espeak:en-us+f3') to schedule speech + synced bubble, and wait=true to advance through spoken duration+pad."
+                "say.voice: omit for silent bubble; set Piper name or 'espeak:<voice>' (e.g. 'espeak:en-us+f3') for voiced synced bubble (wait=true advances through speech+pad)."
             ],
             "directives": DirectorDirective::ALL.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
             "emotes": DirectorEmote::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
             "director_targets": [
-                "{ kind: \"point\", pos: [x, y] }",
-                "{ kind: \"floor\", x }",
-                "{ kind: \"actor\", id }",
-                "{ kind: \"planet\", id }",
-                "{ kind: \"nearest_unowned_planet\" }",
-                "{ kind: \"digit\", slot: 0..3 }",
-                "{ kind: \"exit\", side: \"left\"|\"right\"|\"auto\" }",
-                "{ kind: \"self\" }",
-                "Shorthand strings also work: \"floor(0)\", \"actor(clock.duck)\", \"digit(2)\", \"point(0,-10)\", \"exit(left)\", \"self\". Target optional on hold/emote/exit/land_on/board_ship/exit_ship."
+                "Shorthand strings: \"point(x,y)\", \"floor(x)\", \"actor(id)\", \"planet(id)\", \"nearest_unowned_planet\", \"digit(0..3)\", \"exit(left|right|auto)\", \"self\".",
+                "Object forms ({kind,...}) also accepted; target optional on hold/emote/exit/land_on/board_ship/exit_ship."
             ],
             "clock_time_formats": ["12-hour", "24-hour"],
             "valid_lease_statuses": VALID_LEASE_STATUSES,
@@ -2520,6 +2668,22 @@ fn beat_has_character_voice(beat: &StageBeat) -> bool {
     match beat {
         StageBeat::Say { voice, .. } => voice.is_some(),
         StageBeat::Parallel { beats } => beats.iter().any(beat_has_character_voice),
+        _ => false,
+    }
+}
+
+fn beat_has_camera(beat: &StageBeat) -> bool {
+    match beat {
+        StageBeat::Camera { .. } => true,
+        StageBeat::Parallel { beats } => beats.iter().any(beat_has_camera),
+        _ => false,
+    }
+}
+
+fn beat_has_sfx(beat: &StageBeat) -> bool {
+    match beat {
+        StageBeat::Sfx { .. } => true,
+        StageBeat::Parallel { beats } => beats.iter().any(beat_has_sfx),
         _ => false,
     }
 }
@@ -3601,6 +3765,135 @@ mod tests {
                         zoom: Some(2.0),
                         offset: None,
                         ease_seconds: 0.5,
+                    },
+                ],
+            },
+        ] {
+            let mut bad = play.clone();
+            bad.beats = vec![bad_beat];
+            assert!(bad.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn sfx_beat_validates_defaults_ranges_and_parallel_limits() {
+        let mut play = StagePlayScript::example_clock_play();
+
+        // Serde defaults populate volume=0.85, pitch=1.0, wait=false.
+        let beat: StageBeat = serde_json::from_str(r#"{"type":"sfx","sound":"rimshot"}"#).unwrap();
+        assert_eq!(
+            beat,
+            StageBeat::Sfx {
+                sound: StageSfxKind::Rimshot,
+                volume: STAGE_SFX_DEFAULT_VOLUME,
+                pitch: STAGE_SFX_DEFAULT_PITCH,
+                wait: false,
+            }
+        );
+
+        // Every sound kind round-trips via its canonical snake_case name and validates.
+        for sound in StageSfxKind::ALL {
+            let raw = format!(r#"{{"type":"sfx","sound":"{}"}}"#, sound.as_str());
+            let parsed: StageBeat = serde_json::from_str(&raw).unwrap();
+            assert!(sound.duration_seconds() > 0.1 && sound.duration_seconds() <= 2.0);
+            let mut ok = play.clone();
+            ok.beats = vec![parsed];
+            ok.validate().unwrap();
+            assert!(
+                ok.offline_only_features()
+                    .contains(&"procedural sound effects (sfx)")
+            );
+        }
+
+        // Up to 2 distinct non-blocking SFX inside parallel are valid.
+        play.beats = vec![StageBeat::Parallel {
+            beats: vec![
+                StageBeat::Sfx {
+                    sound: StageSfxKind::Thunder,
+                    volume: 1.0,
+                    pitch: 0.85,
+                    wait: false,
+                },
+                StageBeat::Sfx {
+                    sound: StageSfxKind::Quack,
+                    volume: 0.7,
+                    pitch: 1.2,
+                    wait: false,
+                },
+            ],
+        }];
+        play.validate().unwrap();
+
+        // Invalid: volume/pitch out of range, wait=true in parallel, duplicate sound in parallel,
+        // >2 sfx in parallel.
+        for bad_beat in [
+            StageBeat::Sfx {
+                sound: StageSfxKind::Boing,
+                volume: 0.0,
+                pitch: 1.0,
+                wait: false,
+            },
+            StageBeat::Sfx {
+                sound: StageSfxKind::Boing,
+                volume: 2.0,
+                pitch: 1.0,
+                wait: false,
+            },
+            StageBeat::Sfx {
+                sound: StageSfxKind::Boing,
+                volume: 0.8,
+                pitch: 0.4,
+                wait: false,
+            },
+            StageBeat::Sfx {
+                sound: StageSfxKind::Boing,
+                volume: 0.8,
+                pitch: 2.5,
+                wait: false,
+            },
+            StageBeat::Parallel {
+                beats: vec![StageBeat::Sfx {
+                    sound: StageSfxKind::Rimshot,
+                    volume: 0.85,
+                    pitch: 1.0,
+                    wait: true,
+                }],
+            },
+            StageBeat::Parallel {
+                beats: vec![
+                    StageBeat::Sfx {
+                        sound: StageSfxKind::Caw,
+                        volume: 0.85,
+                        pitch: 1.0,
+                        wait: false,
+                    },
+                    StageBeat::Sfx {
+                        sound: StageSfxKind::Caw,
+                        volume: 0.85,
+                        pitch: 1.2,
+                        wait: false,
+                    },
+                ],
+            },
+            StageBeat::Parallel {
+                beats: vec![
+                    StageBeat::Sfx {
+                        sound: StageSfxKind::Thunder,
+                        volume: 0.85,
+                        pitch: 1.0,
+                        wait: false,
+                    },
+                    StageBeat::Sfx {
+                        sound: StageSfxKind::Chime,
+                        volume: 0.85,
+                        pitch: 1.0,
+                        wait: false,
+                    },
+                    StageBeat::Sfx {
+                        sound: StageSfxKind::Whoosh,
+                        volume: 0.85,
+                        pitch: 1.0,
+                        wait: false,
                     },
                 ],
             },
