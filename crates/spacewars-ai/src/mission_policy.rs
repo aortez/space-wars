@@ -171,6 +171,18 @@ impl MissionBot {
         self.0.configure_powered_capture(enabled);
         self
     }
+    /// Select the Planetary Start strategic doctrine (`Rusher`, `Balanced`,
+    /// or `Fortifier`), orthogonal to flight/planning capability.
+    pub fn with_planetary_doctrine(
+        mut self,
+        doctrine: scenario_spacewars::surface_sortie::PlanetaryDoctrine,
+    ) -> Self {
+        self.0.configure_planetary_doctrine(doctrine);
+        self
+    }
+    pub fn planetary_doctrine(&self) -> scenario_spacewars::surface_sortie::PlanetaryDoctrine {
+        self.0.planetary_doctrine()
+    }
     pub fn with_active_flight_checks(mut self, enabled: bool) -> Self {
         self.0.configure_active_flight_checks(enabled);
         self

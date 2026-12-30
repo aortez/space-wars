@@ -72,6 +72,7 @@ pub struct CrewLauncher {
     cooldown: f32,
     grip_wait: f32,
     crosswind_seat_assist: bool,
+    boulder_clear_assist: bool,
     seat_bias: f32,
     target_block: Option<PhysicsId>,
 }
@@ -210,6 +211,34 @@ impl HeavyPadFrame {
             })
     }
 
+    /// Leftmost dynamic feedstock block resting on the gantry deck or atop the
+    /// booster to the RIGHT of the unmounted dry tank (blocking `SeatTank`).
+    fn blocking_feedstock_right_of_tank(
+        &self,
+        view: CrewLaunchView<'_>,
+        world: &PhysicsWorld,
+    ) -> Option<(LooseWood, Vec2)> {
+        view.feedstock
+            .iter()
+            .filter_map(|&piece| {
+                if world.body_kind(piece.body) != Some(BodyKind::Dynamic)
+                    || world.joints_on(piece.body).next().is_some()
+                {
+                    return None;
+                }
+                let pos = world.motion(piece.body)?.position;
+                let loc = self.local(pos);
+                let blocking = loc.y >= self.deck_top_y - 0.08
+                    && loc.x > self.tank_x + 0.12
+                    && loc.x <= self.booster_x + 0.45;
+                blocking.then_some((piece, loc))
+            })
+            .min_by(|(a, la), (b, lb)| {
+                la.x.total_cmp(&lb.x)
+                    .then_with(|| a.body.entity.cmp(&b.body.entity))
+            })
+    }
+
     fn has_eligible_feedstock(&self, view: CrewLaunchView<'_>, world: &PhysicsWorld) -> bool {
         let room = view.tank.remaining_capacity();
         if room <= 1e-4 {
@@ -272,6 +301,12 @@ impl CrewLauncher {
         if !enabled {
             self.seat_bias = 0.0;
         }
+    }
+
+    /// Enable stalled deck-boulder clearance during `GripTank` / `SeatTank`
+    /// for live Spacewars combat pads while keeping Clock pads bit-exact.
+    pub fn set_boulder_clear_assist(&mut self, enabled: bool) {
+        self.boulder_clear_assist = enabled;
     }
 
     /// Inspect live pad state and resume cleanly from any partial manual setup.
@@ -737,31 +772,156 @@ impl CrewLauncher {
                         self.enter(SeatTank);
                         return HandAction::default();
                     }
-                    if self.crosswind_seat_assist
+                    if self.boulder_clear_assist
                         && let Some(piece) =
                             view.feedstock.iter().find(|p| solid(**p) == g.collider)
                         && let Some(pos) = world.motion(piece.body).map(|m| m.position)
                     {
-                        let bx = frame.local(pos).x;
-                        let clear_x = (frame.tank_x - 0.98).max(frame.deck_left_x + 0.55);
-                        if bx > clear_x && here.x > frame.deck_left_x + 0.35 && self.elapsed < 6.0 {
-                            return HandAction {
-                                walk: -0.55 * frame.side,
-                                ..Default::default()
-                            };
+                        self.grip_wait += dt;
+                        let bloc = frame.local(pos);
+                        let bx = bloc.x;
+                        let by = bloc.y;
+                        let other_left_boulders = view
+                            .feedstock
+                            .iter()
+                            .filter(|p| {
+                                p.body.entity != piece.body.entity
+                                    && world.body_kind(p.body) == Some(BodyKind::Dynamic)
+                                    && world.joints_on(p.body).next().is_none()
+                                    && world.motion(p.body).is_some_and(|m| {
+                                        let l = frame.local(m.position);
+                                        l.y >= frame.deck_top_y - 0.08
+                                            && l.x >= frame.deck_left_x - 0.25
+                                            && l.x < frame.tank_x
+                                    })
+                            })
+                            .count();
+                        if bx > frame.tank_x && other_left_boulders >= 2 && self.grip_wait < 6.0 {
+                            // Two fuel boulders are already staged left of the
+                            // tank; lift & push this surplus boulder off the
+                            // right side of the booster instead of crowding the deck.
+                            if bx <= frame.booster_x + 0.45 && here.x <= frame.booster_x + 0.15 {
+                                let clear_stop =
+                                    by < frame.deck_top_y + 0.34 && bx < frame.booster_x + 0.35;
+                                let climbing = clear_stop && by < frame.deck_top_y + 0.28;
+                                return HandAction {
+                                    walk: if climbing { 0.0 } else { 0.55 * frame.side },
+                                    jump_held: self.jump_if(clear_stop, suit.grounded()),
+                                    ..Default::default()
+                                };
+                            }
+                        } else {
+                            let clear_x = (frame.tank_x - 0.98).max(frame.deck_left_x + 0.55);
+                            if bx > clear_x
+                                && here.x > frame.deck_left_x + 0.35
+                                && self.grip_wait < 6.0
+                            {
+                                let needs_tank_hop = bx > frame.tank_x - 0.55;
+                                // Recharge grounded before lifting a 75 kg
+                                // boulder over the 0.48 m dry tank so the hop
+                                // never stalls out of jetpack energy mid-arc.
+                                if needs_tank_hop && suit.grounded() && suit.energy < 0.90 {
+                                    return HandAction::default();
+                                }
+                                // Rise vertically clear of the tank top before
+                                // moving left so the heavy boulder never shoves
+                                // the unmounted 45 kg tank across the deck.
+                                let climbing_over_tank = needs_tank_hop
+                                    && here.x > frame.tank_x - 0.20
+                                    && by < frame.tank_top_y + 0.32;
+                                let over_tank = needs_tank_hop
+                                    && (by < frame.tank_top_y + 0.36
+                                        || here.y < frame.tank_top_y + 0.18 + half_h);
+                                return HandAction {
+                                    walk: if climbing_over_tank {
+                                        0.0
+                                    } else {
+                                        -0.55 * frame.side
+                                    },
+                                    jump_held: self.jump_if(over_tank, suit.grounded()),
+                                    ..Default::default()
+                                };
+                            }
                         }
                     }
                     let toggle = self.cooldown <= 0.0;
                     if toggle {
                         self.cooldown = 0.25;
+                        self.grip_wait = 0.0;
                     }
                     return HandAction {
                         toggle,
                         ..Default::default()
                     };
                 }
-                if self.crosswind_seat_assist
-                    && self.elapsed > 1.5
+                if self.boulder_clear_assist
+                    && here.y >= frame.deck_top_y - 0.05
+                    && here.x >= frame.deck_left_x + 0.15
+                    && here.x <= frame.booster_x + 0.45
+                    && let Some((piece, bloc)) = frame.blocking_feedstock_right_of_tank(view, world)
+                {
+                    // A feedstock boulder sits between the unmounted tank and
+                    // the booster nose: hop over the tank, grip the boulder,
+                    // and lift it left behind the tank so SeatTank has a clear
+                    // runway onto the booster.
+                    if bloc.x - frame.tank_x < 0.78
+                        && frame.tank_x > frame.deck_left_x + 1.10
+                        && here.x < frame.tank_x
+                    {
+                        // Stand left of the tank first to grip & pull the tank
+                        // left if there isn't room between tank and boulder yet.
+                    } else if here.x < frame.tank_x + 0.12 {
+                        if suit.grounded() && suit.energy < 0.65 {
+                            return HandAction::default();
+                        }
+                        let land_x = (bloc.x - 0.44).max(frame.tank_x + 0.40);
+                        let need_lift = here.y < frame.tank_top_y + 0.18 + half_h
+                            && here.x > frame.tank_x - 0.55
+                            && here.x < frame.tank_x + 0.34;
+                        return HandAction {
+                            walk: frame.walk_to(here.x, land_x, 0.55),
+                            jump_held: self.jump_if(need_lift, suit.grounded()),
+                            toggle: false,
+                        };
+                    } else if !suit.grounded() {
+                        // Finish the hop cleanly onto the deck between tank and
+                        // boulder rather than bouncing back into ClimbGantry.
+                        let land_x = (bloc.x - 0.44).max(frame.tank_x + 0.36);
+                        return HandAction {
+                            walk: frame.walk_to(here.x, land_x, 0.45),
+                            ..Default::default()
+                        };
+                    } else {
+                        let approach_x = (bloc.x - 0.42).max(frame.tank_x + 0.25);
+                        if (here.x - approach_x).abs() > 0.12 {
+                            return HandAction {
+                                walk: frame.walk_to(here.x, approach_x, 0.45),
+                                ..Default::default()
+                            };
+                        }
+                        if facing * frame.side < 0.0 {
+                            return HandAction {
+                                walk: 0.15 * frame.side,
+                                ..Default::default()
+                            };
+                        }
+                        if pilot.grip_point(world, solid(piece), facing).is_some()
+                            && self.cooldown <= 0.0
+                        {
+                            self.cooldown = 0.20;
+                            self.grip_wait = 0.0;
+                            return HandAction {
+                                toggle: true,
+                                ..Default::default()
+                            };
+                        }
+                        return HandAction {
+                            walk: 0.20 * frame.side,
+                            ..Default::default()
+                        };
+                    }
+                }
+                if self.boulder_clear_assist
                     && here.y >= frame.deck_top_y - 0.05
                     && here.x >= frame.deck_left_x + 0.15
                     && here.x <= frame.deck_right_x + 0.10
@@ -775,13 +935,13 @@ impl CrewLauncher {
                         },
                     )
                 {
-                    // On windy pads, an ore boulder can drift or be bumped into
-                    // the lane between the spaceling and the dry tank. Only
-                    // intervene once GripTank has genuinely stalled (> 1.5 s):
-                    // if room exists to its right, hop over it; if it is wedged
-                    // against the tank, grip and pull it left to reopen space.
+                    // If a 75 kg ore boulder sits between the spaceling and the
+                    // unmounted dry tank, never bulldoze it into the tank: hop
+                    // cleanly over it whenever landing space exists on its
+                    // right, or grip and pull it left when wedged against the
+                    // tank's left face.
                     let gap_right = frame.tank_x - bloc.x;
-                    if gap_right >= 0.84 {
+                    if gap_right >= 0.72 {
                         let land_x =
                             (frame.tank_x - view.tank.spec().half.y - 0.22).max(bloc.x + 0.44);
                         let need_lift = here.y < frame.deck_top_y + 0.56 + half_h
@@ -811,6 +971,7 @@ impl CrewLauncher {
                             && self.cooldown <= 0.0
                         {
                             self.cooldown = 0.20;
+                            self.grip_wait = 0.0;
                             return HandAction {
                                 toggle: true,
                                 ..Default::default()
@@ -822,6 +983,20 @@ impl CrewLauncher {
                         };
                     }
                 }
+                let target_x = frame.tank_x - view.tank.spec().half.y - 0.22;
+                if self.boulder_clear_assist
+                    && !suit.grounded()
+                    && here.y >= frame.deck_top_y
+                    && here.x >= frame.deck_left_x + 0.20
+                    && here.x <= frame.tank_x - view.tank.spec().half.y - 0.05
+                {
+                    // Finish a boulder-clearance hop cleanly onto the open bay
+                    // left of the dry tank instead of aborting into ClimbGantry.
+                    return HandAction {
+                        walk: frame.walk_to(here.x, target_x, 0.45),
+                        ..Default::default()
+                    };
+                }
                 let on_low_plank = suit.grounded()
                     && !on_gantry
                     && here.y >= frame.deck_top_y + half_h + 0.12
@@ -832,7 +1007,6 @@ impl CrewLauncher {
                     self.enter(ClimbGantry);
                     return HandAction::default();
                 }
-                let target_x = frame.tank_x - view.tank.spec().half.y - 0.22;
                 if here.x > frame.tank_x - view.tank.spec().half.y - 0.05 {
                     self.enter(ClimbGantry);
                     return HandAction::default();
@@ -929,6 +1103,33 @@ impl CrewLauncher {
                     return HandAction::default();
                 }
                 self.settle = 0.0;
+                // If a feedstock boulder sits to the right of the unmounted
+                // tank (blocking the runway onto the booster), pull the tank
+                // left to create room if needed, then release so GripTank can
+                // lift that boulder behind the tank.
+                if self.boulder_clear_assist
+                    && self.elapsed > 1.5
+                    && tank_err < -0.10
+                    && let Some((_, bloc)) = frame.blocking_feedstock_right_of_tank(view, world)
+                {
+                    if bloc.x - frame.tank_x < 0.85
+                        && frame.tank_x > frame.deck_left_x + 1.05
+                        && here.x > frame.deck_left_x + 0.35
+                    {
+                        return HandAction {
+                            walk: -0.50 * frame.side,
+                            ..Default::default()
+                        };
+                    }
+                    if self.cooldown <= 0.0 {
+                        self.cooldown = 0.45;
+                        self.enter(GripTank);
+                        return HandAction {
+                            toggle: true,
+                            ..Default::default()
+                        };
+                    }
+                }
                 // If the dry tank snagged at an angle on the booster's left
                 // nose corner and stalled against the grip limit, release
                 // briefly so gravity seats it flat before re-gripping. Also

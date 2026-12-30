@@ -222,6 +222,122 @@ fn raid_prioritizes_turret_then_canopy_then_foundry_and_breaks_off_honestly() {
 }
 
 #[test]
+fn raid_prefers_unguarded_pads_and_respects_planetary_doctrines() {
+    use scenario_spacewars::surface_sortie::PlanetaryDoctrine;
+
+    // 1. Target priority prefers a farther UNGUARDED pre-launch pad over a
+    //    closer flak-guarded pre-launch pad so fast raiders cash in on naked
+    //    rushers before trading hull with flak.
+    let (_bot, mut o, guarded_planet) = base_planetary_raid_fixture();
+    let mut unguarded = o.launch_sites[0];
+    let guarded = o.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
+    guarded.foundry_anchored = true;
+    guarded.pre_launch = true;
+    guarded.turret = Some(MissionDefenseTarget {
+        position: guarded.foundry_position,
+        velocity: guarded.foundry_velocity,
+        health_fraction: 1.0,
+        armed: true,
+        visible: true,
+    });
+    let guarded_pos = guarded.foundry_position;
+    let guarded_up = guarded.pad_up;
+    unguarded.owner = PlayerId::PLAYER_3;
+    unguarded.planet = if guarded_planet == 0 { 1 } else { 0 };
+    unguarded.hostile = true;
+    unguarded.pre_launch = true;
+    unguarded.foundry_anchored = true;
+    unguarded.turret = None;
+    unguarded.canopy = None;
+    unguarded.foundry_position = guarded_pos + guarded_up * 400.0;
+    o.launch_sites.push(unguarded);
+
+    let (chosen, aim) =
+        raid_target(&o, PlanetaryDoctrine::Balanced).expect("should select a raid target");
+    assert_eq!(chosen.owner, PlayerId::PLAYER_3);
+    assert_eq!(aim.kind, RaidTargetKind::Foundry);
+
+    // 2. Against a flak-guarded pad while an unclaimed neutral planet exists:
+    //    - Rusher dives in anyway and stays in the fight down to 50% hull.
+    //    - Fortifier skips the flak raid in favor of expansion/colonization.
+    let mut flak_only = o.clone();
+    flak_only
+        .launch_sites
+        .retain(|s| !s.hostile || s.planet == guarded_planet);
+    if let Some(neutral) = flak_only
+        .planets
+        .iter_mut()
+        .find(|p| p.index != guarded_planet)
+        && let Some(claim) = neutral.claim.as_mut()
+    {
+        claim.owner = None;
+        claim.opposition.ground_units = 0;
+    }
+
+    assert!(
+        raid_target(&flak_only, PlanetaryDoctrine::Fortifier).is_none(),
+        "Fortifier should skip flak-guarded raids while unclaimed neutral planets exist"
+    );
+    // Balanced still engages nearby armed flak, but prefers claiming a closer
+    // unclaimed neutral planet over flying across the solar system into
+    // distant (> 350 m) armed flak.
+    let mut distant_flak = flak_only.clone();
+    if let Some(neutral) = distant_flak
+        .planets
+        .iter()
+        .find(|p| p.claim.as_ref().is_some_and(|c| c.owner.is_none()))
+        .cloned()
+        && let Some(site) = distant_flak.launch_sites.iter_mut().find(|s| s.hostile)
+    {
+        distant_flak
+            .local
+            .combat
+            .recovery
+            .flight
+            .pilot
+            .ship
+            .position = neutral.motion.position + Vec2::new(0.0, neutral.radius + 90.0);
+        site.foundry_position = neutral.motion.position + Vec2::new(650.0, 0.0);
+    }
+    assert!(
+        raid_target(&distant_flak, PlanetaryDoctrine::Balanced).is_none(),
+        "Balanced should claim a closer unclaimed neutral planet before crossing the solar system into distant flak"
+    );
+    assert!(
+        raid_target(&distant_flak, PlanetaryDoctrine::Rusher).is_some(),
+        "Rusher should still dive across the system to press a flak-guarded homeworld raid"
+    );
+    let (mut rusher, mut ro, _) = base_planetary_raid_fixture();
+    rusher.configure_planetary_doctrine(PlanetaryDoctrine::Rusher);
+    let rsite = ro.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
+    rsite.foundry_anchored = true;
+    rsite.turret = Some(MissionDefenseTarget {
+        position: rsite.foundry_position,
+        velocity: rsite.foundry_velocity,
+        health_fraction: 1.0,
+        armed: true,
+        visible: true,
+    });
+    let _ = rusher.intent(&ro);
+    assert_eq!(rusher.telemetry.goal, MissionGoal::Raid);
+    // At 60% hull (below Balanced's 65% floor, above Rusher's 50% floor),
+    // Rusher stays committed to the flak duel.
+    ro.local.combat.recovery.flight.pilot.tick += 1;
+    ro.local.combat.recovery.flight.pilot.ship_health = 60.0;
+    let _ = rusher.intent(&ro);
+    assert_eq!(
+        rusher.telemetry.goal,
+        MissionGoal::Raid,
+        "Rusher should press flak raids down to 50% hull"
+    );
+    // Below 50% hull, Rusher still breaks off honestly.
+    ro.local.combat.recovery.flight.pilot.tick += 1;
+    ro.local.combat.recovery.flight.pilot.ship_health = 45.0;
+    let _ = rusher.intent(&ro);
+    assert!(rusher.telemetry.raid.is_none());
+}
+
+#[test]
 fn non_raiding_bot_keeps_out_of_hostile_defense_turret_and_filters_landing_sites() {
     let (mut bot, mut o, target_planet) = base_planetary_raid_fixture();
     let planet = o

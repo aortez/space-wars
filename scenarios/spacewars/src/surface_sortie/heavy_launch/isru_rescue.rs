@@ -675,12 +675,38 @@ impl IsruRescueLauncher {
                 }
 
                 self.carry = None;
+                // If the pilot fell down inside the excavated exhaust vent
+                // trench while the tank is still above ground, recharge to full
+                // energy at the bottom, center under the open `[-0.21, +0.21]`
+                // shaft (`x = 0.0`), and climb straight out instead of wedging
+                // underneath `RIGHT_SILL` at `e = 0.0`.
+                if state.combat_enabled()
+                    && tank_loc.y >= SILL_TOP - 0.45
+                    && here.x > -0.60
+                    && here.x < 0.85
+                    && here.y < SILL_TOP + half_h - 0.15
+                {
+                    if suit.grounded() && energy < 0.88 {
+                        return Some(neutral());
+                    }
+                    let shaft_x = if here.y < SILL_TOP + 0.10 { 0.0 } else { 0.42 };
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: ((shaft_x - here.x) * 2.5).clamp(-0.45, 0.45),
+                            primary_held: self.jump_if(true, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
                 // If the tank fell off GANTRY_DECK's `-0.28 m` right edge into
-                // the vent slot, approach from `RIGHT_SILL` (`tank_loc.x + 0.52`)
-                // instead of standing 1 m above it on `GANTRY_DECK`.
+                // the vent slot or rolled onto `RIGHT_SILL` beside the sled,
+                // recover it from `RIGHT_SILL` without ever walking into the
+                // open exhaust shaft (`[-0.21, +0.21]`).
                 let tank_in_vent = state.combat_enabled()
                     && tank_loc.x > -0.45
-                    && tank_loc.x <= 0.35
+                    && tank_loc.x <= 1.15
                     && tank_loc.y < gantry_top - 0.15;
                 if tank_in_vent {
                     if on_gantry {
@@ -696,21 +722,79 @@ impl IsruRescueLauncher {
                             SurfaceMiningAction::default(),
                         ));
                     }
-                    let right_approach = (tank_loc.x + 0.52).max(0.28);
-                    let err = right_approach - here.x;
-                    let in_vent_pit = here.y < SILL_TOP + half_h - 0.15;
-                    if err.abs() > 0.14 || !suit.grounded() || in_vent_pit {
-                        let hop_over = in_vent_pit
-                            || (here.x < tank_loc.x + 0.25 && here.y < tank_loc.y + 0.55 + half_h);
-                        let brake_landing = !suit.grounded() && vy < -2.2;
-                        let climb_walk = if in_vent_pit && here.y < SILL_TOP + half_h {
-                            0.22
+                    // If the 45 kg tank dropped deep inside the excavated vent
+                    // trench (`y < SILL_TOP - 0.45`), first navigate to the
+                    // vent rim (`here.x > -0.55 && here.x < 1.20`), then
+                    // descend smoothly into the trench beside it and grip it
+                    // so `airlift_to_gantry` can jetpack it back out onto
+                    // RIGHT_SILL and GANTRY_DECK.
+                    if tank_loc.y < SILL_TOP - 0.45 && here.x > -0.55 && here.x < 1.20 {
+                        if state.heavy_grip_ready_for(player, tank_collider)
+                            && self.grip_cooldown == 0
+                        {
+                            self.grip_cooldown = 14;
+                            self.carry = None;
+                            return Some(pack_action(
+                                SurfaceSortieAction {
+                                    brake_held: true,
+                                    ..Default::default()
+                                },
+                                false,
+                                SurfaceMiningAction::default(),
+                            ));
+                        }
+                        let standing_on_tank =
+                            suit.support.is_some_and(|s| s.collider == tank_collider);
+                        let drop_x = if standing_on_tank {
+                            tank_loc.x + 0.34
                         } else {
-                            (err * 2.2).clamp(-0.55, 0.55)
+                            tank_loc.x
+                        };
+                        let err = drop_x - here.x;
+                        let brake_fall = !suit.grounded() && vy < -2.6;
+                        let horiz = if !standing_on_tank
+                            && (here.y - (tank_loc.y + half_h)).abs() < 0.60
+                            && (here.x - tank_loc.x).abs() < 0.55
+                            && (tank_loc.x - here.x) * pilot.facing < 0.0
+                        {
+                            (tank_loc.x - here.x).signum() * 0.16
+                        } else {
+                            (err * 2.0).clamp(-0.38, 0.38)
                         };
                         return Some(pack_action(
                             SurfaceSortieAction {
-                                horizontal: climb_walk,
+                                horizontal: horiz,
+                                primary_held: self.jump_if(brake_fall, suit.grounded()),
+                                ..Default::default()
+                            },
+                            false,
+                            SurfaceMiningAction::default(),
+                        ));
+                    }
+                    // When the tank sits near/over the vent mouth (`<= 0.38`),
+                    // approach from its right (`facing = -1`); when it rolled
+                    // further right beside the sled (`> 0.38`), stand on solid
+                    // `RIGHT_SILL` to its left (`>= 0.32`, clear of the vent)
+                    // and face right (`+1`).
+                    let approach_from_left = tank_loc.x > 0.38;
+                    let approach_x = if approach_from_left {
+                        (tank_loc.x - 0.52).max(0.32)
+                    } else {
+                        (tank_loc.x + 0.52).max(0.28)
+                    };
+                    let want_facing = if approach_from_left { 1.0 } else { -1.0 };
+                    let err = approach_x - here.x;
+                    if err.abs() > 0.14 || !suit.grounded() {
+                        let hop_over = (!approach_from_left
+                            && here.x < tank_loc.x + 0.25
+                            && here.y < tank_loc.y + 0.55 + half_h)
+                            || (approach_from_left
+                                && here.x < 0.25
+                                && here.y < SILL_TOP + half_h + 0.35);
+                        let brake_landing = !suit.grounded() && vy < -2.2;
+                        return Some(pack_action(
+                            SurfaceSortieAction {
+                                horizontal: (err * 2.2).clamp(-0.55, 0.55),
                                 primary_held: self
                                     .jump_if(hop_over || brake_landing, suit.grounded()),
                                 ..Default::default()
@@ -719,10 +803,10 @@ impl IsruRescueLauncher {
                             SurfaceMiningAction::default(),
                         ));
                     }
-                    if pilot.facing > 0.0 {
+                    if pilot.facing * want_facing < 0.0 {
                         return Some(pack_action(
                             SurfaceSortieAction {
-                                horizontal: -0.14,
+                                horizontal: 0.14 * want_facing,
                                 ..Default::default()
                             },
                             false,
@@ -744,7 +828,7 @@ impl IsruRescueLauncher {
                     }
                     return Some(pack_action(
                         SurfaceSortieAction {
-                            horizontal: -0.24,
+                            horizontal: 0.24 * want_facing,
                             ..Default::default()
                         },
                         false,
@@ -898,7 +982,13 @@ impl IsruRescueLauncher {
                 // Stand ~0.78 m right of the target exposed golden ORE cell so
                 // the surgical radius = 0 beam shoots steeply (~50 deg) straight
                 // into the ORE top face without grazing intermediate ROCK.
-                let min_stand = if obs.turret.is_some() { -15.5 } else { -10.8 };
+                let min_stand = if obs.turret.is_some() {
+                    if surface_radius < 55.0 { -15.5 } else { -22.0 }
+                } else if surface_radius < 55.0 {
+                    -10.8
+                } else {
+                    -15.5
+                };
                 let max_stand = obs.foundry.map_or(-6.55_f32, |f| {
                     let fx = (f.position - pad_origin).dot(pad_right);
                     if (fx - super::super::foundry::FOUNDRY_X).abs() > 0.35 {
@@ -915,8 +1005,10 @@ impl IsruRescueLauncher {
                 if let Some(t) = obs.turret {
                     let td = t.position - pad_origin;
                     let t_x = td.dot(pad_right);
-                    if (stand_x - t_x).abs() < 0.72 {
-                        stand_x = (t_x - 0.82).clamp(-10.8, -7.45);
+                    if surface_radius >= 55.0 && ore_loc.x < t_x && stand_x > t_x - 0.85 {
+                        stand_x = (t_x - 0.85).clamp(min_stand, -8.40);
+                    } else if (stand_x - t_x).abs() < 0.72 {
+                        stand_x = (t_x - 0.82).clamp(min_stand, -8.40);
                     }
                 }
                 if on_gantry || (here.x > -3.55 && here.y > gantry_top) {
@@ -982,9 +1074,10 @@ impl IsruRescueLauncher {
                         && here.x > -4.85
                         && here.x < -4.15
                         && here.y < SILL_TOP + half_h + 0.18;
-                    let over_turret = !suit
+                    let on_turret = suit
                         .support
-                        .is_some_and(|s| s.collider.entity == ids.defense_turret)
+                        .is_some_and(|s| s.collider.entity == ids.defense_turret);
+                    let over_turret = !on_turret
                         && err.abs() > 0.55
                         && obs.turret.is_some_and(|t| {
                             let td = t.position - pad_origin;
@@ -993,12 +1086,19 @@ impl IsruRescueLauncher {
                                 && (here.x - t_loc.x).abs() < 0.68
                                 && here.y < t_loc.y + 0.45 + half_h
                         });
+                    let stuck_hop = state.combat_enabled()
+                        && suit.grounded()
+                        && err.abs() > 0.35
+                        && suit.relative_speed.abs() < 0.16
+                        && energy >= 0.45
+                        && (on_turret
+                            || (surface_radius >= 55.0 && self.stage_ticks.is_multiple_of(35)));
                     let brake_landing = !suit.grounded() && vy < -2.2;
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: (err * 2.0).clamp(-0.55, 0.55),
                             primary_held: self.jump_if(
-                                hop_out || foundry_gap || over_turret || brake_landing,
+                                hop_out || foundry_gap || over_turret || stuck_hop || brake_landing,
                                 suit.grounded(),
                             ),
                             ..Default::default()
@@ -1661,18 +1761,24 @@ impl IsruRescueLauncher {
                 });
             }
             let mut load_err = target_load_x - load_loc.x;
-            // Never bulldoze a second ore boulder rightward through an already-
-            // staged ore boulder on GANTRY_DECK (which would shove boulder #1
-            // and the upright tank off the right edge of the deck). If the
-            // carried boulder is already safely inboard on the deck (`>= -3.12`)
-            // and another staged boulder lies ahead of it, settle right here.
-            if is_ore_load && load_err > 0.0 && load_loc.x >= GANTRY_LEFT_EDGE_X + 0.24 {
+            // Never bulldoze a second ore boulder—or a salvaged HeavyTank
+            // already safely inboard on GANTRY_DECK—rightward into an existing
+            // staged ore boulder. If blocked ahead, release cleanly in place.
+            if load_err > 0.0
+                && ((is_ore_load && load_loc.x >= GANTRY_LEFT_EDGE_X + 0.24)
+                    || (!is_ore_load && load_loc.x >= -1.40 && load_loc.x <= -0.35))
+            {
                 let held_entity = state
                     .pilots
                     .get(player)
                     .and_then(|p| p.body())
                     .and_then(|b| b.grip(&state.world.physics.world))
                     .map(|g| g.collider.entity);
+                let check_right = if is_ore_load {
+                    target_load_x + 0.55
+                } else {
+                    (load_loc.x + 0.90).min(0.45)
+                };
                 let blocked_ahead = state.heavy_pad_pose_for(player).is_some_and(|(o, u, r)| {
                     heavy.feedstock.iter().any(|piece| {
                         Some(piece.body.entity) != held_entity
@@ -1684,13 +1790,17 @@ impl IsruRescueLauncher {
                                 .is_some_and(|m| {
                                     let d = m.position - o;
                                     let loc = Vec2::new(d.dot(r), d.dot(u));
-                                    loc.y >= gantry_top + 0.10
+                                    loc.y >= gantry_top + 0.05
                                         && loc.x > load_loc.x
-                                        && loc.x <= target_load_x + 0.55
+                                        && loc.x <= check_right
                                 })
                     })
                 });
-                if blocked_ahead {
+                let stalled_on_deck = !is_ore_load
+                    && !heavy.feedstock.is_empty()
+                    && self.stage_ticks > 300
+                    && suit.relative_speed.abs() < 0.08;
+                if blocked_ahead || stalled_on_deck {
                     load_err = 0.0;
                 }
             }
@@ -1946,6 +2056,25 @@ impl IsruRescueLauncher {
                         clear_at_height: in_gap,
                         cleared: !in_gap,
                     }
+                } else if state.combat_enabled()
+                    && !is_ore_load
+                    && here.x > -0.45
+                    && here.y < SILL_TOP - 0.20
+                {
+                    // Stage 1 vent-pit extraction: climb vertically out of a
+                    // deep exhaust trench onto RIGHT_SILL (`+0.60 m`) so the
+                    // next hop lifts cleanly onto GANTRY_DECK with full energy.
+                    let tx: f32 = 0.60;
+                    CarryHop {
+                        carry: Carry::over_ledge((here.x - tx).min(-0.65)),
+                        target_x: tx,
+                        base_y: SILL_TOP + half_h,
+                        lip_x: 0.20,
+                        lip_boost: 0.65,
+                        to_deck: false,
+                        clear_at_height: true,
+                        cleared: false,
+                    }
                 } else if state.combat_enabled() && !is_ore_load && here.x > -0.35 {
                     // Recover a vent-fallen HeavyTank back leftward from RIGHT_SILL
                     // up onto GANTRY_DECK (`-1.25 m`).
@@ -2156,7 +2285,7 @@ fn ground_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(Loos
             let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
             let on_deck = (-3.42..=-0.30).contains(&loc.x)
                 && (gantry_top + 0.10..=gantry_top + 0.72).contains(&loc.y);
-            let min_x = if heavy.turret.is_some() { -17.0 } else { -12.5 };
+            let min_x = if heavy.turret.is_some() { -22.5 } else { -16.5 };
             let max_x = if state.combat_enabled() {
                 -3.45
             } else {

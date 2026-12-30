@@ -3980,3 +3980,125 @@ fn planetary_start_snaps_water_poses_after_orbit_widening_so_no_seat_spawns_wet(
         }
     }
 }
+
+#[test]
+fn planetary_doctrines_control_proactive_reactive_and_turret_first_fortification() {
+    use super::foundry::FoundryRecipe;
+    use super::heavy_launch::PlanetaryDoctrine;
+
+    // 1. Multi-seat deterministic rotation always surfaces all 3 doctrines in
+    //    3- and 4-seat matches, while keeping 1v1 Balanced by default.
+    assert_eq!(
+        PlanetaryDoctrine::for_multi_seat(42, 0, 2),
+        PlanetaryDoctrine::Balanced
+    );
+    assert_eq!(
+        PlanetaryDoctrine::for_multi_seat(42, 1, 2),
+        PlanetaryDoctrine::Balanced
+    );
+    for seed in 0..4u64 {
+        let mix: Vec<_> = (0..4)
+            .map(|seat| PlanetaryDoctrine::for_multi_seat(seed, seat, 4))
+            .collect();
+        assert!(
+            mix.contains(&PlanetaryDoctrine::Rusher),
+            "seed={seed}: {mix:?}"
+        );
+        assert!(
+            mix.contains(&PlanetaryDoctrine::Balanced),
+            "seed={seed}: {mix:?}"
+        );
+        assert!(
+            mix.contains(&PlanetaryDoctrine::Fortifier),
+            "seed={seed}: {mix:?}"
+        );
+    }
+
+    // 2. Fortifier proactively schedules DefenseTurret right after claiming its
+    //    homeworld (before FrontPier) even with zero rivals in orbit.
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+    let mut fortifier = state
+        .foundry_controller_for_with_doctrine(0, PlanetaryDoctrine::Fortifier)
+        .expect("fortifier launcher");
+    let mut saw_proactive_turret = false;
+    for _ in 0..2_000 {
+        let actions = state.foundry_actions(&mut fortifier).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if matches!(
+            fortifier.stage(),
+            FoundryStage::MineOreFor(FoundryRecipe::DefenseTurret)
+                | FoundryStage::FeedFoundryFor(FoundryRecipe::DefenseTurret)
+                | FoundryStage::Smelt(FoundryRecipe::DefenseTurret)
+                | FoundryStage::PlaceTurret
+        ) {
+            saw_proactive_turret = true;
+            break;
+        }
+    }
+    assert!(
+        saw_proactive_turret,
+        "Fortifier must proactively forge DefenseTurret before FrontPier with no rival in orbit: stage={:?}",
+        fortifier.stage()
+    );
+    assert!(
+        state.heavy_launch(0).unwrap().piers[0].is_none(),
+        "proactive DefenseTurret must begin before FrontPier erection"
+    );
+
+    // 3. With a rival already in orbit after sills are anchored:
+    //    - Balanced prioritizes DefenseTurret BEFORE FoundryCanopy.
+    //    - Rusher never pauses for defenses and proceeds straight to FrontPier.
+    let p2 = state.world.planets[2];
+    let p2_vel = state.planet_frame(2).linear_velocity;
+    let _ = state.pilots[1].board(Occupancy::Ship);
+    state
+        .world
+        .physics
+        .world
+        .remove_entity(pilot_physics_id(PlayerId::PLAYER_2));
+    {
+        let ship = &mut state.world.ships[1];
+        ship.dead = false;
+        ship.fragmented = false;
+        ship.life = ship.life_max;
+        ship.form = ShipForm::Ship;
+        ship.position = p2.position + Vec2::Y * (p2.radius + 70.0) - SHIP_PIVOT;
+        ship.velocity = p2_vel;
+    }
+    state
+        .world
+        .physics
+        .reconcile_surface_vehicle(1, &state.world.ships[1]);
+    SurfaceSortieScenario::step(&mut state, &[], STEP);
+
+    let balanced = state
+        .foundry_controller_for_with_doctrine(0, PlanetaryDoctrine::Balanced)
+        .expect("balanced launcher");
+    assert!(
+        matches!(
+            balanced.stage(),
+            FoundryStage::MineOreFor(FoundryRecipe::FoundryCanopy)
+                | FoundryStage::FeedFoundryFor(FoundryRecipe::FoundryCanopy)
+                | FoundryStage::Smelt(FoundryRecipe::FoundryCanopy)
+        ),
+        "Balanced must reactively shield the hearth with FoundryCanopy first when rival is already in orbit: stage={:?}",
+        balanced.stage()
+    );
+
+    let rusher = state
+        .foundry_controller_for_with_doctrine(0, PlanetaryDoctrine::Rusher)
+        .expect("rusher launcher");
+    assert!(
+        matches!(
+            rusher.stage(),
+            FoundryStage::MineOreFor(FoundryRecipe::FrontPier)
+                | FoundryStage::FeedFoundryFor(FoundryRecipe::FrontPier)
+                | FoundryStage::Smelt(FoundryRecipe::FrontPier)
+        ),
+        "Rusher must skip defenses even with rival in orbit and rush FrontPier: stage={:?}",
+        rusher.stage()
+    );
+}

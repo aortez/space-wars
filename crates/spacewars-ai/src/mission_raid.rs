@@ -27,6 +27,7 @@
 use super::keep_out::within_ground_band;
 use super::*;
 use scenario_spacewars::surface_sortie::{
+    PlanetaryDoctrine,
     combat::SurfaceWeaponAction,
     mission::{MissionLaunchSite, MissionObstacle},
     pilot::PilotMotion,
@@ -76,6 +77,41 @@ const HIDDEN_TICKS: u64 = 12 * 60;
 const HULL_FLOOR_FRACTION: f32 = 0.65;
 const MIN_RAID_HULL: f32 = 40.0;
 const RAID_RETRY_TICKS: u64 = 35 * 60;
+const RUSHER_HULL_FLOOR_FRACTION: f32 = 0.50;
+const RUSHER_MIN_RAID_HULL: f32 = 32.0;
+const RUSHER_RAID_RETRY_TICKS: u64 = 35 * 60;
+const FORTIFIER_HULL_FLOOR_FRACTION: f32 = 0.78;
+const FORTIFIER_MIN_RAID_HULL: f32 = 55.0;
+const FORTIFIER_FLAK_RAID_MIN_HULL: f32 = 78.0;
+const FORTIFIER_RAID_RETRY_TICKS: u64 = 50 * 60;
+const BALANCED_DISTANT_FLAK_RANGE: f32 = 350.0;
+
+fn raid_thresholds(doctrine: PlanetaryDoctrine) -> (f32, f32, u64) {
+    match doctrine {
+        PlanetaryDoctrine::Rusher => (
+            RUSHER_MIN_RAID_HULL,
+            RUSHER_HULL_FLOOR_FRACTION,
+            RUSHER_RAID_RETRY_TICKS,
+        ),
+        PlanetaryDoctrine::Balanced => (MIN_RAID_HULL, HULL_FLOOR_FRACTION, RAID_RETRY_TICKS),
+        PlanetaryDoctrine::Fortifier => (
+            FORTIFIER_MIN_RAID_HULL,
+            FORTIFIER_HULL_FLOOR_FRACTION,
+            FORTIFIER_RAID_RETRY_TICKS,
+        ),
+    }
+}
+
+fn nearest_unclaimed_neutral_distance(o: &MissionObservationV1) -> Option<f32> {
+    let ship = o.local.combat.recovery.flight.pilot.ship.position;
+    o.planets
+        .iter()
+        .filter(|planet| {
+            planet.claim.as_ref().is_some_and(|c| c.owner.is_none()) && !defended(planet)
+        })
+        .map(|planet| planet.motion.position.distance_to(ship))
+        .min_by(f32::total_cmp)
+}
 
 /// Active priority target within a rival Planetary Start launch complex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -165,8 +201,30 @@ fn site_guarded_by_tank(o: &MissionObservationV1, site: &MissionLaunchSite, aim:
     })
 }
 
-fn raid_target(o: &MissionObservationV1) -> Option<(&MissionLaunchSite, RaidAim)> {
-    let ship = o.local.combat.recovery.flight.pilot.ship.position;
+fn raid_priority(site: &MissionLaunchSite, aim: RaidAim) -> u8 {
+    let guarded = aim.kind == RaidTargetKind::Turret;
+    match (site.pre_launch, guarded) {
+        // Hit unguarded pre-launch pads first (maximum rush payoff, zero flak).
+        (true, false) => 0,
+        // Next, press flak-guarded pre-launch pads before the rival escapes.
+        (true, true) => 1,
+        // Then unguarded forward outposts, then flak-guarded strongholds.
+        (false, false) => 2,
+        (false, true) => 3,
+    }
+}
+
+fn raid_target(
+    o: &MissionObservationV1,
+    doctrine: PlanetaryDoctrine,
+) -> Option<(&MissionLaunchSite, RaidAim)> {
+    let p = &o.local.combat.recovery.flight.pilot;
+    let ship = p.ship.position;
+    let neutral_dist = nearest_unclaimed_neutral_distance(o);
+    let fortifier_skip_flak = doctrine == PlanetaryDoctrine::Fortifier
+        && (p.ship_health < FORTIFIER_FLAK_RAID_MIN_HULL
+            || neutral_dist.is_some()
+            || !o.outpost_opportunities.is_empty());
     o.launch_sites
         .iter()
         .filter(|site| {
@@ -177,17 +235,40 @@ fn raid_target(o: &MissionObservationV1) -> Option<(&MissionLaunchSite, RaidAim)
         })
         .filter_map(|site| {
             let aim = raid_aim_for(site)?;
+            if aim.kind == RaidTargetKind::Turret {
+                if fortifier_skip_flak {
+                    return None;
+                }
+                // Balanced takes nearby flak duels and any unguarded pad, but
+                // claims a closer unclaimed neutral planet before flying across
+                // the solar system into distant armed anti-air flak.
+                if doctrine == PlanetaryDoctrine::Balanced
+                    && let Some(nd) = neutral_dist
+                {
+                    let site_dist = site.foundry_position.distance_to(ship);
+                    if site_dist > BALANCED_DISTANT_FLAK_RANGE && nd + 100.0 < site_dist {
+                        return None;
+                    }
+                }
+            }
             (!site_guarded_by_tank(o, site, aim)).then_some((site, aim))
         })
-        .min_by(|(a, _), (b, _)| {
-            a.foundry_position
-                .distance_to(ship)
-                .total_cmp(&b.foundry_position.distance_to(ship))
+        .min_by(|(a, aim_a), (b, aim_b)| {
+            raid_priority(a, *aim_a)
+                .cmp(&raid_priority(b, *aim_b))
+                .then_with(|| {
+                    a.foundry_position
+                        .distance_to(ship)
+                        .total_cmp(&b.foundry_position.distance_to(ship))
+                })
         })
 }
 
-pub(super) fn raid_target_owner(o: &MissionObservationV1) -> Option<PlayerId> {
-    raid_target(o).map(|(site, _)| site.owner)
+pub(super) fn raid_target_owner(
+    o: &MissionObservationV1,
+    doctrine: PlanetaryDoctrine,
+) -> Option<PlayerId> {
+    raid_target(o, doctrine).map(|(site, _)| site.owner)
 }
 
 impl MaterialMissionPilot {
@@ -202,16 +283,17 @@ impl MaterialMissionPilot {
             return None;
         }
         let p = &o.local.combat.recovery.flight.pilot;
+        let (min_raid_hull, _, _) = raid_thresholds(self.planetary_doctrine);
         if p.tick < self.next_raid_tick
             || !p.ship_available
             || p.ship_form != ShipForm::Ship
             || !matches!(p.location, PilotLocation::Aboard(_))
             || !p.ship_health.is_finite()
-            || p.ship_health < MIN_RAID_HULL
+            || p.ship_health < min_raid_hull
         {
             return None;
         }
-        raid_target_owner(o)
+        raid_target_owner(o, self.planetary_doctrine)
     }
 
     /// Flies an orbital raid against a hostile Planetary Start launch site
@@ -235,13 +317,14 @@ impl MaterialMissionPilot {
         {
             return None;
         }
+        let (min_raid_hull, hull_floor_fraction, _) = raid_thresholds(self.planetary_doctrine);
         let mut raid = match self.telemetry.raid {
             Some(raid) => raid,
             None => {
-                if !start || p.tick < self.next_raid_tick || p.ship_health < MIN_RAID_HULL {
+                if !start || p.tick < self.next_raid_tick || p.ship_health < min_raid_hull {
                     return None;
                 }
-                let (site, aim) = raid_target(o)?;
+                let (site, aim) = raid_target(o, self.planetary_doctrine)?;
                 let raid = OrbitalRaid {
                     planet: site.planet,
                     target_owner: site.owner,
@@ -295,7 +378,7 @@ impl MaterialMissionPilot {
             Some("raid budget elapsed")
         } else if raid.holding && p.tick.saturating_sub(raid.last_visible_tick) >= HIDDEN_TICKS {
             Some("launch site stayed hidden")
-        } else if p.ship_health < raid.hull * HULL_FLOOR_FRACTION || p.ship_health < MIN_RAID_HULL {
+        } else if p.ship_health < raid.hull * hull_floor_fraction || p.ship_health < min_raid_hull {
             Some("anti-air fire drove off raid")
         } else {
             None
@@ -318,7 +401,8 @@ impl MaterialMissionPilot {
         if let Some(raid) = self.telemetry.raid.take() {
             self.planet_event(tick, Some(raid.planet), "raid_ended", Some(reason));
             if retry_later {
-                self.next_raid_tick = tick + RAID_RETRY_TICKS;
+                let (_, _, retry_ticks) = raid_thresholds(self.planetary_doctrine);
+                self.next_raid_tick = tick + retry_ticks;
             }
         }
     }
