@@ -74,9 +74,11 @@ impl FloorManager {
             && event == Some(kind)
         {
             self.owner = visit.then_some(FloorOwner::VisitArena { visit, event: None });
-            if !visit {
-                self.mode = ClockFloorMode::Closed;
-            }
+            self.mode = if visit {
+                ClockFloorMode::EventOwned
+            } else {
+                ClockFloorMode::Closed
+            };
             return;
         }
         self.release_owner(FloorOwner::Event(kind));
@@ -91,14 +93,17 @@ impl FloorManager {
             | ClockEventKind::Coins
             | ClockEventKind::Snow
             | ClockEventKind::Evergreen
-            | ClockEventKind::Aquarium),
+            | ClockEventKind::Aquarium
+            | ClockEventKind::Tanks),
         )) = self.owner
         {
             self.owner = Some(FloorOwner::VisitArena {
                 visit: true,
                 event: Some(kind),
             });
-            self.mode = ClockFloorMode::EventOwned;
+            if kind != ClockEventKind::Tanks {
+                self.mode = ClockFloorMode::EventOwned;
+            }
             return;
         }
         if let Some(FloorOwner::VisitArena { visit, event }) = &mut self.owner {
@@ -140,6 +145,7 @@ impl FloorManager {
                 | ClockEventKind::Snow
                 | ClockEventKind::Evergreen
                 | ClockEventKind::Aquarium
+                | ClockEventKind::Tanks
         ));
         let Some(FloorOwner::VisitArena { event, .. }) = &mut self.owner else {
             panic!("shared event requires a visit arena");

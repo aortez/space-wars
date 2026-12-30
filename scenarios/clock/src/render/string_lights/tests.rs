@@ -1020,14 +1020,14 @@ fn a_notice_and_a_players_tag_wear_the_date_lines_color_through_a_fade() {
     const CHANGE: u32 = 10;
     let aspect = 800.0 / 480.0;
     let layout = Layout::new(aspect);
-    // A seated player's duck is tagged by the date line, and a player who
-    // asks for a duck during Tanks is told no in the date line's place.
+    // A seated player's duck is tagged by the date line, and a preview of a
+    // spider during Tanks is told no in the date line's place.
     for (start, text) in [
         (vec![ClockAction::toggle_player_duck(1)], "P1 DUCK"),
         (
             vec![
                 ClockAction::trigger_event(ClockEventKind::Tanks),
-                ClockAction::toggle_player_duck(1),
+                ClockAction::preview_event(ClockEventKind::Spider),
             ],
             "Tanks is using the arena",
         ),

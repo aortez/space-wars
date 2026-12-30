@@ -396,16 +396,16 @@ impl ClockState {
             ClockActivity::PreviewSpaceling => self.spaceling_outlook(),
             ClockActivity::Event(kind) => match self.event_refusal(kind) {
                 Some(refusal) => Outlook::Refused(refusal),
-                // A deliberate preview replaces the event under way, but a
-                // visitor comes in beside it, and the chess birds come only
-                // to an empty scene.
-                None => Outlook::Ready(
-                    self.active_event
-                        .as_ref()
-                        .map(ActiveEvent::kind)
-                        .filter(|_| !Self::comes_beside(kind))
-                        .map_or(Outcome::Start, Outcome::Replace),
-                ),
+                // A deliberate preview replaces the event under way, except a
+                // visitor comes in beside it, Duck joins a live Tanks duel,
+                // and the chess birds come only to an empty scene.
+                None => Outlook::Ready(match self.active_event.as_ref().map(ActiveEvent::kind) {
+                    Some(ClockEventKind::Tanks) if kind == ClockEventKind::Duck => {
+                        Outcome::Join(ClockEventKind::Tanks)
+                    }
+                    Some(active) if !Self::comes_beside(kind) => Outcome::Replace(active),
+                    _ => Outcome::Start,
+                }),
             },
         }
     }

@@ -2521,7 +2521,7 @@ impl StagePlayScript {
                     "actors": ["clock.duck", "clock.crow:0..3", "clock.tank:0..1", "clock.lamp:left", "clock.lamp:right"],
                     "scale": "x~-68..68m (16:9), floor_y~-32.2m, digit perches y~17.6m (slots 0..3); see state.scene.",
                     "tips": [
-                        "Co-stage duck+crow via parallel triggers (flat_stage:true, crow_count:1..4). Timed events (rain, snow, falling) can layer over duck+crow when timed slot is idle; tanks requires visitors absent.",
+                        "Co-stage duck+crow (flat_stage:true, crow_count:1..4) and duck/crow+tanks in either order (tanks-first hills or duck platforms); rain/snow/falling layer when timed slot is idle.",
                         "Targets: floor(x) for duck marks & landing crows, digit(0..3) perches, actor(clock.duck) follow/peck/face, exit(left|right|auto), hold (long ttl_ms) to pin actors.",
                         "Spotlights (clock.lamp:left|right): follow actor(clock.duck) or floor(x)/digit(slot); narrow=0.7..1.0 tightens beam (0=wide); brightness=1.0..1.2 (0=blackout).",
                         "Dances: floor(x) marks (arrival_radius ~1-1.5m), face flips, emotes (hop/dive/flap/look), crow cross-overs. C3 `brain` swaps keep position & obey leases. Keep ttl_ms >= wait.timeout_seconds*1000."

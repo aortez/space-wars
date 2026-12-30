@@ -2027,11 +2027,15 @@ impl ClockClientScenario {
             DirectorTarget::Point { pos } => Some(Vec2::new(pos[0], pos[1])),
             DirectorTarget::Floor { x } => {
                 if ground_exit {
-                    let y =
-                        self.state.scene_floor_y() + self.state.duck_body_radius().unwrap_or(1.4);
-                    Some(Vec2::new(*x, y))
-                } else {
+                    self.state
+                        .scene_navigation_ground_y_at(*x)
+                        .map(|y| Vec2::new(*x, y + self.state.duck_body_radius().unwrap_or(1.4)))
+                } else if require_perch_support {
                     self.state.scene_ground_y_at(*x).map(|y| Vec2::new(*x, y))
+                } else {
+                    self.state
+                        .scene_navigation_ground_y_at(*x)
+                        .map(|y| Vec2::new(*x, y))
                 }
             }
             DirectorTarget::SelfPos => lease.and_then(|l| {
@@ -2079,7 +2083,10 @@ impl ClockClientScenario {
                 // cleanly through the open exit instead of braking on the doorframe.
                 let x = if exit_right { max_x + 8.0 } else { min_x - 8.0 };
                 let y = if ground_exit {
-                    min_y + 1.0
+                    self.state
+                        .duck_exit_door_y()
+                        .map(|door_y| door_y + self.state.duck_body_radius().unwrap_or(1.4))
+                        .unwrap_or(min_y + 1.0)
                 } else {
                     0.5 * (min_y + max_y)
                 };

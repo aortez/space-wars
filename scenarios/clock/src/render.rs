@@ -292,7 +292,9 @@ fn compose(state: &ClockState) -> RenderFrame {
         && let Some(panels) = duck.terrain.responsive_floor()
     {
         floor::responsive(&mut frame, panels, layout, duck.arena_opacity());
-    } else if let Some(event) = state.duck_scene() {
+    } else if let Some(event) = state.duck_scene()
+        && !event.terrain.uses_tanks_terrain()
+    {
         // The custom course owns its floor, including the entrance/exit fade.
         // This backdrop never adds a collider across the course's physical pit.
         render_floor(
@@ -923,6 +925,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
         if shared
             || shared_mechanics_arena(state).is_some()
             || event.terrain.responsive_floor().is_some()
+            || event.terrain.uses_tanks_terrain()
         {
             duck::render_with_course(
                 frame,

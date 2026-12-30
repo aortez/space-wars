@@ -3487,4 +3487,214 @@ mod tests {
         assert!(actors2.iter().any(|a| a.id == "clock.tank:0"));
         assert!(actors2.iter().any(|a| a.id == "clock.crow:0"));
     }
+
+    #[test]
+    fn stage_session_co_stages_tanks_and_duck_in_both_orders() {
+        // Order 1: Tanks first (with raised hills), then Duck joins on Tanks' hills!
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Tanks Then Duck","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        let (trig, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"trigger","event":"tanks"},
+                    {"type":"trigger","event":"duck"}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig.ok, "{:?}", trig.error);
+
+        // Let hills rise and Duck step through its hill-anchored door.
+        let (ready, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":3.5}"#).unwrap(),
+        );
+        assert!(ready.ok, "{ready:?}");
+        let actors = &ready.scene.as_ref().unwrap().actors;
+        assert!(actors.iter().any(|a| a.id == "clock.tank:0"));
+        assert!(actors.iter().any(|a| a.id == "clock.tank:1"));
+        assert!(actors.iter().any(|a| a.id == "clock.duck"));
+
+        // Directing the Duck to `floor(0)` during Tanks-with-hills must resolve
+        // onto the top of the raised hill, not buried underground at `floor_y`,
+        // AND `floor(actor_x)` on Duck/Tanks + sustained dwell over `floor(0)`
+        // must never lose the target once an actor stands over the mark (Codex #5).
+        let duck_x = actors.iter().find(|a| a.id == "clock.duck").unwrap().pos[0];
+        let tank0_x = actors.iter().find(|a| a.id == "clock.tank:0").unwrap().pos[0];
+        let tank1_x = actors.iter().find(|a| a.id == "clock.tank:1").unwrap().pos[0];
+        let self_floor_cue = format!(
+            r#"{{"op":"cue","beats":[
+                {{"type":"direct","actor":"clock.tank:0","goal":{{"directive":"go_to","target":"floor({tank0_x:.2})","ttl_ms":15000}}}},
+                {{"type":"direct","actor":"clock.tank:1","goal":{{"directive":"go_to","target":"floor({tank1_x:.2})","ttl_ms":15000}}}},
+                {{"type":"direct","actor":"clock.duck","goal":{{"directive":"dwell","target":"floor({duck_x:.2})","ttl_ms":15000}}}},
+                {{"type":"hold","seconds":0.5}}
+            ]}}"#
+        );
+        let (self_floor, _) =
+            host.handle_request(StageSessionRequest::from_json_line(&self_floor_cue).unwrap());
+        assert!(self_floor.ok, "{:?}", self_floor.error);
+        for id in ["clock.duck", "clock.tank:0", "clock.tank:1"] {
+            let actor = self_floor
+                .scene
+                .as_ref()
+                .unwrap()
+                .actors
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap();
+            let status = actor.lease.as_ref().map(|l| l.status.as_str());
+            assert!(
+                matches!(status, Some("active" | "arrived")),
+                "Order 1: floor(actor_x) on {id} must stay active/arrived while standing on mark (status={status:?}): {actor:?}"
+            );
+        }
+
+        // Now send Duck to `floor(0)` and hold while it stands over the mark.
+        let (act, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.tank:0","goal":{"directive":"hold","ttl_ms":15000}},
+                    {"type":"direct","actor":"clock.tank:1","goal":{"directive":"hold","ttl_ms":15000}},
+                    {"type":"direct","actor":"clock.duck","goal":{"directive":"go_to","target":"floor(0)","ttl_ms":15000},"save_lease_as":"duck_hill"},
+                    {"type":"hold","seconds":0.25}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(act.ok, "{:?}", act.error);
+        let duck_actor = act
+            .scene
+            .as_ref()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.duck")
+            .unwrap();
+        let goal_y = duck_actor
+            .current_goal
+            .as_ref()
+            .and_then(|g| g.pos)
+            .map(|p| p[1])
+            .expect("duck goal pos");
+        let floor_y = act
+            .scene
+            .as_ref()
+            .unwrap()
+            .clock
+            .as_ref()
+            .unwrap()
+            .floor_y
+            .unwrap();
+        assert!(
+            goal_y > floor_y + 2.0,
+            "directed Duck floor(0) target must sit on top of raised Tanks hills (goal_y={goal_y:.2}, floor_y={floor_y:.2})"
+        );
+        let (arrived, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"lease_ref":"duck_hill","lease_status":"arrived"},"timeout_seconds":10.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(
+            arrived.ok && arrived.condition_matched == Some(true),
+            "Duck must reach floor(0) over raised Tanks hills: {arrived:?}"
+        );
+        let (dwell, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.duck","goal":{"directive":"dwell","target":"floor(0)","ttl_ms":15000}},
+                    {"type":"hold","seconds":1.5}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(dwell.ok, "{:?}", dwell.error);
+        let duck_after_dwell = dwell
+            .scene
+            .as_ref()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.duck")
+            .unwrap();
+        let dwell_status = duck_after_dwell.lease.as_ref().map(|l| l.status.as_str());
+        assert!(
+            matches!(dwell_status, Some("active" | "arrived")),
+            "Duck dwelling on floor(0) over Tanks hills must stay active/arrived without target_lost (status={dwell_status:?}): {duck_after_dwell:?}"
+        );
+        assert!(
+            duck_after_dwell.pos[0].abs() < 3.5,
+            "Duck should remain standing over floor(0) during dwell (pos={:?})",
+            duck_after_dwell.pos
+        );
+
+        // Order 2: Duck first (with course platforms), then Tanks beams onto Duck's platforms!
+        let mut host2 = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Duck Then Tanks","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start2.ok, "{:?}", start2.error);
+        let (trig2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"trigger","event":"duck"},
+                    {"type":"trigger","event":"tanks"}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(
+            trig2.ok,
+            "same-tick Duck then Tanks staging must succeed: {:?}",
+            trig2.error
+        );
+        let (ready2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":3.5}"#).unwrap(),
+        );
+        assert!(ready2.ok, "{ready2:?}");
+        let actors2 = &ready2.scene.as_ref().unwrap().actors;
+        assert!(actors2.iter().any(|a| a.id == "clock.tank:0"));
+        assert!(actors2.iter().any(|a| a.id == "clock.tank:1"));
+        assert!(actors2.iter().any(|a| a.id == "clock.duck"));
+
+        // Verify `floor(actor_x)` on Duck and both tanks resolves cleanly on
+        // Duck's platform course without reporting `target_lost`.
+        let duck2_x = actors2.iter().find(|a| a.id == "clock.duck").unwrap().pos[0];
+        let tank2_0_x = actors2.iter().find(|a| a.id == "clock.tank:0").unwrap().pos[0];
+        let tank2_1_x = actors2.iter().find(|a| a.id == "clock.tank:1").unwrap().pos[0];
+        let self_floor_cue2 = format!(
+            r#"{{"op":"cue","beats":[
+                {{"type":"direct","actor":"clock.tank:0","goal":{{"directive":"go_to","target":"floor({tank2_0_x:.2})","ttl_ms":15000}}}},
+                {{"type":"direct","actor":"clock.tank:1","goal":{{"directive":"go_to","target":"floor({tank2_1_x:.2})","ttl_ms":15000}}}},
+                {{"type":"direct","actor":"clock.duck","goal":{{"directive":"dwell","target":"floor({duck2_x:.2})","ttl_ms":15000}}}},
+                {{"type":"hold","seconds":0.5}}
+            ]}}"#
+        );
+        let (self_floor2, _) =
+            host2.handle_request(StageSessionRequest::from_json_line(&self_floor_cue2).unwrap());
+        assert!(self_floor2.ok, "{:?}", self_floor2.error);
+        for id in ["clock.duck", "clock.tank:0", "clock.tank:1"] {
+            let actor = self_floor2
+                .scene
+                .as_ref()
+                .unwrap()
+                .actors
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap();
+            let status = actor.lease.as_ref().map(|l| l.status.as_str());
+            assert!(
+                matches!(status, Some("active" | "arrived")),
+                "Order 2: floor(actor_x) on {id} must stay active/arrived on Duck platforms (status={status:?}): {actor:?}"
+            );
+        }
+    }
 }

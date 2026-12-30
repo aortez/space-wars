@@ -134,6 +134,55 @@ impl DuckEvent {
         Some(duck)
     }
 
+    /// Whether a vacant leased terrain accepts a staged Duck entering from
+    /// `entry_right` without relocating live platforms.
+    pub(crate) fn vacant_accepts_entry_right(
+        terrain: &ArenaTerrain,
+        entry_right: Option<bool>,
+    ) -> bool {
+        let Some(right) = entry_right else {
+            return true;
+        };
+        let desired = if right { -1.0 } else { 1.0 };
+        (terrain.direction - desired).abs() < 0.5 || terrain.is_horizontally_symmetric()
+    }
+
+    /// An automatic visit reclaiming vacant terrain still held by an active
+    /// shared event (such as `Tanks` fighting on an earlier Duck's course).
+    pub fn rejoin_visit(
+        arena: &mut ClockArena,
+        opacity: f32,
+        entry_right: Option<bool>,
+    ) -> Option<Self> {
+        let mut terrain = arena.vacant.take()?;
+        if let Some(right) = entry_right {
+            let desired = if right { -1.0 } else { 1.0 };
+            if (terrain.direction - desired).abs() >= 0.5 && terrain.is_horizontally_symmetric() {
+                terrain.direction = desired;
+            }
+        }
+        let world = arena.world_mut().expect("leased arena");
+        let mut duck = Self::on_terrain(terrain);
+        duck.arena_claimed = true;
+        duck.preserve_arena_opacity(opacity);
+        let has_existing_walls = world
+            .motion(BodyId::new(
+                PhysicsId::new(canonical::ENTRANCE_WALL.start),
+                BodyRole::PRIMARY,
+            ))
+            .is_some()
+            || world
+                .motion(BodyId::new(
+                    PhysicsId::new(canonical::FAR_WALL.start),
+                    BodyRole::PRIMARY,
+                ))
+                .is_some();
+        if duck.uses_portals() || has_existing_walls {
+            duck.sync_room_walls(world);
+        }
+        Some(duck)
+    }
+
     pub fn player_finished(&self) -> bool {
         self.phase == EventPhase::Resetting && self.phase_tick >= RESET_TICKS
     }

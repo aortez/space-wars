@@ -287,7 +287,10 @@ fn only_a_hard_landing_chips_the_hill_and_conserves_the_dirt() {
                 },
             )
             .unwrap();
-        assert_eq!(ground.collider.entity, t.ground.entity);
+        assert_eq!(
+            ground.collider.entity,
+            t.ground.expect("Tanks own terrain").entity
+        );
         let before = t.duel.material_balance(arena(&state)).unwrap();
         let hash = t.duel.terrain()[0].hash;
         place(

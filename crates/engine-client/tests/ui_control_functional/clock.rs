@@ -4099,11 +4099,12 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let run = refused.arena.as_ref().unwrap().accounting;
         assert_eq!((run.refused, run.worlds), (0, 1));
         // The spider's room is Meltdown's, so it is refused with them; Tanks
-        // and Chess are refused by placement before their rooms are counted.
+        // admits Duck visits and is refused by capacity alongside the other
+        // heavy arena events, while Chess and Evergreen are refused by placement.
         for event in &refused.events {
             let expected = if matches!(
                 event.kind,
-                ClockEventKind::Tanks | ClockEventKind::Chess | ClockEventKind::Evergreen
+                ClockEventKind::Chess | ClockEventKind::Evergreen
             ) {
                 Some(ClockArenaUnavailable::Placement)
             } else {
@@ -4115,6 +4116,7 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
                         | ClockEventKind::Meltdown
                         | ClockEventKind::Snow
                         | ClockEventKind::Spider
+                        | ClockEventKind::Tanks
                 )
                 .then_some(ClockArenaUnavailable::Capacity)
             };

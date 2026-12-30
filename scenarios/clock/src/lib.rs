@@ -1529,13 +1529,47 @@ impl ClockState {
         Layout::new(self.config.aspect_ratio).floor_y
     }
 
-    /// Live walkable ground surface height at world `x` in meters. During
-    /// `Tanks`, resolves against the actual raised terrain or exposed floor
-    /// below the digits (returning `None` when obstructed or out of bounds).
+    /// World Y of the live Duck's exit doorway floor (tracks raised hill
+    /// surface heights when the Duck joined `Tanks` on its hills).
+    pub fn duck_exit_door_y(&self) -> Option<f32> {
+        self.duck_visit
+            .as_deref()
+            .map(events::duck::DuckEvent::exit_door_y)
+    }
+
+    /// Live walkable ground surface height at world `x` in meters for Crow
+    /// landing spots. During `Tanks`, checks both terrain height and tank
+    /// obstruction/digit headroom (returning `None` when obstructed).
     pub fn scene_ground_y_at(&self, x: f32) -> Option<f32> {
         if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event {
             let world = self.arena.world()?;
             return tanks.surface_y_at(world, x);
+        }
+        Some(self.scene_floor_y())
+    }
+
+    /// Supporting ground surface height at world `x` for ground-actor
+    /// navigation targets (`clock.duck` and `clock.tank:*`), immune to actors
+    /// standing at `x` so `floor(x)` leases remain stable on arrival and dwell.
+    pub fn scene_navigation_ground_y_at(&self, x: f32) -> Option<f32> {
+        if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event {
+            if tanks.has_own_terrain() {
+                let world = self.arena.world()?;
+                return tanks.navigation_ground_y_at(world, x);
+            }
+            if let Some(terrain) = self
+                .duck_visit
+                .as_deref()
+                .map(|d| &d.terrain)
+                .or(self.arena.vacant.as_ref())
+            {
+                return terrain.support_at(x).or_else(|| {
+                    let layout = Layout::new(self.config.aspect_ratio);
+                    let min_x = layout.bounds_min.x + layout.frame_width;
+                    let max_x = layout.bounds_max.x - layout.frame_width;
+                    (min_x..=max_x).contains(&x).then_some(layout.floor_y)
+                });
+            }
         }
         Some(self.scene_floor_y())
     }
@@ -2542,12 +2576,16 @@ impl ClockState {
     /// event: it comes beside the one under way, and the terrain stays. Nor
     /// does a visit to the chess board, which waits for the event instead.
     fn arena_owners_for_event(&self, kind: ClockEventKind) -> Option<Vec<arena::Owner>> {
-        let beside = matches!(kind, ClockEventKind::Crow | ClockEventKind::Chess);
+        let beside = matches!(kind, ClockEventKind::Crow | ClockEventKind::Chess)
+            || (kind == ClockEventKind::Duck && self.event_kind() == Some(ClockEventKind::Tanks));
         let adding = match kind {
             ClockEventKind::Duck => vec![arena::Owner::Visit],
             ClockEventKind::Spider => vec![arena::Owner::Spider],
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
+            ClockEventKind::Tanks if self.duck_visit.is_some() => {
+                vec![arena::Owner::Visit, arena::Owner::Event(kind)]
+            }
             ClockEventKind::Tanks
             | ClockEventKind::Cocoa
             | ClockEventKind::CountingSheep
@@ -2641,14 +2679,20 @@ impl ClockState {
         }
         if kind == ClockEventKind::Tanks {
             let outgoing = self.outgoing_event_ids();
-            if events::tanks::placement_excluding(
-                Layout::new(self.aspect_ratio()),
-                self.arena.world(),
-                Some(self.schedule.next_seed(ClockEventKind::Tanks)),
-                &outgoing,
-            )
-            .is_none()
-            {
+            let layout = Layout::new(self.aspect_ratio());
+            let seed = Some(self.schedule.next_seed(ClockEventKind::Tanks));
+            let placed = if let Some(duck) = &self.duck_visit {
+                events::tanks::placement_on_duck_terrain(
+                    layout,
+                    self.arena.world(),
+                    &duck.terrain,
+                    seed,
+                    &outgoing,
+                )
+            } else {
+                events::tanks::placement_excluding(layout, self.arena.world(), seed, &outgoing)
+            };
+            if placed.is_none() {
                 return Some(Unavailable::Placement);
             }
         }
@@ -2901,8 +2945,7 @@ impl ClockState {
     pub fn event_blocked_by_tanks(&self, kind: ClockEventKind) -> bool {
         matches!(
             kind,
-            ClockEventKind::Duck
-                | ClockEventKind::Spider
+            ClockEventKind::Spider
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Santa
@@ -3326,7 +3369,7 @@ impl ClockState {
             return matches!(
                 self.lifecycle(),
                 EventLifecycle::Idle | EventLifecycle::Cooldown
-            );
+            ) || self.event_kind() == Some(ClockEventKind::Tanks);
         }
         self.lifecycle() == EventLifecycle::Idle
     }
@@ -3350,6 +3393,15 @@ impl ClockState {
                 && self.lifecycle() == EventLifecycle::Cooldown);
         if !staged_admissible {
             self.trigger_event(kind);
+            return false;
+        }
+        // Reject an incompatible entrance-side override when reclaiming an
+        // asymmetric leased course (e.g. Tanks fighting on a departed Duck's
+        // asymmetric course) rather than silently spawning on the wrong side.
+        if kind == ClockEventKind::Duck
+            && let Some(vacant) = self.arena.vacant.as_ref()
+            && !events::duck::DuckEvent::vacant_accepts_entry_right(vacant, entry_right)
+        {
             return false;
         }
         self.crow_visit_size = (kind == ClockEventKind::Crow)
@@ -3555,7 +3607,9 @@ impl ClockState {
     /// comes in beside whatever is running, and the birds come to the board
     /// only when nothing is.
     fn begin_preview(&mut self, kind: ClockEventKind) {
-        if !Self::comes_beside(kind) {
+        let joins_tanks =
+            kind == ClockEventKind::Duck && self.event_kind() == Some(ClockEventKind::Tanks);
+        if !Self::comes_beside(kind) && !joins_tanks {
             self.finish_event();
         }
         self.start_preview(kind);
@@ -3792,6 +3846,75 @@ impl ClockState {
             self.active_event = Some(ActiveEvent::Life(event));
             return;
         }
+        if kind == ClockEventKind::Duck {
+            let layout = Layout::new(self.aspect_ratio());
+            let joining_tanks = matches!(self.active_event, Some(ActiveEvent::Tanks(_)));
+            let seed = if joining_tanks {
+                self.schedule.admit_resident(kind)
+            } else {
+                self.schedule.start(kind)
+            };
+            self.random_afterglow = render::random_afterglow(seed);
+            let mut duck = if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event {
+                if tanks.has_own_terrain() {
+                    let door_y = self
+                        .arena
+                        .world()
+                        .map_or([layout.floor_y; 2], |w| tanks.door_heights(w));
+                    let mut d = events::duck::DuckEvent::new_tanks_visit(layout, seed, door_y);
+                    if let Some(entry_right) = self.duck_entry_right_next {
+                        d.face(if entry_right { -1.0 } else { 1.0 });
+                    }
+                    d
+                } else if let Some(d) = events::duck::DuckEvent::rejoin_visit(
+                    &mut self.arena,
+                    1.0,
+                    self.duck_entry_right_next,
+                ) {
+                    d
+                } else {
+                    let mut d = events::duck::DuckEvent::new_flat_stage(layout, seed);
+                    if let Some(entry_right) = self.duck_entry_right_next {
+                        d.face(if entry_right { -1.0 } else { 1.0 });
+                    }
+                    d
+                }
+            } else {
+                let mut d = if self.duck_flat_stage_next {
+                    events::duck::DuckEvent::new_flat_stage(layout, seed)
+                } else {
+                    events::duck::DuckEvent::new_course(
+                        layout,
+                        seed,
+                        self.config.duck_course_pattern,
+                    )
+                };
+                if let Some(entry_right) = self.duck_entry_right_next {
+                    // Entering from the right means travelling left (`direction = -1.0`);
+                    // entering from the left means travelling right (`direction = +1.0`).
+                    d.face(if entry_right { -1.0 } else { 1.0 });
+                }
+                d
+            };
+            duck.set_visit_id(self.schedule.event_id);
+            duck.select_jump_profile(self.config.duck_jump_profile);
+            duck.select_direct_flap_landing(self.config.duck_direct_flap_landing);
+            if !duck.arena_claimed() {
+                assert!(
+                    !self.arena.holds(arena::Owner::Visit),
+                    "one visit holds the arena at a time"
+                );
+            }
+            self.floor.acquire_visit();
+            self.duck_visit = Some(Box::new(duck));
+            if !joining_tanks {
+                // Admission uses the ordinary cadence/cooldown, but does not hold
+                // the timed-event slot for the actor's entire 35-second visit.
+                self.schedule.finish(kind);
+            }
+            self.sync_event_schedule();
+            return;
+        }
         let seed = self.schedule.start(kind);
         self.random_afterglow = render::random_afterglow(seed);
         if kind == ClockEventKind::Grass && self.config.events.grass && self.ceiling.start(seed) {
@@ -3801,9 +3924,24 @@ impl ClockState {
         }
         let layout = Layout::new(self.aspect_ratio());
         if kind == ClockEventKind::Tanks {
-            match events::tanks::TanksEvent::new(&mut self.arena, layout, self.display, seed) {
+            let result = if let Some(duck) = self.duck_visit.as_deref_mut() {
+                events::tanks::TanksEvent::new_on_duck_terrain(
+                    &mut self.arena,
+                    duck,
+                    layout,
+                    self.display,
+                    seed,
+                )
+            } else {
+                events::tanks::TanksEvent::new(&mut self.arena, layout, self.display, seed)
+            };
+            match result {
                 Ok(event) => {
-                    self.floor.acquire(kind);
+                    if self.duck_visit.is_some() {
+                        self.floor.acquire_visit_event(kind);
+                    } else {
+                        self.floor.acquire(kind);
+                    }
                     self.active_event = Some(ActiveEvent::Tanks(Box::new(event)));
                 }
                 Err(reason) => {
@@ -3811,32 +3949,6 @@ impl ClockState {
                     self.event_notice = Some((reason.notice(), self.schedule.tick + 120));
                 }
             }
-            self.sync_event_schedule();
-            return;
-        }
-        if kind == ClockEventKind::Duck {
-            let mut duck = if self.duck_flat_stage_next {
-                events::duck::DuckEvent::new_flat_stage(layout, seed)
-            } else {
-                events::duck::DuckEvent::new_course(layout, seed, self.config.duck_course_pattern)
-            };
-            if let Some(entry_right) = self.duck_entry_right_next {
-                // Entering from the right means travelling left (`direction = -1.0`);
-                // entering from the left means travelling right (`direction = +1.0`).
-                duck.face(if entry_right { -1.0 } else { 1.0 });
-            }
-            duck.set_visit_id(self.schedule.event_id);
-            duck.select_jump_profile(self.config.duck_jump_profile);
-            duck.select_direct_flap_landing(self.config.duck_direct_flap_landing);
-            assert!(
-                !self.arena.holds(arena::Owner::Visit),
-                "one visit holds the arena at a time"
-            );
-            self.floor.acquire_visit();
-            self.duck_visit = Some(Box::new(duck));
-            // Admission uses the ordinary cadence/cooldown, but does not hold
-            // the timed-event slot for the actor's entire 35-second visit.
-            self.schedule.finish(kind);
             self.sync_event_schedule();
             return;
         }
@@ -4276,6 +4388,22 @@ impl ClockState {
             }
             spider.drive(&mut self.arena, &self.published, events::duck::DT);
         }
+        // Keep a Tanks-joined Duck's side doorways and spawn height aligned
+        // with Tanks' live rising/cratered hills before `duck.pre_step`.
+        if let (Some(ActiveEvent::Tanks(tanks)), Some(duck)) =
+            (&self.active_event, &mut self.duck_visit)
+            && tanks.has_own_terrain()
+            && duck.terrain.uses_tanks_terrain()
+            && let Some(world) = self.arena.world()
+        {
+            let door_y = tanks.door_heights(world);
+            let spawn_x = duck
+                .terrain
+                .render_position(engine_core::Vec2::new(duck.radius * 6.0, 0.0))
+                .x;
+            let spawn_y = Some(tanks.hill_surface_y(world, spawn_x));
+            duck.sync_tanks_terrain(&mut self.arena, door_y, spawn_y);
+        }
         // Water advances once, then the one duck mechanics world samples only
         // the floor or course basins, never runoff held on digit cells.
         let visit = {
@@ -4509,6 +4637,12 @@ impl ClockState {
         }
         if let Some(finished) = shared {
             let finished = self.observe_active_event(layout) || finished;
+            if let Some(ActiveEvent::Tanks(tanks)) = &mut self.active_event
+                && tanks.take_duck_knocked()
+                && let Some(duck) = &mut self.duck_visit
+            {
+                duck.on_blast_knock();
+            }
             self.take_strand(layout);
             if finished {
                 self.finish_event();

@@ -11,7 +11,7 @@ use engine_rapier::{
     terrain::{GrainSeed, GrainShape, RadialImpulse, TerrainGrain, TerrainSpec},
     world::{BodyId, BodyKind, BodyMotion, BodyRole, CollisionGroups, PhysicsId, PhysicsWorld},
 };
-use engine_terrain::{Cell, MaterialId};
+use engine_terrain::{Cell, CellCoord, MaterialId};
 use scenario_scorched_earth::{
     BankStrength, CpuPolicy, FIXED_HZ, FiringRange, SHELL_LIFETIME_TICKS, ScorchedConfig,
     host::{Bounds, Budget, ContactTimes, HostedDuel, Placement, TankState, capture_contacts},
@@ -151,7 +151,7 @@ pub mod wreck;
 pub use damage::MAX_BLOCKS;
 #[cfg(test)]
 use damage::MAX_LOOSE;
-pub use entry::{placement, placement_excluding};
+pub use entry::{placement, placement_excluding, placement_on_duck_terrain};
 pub use rebuild::SUDDEN_DEATH_TICKS;
 pub use survivor::{MAX_SURVIVOR_BODIES, PARTING_TICKS, REBUILD_BY_TICKS};
 pub use wreck::{BLOW_UP_TICKS, MAX_PIECE_COLLIDERS, MAX_PIECES};
@@ -222,7 +222,9 @@ pub struct TanksEvent {
     damage: damage::Damage,
     /// The CPUs' names, as Scorched Earth's CPU button shows them.
     cpu: [&'static str; 2],
-    ground: BodyId,
+    /// Tanks' own chunked dirt hills, or `None` when fighting directly on a
+    /// visiting Duck's course platforms.
+    ground: Option<BodyId>,
     spawn: [(BodyId, BodyMotion); 2],
     /// Each tank's bodies with their offsets from its hull, which the beam
     /// carries together: the hull and its two sprung wheels.
@@ -236,6 +238,8 @@ pub struct TanksEvent {
     /// What the duel's contact charges took this tick: nothing on a tick
     /// the duel does not step.
     contact_times: ContactTimes,
+    /// Latched when a shell hit or radial blast knocked the live Duck this tick.
+    duck_knocked: bool,
 }
 
 impl TanksEvent {
@@ -323,7 +327,7 @@ impl TanksEvent {
             digits,
             damage,
             cpu,
-            ground,
+            ground: Some(ground),
             spawn,
             parts,
             departure: Vec::new(),
@@ -333,7 +337,117 @@ impl TanksEvent {
             retired_tank_mass: 0.0,
             entry_failure: None,
             contact_times: ContactTimes::default(),
+            duck_knocked: false,
         })
+    }
+
+    /// Starts a Tanks duel directly on an active Duck visit's course platforms:
+    /// skips raising dirt hills, leases the Duck's arena terrain so the
+    /// platforms outlive the Duck if it leaves mid-fight, and beams both tanks
+    /// straight down onto clear flat shelves below the standing digits.
+    pub(crate) fn new_on_duck_terrain(
+        arena: &mut ClockArena,
+        duck: &mut crate::events::duck::DuckEvent,
+        layout: Layout,
+        display: crate::digits::DisplaySnapshot,
+        seed: u64,
+    ) -> Result<Self, Unavailable> {
+        let mut owners = arena.owners().to_vec();
+        if !owners.contains(&Owner::Visit) {
+            owners.push(Owner::Visit);
+        }
+        owners.push(OWNER);
+        arena.admit(&owners)?;
+        let place =
+            placement_on_duck_terrain(layout, arena.world(), &duck.terrain, Some(seed), &[])
+                .ok_or(Unavailable::Placement)?;
+        let shape = if seed & 1 == 0 {
+            GrainShape::Round
+        } else {
+            GrainShape::Hexagon
+        };
+        duck.claim_arena(arena, ClockEventKind::Tanks);
+        let world = arena
+            .held_mut(OWNER)
+            .expect("Tanks holds the leased duck arena");
+        capture_contacts(world);
+        let config = config(shape, seed);
+        let cpu = [config.cpu_label(0), config.cpu_label(1)];
+        let mut duel = match HostedDuel::attach(world, config, seed, place) {
+            Ok(duel) => duel,
+            Err(_) => {
+                crate::events::duck::end_lease(Some(duck), arena, ClockEventKind::Tanks);
+                return Err(Unavailable::Capacity);
+            }
+        };
+        duel.set_firing(false);
+        duel.set_driving(false);
+        duel.set_ground_strikers(canonical::TANKS_CELLS);
+        let scale = duel.placement().scale;
+        let spawn = duel.tanks(world).map(|tank| (tank.body, tank.motion));
+        let parts: [Vec<(BodyId, Vec2)>; 2] = std::array::from_fn(|slot| {
+            let hull = spawn[slot].1.position;
+            duel.tank_bodies(slot)
+                .map(|body| {
+                    let motion = world.motion(body).expect("a tank's body");
+                    (body, motion.position - hull)
+                })
+                .collect()
+        });
+        let damage = damage::Damage::new(seed, layout.pitch);
+        let mut digits = digits::Solids::default();
+        digits.synchronize(world, layout, display, damage.standing());
+        let event = Self {
+            seed,
+            tick: 0,
+            phase: EventPhase::BeamDown,
+            phase_tick: 0,
+            duel,
+            converted: Vec::new(),
+            wreck: wreck::Wreck::new(seed, scale, shape),
+            survivors: survivor::Survivors::new(seed, scale),
+            rebuild: None,
+            strand: None,
+            result: None,
+            combat_ticks: 0,
+            fire_opened: None,
+            face_hits: 0,
+            layout,
+            with_digits: true,
+            digits,
+            damage,
+            cpu,
+            ground: None,
+            spawn,
+            parts,
+            departure: Vec::new(),
+            beam_up_rise: 0.0,
+            withdrawal: 0.0,
+            final_health: None,
+            retired_tank_mass: 0.0,
+            entry_failure: None,
+            contact_times: ContactTimes::default(),
+            duck_knocked: false,
+        };
+        for (slot, (_, motion)) in event.spawn.into_iter().enumerate() {
+            let hull = Vec2::new(motion.position.x, event.beam_down_start(slot));
+            for &(body, offset) in &event.parts[slot] {
+                world.set_body_kind(body, BodyKind::KinematicPosition, false);
+                world.set_pose(body, hull + offset, motion.angle, false);
+                world.set_velocity(body, Vec2::ZERO, 0.0, false);
+            }
+        }
+        Ok(event)
+    }
+
+    /// True when this duel brought its own chunked dirt hills; false when it
+    /// is fighting on an existing Duck visit's course platforms.
+    pub fn has_own_terrain(&self) -> bool {
+        self.ground.is_some()
+    }
+
+    pub(crate) fn take_duck_knocked(&mut self) -> bool {
+        std::mem::take(&mut self.duck_knocked)
     }
 
     /// Constructs a combat-ready `TanksEvent` directly on Clock's seeded hills,
@@ -411,7 +525,7 @@ impl TanksEvent {
             digits,
             damage,
             cpu,
-            ground,
+            ground: Some(ground),
             spawn,
             parts,
             departure: Vec::new(),
@@ -421,6 +535,7 @@ impl TanksEvent {
             retired_tank_mass: 0.0,
             entry_failure: None,
             contact_times: ContactTimes::default(),
+            duck_knocked: false,
         })
     }
 
@@ -523,7 +638,11 @@ impl TanksEvent {
                 ]
             })
             .collect();
-        let excluded = [digits::BODY, self.ground.entity];
+        let mut excluded = Vec::with_capacity(2);
+        excluded.push(digits::BODY);
+        if let Some(ground) = self.ground {
+            excluded.push(ground.entity);
+        }
         let obstacles = world.current_polygon_obstacles(
             Vec2::ZERO,
             0.0,
@@ -581,12 +700,14 @@ impl TanksEvent {
         let scale = self.duel.placement().scale;
         match self.phase {
             EventPhase::Raising => {
-                let t = (self.phase_tick + 1) as f32 / RAISE_TICKS as f32;
-                world.set_next_kinematic_pose(
-                    self.ground,
-                    self.duel.placement().origin - Vec2::Y * (18.0 * scale * (1.0 - t)),
-                    0.0,
-                );
+                if let Some(ground) = self.ground {
+                    let t = (self.phase_tick + 1) as f32 / RAISE_TICKS as f32;
+                    world.set_next_kinematic_pose(
+                        ground,
+                        self.duel.placement().origin - Vec2::Y * (18.0 * scale * (1.0 - t)),
+                        0.0,
+                    );
+                }
             }
             EventPhase::BeamDown => {
                 let t = (self.phase_tick + 1) as f32 / BEAM_DOWN_TICKS as f32;
@@ -706,6 +827,15 @@ impl TanksEvent {
                     impact.collider.entity,
                     scale,
                 );
+                if knock_duck_from_impact(
+                    world,
+                    impact.point,
+                    impact.velocity,
+                    impact.collider.entity,
+                    scale,
+                ) {
+                    self.duck_knocked = true;
+                }
             }
         }
         if self.allows_face_breakup() {
@@ -764,8 +894,10 @@ impl TanksEvent {
         self.phase_tick += 1;
         match self.phase {
             EventPhase::Raising if self.phase_tick == RAISE_TICKS => {
-                world.set_body_kind(self.ground, BodyKind::Fixed, false);
-                world.set_velocity(self.ground, Vec2::ZERO, 0.0, false);
+                if let Some(ground) = self.ground {
+                    world.set_body_kind(ground, BodyKind::Fixed, false);
+                    world.set_velocity(ground, Vec2::ZERO, 0.0, false);
+                }
                 for (slot, (_, motion)) in self.spawn.into_iter().enumerate() {
                     let hull = Vec2::new(motion.position.x, self.beam_down_start(slot));
                     for &(body, offset) in &self.parts[slot] {
@@ -799,6 +931,9 @@ impl TanksEvent {
                 }
             }
             EventPhase::Fighting => {
+                // On Duck platform courses, a tank knocked off a ledge into a
+                // pit retires once it falls below the room so the duel resolves.
+                self.retire_fallen_tanks(world);
                 // A sudden death runs on its own clock.
                 let over = match &mut self.rebuild {
                     Some(rebuild) if rebuild.reopened => {
@@ -828,7 +963,12 @@ impl TanksEvent {
                     }
                 }
             }
-            EventPhase::FinishingShots if self.duel.active_shells() == 0 => self.resolve(world),
+            EventPhase::FinishingShots => {
+                self.retire_fallen_tanks(world);
+                if self.duel.active_shells() == 0 {
+                    self.resolve(world);
+                }
+            }
             EventPhase::BlowingUp => {
                 let ending = self.phase_tick == BLOW_UP_TICKS;
                 let winner = self.winner(world);
@@ -927,6 +1067,26 @@ impl TanksEvent {
         if RANGE.holds((right - left).abs()) || self.combat_ticks >= OPENING_TICKS {
             self.duel.set_firing(true);
             self.fire_opened = Some(self.combat_ticks);
+        }
+    }
+
+    fn retire_fallen_tanks(&mut self, world: &mut PhysicsWorld) {
+        if self.ground.is_some() {
+            return;
+        }
+        let fallen: Vec<(usize, TankState)> = self
+            .duel
+            .tanks(world)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, tank)| {
+                tank.present
+                    && tank.health > 0.0
+                    && tank.motion.position.y < self.layout.bounds_min.y - 4.0
+            })
+            .collect();
+        for (slot, tank) in fallen {
+            self.break_tank(world, slot, tank);
         }
     }
 
@@ -1242,7 +1402,11 @@ impl TanksEvent {
         self.enter(EventPhase::Withdrawing);
     }
 
-    pub fn release(&mut self, arena: &mut ClockArena) {
+    pub fn release(
+        &mut self,
+        player: Option<&mut crate::events::duck::DuckEvent>,
+        arena: &mut ClockArena,
+    ) {
         if let Some(world) = arena.held_mut(OWNER) {
             self.digits.release(world);
             self.damage.release(world);
@@ -1251,7 +1415,82 @@ impl TanksEvent {
             self.duel.retire(world);
         }
         self.converted.clear();
-        arena.release(OWNER);
+        if self.ground.is_none() {
+            crate::events::duck::end_lease(player, arena, ClockEventKind::Tanks);
+        } else {
+            arena.release(OWNER);
+            if let Some(duck) = player
+                && duck.terrain.uses_tanks_terrain()
+            {
+                duck.leave_tanks_terrain(arena);
+            }
+        }
+    }
+
+    /// Joins a player Duck directly onto Tanks' live raised hills (when Tanks
+    /// owns its own terrain). When Tanks leased a Duck course, `rejoin_arena`
+    /// handles the vacant course instead.
+    pub(crate) fn join_player(
+        &self,
+        arena: &ClockArena,
+        layout: Layout,
+        seed: u64,
+        session: u64,
+        seat: u8,
+    ) -> Option<Box<crate::events::duck::DuckEvent>> {
+        if self.ground.is_none() {
+            return None;
+        }
+        let world = arena.world()?;
+        let door_y = self.door_heights(world);
+        Some(Box::new(crate::events::duck::DuckEvent::new_tanks_player(
+            layout, seed, session, seat, door_y,
+        )))
+    }
+
+    /// Exact live hill surface height at world `x` from Tanks' terrain grid
+    /// (immune to tanks, ducks, debris, or flaps passing over `x`).
+    pub(crate) fn hill_surface_y(&self, world: &PhysicsWorld, x: f32) -> f32 {
+        let floor_y = self.layout.floor_y;
+        let Some(ground) = self.ground else {
+            return floor_y;
+        };
+        let Some(field) = self.duel.terrain().first() else {
+            return floor_y;
+        };
+        let Some(pose) = world.motion(ground) else {
+            return floor_y;
+        };
+        let cell_size = field.terrain.cell_size();
+        let width = field.terrain.width() as i32;
+        let height = field.terrain.height() as i32;
+        let local_x = x - pose.position.x;
+        let cx = ((local_x / cell_size) + width as f32 * 0.5).floor() as i32;
+        if !(0..width).contains(&cx) {
+            return floor_y;
+        }
+        let top_y = (0..height).rev().find_map(|cy| {
+            let coord = CellCoord::new(cx, cy);
+            field.terrain.cell(coord).and_then(|c| {
+                (c.material != MaterialId::VOID)
+                    .then(|| pose.position.y + field.terrain.cell_center(coord).y + 0.5 * cell_size)
+            })
+        });
+        top_y.unwrap_or(floor_y).max(floor_y)
+    }
+
+    /// Live `[left_door_y, right_door_y]` doorway floor heights anchored to
+    /// the hill tops at the room's inner frame edges, clamped below the digits.
+    pub(crate) fn door_heights(&self, world: &PhysicsWorld) -> [f32; 2] {
+        let max_door_y = (digits::bottom(self.layout) - 6.5).max(self.layout.floor_y);
+        let left_x = self.layout.bounds_min.x + self.layout.frame_width + 1.0;
+        let right_x = self.layout.bounds_max.x - self.layout.frame_width - 1.0;
+        [
+            self.hill_surface_y(world, left_x)
+                .clamp(self.layout.floor_y, max_door_y),
+            self.hill_surface_y(world, right_x)
+                .clamp(self.layout.floor_y, max_door_y),
+        ]
     }
 
     /// The surfaces of the digits the shells have damaged, and of the cells
@@ -1297,6 +1536,23 @@ impl TanksEvent {
         }
     }
 
+    /// Walkable ground/hill height at world `x` for ground-actor navigation
+    /// targets (`clock.duck` and `clock.tank:*`), immune to actors standing
+    /// over `x` so director `floor(x)` leases never lose their target on
+    /// arrival or sustained dwell.
+    pub(crate) fn navigation_ground_y_at(&self, world: &PhysicsWorld, x: f32) -> Option<f32> {
+        let min_x = self.layout.bounds_min.x + self.layout.frame_width;
+        let max_x = self.layout.bounds_max.x - self.layout.frame_width;
+        if !(min_x..=max_x).contains(&x) {
+            return None;
+        }
+        if self.ground.is_some() {
+            Some(self.hill_surface_y(world, x))
+        } else {
+            None
+        }
+    }
+
     /// Live terrain/floor surface height at world `x` during a Tanks duel, or
     /// `None` if `x` is outside the room, blocked by a tank, or leaves too
     /// little headroom under the digits for a crow to stand.
@@ -1327,8 +1583,12 @@ impl TanksEvent {
                 ..Default::default()
             },
         )?;
-        let on_ground = hit.collider.entity == self.ground.entity
-            || canonical::ARENA_FLOOR.contains(&hit.collider.entity.value());
+        let on_ground = self
+            .ground
+            .is_some_and(|ground| hit.collider.entity == ground.entity)
+            || canonical::ARENA_FLOOR.contains(&hit.collider.entity.value())
+            || canonical::COURSE.contains(&hit.collider.entity.value())
+            || canonical::HURDLES.contains(&hit.collider.entity.value());
         let headroom = self.layout.pitch * 0.9;
         (on_ground && hit.distance >= headroom).then_some(hit.point.y)
     }
@@ -1451,6 +1711,51 @@ fn knock_crows_from_impact(
         }
         .apply(world, nearby);
     }
+}
+
+/// Direct cannon shell knockback on a tough Clock Duck, in the duel's units.
+const DUCK_DIRECT_KNOCK_SPEED: f32 = 22.0;
+/// Reach and peak gust speed of a nearby shell blast on a Clock Duck.
+const DUCK_BLAST_REACH: f32 = 10.0;
+const DUCK_BLAST_SPEED: f32 = 18.0;
+
+/// Knocks a live Duck (scripted, C3, or player) when a tank shell hits it
+/// directly or bursts nearby. Ducks are tough and invulnerable, so a shell
+/// sends them tumbling across the hills or platforms before they land again.
+/// Returns true if the Duck received an impulse this tick.
+fn knock_duck_from_impact(
+    world: &mut PhysicsWorld,
+    point: Vec2,
+    shell_velocity: Vec2,
+    hit_entity: PhysicsId,
+    scale: f32,
+) -> bool {
+    let duck_entity = PhysicsId::new(canonical::DUCK.start);
+    let body = BodyId::new(duck_entity, BodyRole::PRIMARY);
+    let Some(motion) = world.motion(body) else {
+        return false;
+    };
+    if hit_entity == duck_entity {
+        let along = if shell_velocity.length_squared() > 1e-6 {
+            shell_velocity.normalized()
+        } else {
+            Vec2::X
+        };
+        let dir = Vec2::new(along.x * 0.80, along.y.max(0.0) * 0.40 + 0.60).normalized();
+        world.apply_velocity_delta(body, dir * (DUCK_DIRECT_KNOCK_SPEED * scale), true);
+        return true;
+    }
+    let reach = DUCK_BLAST_REACH * scale;
+    let delta = motion.position - point;
+    let dist = delta.length();
+    if dist < reach {
+        let falloff = 1.0 - dist / reach;
+        let away = if dist > 1e-4 { delta / dist } else { Vec2::Y };
+        let dir = Vec2::new(away.x * 0.75, away.y.max(0.0) * 0.45 + 0.55).normalized();
+        world.apply_velocity_delta(body, dir * (DUCK_BLAST_SPEED * scale * falloff), true);
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]

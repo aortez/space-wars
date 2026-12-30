@@ -170,3 +170,130 @@ pub fn placement_excluding(
     };
     Some(place)
 }
+
+/// Below-face tank placement directly onto an active Duck visit's course
+/// platforms (`no_terrain = true`). Scans left and right halves for flat,
+/// continuous platform footing below the standing digits with clear beam-down
+/// lanes; returns `None` when the Duck's current course has no suitable landing
+/// shelves so Tanks cleanly skips/waits for this run.
+pub fn placement_on_duck_terrain(
+    layout: Layout,
+    world: Option<&PhysicsWorld>,
+    duck_terrain: &crate::events::duck::ArenaTerrain,
+    _seed: Option<u64>,
+    outgoing: &[PhysicsId],
+) -> Option<Placement> {
+    let scale = 1.0;
+    let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
+    let face_bottom = super::digits::bottom(layout);
+    if layout.pitch * 160.0 < layout.room_height() || face_bottom <= layout.floor_y + 4.0 * scale {
+        return None;
+    }
+    let terrain_width = (width / (0.5 * scale)).ceil() as u32 + 2;
+    if terrain_width > scenario_scorched_earth::host::MAX_TERRAIN_WIDTH {
+        return None;
+    }
+    let half = BEAM_HALF_WIDTH * scale + 0.01;
+    let left_edge = (layout.bounds_min.x + layout.frame_width + half).max(layout.face_origin.x);
+    let meridiem_left = layout.face_origin.x + 28.0 * layout.pitch - half;
+    let right_edge = (layout.bounds_max.x - layout.frame_width - half).min(meridiem_left);
+    let hull_offset = (super::rebuild::RESTS + 0.25) * scale;
+    let landing_ceiling = face_bottom
+        - (hull_offset + (super::rebuild::ABOVE_HULL + super::BEAM_FACE_MARGIN) * scale);
+    let mut excluded = excluded(world, outgoing);
+    if let Some(w) = world {
+        excluded.extend(w.entity_ids().filter(|id| {
+            let v = id.value();
+            canonical::DUCK.contains(&v)
+                || canonical::FLAPS.contains(&v)
+                || canonical::ENTRANCE_WALL.contains(&v)
+                || canonical::FAR_WALL.contains(&v)
+        }));
+    }
+    let duck_x = world
+        .and_then(|w| {
+            w.motion(BodyId::new(
+                PhysicsId::new(canonical::DUCK.start),
+                BodyRole::PRIMARY,
+            ))
+        })
+        .map(|m| m.position.x);
+
+    let check_site = |x: f32, avoid_duck: bool| -> Option<f32> {
+        if avoid_duck && duck_x.is_some_and(|dx| (x - dx).abs() < half + 2.0) {
+            return None;
+        }
+        let samples = [-half, -half * 0.5, 0.0, half * 0.5, half];
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for offset in samples {
+            let y = duck_terrain.support_at(x + offset)?;
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        if max_y - min_y > 0.15 || max_y > landing_ceiling {
+            return None;
+        }
+        let corridor_bottom = max_y + 0.15;
+        let corridor_top = face_bottom - 0.1;
+        if corridor_top <= corridor_bottom {
+            return None;
+        }
+        let clear = world.is_none_or(|w| {
+            w.current_cuboid_is_clear(
+                Vec2::new(x, (corridor_bottom + corridor_top) * 0.5),
+                0.0,
+                Vec2::new(half, (corridor_top - corridor_bottom) * 0.5),
+                CollisionGroups::ALL,
+                &excluded,
+            )
+        });
+        clear.then_some(max_y)
+    };
+
+    let find_slot = |low: f32, high: f32, preferred: f32| -> Option<(f32, f32)> {
+        if high < low {
+            return None;
+        }
+        let target = preferred.clamp(low, high);
+        let step = 1.0 * scale;
+        let max_steps = ((high - low) / step).ceil() as usize + 1;
+        for avoid_duck in [true, false] {
+            if let Some(y) = check_site(target, avoid_duck) {
+                return Some((target, y));
+            }
+            for offset in 1..=max_steps {
+                let delta = offset as f32 * step;
+                for candidate in [target - delta, target + delta] {
+                    if (low..=high).contains(&candidate)
+                        && let Some(y) = check_site(candidate, avoid_duck)
+                    {
+                        return Some((candidate, y));
+                    }
+                }
+            }
+        }
+        None
+    };
+
+    let (left_x, left_y) = find_slot(left_edge, -6.0 * scale, -LANDING_X * scale)?;
+    let (right_x, right_y) = find_slot(6.0 * scale, right_edge, LANDING_X * scale)?;
+
+    let mut place = Placement::new(canonical::TANKS, BUDGET);
+    place.scale = scale;
+    place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);
+    place.terrain_width = terrain_width;
+    place.no_terrain = true;
+    place.spawn_x = [left_x / scale, right_x / scale];
+    place.spawn_y = Some([
+        (left_y + hull_offset - place.origin.y) / scale,
+        (right_y + hull_offset - place.origin.y) / scale,
+    ]);
+    place.reserved_grains = 2 * DIRT_PER_TANK;
+    let edge = terrain_width as f32 * 0.25 + 5.0;
+    place.bounds = Bounds {
+        min: Vec2::new(-edge, -40.0),
+        max: Vec2::new(edge, (layout.canopy_y - place.origin.y) / scale),
+    };
+    Some(place)
+}

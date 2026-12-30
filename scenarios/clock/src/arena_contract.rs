@@ -1135,20 +1135,32 @@ fn arena_contract_the_crow_comes_and_goes_in_room_of_its_own() {
     assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
     keep(&mut state, 10, "crow joined Tanks");
 
-    // Duck visits still cannot share Tanks' arena.
-    assert!(state.event_blocked_by_tanks(ClockEventKind::Duck));
+    // Duck visits share Tanks' arena too, while Spider remains excluded.
+    assert!(!state.event_blocked_by_tanks(ClockEventKind::Duck));
+    assert!(state.event_blocked_by_tanks(ClockEventKind::Spider));
     assert_eq!(
         state
             .arena
             .admissible(&[Owner::Event(ClockEventKind::Tanks), Owner::Visit]),
+        Ok(())
+    );
+    assert_eq!(
+        state
+            .arena
+            .admissible(&[Owner::Event(ClockEventKind::Tanks), Owner::Spider]),
         Err(Unavailable::Capacity)
     );
-    state.preview_event(ClockEventKind::Duck);
-    assert!(state.duck_state().is_none());
+    state.preview_event(ClockEventKind::Spider);
+    assert!(state.spider_state().is_none());
     assert_eq!(
         state.event_notice.map(|(notice, _)| notice),
         Some("Tanks is using the arena")
     );
+    state.preview_event(ClockEventKind::Duck);
+    assert!(state.duck_state().is_some());
+    keep(&mut state, 10, "duck joined Tanks");
+    assert!(state.arena.holds(Owner::Visit));
+    assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
 }
 
 /// The 4:1 strip, 242 m wide. Every view from 5:9 to 9:4 is 136 m wide, so
@@ -1581,15 +1593,16 @@ fn arena_contract_a_run_can_start_with_its_fixtures() {
             "{ball:?} at rest on the closed floor: {at:?}"
         );
     }
-    // Beside a visit, the two leave no room for the largest events, nor for
-    // the spider, whose room is Meltdown's. Tanks and the chess board find
-    // no safe place among the balls and the visit.
+    // Beside a visit, the two leave no room for the largest events (including
+    // Tanks and the spider), while the chess board and evergreen find no safe
+    // place among the balls and the visit.
     state.preview_event(ClockEventKind::Duck);
     keep(&mut state, 1, "the visit claiming the arena");
     for kind in ClockEventKind::ALL {
         let largest = matches!(
             kind,
-            ClockEventKind::Snow
+            ClockEventKind::Tanks
+                | ClockEventKind::Snow
                 | ClockEventKind::Aquarium
                 | ClockEventKind::Explosion
                 | ClockEventKind::Coins
@@ -1598,10 +1611,7 @@ fn arena_contract_a_run_can_start_with_its_fixtures() {
         );
         assert_eq!(
             state.event_blocked_by_arena(kind),
-            if matches!(
-                kind,
-                ClockEventKind::Tanks | ClockEventKind::Chess | ClockEventKind::Evergreen
-            ) {
+            if matches!(kind, ClockEventKind::Chess | ClockEventKind::Evergreen) {
                 Some(Unavailable::Placement)
             } else {
                 largest.then_some(Unavailable::Capacity)
