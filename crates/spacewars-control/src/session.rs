@@ -407,22 +407,30 @@ impl StageSessionRequest {
     pub fn schema_guide() -> serde_json::Value {
         serde_json::json!({
             "schema_version": STAGE_SESSION_SCHEMA_VERSION,
-            "transport": "JSON-lines over stdin/stdout via `engine-client --stage-session` (one JSON request per line -> one JSON response per line).",
             "ops": [
-                "start: { op: 'start', title, subtitle?, scenario?='clock', seed?=42, width?=1280, height?=720, fps?=30, max_duration_seconds?=180, title_card_seconds?=2.5, clock?, initial_brains?, narration?, snapshot_dir?, snapshot?=false }",
-                "cue: { op: 'cue', beat? | beats?, snapshot?=false } — applies StageBeat(s) atomically at the current frozen tick (rolls back cleanly if any beat fails).",
-                "step: { op: 'step', ticks? | seconds? | until? (+ timeout_seconds?=15, label?), snapshot?=false } — advances the simulation and freezes again; `until` timeouts return ok=true with condition_matched=false so you can inspect and adapt or rewind.",
-                "snapshot: { op: 'snapshot' } — renders the current frozen frame (including bubbles, spotlights, and subtitle bar) to PNG without advancing ticks.",
-                "state: { op: 'state' } — inspects current tick, SceneState, saved lease aliases, bookmarks, and recorded history without advancing ticks.",
-                "bookmark: { op: 'bookmark', name } — saves a named time-travel checkpoint at the exact current tick and history entry count.",
-                "rewind: { op: 'rewind', back_ticks? | back_seconds? | to_tick? | to_seconds? | to_bookmark? | undo_entries?, snapshot?=false } — time-travels deterministically via fast silent replay from tick 0 using cached TTS audio.",
-                "finish: { op: 'finish', output?, film_dir?, overwrite?=false, save_script? } — renders the surviving timeline in one clean pass into an atomic H.264/AAC MP4 outside Git repos (keeps the session open for further retakes until `close`).",
-                "close: { op: 'close' } — exits the session cleanly and removes temporary files."
+                "start: { op:'start', title, subtitle?, scenario?='clock', seed?=42, width?=1280, height?=720, fps?=30, max_duration_seconds?=180, title_card_seconds?=2.5, clock?, initial_brains?, narration?, snapshot?=false }",
+                "cue: { op:'cue', beat?|beats?, snapshot?=false } — atomic beats at current tick",
+                "step: { op:'step', ticks?|seconds?|until?(wait.condition, e.g. {actor_present:'clock.duck'} or {lease_ref:'k',lease_status:'arrived'}, +timeout_seconds?=15,label?), snapshot?=false } — timeout -> ok=true, condition_matched=false",
+                "snapshot: { op:'snapshot' } — render frozen PNG",
+                "state: { op:'state' } — inspect tick, scene (actors/coords/bounds/leases), bookmarks, history",
+                "bookmark: { op:'bookmark', name } — save checkpoint",
+                "rewind: { op:'rewind', back_ticks?|back_seconds?|to_tick?|to_seconds?|to_bookmark?|undo_entries?, snapshot?=false } — <1s replay",
+                "finish: { op:'finish' } — render MP4 (keeps session open until close)",
+                "close: { op:'close' } — exit & clean temp files"
             ],
+            "clock_config": "start.clock?: { time?:'HH:MM:SS' (default '20:00:00'; '00:00:00'=midnight), date?:'YYYY-MM-DD', time_format?:'12-hour'|'24-hour', show_date?:bool, theme?:'auto'|'normal'|'christmas', lamps?:'steady'|'lively' }",
             "workflow_tips": [
-                "World time is completely frozen between calls — think as long as needed without simulation drift.",
-                "Save a bookmark before risky physics, C3 brain swaps, or comedic timing experiments so you can rewind and try Take 2 in <1s.",
-                "Pass snapshot=true on key beats/steps (or call op='snapshot') to visually inspect the rendered PNG before deciding your next cue or step length."
+                "World time stays frozen between calls. sim_seconds=sim time, video_seconds=includes title card, audio_drain_seconds=cumulative video-time watermark where scheduled audio ends.",
+                "Bookmark before risky stunts/timing beats to rewind in <1s; pass snapshot=true on key beats/steps."
+            ],
+            "example_cues": [
+                {"op": "start", "title": "Midnight Stage", "scenario": "clock", "clock": {"time": "00:00:00"}, "snapshot": true},
+                {"op": "cue", "beats": [
+                    {"type": "direct", "actor": "clock.duck", "goal": {"directive": "go_to", "target": {"kind": "floor", "x": -10}, "arrival_radius": 1.5, "ttl_ms": 20000}, "save_lease_as": "duck_mark"},
+                    {"type": "direct", "actor": "clock.crow:0", "goal": {"directive": "perch", "target": {"kind": "digit", "slot": 2}, "face": {"kind": "actor", "id": "clock.duck"}, "ttl_ms": 25000}},
+                    {"type": "direct", "actor": "clock.lamp:left", "goal": {"directive": "follow", "target": {"kind": "actor", "id": "clock.duck"}, "narrow": 0.85, "brightness": 1.15, "ttl_ms": 25000}}
+                ]},
+                {"op": "step", "until": {"lease_ref": "duck_mark", "lease_status": "arrived"}, "timeout_seconds": 10.0, "snapshot": true}
             ]
         })
     }

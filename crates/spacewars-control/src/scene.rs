@@ -333,9 +333,11 @@ impl fmt::Display for DirectorExitSide {
     }
 }
 
+const DIRECTOR_TARGET_HINT: &str = "valid DirectorTarget JSON: {\"kind\":\"floor\",\"x\":0}, {\"kind\":\"digit\",\"slot\":0}, {\"kind\":\"actor\",\"id\":\"clock.duck\"}, {\"kind\":\"point\",\"pos\":[x,y]}, {\"kind\":\"exit\",\"side\":\"left\"|\"right\"|\"auto\"}, {\"kind\":\"planet\",\"id\":0}, {\"kind\":\"nearest_unowned_planet\"}, {\"kind\":\"self\"} (or shorthand strings like \"floor(0)\", \"actor(clock.duck)\", \"digit(2)\", \"self\")";
+
 /// Semantic or world-coordinate target resolved every 60 Hz tick by the host.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DirectorTarget {
     Point {
         pos: [f32; 2],
@@ -360,6 +362,69 @@ pub enum DirectorTarget {
     },
     #[serde(rename = "self")]
     SelfPos,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum DirectorTargetTagged {
+    Point {
+        pos: [f32; 2],
+    },
+    Floor {
+        x: f32,
+    },
+    Actor {
+        id: String,
+    },
+    Planet {
+        id: usize,
+    },
+    NearestUnownedPlanet,
+    Digit {
+        slot: usize,
+    },
+    Exit {
+        side: DirectorExitSide,
+    },
+    #[serde(rename = "self")]
+    SelfPos,
+}
+
+impl From<DirectorTargetTagged> for DirectorTarget {
+    fn from(value: DirectorTargetTagged) -> Self {
+        match value {
+            DirectorTargetTagged::Point { pos } => Self::Point { pos },
+            DirectorTargetTagged::Floor { x } => Self::Floor { x },
+            DirectorTargetTagged::Actor { id } => Self::Actor { id },
+            DirectorTargetTagged::Planet { id } => Self::Planet { id },
+            DirectorTargetTagged::NearestUnownedPlanet => Self::NearestUnownedPlanet,
+            DirectorTargetTagged::Digit { slot } => Self::Digit { slot },
+            DirectorTargetTagged::Exit { side } => Self::Exit { side },
+            DirectorTargetTagged::SelfPos => Self::SelfPos,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DirectorTarget {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::String(raw) => Self::parse(&raw).map_err(|error| {
+                serde::de::Error::custom(format!("{error}; {DIRECTOR_TARGET_HINT}"))
+            }),
+            serde_json::Value::Object(_) => serde_json::from_value::<DirectorTargetTagged>(value)
+                .map(Self::from)
+                .map_err(|error| {
+                    serde::de::Error::custom(format!("{error}; {DIRECTOR_TARGET_HINT}"))
+                }),
+            _ => Err(serde::de::Error::custom(format!(
+                "expected DirectorTarget object or shorthand string; {DIRECTOR_TARGET_HINT}"
+            ))),
+        }
+    }
 }
 
 impl DirectorTarget {
@@ -538,8 +603,7 @@ fn parse_xy(raw: &str) -> Result<[f32; 2], String> {
 }
 
 /// Leased high-level executive goal sent to an actor's 60 Hz controller.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DirectorGoal {
     pub directive: DirectorDirective,
     pub target: DirectorTarget,
@@ -564,6 +628,60 @@ pub struct DirectorGoal {
     /// Optional spotlight brightness (`0.0..=1.2`, for `clock.lamp:*`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectorGoalWire {
+    directive: DirectorDirective,
+    #[serde(default)]
+    target: Option<DirectorTarget>,
+    #[serde(default = "default_director_ttl_ms")]
+    ttl_ms: u32,
+    #[serde(default)]
+    weapons_free: Option<bool>,
+    #[serde(default)]
+    arrival_radius: Option<f32>,
+    #[serde(default)]
+    stand_off: Option<f32>,
+    #[serde(default)]
+    face: Option<DirectorTarget>,
+    #[serde(default)]
+    emote: Option<DirectorEmote>,
+    #[serde(default)]
+    narrow: Option<f32>,
+    #[serde(default)]
+    brightness: Option<f32>,
+}
+
+impl<'de> Deserialize<'de> for DirectorGoal {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = DirectorGoalWire::deserialize(deserializer)?;
+        let target = match wire.target {
+            Some(target) => target,
+            None => wire.directive.default_target().ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "directive {:?} requires `target`; {DIRECTOR_TARGET_HINT}",
+                    wire.directive.as_str()
+                ))
+            })?,
+        };
+        Ok(Self {
+            directive: wire.directive,
+            target,
+            ttl_ms: wire.ttl_ms,
+            weapons_free: wire.weapons_free,
+            arrival_radius: wire.arrival_radius,
+            stand_off: wire.stand_off,
+            face: wire.face,
+            emote: wire.emote,
+            narrow: wire.narrow,
+            brightness: wire.brightness,
+        })
+    }
 }
 
 fn default_director_ttl_ms() -> u32 {
@@ -2232,6 +2350,85 @@ mod tests {
             }
             .matches(&renewed),
             "historical completed lease #7 must not satisfy status-only wait when lease #8 is active"
+        );
+    }
+
+    #[test]
+    fn director_target_and_goal_json_accept_shorthand_defaults_and_give_hints() {
+        // Canonical tagged JSON objects and shorthand strings deserialize identically.
+        assert_eq!(
+            serde_json::from_str::<DirectorTarget>(r#"{"kind":"floor","x":-12}"#).unwrap(),
+            DirectorTarget::Floor { x: -12.0 }
+        );
+        assert_eq!(
+            serde_json::from_str::<DirectorTarget>(r#""floor(-12)""#).unwrap(),
+            DirectorTarget::Floor { x: -12.0 }
+        );
+        assert_eq!(
+            serde_json::from_str::<DirectorTarget>(r#""actor(clock.duck)""#).unwrap(),
+            DirectorTarget::Actor {
+                id: "clock.duck".into()
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<DirectorTarget>(r#""digit(2)""#).unwrap(),
+            DirectorTarget::Digit { slot: 2 }
+        );
+        assert_eq!(
+            serde_json::from_str::<DirectorTarget>(r#""point(1.5, -2.5)""#).unwrap(),
+            DirectorTarget::Point { pos: [1.5, -2.5] }
+        );
+        assert_eq!(
+            serde_json::from_str::<DirectorTarget>(r#""exit(left)""#).unwrap(),
+            DirectorTarget::Exit {
+                side: DirectorExitSide::Left
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<DirectorTarget>(r#""self""#).unwrap(),
+            DirectorTarget::SelfPos
+        );
+
+        // Directives with natural defaults accept omitted `target`.
+        let hold: DirectorGoal =
+            serde_json::from_str(r#"{"directive":"hold","ttl_ms":6000}"#).unwrap();
+        assert_eq!(hold.target, DirectorTarget::SelfPos);
+        let emote: DirectorGoal = serde_json::from_str(
+            r#"{"directive":"emote","emote":"hop","face":"actor(clock.crow:0)"}"#,
+        )
+        .unwrap();
+        assert_eq!(emote.target, DirectorTarget::SelfPos);
+        assert_eq!(
+            emote.face,
+            Some(DirectorTarget::Actor {
+                id: "clock.crow:0".into()
+            })
+        );
+        let exit: DirectorGoal = serde_json::from_str(r#"{"directive":"exit"}"#).unwrap();
+        assert_eq!(
+            exit.target,
+            DirectorTarget::Exit {
+                side: DirectorExitSide::Auto
+            }
+        );
+
+        // Directives without a default target reject omission with a helpful target hint.
+        let missing = serde_json::from_str::<DirectorGoal>(r#"{"directive":"go_to"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("go_to"), "unexpected error: {missing}");
+        assert!(
+            missing.contains(r#"{"kind":"floor","x":0}"#),
+            "expected valid DirectorTarget hint in: {missing}"
+        );
+
+        // Malformed object targets include valid tagged-object examples in the error.
+        let bad_point = serde_json::from_str::<DirectorTarget>(r#"{"kind":"point","x":0,"y":0}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            bad_point.contains(r#"{"kind":"point","pos":[x,y]}"#),
+            "expected point target hint in: {bad_point}"
         );
     }
 }

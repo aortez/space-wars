@@ -2179,20 +2179,22 @@ impl StagePlayScript {
             "beats": [
                 "caption: { type, text, voice?, rate_wpm?, wait?=true, hold_seconds? }",
                 "trigger: { type, event, crow_count?(1..=4), flat_stage?(duck), entry_side?(left|right, duck) }",
-                "direct: { type, actor, goal: { directive, target, ttl_ms?, weapons_free?, arrival_radius?, stand_off?, face?, emote?, narrow?, brightness? }, save_lease_as? }",
+                "direct: { type, actor, goal: { directive, target?, ttl_ms?(100..=300000), weapons_free?, arrival_radius?, stand_off?, face?, emote?, narrow?, brightness? }, save_lease_as? }",
                 "say: { type, actor, text, ttl_ms?=4000, style?=\"speech\"|\"thought\"|\"shout\", voice?, rate_wpm?, wait?=false, hold_seconds? }",
                 "clear: { type, actor? }",
                 "brain: { type, actor, brain }",
-                "wait: { type, condition: { all?, any?, actor?, actor_present?, actor_absent?, lease_ref?, lease_status?, posture?, controller?, brain?, event_kind?, event_idle?, clock_lifecycle?, clock_phase?, planet_id?, planet_owner?, match_over? }, timeout_seconds?=20.0, label? }",
+                "wait: { type, condition: { all?, any?, actor?, actor_present?:'<id>', actor_absent?:'<id>', lease_ref?, lease_status?, posture?, controller?, brain?, event_kind?, event_idle?:bool, clock_lifecycle?, clock_phase?, planet_id?, planet_owner?, match_over?:bool }, timeout_seconds?=20.0, label? }",
                 "hold: { type, seconds }",
                 "parallel: { type, beats: [trigger|direct|say|clear|brain] }"
             ],
             "pacing_rules": [
-                "Never put sequential dialogue turns back-to-back without pacing: set wait=true on standalone say beats (which holds for the turn and clears that bubble cleanly before the next speaker), or place a hold beat (typically 2.0-3.5s) after a parallel { direct + say } beat before the next speaker replies.",
-                "Use parallel with two silent say beats only when deliberate simultaneous crosstalk is intended.",
-                "Keep actor leases alive across multi-beat acts (long ttl_ms or renewed perch/hold leases) so native autonomy does not wander actors off their marks mid-scene.",
-                "Optional say.voice speaks character bubbles aloud (accepts installed Piper voice names or 'espeak:<voice>' such as 'espeak:en-us+f3') without replacing the bottom narrator subtitle bar, synchronizing bubble visibility with the spoken audio interval."
+                "Pace dialogue turns: set wait=true on standalone say beats (holds & clears bubble before next speaker), or add a hold beat (2-3.5s) after parallel {direct + say}.",
+                "Use parallel with silent say beats only for deliberate crosstalk.",
+                "Keep leases alive across multi-beat acts (ttl_ms up to 300000, e.g. 90000-180000 for dialogue scenes, or renew perch/hold leases) so native autonomy does not wander actors off mark.",
+                "say.voice is optional: omitting it makes a SILENT bubble (wait=true holds for hold_seconds or ttl_ms). Setting say.voice (Piper voice name or 'espeak:<voice>', e.g. 'espeak:en-us+f3', 'espeak:en-gb+m3') speaks aloud and holds for spoken duration + pad without replacing bottom narrator subtitles."
             ],
+            "directives": DirectorDirective::ALL.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
+            "emotes": DirectorEmote::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
             "director_targets": [
                 "{ kind: \"point\", pos: [x, y] }",
                 "{ kind: \"floor\", x }",
@@ -2201,37 +2203,34 @@ impl StagePlayScript {
                 "{ kind: \"nearest_unowned_planet\" }",
                 "{ kind: \"digit\", slot: 0..3 }",
                 "{ kind: \"exit\", side: \"left\"|\"right\"|\"auto\" }",
-                "{ kind: \"self\" }"
+                "{ kind: \"self\" }",
+                "Shorthand strings also accepted: \"floor(0)\", \"actor(clock.duck)\", \"digit(2)\", \"point(x,y)\", \"exit(left)\", \"self\". Target optional on hold/emote/exit/land_on/board_ship/exit_ship."
             ],
             "clock_time_formats": ["12-hour", "24-hour"],
             "valid_lease_statuses": VALID_LEASE_STATUSES,
             "scenario_guides": {
                 "clock": {
                     "actors": ["clock.duck", "clock.crow:0..3", "clock.tank:0..1", "clock.lamp:left", "clock.lamp:right"],
-                    "scale": "Aspect-dependent arena (roughly x in -68..68 m at 16:9; digits span roughly y in -18..18 m). Inspect arena_bounds, floor_y, and digits in live scene state for exact bounds.",
+                    "scale": "x in ~-68..68 m (16:9), floor_y ~-32.2 m, digit perches y ~17.6 m (slots 0..3). Inspect state.scene for exact coords.",
                     "tips": [
-                        "Co-stage duck + crow with parallel trigger beats (flat_stage: true on duck) and wait on actor_present.",
-                        "Use floor(x) for grounded duck marks AND to land crows right on the floor beside the duck, digit(0..3) for crow perches, exit(left|right|auto) for departures, and clock.lamp:left|right with follow/narrow/brightness for spotlights.",
-                        "For synchronized dances, combine floor(x) marks (arrival_radius ~1.0-1.5 m), face flips, emote beats (hop, dive, flap, look), and aerial crow cross-overs between floor(x) and digit(0..3).",
-                        "Keep goal.ttl_ms >= wait.timeout_seconds * 1000 (with margin) whenever waiting on lease_status='arrived', and keep perch/hold TTLs long enough across dialogue beats so actors stay on mark."
+                        "Co-stage duck + crow via parallel triggers (flat_stage: true on duck, crow_count: 1..4) and wait on actor_present. Other timed Clock events (rain, snow, tanks, falling) run standalone, not overlaid on duck+crow.",
+                        "Use floor(x) for duck marks AND landing crows on the floor, digit(0..3) for crow perches, actor(id) for follow/peck/face, exit(left|right|auto) to leave, and hold (long ttl_ms) to pin actors during dialogue.",
+                        "Spotlights (clock.lamp:left|right): directive='follow' on actor('clock.duck') or floor(x)/digit(slot); narrow=0.7..1.0 tightens beam (0.0=wide glow); brightness=1.0..1.2 (0.0=blackout).",
+                        "Dances: combine floor(x) marks (arrival_radius ~1-1.5m), face flips, emotes (hop, dive, flap, look), and crow cross-overs. C3 `brain` swaps keep position and obey active leases. Keep goal.ttl_ms >= wait.timeout_seconds*1000."
                     ]
                 },
                 "spacewars": {
                     "actors": ["spacewars.ship:0", "spacewars.ship:1", "spacewars.pilot:0", "spacewars.pilot:1"],
-                    "scale": "Orbital star system spanning hundreds of meters centered at (universe_radius, universe_radius), NOT (0, 0). Ships spawn slightly above unowned home planets and settle into posture='landed' after ~15-20 ticks.",
+                    "scale": "Star system centered at (universe_radius, universe_radius); ships settle to posture='landed' in ~20 ticks.",
                     "tips": [
-                        "Prefer semantic targets (actor('spacewars.ship:1') with follow or escort and optional goal.stand_off, planet(id), or nearest_unowned_planet) over guessing raw point([x, y]) coordinates.",
-                        "Wait for posture='landed' if an opening beat depends on starting landed. Because home planets start unowned until a pilot claims them, land_on nearest_unowned_planet keeps a ship on its starting planet; target the other ship or another planet(id) to launch into space.",
-                        "Supported ship/pilot directives include land_on, follow, escort, engage, hold, exit_ship, board_ship, and go_to (stand_off is an optional numeric field on goal, not a directive).",
-                        "Give orbital moves generous ttl_ms (15000..=30000) and arrival_radius (15..=40 m), or pace flyby dialogue with hold beats; always keep goal.ttl_ms >= wait.timeout_seconds * 1000 (with margin) when waiting on arrival."
+                        "Use semantic targets: actor('spacewars.ship:1') with follow/escort (+ optional stand_off), planet(id), or nearest_unowned_planet (home planets start unowned, so target another ship/planet to launch).",
+                        "Directives: land_on, follow, escort, engage, hold, exit_ship, board_ship, go_to. Use ttl_ms 15000..30000 and arrival_radius 15..40m."
                     ]
                 },
                 "spaceling-lab": {
                     "actors": ["spaceling_lab.spaceling"],
-                    "scale": "Single-actor canonical-meter physics lab.",
-                    "tips": [
-                        "Supports go_to, follow, hold, say, and brain swaps."
-                    ]
+                    "scale": "Single-actor canonical-meter lab.",
+                    "tips": ["Supports go_to, follow, hold, say, and brain swaps."]
                 }
             },
             "example": Self::example_clock_play(),

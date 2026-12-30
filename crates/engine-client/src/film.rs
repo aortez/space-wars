@@ -166,9 +166,20 @@ fn build_stage_session_schema_json(options: &Options) -> serde_json::Value {
     let mut guide = StageSessionRequest::schema_guide();
     let film_guide = build_film_schema_json(options);
     if let Some(obj) = guide.as_object_mut() {
-        obj.insert("available_tts".into(), film_guide["available_tts"].clone());
-        obj.insert("beats".into(), film_guide["beats"].clone());
-        obj.insert("pacing_rules".into(), film_guide["pacing_rules"].clone());
+        for key in [
+            "available_tts",
+            "beats",
+            "directives",
+            "emotes",
+            "director_targets",
+            "valid_lease_statuses",
+            "pacing_rules",
+            "scenario_guides",
+        ] {
+            if let Some(value) = film_guide.get(key) {
+                obj.insert(key.into(), value.clone());
+            }
+        }
     }
     guide
 }
@@ -456,5 +467,38 @@ mod tests {
         assert!(tts["piper_available"].is_boolean());
         assert!(tts["piper_voices"].is_array());
         assert_eq!(tts["espeak_prefix_example"], "espeak:en-us+f3");
+    }
+
+    #[test]
+    fn stage_session_schema_includes_targets_guides_and_stays_compact() {
+        let opts = Options {
+            film_tts: Some(audio::FilmTtsBackend::Espeak),
+            ..Default::default()
+        };
+        let schema = build_stage_session_schema_json(&opts);
+        for key in [
+            "ops",
+            "beats",
+            "directives",
+            "emotes",
+            "director_targets",
+            "valid_lease_statuses",
+            "clock_config",
+            "pacing_rules",
+            "scenario_guides",
+            "example_cues",
+            "available_tts",
+        ] {
+            assert!(
+                schema.get(key).is_some(),
+                "stage session schema missing key {key:?}"
+            );
+        }
+        let compact = serde_json::to_string(&schema).unwrap();
+        assert!(
+            compact.len() <= 6800,
+            "compact stage session schema grew too large ({} bytes > 6800); keep under single-call LLM tool budget",
+            compact.len()
+        );
     }
 }
