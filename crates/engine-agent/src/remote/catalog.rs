@@ -590,12 +590,51 @@ pub fn continuous_progress_percent_from_terms(
     terms: [f64; 6],
     partial_cap_fraction: f64,
 ) -> f64 {
-    let cases_usize =
-        crate::creature_task::scored_case_count(task, cases, tier, auto_curriculum).max(1);
-    let cases = cases_usize as f64;
+    let cases = crate::creature_task::scored_case_count(task, cases, tier, auto_curriculum);
+    let legs = expected_legs_per_visit(task, tier, case_mix, auto_curriculum);
+    progress_percent(task, cases, legs, terms, partial_cap_fraction)
+}
+
+/// Review scores aggregate the earlier tiers without recording individual
+/// course lengths. Estimate the scale using the same distribution as
+/// `curriculum_slot_tier`: a single review samples any earlier tier, while
+/// multiple reviews reserve the first slot for the preceding tier.
+pub fn continuous_review_progress_percent(
+    task: CreatureTask,
+    tier: u8,
+    review_slots: usize,
+    terms: [f64; 6],
+    partial_cap_fraction: f64,
+) -> Option<f64> {
+    if tier == 0 || review_slots == 0 {
+        return None;
+    }
+    let legs = |t| expected_legs_per_visit(task, Some(t), &[], true);
+    let mean = |end| (0..end).map(legs).sum::<f64>() / f64::from(end);
+    let expected = if tier > 1 && review_slots > 1 {
+        (legs(tier - 1) + (review_slots - 1) as f64 * mean(tier - 1)) / review_slots as f64
+    } else {
+        mean(tier)
+    };
+    Some(progress_percent(
+        task,
+        review_slots,
+        expected,
+        terms,
+        partial_cap_fraction,
+    ))
+}
+
+fn progress_percent(
+    task: CreatureTask,
+    cases: usize,
+    legs_per_visit: f64,
+    terms: [f64; 6],
+    partial_cap_fraction: f64,
+) -> f64 {
+    let cases = cases.max(1) as f64;
     let exits = terms[0].clamp(0.0, cases);
     let non_exit = (cases - exits).max(0.0);
-    let legs_per_visit = expected_legs_per_visit(task, tier, case_mix, auto_curriculum);
     let (crossings, progress_milli) = if task == CreatureTask::NesFalling {
         (
             (terms[1] - exits * legs_per_visit).max(0.0),

@@ -785,6 +785,41 @@ fn merged_for_tier<'a>(
     duck_recipe::merged(scores.chunks(2).map(|pair| [pair[0], pair[1]]))
 }
 
+/// Paired visits and required clears on each side before the separate
+/// graduation exam. The trainer and training display use the same counts.
+#[derive(Debug, Clone, Copy)]
+pub struct CurriculumThresholds {
+    pub primary_slots: usize,
+    pub review_slots: usize,
+    pub primary_needed: u32,
+    pub review_needed: u32,
+}
+
+impl CurriculumThresholds {
+    pub fn new(task: CreatureTask, tier: u8, cases_per_generation: usize) -> Self {
+        let cases = creature_task::effective_curriculum_cases(task, tier, cases_per_generation);
+        let primary_slots = creature_task::curriculum_primary_slots(tier, cases);
+        let review_slots = cases.saturating_sub(primary_slots);
+        Self {
+            primary_slots,
+            review_slots,
+            primary_needed: (primary_slots * 3).div_ceil(4) as u32,
+            review_needed: review_slots.div_ceil(2) as u32,
+        }
+    }
+
+    pub fn primary_met(self, fitness: &Fitness) -> bool {
+        fitness.worse.exits >= self.primary_needed
+    }
+
+    pub fn review_met(self, fitness: &Fitness) -> bool {
+        self.review_slots == 0
+            || fitness
+                .review
+                .is_some_and(|review| review.worse.exits >= self.review_needed)
+    }
+}
+
 /// True when `fitness` meets both the active primary-tier exit threshold
 /// (>= 75% worse-door primary exits) and earlier-tier review retention
 /// (>= 50% worse-door review exits when review slots are present).
@@ -794,16 +829,8 @@ fn meets_curriculum_grad_threshold(
     tier: u8,
     cases_per_generation: usize,
 ) -> bool {
-    let eff_cases = creature_task::effective_curriculum_cases(task, tier, cases_per_generation);
-    let primary_slots = creature_task::curriculum_primary_slots(tier, eff_cases);
-    let review_slots = eff_cases.saturating_sub(primary_slots);
-    let primary_needed = (primary_slots * 3).div_ceil(4) as u32;
-    let review_needed = review_slots.div_ceil(2) as u32;
-    fitness.worse.exits >= primary_needed
-        && (review_slots == 0
-            || fitness
-                .review
-                .is_some_and(|review| review.worse.exits >= review_needed))
+    let thresholds = CurriculumThresholds::new(task, tier, cases_per_generation);
+    thresholds.primary_met(&fitness) && thresholds.review_met(&fitness)
 }
 
 /// Index of the protected exploratory ("wild") island when running multiple

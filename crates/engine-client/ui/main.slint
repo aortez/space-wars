@@ -33,6 +33,9 @@ export struct DuckOutput {
 export struct DuckScoreTerm { name: string, value: string, fraction: float }
 export struct DuckMixMarker { fraction: float, label: string }
 export struct DuckLegendItem { label: string, color: color, dot: bool }
+export struct DuckChartStatus {
+    stage: string, status: string, primary: string, review: string, progress: string, tip: string,
+}
 export struct DuckActiveChipRow { label: string, run-name: string, is-live: bool, is-selected: bool, is-paused: bool, can-select: bool }
 export struct TrainingPoint { best: float, median: float }
 
@@ -1169,6 +1172,7 @@ export component MainWindow inherits Window {
     in property <string> duck-door-exits;
     in property <string> duck-chart-range;
     in property <string> duck-chart-title: "Progress";
+    in property <DuckChartStatus> duck-chart-status;
     in property <string> duck-chart-view-label: "Progress";
     in property <string> duck-chart-sub-label;
     in property <string> duck-chart-scope-label: "All";
@@ -4254,7 +4258,13 @@ export component MainWindow inherits Window {
         if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-inspect < 0: Rectangle {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
             chart-card := Rectangle {
-                property <bool> two-row-legend: self.width < 410px && root.duck-chart-legend.length > 5;
+                property <bool> two-row-legend: (self.width < 410px && root.duck-chart-legend.length > 5)
+                    || (self.width < 330px && root.duck-chart-legend.length == 5);
+                property <bool> has-status: root.duck-chart-status.status != "";
+                property <bool> compact-status: self.has-status && self.width < 640px;
+                property <length> status-height: !self.has-status ? 0px : root.duck-xl ? 24px : root.duck-wide ? 20px : 17px;
+                property <length> status-size: root.duck-xl ? 13px : root.duck-wide ? 11.5px : 10px;
+                property <string> status-text: (self.width >= 340px ? root.duck-chart-status.stage + " · " : "") + root.duck-chart-status.status;
                 x: 0px; y: 0px; width: root.duck-wide ? (parent.width - 12px) / 2 : parent.width;
                 height: root.duck-wide ? parent.height : parent.height * 0.48 - 4px;
                 background: #101e2b; border-radius: 6px;
@@ -4262,8 +4272,9 @@ export component MainWindow inherits Window {
                     x: 10px; y: 3px; width: parent.width - 16px; height: 27px; spacing: 5px;
                     Text {
                         horizontal-stretch: 1;
-                        text: root.duck-chart-title;
-                        color: #eef4f6; font-size: root.duck-xl ? 18px : root.duck-wide ? 17px : 13px;
+                        text: chart-card.compact-status ? chart-card.status-text : root.duck-chart-title;
+                        color: #eef4f6;
+                        font-size: chart-card.compact-status ? (root.duck-wide ? 14px : 11px) : root.duck-xl ? 18px : root.duck-wide ? 17px : 13px;
                         font-weight: 600; vertical-alignment: center; overflow: elide;
                     }
                     MenuButton {
@@ -4279,8 +4290,35 @@ export component MainWindow inherits Window {
                         activated => { root.training-command("training.duck.term"); }
                     }
                 }
+                if chart-card.has-status: Rectangle {
+                    x: 11px; y: 30px; width: parent.width - 22px; height: chart-card.status-height;
+                    HorizontalLayout {
+                        spacing: root.duck-xl ? 18px : root.duck-wide ? 12px : 7px;
+                        if !chart-card.compact-status: Text {
+                            text: chart-card.status-text; color: #eef4f6;
+                            font-size: chart-card.status-size; font-weight: 600; vertical-alignment: center;
+                        }
+                        Text {
+                            text: (root.duck-wide ? "Champ " : "") + root.duck-chart-status.primary
+                                + (chart-card.width >= 460px ? " cleared" : "");
+                            color: #f4c676; font-size: chart-card.status-size; vertical-alignment: center; overflow: elide;
+                        }
+                        if root.duck-chart-status.review != "": Text {
+                            text: "Review " + root.duck-chart-status.review
+                                + (root.duck-chart-status.progress == "" ? ""
+                                    : (chart-card.width >= 460px ? " cleared · " : " · ") + root.duck-chart-status.progress
+                                        + (root.duck-wide ? " reached" : ""));
+                            color: #d3a8ff; font-size: chart-card.status-size; vertical-alignment: center; overflow: elide;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    TouchArea {
+                        changed has-hover => { root.duck-hover-tip = self.has-hover ? root.duck-chart-status.tip : ""; }
+                    }
+                }
                 Rectangle {
-                    x: 11px; y: 35px; width: parent.width - 22px; height: max(1px, parent.height - (chart-card.two-row-legend ? 77px : 61px));
+                    x: 11px; y: 35px + chart-card.status-height; width: parent.width - 22px;
+                    height: max(1px, parent.height - chart-card.status-height - (chart-card.two-row-legend ? 77px : 61px));
                     background: #0b1520; clip: true;
                     if root.training-points.length > 0 && !root.duck-chart-zero: Text {
                         x: 0px; y: 0px; width: 30px; height: 16px; text: root.duck-plot-top;

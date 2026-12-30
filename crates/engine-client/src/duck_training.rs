@@ -19,11 +19,12 @@ use backend::RunSource;
 use best_showcase::{BestShowcaseCache, BestSource};
 use engine_agent::{
     creature_task::{self, CreatureCase},
-    duck_recipe::PATTERNS,
+    duck_recipe::{Fitness, PATTERNS},
     remote::{QueueSnapshot, RemoteEvent, RemoteRunState, RunCardSummary, RunSeedSource},
     trainer::{
-        Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, MAX_GENERATIONS,
-        Mutation, MutationArm, Phase, Replay, RunSeedMode, Trainer, TrainerConfig,
+        Champion, CurriculumThresholds, EditOutcome, GenerationBehavior, GenerationSummary,
+        LatestVisit, MAX_GENERATIONS, Mutation, MutationArm, Phase, Replay, RunSeedMode, Trainer,
+        TrainerConfig,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
@@ -234,7 +235,7 @@ struct Trend {
     tier: Option<u8>,
     graduated_to: Option<u8>,
     auto_curriculum: bool,
-    champion_worse_exits: u32,
+    champion: Fitness,
     /// A robust check made the generation's leader champion.
     promoted: bool,
     behavior: Option<GenerationBehavior>,
@@ -274,7 +275,7 @@ impl Trend {
             tier: r.curriculum_tier,
             graduated_to: r.curriculum_graduation.as_ref().map(|g| g.to_tier),
             auto_curriculum: r.config.auto_curriculum,
-            champion_worse_exits: r.champion.fitness.worse.exits,
+            champion: r.champion.fitness,
             promoted: r.robust.as_ref().is_some_and(|check| check.promoted),
             behavior: r.behavior,
             mutation_arms,
@@ -452,9 +453,9 @@ struct View {
     last_elapsed_seconds: f64,
     last_mutation: Option<Mutation>,
     last_curriculum_tier: Option<u8>,
-    /// `(tier, cases_per_generation, worse_exits)` for the champion's valid 2D
+    /// `(tier, cases_per_generation, fitness)` for the champion's valid
     /// tier baseline (including automatic graduation re-baselining).
-    champ_tier_baseline: Option<(u8, usize, u32)>,
+    champ_tier_baseline: Option<(u8, usize, Fitness)>,
     last_behavior: Option<GenerationBehavior>,
     chart_view: plot::ChartView,
     behavior_group: plot::BehaviorGroup,
@@ -2186,6 +2187,7 @@ impl View {
         self.chart_scope = plot::ChartScope::All;
         self.stop_armed_until = None;
         w.set_duck_chart_view_label(self.chart_view.label().into());
+        w.set_duck_chart_status(Default::default());
         w.set_duck_chart_sub_label("".into());
         w.set_duck_chart_terms_active(false);
         w.set_duck_chart_scope_label(self.chart_scope.label().into());
@@ -2345,14 +2347,14 @@ impl View {
             self.champ_tier_baseline = Some((
                 grad.to_tier,
                 record.config.cases_per_generation,
-                grad.rebaselined.worse.exits,
+                grad.rebaselined,
             ));
         } else if let Some(tier) = record.curriculum_tier {
             self.last_curriculum_tier = Some(tier);
             self.champ_tier_baseline = Some((
                 tier,
                 record.config.cases_per_generation,
-                record.champion.fitness.worse.exits,
+                record.champion.fitness,
             ));
         } else {
             self.last_curriculum_tier = None;
@@ -3090,6 +3092,13 @@ impl View {
             _ => "",
         };
         w.set_duck_chart_title(self.chart_view.title(w.get_duck_wide()).into());
+        w.set_duck_chart_status(
+            scoped
+                .last()
+                .filter(|_| self.chart_view == plot::ChartView::Progress)
+                .and_then(plot::progress_status)
+                .unwrap_or_default(),
+        );
         w.set_duck_chart_view_label(self.chart_view.label().into());
         w.set_duck_chart_sub_label(sub_label.into());
         w.set_duck_chart_terms_active(self.chart_view == plot::ChartView::Terms);
@@ -3787,7 +3796,7 @@ fn phase_badge(
 fn curriculum_badge(
     config: &TrainerConfig,
     active_tier: Option<u8>,
-    baseline: Option<(u8, usize, u32)>,
+    baseline: Option<(u8, usize, Fitness)>,
 ) -> String {
     let task = config.task;
     let prefix = match task {
@@ -3814,21 +3823,23 @@ fn curriculum_badge(
         if tier >= max_tier {
             return format!("{prefix} Auto · T{tier} {name} (max)");
         }
-        if let Some((base_tier, base_cases, champ_worse_exits)) = baseline
+        if let Some((base_tier, base_cases, fitness)) = baseline
             && base_tier == tier
             && base_cases == config.cases_per_generation
         {
-            let primary_slots = engine_agent::creature_task::curriculum_primary_slots_for_task(
-                task,
-                tier,
-                config.cases_per_generation,
-            );
-            let threshold = (primary_slots * 3).div_ceil(4) as u32;
-            return format!(
-                "{prefix} Auto · T{tier} {name} ({}/{threshold}→T{})",
-                champ_worse_exits.min(threshold),
-                tier + 1
-            );
+            let gate = CurriculumThresholds::new(task, tier, base_cases);
+            let next = tier + 1;
+            let remaining = if !gate.primary_met(&fitness) {
+                format!(
+                    "{}/{} for T{next}",
+                    fitness.worse.exits, gate.primary_needed
+                )
+            } else if !gate.review_met(&fitness) {
+                format!("review blocks T{next}")
+            } else {
+                format!("T{next} exam required")
+            };
+            return format!("{prefix} Auto · T{tier} {name} ({remaining})");
         }
         return format!("{prefix} Auto · T{tier} {name}");
     }
@@ -4665,7 +4676,7 @@ fn apply_worker_config(config: &mut TrainerConfig, wc: WorkerConfig) {
 mod tests {
     use super::*;
     use engine_agent::{
-        duck_recipe::{Fitness, Score},
+        duck_recipe::Score,
         trainer::{ArmStats, Champion, MutationStats, Phase},
     };
     use slint::{ComponentHandle, Model};
@@ -4938,25 +4949,32 @@ mod tests {
         assert_eq!(curriculum_badge(&cfg, None, None), "");
 
         let auto_2d = TrainerConfig::curriculum_2d();
+        let baseline = Fitness {
+            worse: Score {
+                exits: 2,
+                ..Score::default()
+            },
+            ..Fitness::default()
+        };
         assert_eq!(
             curriculum_badge(&auto_2d, Some(0), None),
             "2D Auto · T0 Steps"
         );
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(0), Some((0, 6, 2))),
-            "2D Auto · T0 Steps (2/5→T1)"
+            curriculum_badge(&auto_2d, Some(0), Some((0, 6, baseline))),
+            "2D Auto · T0 Steps (2/5 for T1)"
         );
         // Mismatched tier or case count suppresses stale exit progress.
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(1), Some((0, 6, 3))),
+            curriculum_badge(&auto_2d, Some(1), Some((0, 6, baseline))),
             "2D Auto · T1 Overhangs"
         );
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(0), Some((0, 4, 2))),
+            curriculum_badge(&auto_2d, Some(0), Some((0, 4, baseline))),
             "2D Auto · T0 Steps"
         );
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(4), Some((4, 6, 6))),
+            curriculum_badge(&auto_2d, Some(4), Some((4, 6, baseline))),
             "2D Auto · T4 Dense 2D (max)"
         );
     }
@@ -5063,6 +5081,44 @@ mod tests {
             RemoteRegistry::load(std::path::Path::new("/nonexistent-test-dir"), false),
         );
         (w, view)
+    }
+
+    #[test]
+    fn saved_champion_drives_review_badge_and_only_the_progress_view() {
+        let (w, mut view) = make_test_view();
+        let mut summary = summary_with_worse(Score::default(), [[0, 2], [0, 2]]);
+        summary.config = TrainerConfig::nes_smb(None);
+        summary.curriculum_tier = Some(1);
+        let score = Score {
+            exits: 2,
+            ..Score::default()
+        };
+        summary.champion.fitness = Fitness {
+            worse: score,
+            better: score,
+            review: Some(engine_agent::duck_recipe::ScorePair::default()),
+        };
+        view.reset(&w, summary.config.clone());
+        view.apply_summary(&summary);
+        view.set_history(vec![summary]);
+        view.publish(&w);
+        assert_eq!(
+            w.get_duck_curriculum_badge(),
+            "SMB Auto · T1 1-2 (review blocks T2)"
+        );
+        assert_eq!(w.get_duck_chart_status().status, "Blocked by review");
+        assert_eq!(
+            w.get_duck_chart_legend().row_data(1).unwrap().label,
+            "Review"
+        );
+        view.chart_view = plot::ChartView::Doors;
+        view.chart(&w);
+        assert!(w.get_duck_chart_status().status.is_empty());
+        assert!(
+            w.get_duck_chart_legend()
+                .iter()
+                .all(|l| l.label != "Review")
+        );
     }
 
     #[test]
@@ -5224,7 +5280,10 @@ mod tests {
         view.publish(&w);
         assert!(w.get_duck_is_2d());
         assert_eq!(w.get_duck_terms().row_data(1).unwrap().name, "Waypoints");
-        assert_eq!(w.get_duck_curriculum_badge(), "2D Auto · T0 Steps (1/3→T1)");
+        assert_eq!(
+            w.get_duck_curriculum_badge(),
+            "2D Auto · T0 Steps (1/3 for T1)"
+        );
 
         // Automatic graduation preserves the rebaselined exit count on T1.
         let mut grad_summary = gen2_summary.clone();
@@ -5249,7 +5308,7 @@ mod tests {
         view.publish(&w);
         assert_eq!(
             w.get_duck_curriculum_badge(),
-            "2D Auto · T1 Overhangs (2/3→T2)"
+            "2D Auto · T1 Overhangs (2/3 for T2)"
         );
     }
 
@@ -5486,7 +5545,7 @@ mod tests {
         w.set_duck_job(true);
         w.set_training_status_code("pause_requested".into());
         w.set_training_status("Pausing after this generation".into());
-        w.set_duck_curriculum_badge("2D Auto · T1 Overhangs (2/3→T2)".into());
+        w.set_duck_curriculum_badge("2D Auto · T1 Overhangs (2/3 for T2)".into());
         w.set_duck_phase_badge("Stuck 23g · mut 500 · 17s/gen".into());
         w.set_duck_phase_tone(2);
         w.set_duck_system_visible(true);

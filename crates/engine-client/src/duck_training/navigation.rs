@@ -1076,10 +1076,10 @@ fn focus_tip(w: &MainWindow, id: &str) -> &'static str {
             "Race the champion side by side against the scripted bot"
         }
         "training.duck.chart_view" => {
-            "Cycle chart mode (Progress, Outcomes, Exits, Behavior, Score)"
+            "Cycle Progress, Doors, Behavior, Mutation and Terms. Review shows the champion’s progress on earlier tiers."
         }
         "training.duck.term" => "Cycle the highlighted metric group on the training chart",
-        "training.duck.chart_scope" => "Toggle chart zoom between Recent generations and Full run",
+        "training.duck.chart_scope" => "Show the full run, current tier or last 100 generations",
         "training.duck.runs.filter" => {
             "Filter trainings by status or organism (All, Active, Duck, Crow, Tank)"
         }
