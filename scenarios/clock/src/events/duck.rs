@@ -545,6 +545,12 @@ impl DuckEvent {
                     BodyRole::PRIMARY,
                 ))
                 .is_some()
+                || world
+                    .motion(BodyId::new(
+                        PhysicsId::new(canonical::FAR_WALL.start),
+                        BodyRole::PRIMARY,
+                    ))
+                    .is_some()
             {
                 self.sync_room_walls(world);
             }
@@ -552,11 +558,11 @@ impl DuckEvent {
     }
 
     /// Called when a Tanks shell hit or blast knocks the Duck so an active
-    /// ledge hang releases immediately instead of pinning it against the blow.
+    /// ledge hang releases via the normal disrupted-release path (preserving
+    /// stamina, catch/release counters, cooldown, rearm requirement, and
+    /// physical velocity).
     pub(crate) fn on_blast_knock(&mut self) {
-        if self.ledge_attached() {
-            self.reset_ledge();
-        }
+        self.disrupt_ledge();
     }
 
     /// World Y height of the Duck's exit doorway floor (`door_floor` at the
@@ -1649,7 +1655,6 @@ impl DuckEvent {
         // brain lease never leaves an invisible wall behind the open door flap.
         if self.phase == EventPhase::Exiting
             && self.exit_visible()
-            && (self.player.is_some() || self.terrain.uses_tanks_terrain())
             && !self.uses_portals()
             && let Some(world) = arena.held_mut(Owner::Visit)
         {

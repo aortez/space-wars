@@ -924,23 +924,7 @@ impl TanksEvent {
             EventPhase::Fighting => {
                 // On Duck platform courses, a tank knocked off a ledge into a
                 // pit retires once it falls below the room so the duel resolves.
-                if self.ground.is_none() {
-                    let fallen: Vec<usize> = self
-                        .duel
-                        .tanks(world)
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(_, tank)| {
-                            tank.present
-                                && tank.health > 0.0
-                                && tank.motion.position.y < self.layout.bounds_min.y - 4.0
-                        })
-                        .map(|(slot, _)| slot)
-                        .collect();
-                    for slot in fallen {
-                        let _ = self.duel.retire_tank(world, slot);
-                    }
-                }
+                self.retire_fallen_tanks(world);
                 // A sudden death runs on its own clock.
                 let over = match &mut self.rebuild {
                     Some(rebuild) if rebuild.reopened => {
@@ -970,7 +954,12 @@ impl TanksEvent {
                     }
                 }
             }
-            EventPhase::FinishingShots if self.duel.active_shells() == 0 => self.resolve(world),
+            EventPhase::FinishingShots => {
+                self.retire_fallen_tanks(world);
+                if self.duel.active_shells() == 0 {
+                    self.resolve(world);
+                }
+            }
             EventPhase::BlowingUp => {
                 let ending = self.phase_tick == BLOW_UP_TICKS;
                 let winner = self.winner(world);
@@ -1069,6 +1058,26 @@ impl TanksEvent {
         if RANGE.holds((right - left).abs()) || self.combat_ticks >= OPENING_TICKS {
             self.duel.set_firing(true);
             self.fire_opened = Some(self.combat_ticks);
+        }
+    }
+
+    fn retire_fallen_tanks(&mut self, world: &mut PhysicsWorld) {
+        if self.ground.is_some() {
+            return;
+        }
+        let fallen: Vec<(usize, TankState)> = self
+            .duel
+            .tanks(world)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, tank)| {
+                tank.present
+                    && tank.health > 0.0
+                    && tank.motion.position.y < self.layout.bounds_min.y - 4.0
+            })
+            .collect();
+        for (slot, tank) in fallen {
+            self.break_tank(world, slot, tank);
         }
     }
 
@@ -1515,6 +1524,23 @@ impl TanksEvent {
     pub(crate) fn clear_crow_perches(&mut self, arena: &mut ClockArena) {
         if let Some(world) = arena.held_mut(OWNER) {
             self.digits.clear_crow_perches(world);
+        }
+    }
+
+    /// Walkable ground/hill height at world `x` for ground-actor navigation
+    /// targets (`clock.duck` and `clock.tank:*`), immune to actors standing
+    /// over `x` so director `floor(x)` leases never lose their target on
+    /// arrival or sustained dwell.
+    pub(crate) fn navigation_ground_y_at(&self, world: &PhysicsWorld, x: f32) -> Option<f32> {
+        let min_x = self.layout.bounds_min.x + self.layout.frame_width;
+        let max_x = self.layout.bounds_max.x - self.layout.frame_width;
+        if !(min_x..=max_x).contains(&x) {
+            return None;
+        }
+        if self.ground.is_some() {
+            Some(self.hill_surface_y(world, x))
+        } else {
+            None
         }
     }
 

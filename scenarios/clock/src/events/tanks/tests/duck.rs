@@ -368,13 +368,20 @@ fn direct_shell_hit_and_blast_knock_tough_duck_without_harm_or_unpriced_contacts
     );
 
     // 3. Drop the Duck directly onto tank 0's hull and let them collide:
-    //    physical bounce, zero armor damage to tank 0, zero unpriced contacts!
+    //    `DUCK_BODY` is intentionally exempt from Scorched Earth armor-loading
+    //    registration (soft actor, like loose dirt and crows), so Rapier
+    //    solves the physical impact while Scorched Earth charges zero armor
+    //    damage and keeps `ContactDiagnostics::unpriced == 0`.
+    let tank0_entity = tanks(&state).duel.tanks(state.arena.world().unwrap())[0]
+        .body
+        .entity;
     let health_before = tanks(&state).duel.tanks(state.arena.world().unwrap())[0].health;
     {
         let world = state.arena.held_mut(OWNER).unwrap();
         assert!(world.set_pose(duck_body(), tank_pos + Vec2::new(0.0, 2.2), 0.0, true));
         assert!(world.set_velocity(duck_body(), Vec2::new(0.0, -6.0), 0.0, true));
     }
+    let mut max_hull_impulse = 0.0f32;
     for _ in 0..25 {
         ClockScenario::step(
             &mut state,
@@ -388,7 +395,22 @@ fn direct_shell_hit_and_blast_knock_tough_duck_without_harm_or_unpriced_contacts
             })],
             Duration::from_secs_f64(1.0 / 60.0),
         );
+        if let Some(world) = state.arena.world() {
+            for contact in world.contact_events() {
+                let a = contact.collider_a.entity;
+                let b = contact.collider_b.entity;
+                let is_duck_tank = (canonical::DUCK.contains(&a.value()) && b == tank0_entity)
+                    || (canonical::DUCK.contains(&b.value()) && a == tank0_entity);
+                if is_duck_tank {
+                    max_hull_impulse = max_hull_impulse.max(contact.impulse_magnitude);
+                }
+            }
+        }
     }
+    assert!(
+        max_hull_impulse > 0.0,
+        "expected a real physical Duck-tank hull collision impulse"
+    );
     let health_after = tanks(&state).duel.tanks(state.arena.world().unwrap())[0].health;
     assert_eq!(
         health_after, health_before,
@@ -492,4 +514,665 @@ fn fallen_tank_on_duck_platform_course_retires_and_resolves_duel() {
         Some(EventPhase::Fighting),
         "duel must leave Fighting once a tank falls below the room"
     );
+}
+
+fn full_width_floor_polygon_count(state: &ClockState) -> usize {
+    let layout = Layout::new(state.aspect_ratio());
+    let full_width = layout.bounds_max.x - layout.bounds_min.x;
+    let frame = ClockScenario::render_frame(state);
+    frame
+        .layers
+        .iter()
+        .filter(|drawn| drawn.z == crate::render::ARENA_LAYER)
+        .flat_map(|drawn| &drawn.primitives)
+        .filter(|primitive| match primitive {
+            engine_common::RenderPrimitive::Polygon(poly) if !poly.points.is_empty() => {
+                let min_x = poly
+                    .points
+                    .iter()
+                    .map(|p| p.x)
+                    .fold(f32::INFINITY, f32::min);
+                let max_x = poly
+                    .points
+                    .iter()
+                    .map(|p| p.x)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let max_y = poly
+                    .points
+                    .iter()
+                    .map(|p| p.y)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                max_x - min_x > full_width * 0.8 && (max_y - layout.floor_y).abs() < 1.5
+            }
+            _ => false,
+        })
+        .count()
+}
+
+#[test]
+fn duck_survives_full_hill_withdrawal_and_keeps_closed_floor_rendered() {
+    // Regression for Codex #1: with ONLY `[Tanks, Visit]` holding the arena
+    // (no resting owners), joining during natural 180-tick `Withdrawing` must
+    // keep the closed floor collider and rendered wooden floor beneath the
+    // sinking hills for both automatic and player Ducks.
+    for as_player in [false, true] {
+        let mut state = ready(16.0 / 9.0, 4, ClockTimeFormat::TwentyFourHour);
+        start_fighting(&mut state);
+        event(&mut state).duel.set_firing(false);
+        event(&mut state).duel.set_driving(false);
+        assert!(
+            !state.arena.keeps_floor(),
+            "precondition: no resting owners"
+        );
+
+        // Enter natural hill withdrawal.
+        {
+            let world = state.arena.held_mut(OWNER).unwrap();
+            match state.active_event.as_mut().unwrap() {
+                ActiveEvent::Tanks(t) => t.begin_withdrawal(world),
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(state.event_phase(), Some(EventPhase::Withdrawing));
+        let floor_polys_before = full_width_floor_polygon_count(&state);
+        assert!(
+            floor_polys_before >= 1,
+            "precondition: closed room floor renders before Duck joins"
+        );
+
+        if as_player {
+            state.toggle_player_duck(1);
+        } else {
+            state.preview_event(ClockEventKind::Duck);
+        }
+        assert!(
+            tick_until(&mut state, 90, |s| {
+                s.arena
+                    .world()
+                    .and_then(|w| w.motion(duck_body()))
+                    .is_some()
+            }),
+            "Duck should spawn during withdrawal (as_player={as_player})"
+        );
+
+        let floor_polys_during = full_width_floor_polygon_count(&state);
+        assert!(
+            floor_polys_during >= 1,
+            "closed room floor must remain rendered behind Tanks hills when Duck joins (as_player={as_player})"
+        );
+
+        // Step across the entire remaining withdrawal plus 60 ticks on the
+        // restored flat floor.
+        let layout = Layout::new(state.aspect_ratio());
+        let mut saw_tanks_finish = false;
+        for step_idx in 0..(WITHDRAW_TICKS as usize + 60) {
+            step_clock(&mut state);
+            if state.event_kind().is_none() {
+                saw_tanks_finish = true;
+            }
+            if let Some(m) = state.arena.world().and_then(|w| w.motion(duck_body())) {
+                assert!(
+                    m.position.y >= layout.floor_y - 0.5,
+                    "Duck fell through floor during hill withdrawal at step {step_idx} (as_player={as_player}, y={:.2}, floor_y={:.2})",
+                    m.position.y,
+                    layout.floor_y
+                );
+            }
+        }
+        assert!(
+            saw_tanks_finish,
+            "Tanks must finish natural withdrawal during the run (as_player={as_player})"
+        );
+        let post = state
+            .arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .expect("Duck survives full natural withdrawal");
+        assert!(
+            post.position.y >= layout.floor_y,
+            "Duck stands cleanly on restored flat floor after natural withdrawal (as_player={as_player}, y={:.2})",
+            post.position.y
+        );
+    }
+}
+
+#[test]
+fn automatic_duck_exits_through_open_doorway_after_hill_withdrawal_and_player_rejoin() {
+    // Regression for Codex #2 (Part A): automatic Duck joining Tanks' hills
+    // creates physical side walls; after Tanks finishes (`leave_tanks_terrain`),
+    // the far doorway must still open so the automatic Duck exits instead of
+    // timing out behind a solid wall.
+    let mut state = ready(16.0 / 9.0, 4, ClockTimeFormat::TwentyFourHour);
+    start_fighting(&mut state);
+    event(&mut state).duel.set_firing(false);
+    event(&mut state).duel.set_driving(false);
+    state.preview_event(ClockEventKind::Duck);
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    state.finish_event();
+    assert_eq!(state.event_kind(), None);
+
+    let mut outcome = None;
+    for _ in 0..=(crate::events::duck::DUCK_TICKS as usize + 120) {
+        if let Some(d) = state.duck_state()
+            && d.outcome.is_some()
+        {
+            outcome = d.outcome;
+            break;
+        }
+        step_clock(&mut state);
+        if state.duck_state().is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        outcome,
+        Some(engine_common::ClockDuckOutcome::Exited),
+        "automatic Duck must exit cleanly after leaving Tanks hills"
+    );
+
+    // Regression for Codex #2 (Part B): automatic Duck reclaiming a leased flat
+    // course left behind by a player Duck whose exit never opened must also
+    // open the far doorway and exit cleanly.
+    let mut state2 = ready(16.0 / 9.0, 7, ClockTimeFormat::TwentyFourHour);
+    assert!(state2.trigger_staged_event(ClockEventKind::Duck, None, true, Some(false)));
+    assert!(tick_until(&mut state2, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    // Take over with player Duck (creates solid FAR_WALL) and start Tanks on
+    // the flat course.
+    state2.toggle_player_duck(1);
+    state2.preview_event(ClockEventKind::Tanks);
+    assert!(tick_until(
+        &mut state2,
+        (BEAM_DOWN_TICKS + SETTLE_TICKS + 10) as usize,
+        |s| s.event_phase() == Some(EventPhase::Fighting)
+    ));
+    event(&mut state2).duel.set_firing(false);
+    event(&mut state2).duel.set_driving(false);
+    // Player departs before opening its exit -> flat course stays in `vacant`
+    // with solid `FAR_WALL` still in the physics world.
+    state2.finish_duck_visit();
+    assert!(state2.arena.vacant.is_some());
+
+    // Automatic Duck reclaims the vacant flat course and must exit cleanly.
+    state2.preview_event(ClockEventKind::Duck);
+    assert!(tick_until(&mut state2, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    let mut outcome2 = None;
+    for _ in 0..=(crate::events::duck::DUCK_TICKS as usize + 120) {
+        if let Some(d) = state2.duck_state()
+            && d.outcome.is_some()
+        {
+            outcome2 = d.outcome;
+            break;
+        }
+        step_clock(&mut state2);
+        if state2.duck_state().is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        outcome2,
+        Some(engine_common::ClockDuckOutcome::Exited),
+        "automatic Duck reclaiming a player-left leased flat course must exit cleanly"
+    );
+}
+
+#[test]
+fn tanks_on_steps_course_respects_full_hull_clearance_without_panicking() {
+    // Regression for Codex #3: shelf admission must include the full
+    // `hull_offset` (`(RESTS + 0.25) * scale`) so `beam_down_start` never
+    // asserts `landing height exceeds below-face ceiling` on raised Steps
+    // courses (notably aspect 2.25, seed 3).
+    for aspect in [2.25_f32, 16.0 / 9.0, 4.0 / 3.0] {
+        for seed in 0..6u64 {
+            let mut state = ClockScenario::init(
+                ClockConfig {
+                    aspect_ratio: aspect,
+                    event_profile: ClockEventProfile::Off,
+                    time_format: ClockTimeFormat::TwentyFourHour,
+                    duck_course_pattern: Some(engine_common::ClockDuckCoursePattern::Steps),
+                    ..Default::default()
+                },
+                seed,
+            );
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::set_reading(
+                    ClockReading::new(23, 59, 58).unwrap(),
+                )],
+                Duration::ZERO,
+            );
+            state.preview_event(ClockEventKind::Duck);
+            state.preview_event(ClockEventKind::Tanks);
+            if state.event_kind() == Some(ClockEventKind::Tanks) {
+                assert!(
+                    tick_until(
+                        &mut state,
+                        (BEAM_DOWN_TICKS + SETTLE_TICKS + 10) as usize,
+                        |s| s.event_phase() == Some(EventPhase::Fighting)
+                    ),
+                    "admitted Tanks on Steps course (aspect={aspect}, seed={seed}) must settle cleanly"
+                );
+                assert_clean_contact_diagnostics(&state);
+            }
+        }
+    }
+}
+
+#[test]
+fn duck_joining_tanks_hills_preserves_retained_soil() {
+    // Regression for Codex #4: a Duck joining Tanks' hills has no course slabs
+    // of its own and must report Ordinary closed-floor soil support so retained
+    // soil is never detached/exported.
+    let mut state = ready(16.0 / 9.0, 4, ClockTimeFormat::TwentyFourHour);
+    state.admit_soil();
+    step_clock(&mut state);
+    let initial = state.soil().expect("soil habitat").accounting();
+    assert!(initial.retained > 0, "precondition: soil retained");
+    assert_eq!(initial.exported, 0);
+
+    start_fighting(&mut state);
+    event(&mut state).duel.set_firing(false);
+    event(&mut state).duel.set_driving(false);
+    for _ in 0..60 {
+        tick(&mut state);
+    }
+    let tanks_only = state.soil().unwrap().accounting();
+    assert_eq!(tanks_only.retained, initial.retained);
+    assert_eq!(tanks_only.exported, 0);
+
+    state.preview_event(ClockEventKind::Duck);
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    for _ in 0..120 {
+        tick(&mut state);
+    }
+    let during = state.soil().unwrap().accounting();
+    assert_eq!(
+        during.retained, initial.retained,
+        "Duck joining Tanks hills must not detach retained soil"
+    );
+    assert_eq!(during.exported, 0);
+
+    // Withdraw Tanks naturally and verify soil stays intact across handoff.
+    {
+        let world = state.arena.held_mut(OWNER).unwrap();
+        match state.active_event.as_mut().unwrap() {
+            ActiveEvent::Tanks(t) => t.begin_withdrawal(world),
+            _ => unreachable!(),
+        }
+    }
+    for _ in 0..(WITHDRAW_TICKS as usize + 30) {
+        step_clock(&mut state);
+    }
+    let after = state.soil().unwrap().accounting();
+    assert_eq!(after.retained, initial.retained);
+    assert_eq!(after.exported, 0);
+}
+
+#[test]
+fn fallen_tank_during_finishing_shots_retires_before_resolution() {
+    // Regression for Codex #6: a tank falling below the room during
+    // `FinishingShots` (while the final shell is airborne) must retire via
+    // `break_tank()` before `resolve()`, updating `retired_tank_mass` and
+    // preventing the fallen tank from winning on health.
+    let mut state = ready(16.0 / 9.0, 5, ClockTimeFormat::TwentyFourHour);
+    state.preview_event(ClockEventKind::Duck);
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    state.preview_event(ClockEventKind::Tanks);
+    assert!(tick_until(
+        &mut state,
+        (BEAM_DOWN_TICKS + SETTLE_TICKS + 10) as usize,
+        |s| s.event_phase() == Some(EventPhase::Fighting)
+    ));
+    event(&mut state).duel.set_driving(false);
+    event(&mut state).duel.set_firing(true);
+    event(&mut state).duel.reset_reload(0);
+    // Fire one high-arc shell from tank 0 so it stays airborne long enough to
+    // enter FinishingShots.
+    event(&mut state).duel.set_external_seat(
+        0,
+        Some(scenario_scorched_earth::SeatControls {
+            drive: 0.0,
+            aim: 0.0,
+            power: 0.0,
+            fire: true,
+        }),
+    );
+    assert!(
+        tick_until(&mut state, 60, |s| tanks(s).duel.active_shells() > 0),
+        "expected an airborne shell before entering FinishingShots"
+    );
+    event(&mut state).duel.set_external_seat(0, None);
+    event(&mut state).duel.set_firing(false);
+
+    // Expire combat time so the next tick transitions into `FinishingShots`
+    // while the shell is still in flight (with tank 0 otherwise at full health).
+    event(&mut state).combat_ticks = COMBAT_TICKS - 1;
+    tick(&mut state);
+    assert_eq!(
+        state.event_phase(),
+        Some(EventPhase::FinishingShots),
+        "must enter FinishingShots while shell is still airborne"
+    );
+    assert!(tanks(&state).duel.active_shells() > 0);
+
+    // Drop tank 0 below the room bottom during `FinishingShots`.
+    let bodies: Vec<BodyId> = tanks(&state).duel.tank_bodies(0).collect();
+    let below = Layout::new(state.aspect_ratio()).bounds_min.y - 6.0;
+    {
+        let world = state.arena.held_mut(OWNER).unwrap();
+        let hull_pos = world.motion(bodies[0]).unwrap().position;
+        let shift = Vec2::new(-10.0 - hull_pos.x, below - hull_pos.y);
+        for body in bodies {
+            let m = world.motion(body).unwrap();
+            assert!(world.set_pose(body, m.position + shift, m.angle, true));
+        }
+    }
+    tick(&mut state);
+    let diag_mid = state.tanks_state().expect("tanks active");
+    assert_eq!(
+        diag_mid.health_milli[0], 0,
+        "fallen tank 0 must retire immediately during FinishingShots"
+    );
+    assert!(
+        !diag_mid.present[0],
+        "fallen tank 0 must be removed via break_tank during FinishingShots"
+    );
+    assert!(
+        diag_mid.retired_tank_mass_milli > 0,
+        "retired_tank_mass must account for fallen tank 0"
+    );
+
+    // Let the final shell land and resolve: tank 0 must NOT win!
+    assert!(
+        tick_until(&mut state, 600, |s| tanks(s).result.is_some()),
+        "duel must resolve once airborne shell finishes"
+    );
+    assert_ne!(
+        tanks(&state).result,
+        Some(ResultKind::Left),
+        "fallen tank 0 must never win the duel during FinishingShots"
+    );
+}
+
+#[test]
+fn blast_knock_disrupts_ledge_hang_preserving_stamina_and_counters() {
+    // Regression for Codex #7: `on_blast_knock` must drop an active ledge hang
+    // via `drop_ledge(Reason::Disrupted)` instead of `reset_ledge()`, preserving
+    // drained energy, catch count, cooldown, rearm gate, and hull velocity.
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 16.0 / 9.0,
+            event_profile: ClockEventProfile::Off,
+            time_format: ClockTimeFormat::TwentyFourHour,
+            duck_course_pattern: Some(engine_common::ClockDuckCoursePattern::Platforms),
+            ..Default::default()
+        },
+        42,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(23, 59, 58).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    state.toggle_player_duck(1);
+    let (session_id, seat) = state.player_duck_session().expect("player duck");
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+
+    // Locate an elevated platform corner in the course and position the player
+    // Duck beside it while holding Jump so it catches and hangs on the ledge.
+    let (anchor, outward, radius) = {
+        let duck = state.duck_visit.as_deref().expect("duck");
+        let course = duck.terrain.course.as_ref().expect("platforms course");
+        let surf = course
+            .surfaces
+            .iter()
+            .find(|s| s.height > 1.0)
+            .expect("raised platform surface");
+        let local_x = surf.start;
+        let world_pt = duck.terrain.render_position(Vec2::new(
+            local_x,
+            duck.terrain.layout.floor_y + surf.height,
+        ));
+        (-duck.terrain.direction, world_pt, duck.terrain.radius)
+    };
+    let (outward, anchor) = (anchor, outward);
+    {
+        let world = state.arena.held_mut(Owner::Visit).unwrap();
+        assert!(world.set_pose(
+            duck_body(),
+            anchor + Vec2::new(outward * radius * 1.15, -radius * 0.6),
+            0.0,
+            true,
+        ));
+        assert!(world.set_velocity(duck_body(), Vec2::ZERO, 0.0, true));
+    }
+
+    // Hold Jump until the Duck catches and hangs long enough to spend energy.
+    let mut hung_ticks = 0u32;
+    for _ in 0..120 {
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::player_duck_input(ClockDuckInput {
+                player: seat,
+                session_id,
+                move_milli: 0,
+                jump: true,
+                run: false,
+                dive: false,
+            })],
+            Duration::from_secs_f64(1.0 / 60.0),
+        );
+        let phase = state.duck_visit.as_deref().unwrap().ledge_state().phase;
+        if phase == engine_common::ClockDuckLedgePhase::Hanging {
+            hung_ticks += 1;
+            if hung_ticks >= 45 {
+                break;
+            }
+        }
+    }
+    assert!(
+        hung_ticks >= 45,
+        "precondition: player Duck should catch and hang on platform ledge (hung_ticks={hung_ticks}, ledge={:?})",
+        state.duck_visit.as_deref().unwrap().ledge_state()
+    );
+
+    let energy_before = state
+        .duck_visit
+        .as_deref()
+        .unwrap()
+        .energy_meter()
+        .expect("drained energy meter visible while hanging");
+    let stats_before = state.duck_visit.as_deref().unwrap().ledge_state();
+    assert!(
+        energy_before < 0.95,
+        "precondition: hanging must drain energy (energy_before={energy_before})"
+    );
+    assert!(stats_before.catches >= 1);
+
+    let knock_vel = Vec2::new(14.0, 9.0);
+    {
+        let world = state.arena.held_mut(Owner::Visit).unwrap();
+        assert!(world.set_velocity(duck_body(), knock_vel, 0.0, true));
+    }
+    state.duck_visit.as_deref_mut().unwrap().on_blast_knock();
+
+    let duck = state.duck_visit.as_deref().unwrap();
+    let stats_after = duck.ledge_state();
+    assert_eq!(
+        stats_after.phase,
+        engine_common::ClockDuckLedgePhase::Dropping,
+        "blast knock must detach the active ledge hang into Dropping"
+    );
+    assert!(
+        duck.ledge_anchor(state.arena.world().unwrap()).is_none(),
+        "blast knock must clear the active ledge attachment"
+    );
+    let energy_after = duck
+        .energy_meter()
+        .expect("energy meter must remain drained after disrupted blast release");
+    assert!(
+        (energy_after - energy_before).abs() < 1e-6,
+        "blast knock must preserve drained energy (before={energy_before}, after={energy_after})"
+    );
+    assert_eq!(
+        stats_after.catches, stats_before.catches,
+        "blast knock must preserve ledge catch count"
+    );
+    assert_eq!(
+        stats_after.releases,
+        stats_before.releases + 1,
+        "blast knock must record a disrupted ledge release"
+    );
+    assert_eq!(
+        stats_after.reason,
+        Some(engine_common::ClockDuckLedgeReason::Disrupted)
+    );
+    assert!(stats_after.rearm_required);
+    assert!(stats_after.cooldown_ticks > 0);
+    let vel_after = state
+        .arena
+        .world()
+        .unwrap()
+        .motion(duck_body())
+        .unwrap()
+        .linear_velocity;
+    assert!(
+        vel_after.distance_to(knock_vel) < 1e-4,
+        "blast knock must preserve hull velocity (expected={knock_vel:?}, got={vel_after:?})"
+    );
+}
+
+#[test]
+fn vacant_course_rejoin_honors_staged_entry_side_and_rejects_asymmetric_flip() {
+    // Regression for Codex #8 (Part A): reclaiming a vacant symmetric flat
+    // course with an opposite staged `entry_right` spawns on the requested side
+    // and reconciles `ENTRANCE_WALL` / `FAR_WALL`.
+    let mut state = ready(16.0 / 9.0, 8, ClockTimeFormat::TwentyFourHour);
+    assert!(state.trigger_staged_event(ClockEventKind::Duck, None, true, Some(false)));
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    state.preview_event(ClockEventKind::Tanks);
+    assert!(tick_until(
+        &mut state,
+        (BEAM_DOWN_TICKS + SETTLE_TICKS + 10) as usize,
+        |s| s.event_phase() == Some(EventPhase::Fighting)
+    ));
+    event(&mut state).duel.set_firing(false);
+    event(&mut state).duel.set_driving(false);
+    state.finish_duck_visit();
+    assert!(state.arena.vacant.is_some());
+
+    // Now stage a RIGHT-entry Duck onto the vacant symmetric flat course.
+    assert!(state.trigger_staged_event(ClockEventKind::Duck, None, true, Some(true)));
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    let duck_x = state
+        .arena
+        .world()
+        .unwrap()
+        .motion(duck_body())
+        .unwrap()
+        .position
+        .x;
+    assert!(
+        duck_x > 20.0,
+        "right-entry Duck reclaiming symmetric vacant flat course must spawn on right side (x={duck_x:.2})"
+    );
+    assert!(
+        !state.duck_state().unwrap().left_to_right,
+        "rejoined flat course must run right-to-left"
+    );
+
+    // Regression for Codex #8 (Part B): reclaiming an asymmetric vacant course
+    // (Steps) with an incompatible staged `entry_right` must be rejected
+    // cleanly without relocating live platforms under the fighting tanks, while
+    // the matching side is accepted.
+    let mut state2 = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 16.0 / 9.0,
+            event_profile: ClockEventProfile::Off,
+            time_format: ClockTimeFormat::TwentyFourHour,
+            duck_course_pattern: Some(engine_common::ClockDuckCoursePattern::Steps),
+            ..Default::default()
+        },
+        5,
+    );
+    ClockScenario::step(
+        &mut state2,
+        &[ClockAction::set_reading(
+            ClockReading::new(23, 59, 58).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    assert!(state2.trigger_staged_event(ClockEventKind::Duck, None, false, Some(false)));
+    assert!(tick_until(&mut state2, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    state2.preview_event(ClockEventKind::Tanks);
+    assert!(tick_until(
+        &mut state2,
+        (BEAM_DOWN_TICKS + SETTLE_TICKS + 10) as usize,
+        |s| s.event_phase() == Some(EventPhase::Fighting)
+    ));
+    event(&mut state2).duel.set_firing(false);
+    event(&mut state2).duel.set_driving(false);
+    state2.finish_duck_visit();
+    assert!(state2.arena.vacant.is_some());
+
+    // Opposite side (right) on asymmetric vacant course -> cleanly refused.
+    assert!(
+        !state2.trigger_staged_event(ClockEventKind::Duck, None, false, Some(true)),
+        "incompatible entry_right on asymmetric vacant course must be rejected"
+    );
+    assert!(state2.duck_state().is_none());
+    assert!(state2.arena.vacant.is_some());
+
+    // Matching side (left) on asymmetric vacant course -> accepted!
+    assert!(
+        state2.trigger_staged_event(ClockEventKind::Duck, None, false, Some(false)),
+        "matching entry_right on asymmetric vacant course must succeed"
+    );
+    assert!(state2.duck_state().is_some());
 }

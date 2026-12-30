@@ -165,6 +165,12 @@ impl DuckEvent {
         self.ledge.attachment?.edge.anchor(world)
     }
 
+    pub(super) fn disrupt_ledge(&mut self) {
+        if self.ledge_attached() {
+            self.drop_ledge(Reason::Disrupted);
+        }
+    }
+
     fn drop_ledge(&mut self, reason: Reason) {
         self.ledge.attachment = None;
         self.release_flap_attachment();

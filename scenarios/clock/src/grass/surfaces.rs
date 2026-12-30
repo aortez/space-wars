@@ -98,6 +98,8 @@ pub(crate) fn terrain(terrain: &ArenaTerrain) -> Vec<Surface> {
         responsive(terrain.layout, floor)
     } else if let Some(floor) = terrain.drain_floor {
         ordinary(floor.geometry())
+    } else if terrain.uses_tanks_terrain() {
+        ordinary(crate::floor::FloorGeometry::closed(terrain.layout))
     } else if terrain.course.is_some() {
         course(&CourseGeometry::from_terrain(terrain))
     } else {

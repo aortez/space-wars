@@ -1185,7 +1185,12 @@ impl ClockArena {
             for id in owned {
                 world.remove_entity(id);
             }
-            if owner.rests() && !self.owners.iter().any(|owner| owner.rests()) {
+            if (owner.rests()
+                || matches!(owner, Owner::Event(ClockEventKind::Tanks) | Owner::Visit))
+                && !self.owners.iter().any(|owner| owner.rests())
+                && !(self.owners.contains(&Owner::Visit)
+                    && self.owners.contains(&Owner::Event(ClockEventKind::Tanks)))
+            {
                 remove_floor(world);
                 self.floor = KeptFloor::None;
                 // Nothing left beyond the view.
@@ -1366,13 +1371,27 @@ impl ClockArena {
     /// open at the drain or closed. A floor that closes at once, as Rain's
     /// panels do when Rain finishes part-way open, can appear under a resident
     /// resting below its surface, and the solver lifts the resident out.
+    /// True when a Duck visit is sharing Tanks' raised hills without course
+    /// slabs of its own, so the arena keeps the closed room floor beneath the
+    /// hills even if no resting resident holds the arena.
+    fn needs_tanks_hill_floor(&self, event: Option<&ActiveEvent>) -> bool {
+        self.holds(Owner::Visit)
+            && matches!(event, Some(ActiveEvent::Tanks(tanks)) if tanks.has_own_terrain())
+    }
+
     pub fn bind_floor(&mut self, event: Option<&ActiveEvent>, floor: FloorGeometry) {
-        if !self.keeps_floor() {
+        let keep = self.keeps_floor() || self.needs_tanks_hill_floor(event);
+        if !keep {
+            if !matches!(self.floor, KeptFloor::None)
+                && let Some(world) = self.world.as_mut()
+            {
+                remove_floor(world);
+                self.floor = KeptFloor::None;
+            }
             return;
         }
         let slabs: Vec<_>;
-        let visit_owns_floor = self.holds(Owner::Visit)
-            && !matches!(event, Some(ActiveEvent::Tanks(tanks)) if tanks.has_own_terrain());
+        let visit_owns_floor = self.holds(Owner::Visit) && !self.needs_tanks_hill_floor(event);
         let support = if visit_owns_floor {
             None
         } else {
@@ -1458,13 +1477,13 @@ impl ClockArena {
         if let Some(fault) = world.identity_fault() {
             panic!("the arena's identities: {fault}");
         }
-        let visit_has_floor = self.holds(Owner::Visit)
-            && (!self.holds(Owner::Event(ClockEventKind::Tanks))
-                || world.entity_ids().any(|e| {
-                    let v = e.value();
-                    ids::canonical::COURSE.contains(&v) || ids::canonical::HURDLES.contains(&v)
-                }));
-        let floor = self.keeps_floor() && !visit_has_floor;
+        let tanks_hill_floor = self.holds(Owner::Visit)
+            && self.holds(Owner::Event(ClockEventKind::Tanks))
+            && !world.entity_ids().any(|e| {
+                let v = e.value();
+                ids::canonical::COURSE.contains(&v) || ids::canonical::HURDLES.contains(&v)
+            });
+        let floor = (self.keeps_floor() && !self.holds(Owner::Visit)) || tanks_hill_floor;
         for entity in world.entity_ids() {
             let id = entity.value();
             #[cfg(test)]

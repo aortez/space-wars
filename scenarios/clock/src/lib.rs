@@ -1537,13 +1537,39 @@ impl ClockState {
             .map(events::duck::DuckEvent::exit_door_y)
     }
 
-    /// Live walkable ground surface height at world `x` in meters. During
-    /// `Tanks`, resolves against the actual raised terrain or exposed floor
-    /// below the digits (returning `None` when obstructed or out of bounds).
+    /// Live walkable ground surface height at world `x` in meters for Crow
+    /// landing spots. During `Tanks`, checks both terrain height and tank
+    /// obstruction/digit headroom (returning `None` when obstructed).
     pub fn scene_ground_y_at(&self, x: f32) -> Option<f32> {
         if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event {
             let world = self.arena.world()?;
             return tanks.surface_y_at(world, x);
+        }
+        Some(self.scene_floor_y())
+    }
+
+    /// Supporting ground surface height at world `x` for ground-actor
+    /// navigation targets (`clock.duck` and `clock.tank:*`), immune to actors
+    /// standing at `x` so `floor(x)` leases remain stable on arrival and dwell.
+    pub fn scene_navigation_ground_y_at(&self, x: f32) -> Option<f32> {
+        if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event {
+            if tanks.has_own_terrain() {
+                let world = self.arena.world()?;
+                return tanks.navigation_ground_y_at(world, x);
+            }
+            if let Some(terrain) = self
+                .duck_visit
+                .as_deref()
+                .map(|d| &d.terrain)
+                .or(self.arena.vacant.as_ref())
+            {
+                return terrain.support_at(x).or_else(|| {
+                    let layout = Layout::new(self.config.aspect_ratio);
+                    let min_x = layout.bounds_min.x + layout.frame_width;
+                    let max_x = layout.bounds_max.x - layout.frame_width;
+                    (min_x..=max_x).contains(&x).then_some(layout.floor_y)
+                });
+            }
         }
         Some(self.scene_floor_y())
     }
@@ -3371,6 +3397,15 @@ impl ClockState {
             self.trigger_event(kind);
             return false;
         }
+        // Reject an incompatible entrance-side override when reclaiming an
+        // asymmetric leased course (e.g. Tanks fighting on a departed Duck's
+        // asymmetric course) rather than silently spawning on the wrong side.
+        if kind == ClockEventKind::Duck
+            && let Some(vacant) = self.arena.vacant.as_ref()
+            && !events::duck::DuckEvent::vacant_accepts_entry_right(vacant, entry_right)
+        {
+            return false;
+        }
         self.crow_visit_size = (kind == ClockEventKind::Crow)
             .then_some(crow_count)
             .flatten()
@@ -3833,8 +3868,11 @@ impl ClockState {
                         d.face(if entry_right { -1.0 } else { 1.0 });
                     }
                     d
-                } else if let Some(d) = events::duck::DuckEvent::rejoin_visit(&mut self.arena, 1.0)
-                {
+                } else if let Some(d) = events::duck::DuckEvent::rejoin_visit(
+                    &mut self.arena,
+                    1.0,
+                    self.duck_entry_right_next,
+                ) {
                     d
                 } else {
                     let mut d = events::duck::DuckEvent::new_flat_stage(layout, seed);

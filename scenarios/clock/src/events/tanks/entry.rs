@@ -197,8 +197,9 @@ pub fn placement_on_duck_terrain(
     let left_edge = (layout.bounds_min.x + layout.frame_width + half).max(layout.face_origin.x);
     let meridiem_left = layout.face_origin.x + 28.0 * layout.pitch - half;
     let right_edge = (layout.bounds_max.x - layout.frame_width - half).min(meridiem_left);
+    let hull_offset = (super::rebuild::RESTS + 0.25) * scale;
     let landing_ceiling = face_bottom
-        - (super::rebuild::RESTS + super::rebuild::ABOVE_HULL + super::BEAM_FACE_MARGIN) * scale;
+        - (hull_offset + (super::rebuild::ABOVE_HULL + super::BEAM_FACE_MARGIN) * scale);
     let mut excluded = excluded(world, outgoing);
     if let Some(w) = world {
         excluded.extend(w.entity_ids().filter(|id| {
@@ -284,7 +285,6 @@ pub fn placement_on_duck_terrain(
     place.terrain_width = terrain_width;
     place.no_terrain = true;
     place.spawn_x = [left_x / scale, right_x / scale];
-    let hull_offset = (super::rebuild::RESTS + 0.25) * scale;
     place.spawn_y = Some([
         (left_y + hull_offset - place.origin.y) / scale,
         (right_y + hull_offset - place.origin.y) / scale,

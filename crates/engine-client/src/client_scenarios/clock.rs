@@ -2028,10 +2028,14 @@ impl ClockClientScenario {
             DirectorTarget::Floor { x } => {
                 if ground_exit {
                     self.state
-                        .scene_ground_y_at(*x)
+                        .scene_navigation_ground_y_at(*x)
                         .map(|y| Vec2::new(*x, y + self.state.duck_body_radius().unwrap_or(1.4)))
-                } else {
+                } else if require_perch_support {
                     self.state.scene_ground_y_at(*x).map(|y| Vec2::new(*x, y))
+                } else {
+                    self.state
+                        .scene_navigation_ground_y_at(*x)
+                        .map(|y| Vec2::new(*x, y))
                 }
             }
             DirectorTarget::SelfPos => lease.and_then(|l| {

@@ -134,9 +134,28 @@ impl ArenaTerrain {
             crate::grass::SoilSupportState::Responsive
         } else if self.drain_floor.is_some() {
             crate::grass::SoilSupportState::Drain
+        } else if self.tanks_terrain.is_some() {
+            crate::grass::SoilSupportState::Ordinary
         } else {
             crate::grass::SoilSupportState::Course
         }
+    }
+
+    /// True when flipping `direction` leaves every physical slab unchanged
+    /// (flat stage, responsive floor, or symmetric drain banks), so a new
+    /// staged Duck can enter from either side without moving live platforms.
+    pub(crate) fn is_horizontally_symmetric(&self) -> bool {
+        if self.responsive_floor.is_some() || self.drain_floor.is_some() {
+            return true;
+        }
+        let Some(course) = &self.course else {
+            return false;
+        };
+        if course.is_portal_course() || course.surfaces.len() != 1 {
+            return false;
+        }
+        let s = course.surfaces[0];
+        s.start <= 0.01 && s.end >= self.width - 0.01
     }
 
     /// What the planner sees: the authored course, split by retained soil
