@@ -69,6 +69,8 @@ pub enum AnalysisSuite {
     NesFalling,
     /// Evaluate all ten NES Super Mario Bros. curriculum tiers (`smb-1-1..smb-full-game`).
     NesSmb,
+    /// Evaluate all three procedural NES Super Mario Bros. Gym tiers (`smb-gym-basics..smb-gym-real`).
+    NesSmbGym,
     /// Evaluate all ten NES Contra curriculum tiers (`contra-1..contra-full-game`).
     NesContra,
     /// Evaluate all ten NES Super Mario Bros. 2 curriculum tiers (`smb2-1-1..smb2-full-game`).
@@ -174,6 +176,7 @@ pub struct ControlTelemetry {
     pub run_decisions: u64,
     pub jump_decisions: u64,
     pub dive_decisions: u64,
+    pub left_move_decisions: u64,
     pub jump_presses: u64,
     pub grounded_jump_presses: u64,
 }
@@ -241,6 +244,15 @@ pub struct ControlProfile {
     pub jump_press_hz: f64,
     /// Share of jump rising edges initiated while grounded or hanging from a ledge.
     pub grounded_jump_fraction: f64,
+    /// Mean jump rising edges per visit (all episodes).
+    #[serde(default)]
+    pub jumps_per_visit: f64,
+    /// Mean jump rising edges per cleared/exited visit (`0.0` when no clears).
+    #[serde(default)]
+    pub jumps_per_clear: f64,
+    /// Share of decision ticks commanding negative (leftward) movement (`move_milli <= -100`).
+    #[serde(default)]
+    pub left_move_fraction: f64,
 }
 
 /// Aggregated outcomes, symmetry, motion, and control behavior over a course suite.
@@ -567,6 +579,12 @@ pub struct PopulationSpread {
     pub jump_press_hz: ScalarSpread,
     pub grounded_jump_fraction: ScalarSpread,
     #[serde(default)]
+    pub jumps_per_visit: ScalarSpread,
+    #[serde(default)]
+    pub jumps_per_clear: ScalarSpread,
+    #[serde(default)]
+    pub left_move_fraction: ScalarSpread,
+    #[serde(default)]
     pub partial_jump_fraction: ScalarSpread,
     #[serde(default)]
     pub ceiling_bonk_fraction: ScalarSpread,
@@ -734,6 +752,13 @@ pub struct RunAnalysis {
     pub archetypes: Option<PopulationArchetypes>,
     pub population_members: Vec<PopulationMemberReport>,
     pub tier_ladder: Vec<TierLadderRow>,
+    /// Zero-shot transfer evaluation on unmodified real SMB1 (`1-1`..`1-4`)
+    /// populated automatically for `NesSmbGym` runs regardless of directory order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub real_smb_transfer: Vec<TierLadderRow>,
+    /// Mirrored pairs per stage evaluated in [`Self::real_smb_transfer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_smb_transfer_pairs: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_telemetry: Option<MutationTelemetrySummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -850,7 +875,8 @@ fn run_profiled_model_with_options(
         let mut p1_action = CreatureAction::neutral_for(case.task());
         let mut p2_action = CreatureAction::neutral_for(case.task());
         let mut invalid_decisions = 0_u32;
-        let mut roll_state = RolloutAccumulator::new(true, episode.is_spaceling_planet());
+        let mut roll_state =
+            RolloutAccumulator::for_task(case.task(), true, episode.is_spaceling_planet());
         let progress = loop {
             let active = episode.controls_active();
             let sample = if active { episode.tick_sample() } else { None };
@@ -907,6 +933,7 @@ fn run_profiled_model_with_options(
                 p1_action = next_p1;
                 invalid_decisions += u32::from(inv_p1);
                 duck_recipe::record_visit_behavior(
+                    case.task(),
                     &mut behavior,
                     &observation,
                     episode.secondary_posture(),
@@ -1019,6 +1046,7 @@ fn run_profiled_model_with_options(
             };
             let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
             duck_recipe::record_visit_behavior(
+                case.task(),
                 &mut behavior,
                 &observation,
                 episode.secondary_posture(),
@@ -1100,8 +1128,11 @@ fn run_profiled_reference_with_rom(
     let mut p2_action = CreatureAction::neutral_for(case.task());
     let dual_random_nes = episode.supports_second_seat() && policy == Reference::Random;
     let mut invalid_decisions = 0_u32;
-    let mut state =
-        RolloutAccumulator::new(policy != Reference::Scripted, episode.is_spaceling_planet());
+    let mut state = RolloutAccumulator::for_task(
+        case.task(),
+        policy != Reference::Scripted,
+        episode.is_spaceling_planet(),
+    );
 
     let mut episode = episode;
     let progress = loop {
@@ -1202,7 +1233,8 @@ fn run_profiled(
 ) -> Result<(Visit, VisitTelemetry), EvolutionError> {
     let mut action = CreatureAction::neutral_for(case.task());
     let mut invalid_decisions = 0_u32;
-    let mut state = RolloutAccumulator::new(
+    let mut state = RolloutAccumulator::for_task(
+        case.task(),
         reference != Some(Reference::Scripted),
         episode.is_spaceling_planet(),
     );
@@ -1277,6 +1309,7 @@ struct ActiveJump {
 }
 
 struct RolloutAccumulator {
+    task: CreatureTask,
     telemetry: VisitTelemetry,
     radial_up: bool,
     prev_sample: Option<CreatureTickSample>,
@@ -1287,8 +1320,14 @@ struct RolloutAccumulator {
 }
 
 impl RolloutAccumulator {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new(track_controls: bool, radial_up: bool) -> Self {
+        Self::for_task(CreatureTask::ClockDuck, track_controls, radial_up)
+    }
+
+    fn for_task(task: CreatureTask, track_controls: bool, radial_up: bool) -> Self {
         Self {
+            task,
             telemetry: VisitTelemetry {
                 controls: track_controls.then(ControlTelemetry::default),
                 ..VisitTelemetry::default()
@@ -1463,6 +1502,9 @@ impl RolloutAccumulator {
             } else {
                 0_i8
             };
+            if creature_task::is_left_move_active(self.task, ctrl.move_milli) {
+                c.left_move_decisions += 1;
+            }
             if sign == 0 {
                 c.neutral_decisions += 1;
             } else {
@@ -1555,7 +1597,10 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
     let mut run_decisions = 0_u64;
     let mut jump_decisions = 0_u64;
     let mut dive_decisions = 0_u64;
+    let mut left_move_decisions = 0_u64;
     let mut jump_presses = 0_u64;
+    let mut clear_jump_presses = 0_u64;
+    let mut clear_control_episodes = 0_u64;
     let mut grounded_jump_presses = 0_u64;
 
     for pair in pairs {
@@ -1634,7 +1679,12 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
                 run_decisions += c.run_decisions;
                 jump_decisions += c.jump_decisions;
                 dive_decisions += c.dive_decisions;
+                left_move_decisions += c.left_move_decisions;
                 jump_presses += c.jump_presses;
+                if p.outcome == Some(ClockDuckOutcome::Exited) {
+                    clear_jump_presses += c.jump_presses;
+                    clear_control_episodes += 1;
+                }
                 grounded_jump_presses += c.grounded_jump_presses;
             }
         }
@@ -1657,6 +1707,9 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         dive_fraction: ratio(dive_decisions as f64, decisions as f64),
         jump_press_hz: ratio(jump_presses as f64, active_seconds),
         grounded_jump_fraction: ratio(grounded_jump_presses as f64, jump_presses as f64),
+        jumps_per_visit: ratio(jump_presses as f64, episodes as f64),
+        jumps_per_clear: ratio(clear_jump_presses as f64, clear_control_episodes as f64),
+        left_move_fraction: ratio(left_move_decisions as f64, decisions as f64),
     });
 
     let (apex_rise_bl_p10, apex_rise_bl_p50, apex_rise_bl_p90) = if pure_apex_rises_bl.is_empty() {
@@ -1935,6 +1988,18 @@ pub fn analyze_runs_cancellable(
         .first()
         .map_or(CreatureTask::ClockDuck, |p| p.task());
     let external_rom = resolve_external_rom_for_snapshots(suite_task, &snapshots)?;
+    let gym_transfer_rom = if snapshots
+        .iter()
+        .any(|s| s.config.task == CreatureTask::NesSmbGym)
+    {
+        if suite_task == CreatureTask::NesSmbGym {
+            external_rom.clone()
+        } else {
+            resolve_external_rom_for_snapshots(CreatureTask::NesSmbGym, &snapshots)?
+        }
+    } else {
+        None
+    };
     let cases_by_pattern: Vec<(CoursePattern, Vec<[CreatureCase; 2]>)> = suite_patterns
         .iter()
         .copied()
@@ -2238,6 +2303,64 @@ pub fn analyze_runs_cancellable(
             None
         };
 
+    // 7a. For any analyzed `NesSmbGym` run (independent of suite or directory order),
+    // evaluate zero-shot transfer on unseen unmodified World 1 (`1-1..1-4`).
+    // Default analysis (`cases_per_pattern >= 4`) tests all 8 pairs = all 16 distinct
+    // SMB1 start delays (`0..15`) with zero collisions; smaller test configs scale down.
+    check_cancelled(cancel)?;
+    let gym_champs: Vec<Arc<C3Genome>> = plans
+        .iter()
+        .filter(|p| p.snapshot.config.task == CreatureTask::NesSmbGym)
+        .filter_map(|p| p.champion_genome.clone())
+        .collect();
+    let transfer_pairs = if config.cases_per_pattern >= 4 {
+        8
+    } else {
+        config.cases_per_pattern.clamp(1, 8)
+    };
+    let real_smb_transfer_data = if !gym_champs.is_empty() {
+        use crate::nes_training::NesSmbCase;
+        use engine_common::NesSmbCoursePattern;
+        let real_patterns = [
+            NesSmbCoursePattern::Smb1_1,
+            NesSmbCoursePattern::Smb1_2,
+            NesSmbCoursePattern::Smb1_3,
+            NesSmbCoursePattern::Smb1_4,
+        ];
+        let real_stages: Vec<CoursePattern> = real_patterns
+            .iter()
+            .map(|&p| CoursePattern::NesSmb(p))
+            .collect();
+        let delay_seeds =
+            crate::nes_training::smb::smb_delay_covering_seeds(config.seed, transfer_pairs);
+        let tier_cases: Vec<Vec<[CreatureCase; 2]>> = real_patterns
+            .iter()
+            .map(|&p| {
+                delay_seeds
+                    .iter()
+                    .map(|&s| {
+                        [
+                            CreatureCase::NesSmb(NesSmbCase::seeded(s, p, false)),
+                            CreatureCase::NesSmb(NesSmbCase::seeded(s, p, true)),
+                        ]
+                    })
+                    .collect()
+            })
+            .collect();
+        Some(evaluate_tier_cases_ladder(
+            real_stages,
+            tier_cases,
+            transfer_pairs,
+            &untrained_genomes,
+            &gym_champs,
+            gym_transfer_rom.as_ref(),
+            pool,
+            cancel,
+        )?)
+    } else {
+        None
+    };
+
     // 7b. Optional closed-loop whole-episode champion lesion knockouts.
     check_cancelled(cancel)?;
     let lesions_by_genome: HashMap<String, Vec<LesionReportRow>> = if config.include_lesions {
@@ -2411,6 +2534,16 @@ pub fn analyze_runs_cancellable(
             Vec::new()
         };
 
+        let (real_smb_transfer, real_smb_transfer_pairs) = if snap.config.task
+            == CreatureTask::NesSmbGym
+            && let (Some(champ_id), Some(transfer)) =
+                (champion_genome_id.as_deref(), &real_smb_transfer_data)
+        {
+            (transfer.rows_for(champ_id), Some(transfer_pairs))
+        } else {
+            (Vec::new(), None)
+        };
+
         let mutation_telemetry = summarize_mutation_telemetry(&snap.history);
         let lesions = champion_genome_id
             .as_deref()
@@ -2449,6 +2582,8 @@ pub fn analyze_runs_cancellable(
             archetypes,
             population_members,
             tier_ladder,
+            real_smb_transfer,
+            real_smb_transfer_pairs,
             mutation_telemetry,
             lesions,
             memory_units,
@@ -2539,6 +2674,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::SpacewarsShip => CreatureTask::SpacewarsShip.curriculum_tiers(),
         AnalysisSuite::NesFalling => CreatureTask::NesFalling.curriculum_tiers(),
         AnalysisSuite::NesSmb => CreatureTask::NesSmb.curriculum_tiers(),
+        AnalysisSuite::NesSmbGym => CreatureTask::NesSmbGym.curriculum_tiers(),
         AnalysisSuite::NesContra => CreatureTask::NesContra.curriculum_tiers(),
         AnalysisSuite::NesSmb2 => CreatureTask::NesSmb2.curriculum_tiers(),
         AnalysisSuite::NesBubbleBobble => CreatureTask::NesBubbleBobble.curriculum_tiers(),
@@ -2559,6 +2695,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                 | CreatureTask::SpacewarsShip
                 | CreatureTask::NesFalling
                 | CreatureTask::NesSmb
+                | CreatureTask::NesSmbGym
                 | CreatureTask::NesContra
                 | CreatureTask::NesSmb2
                 | CreatureTask::NesBubbleBobble
@@ -2650,6 +2787,7 @@ fn resolve_external_rom_for_snapshots(
     if !matches!(
         suite_task,
         CreatureTask::NesSmb
+            | CreatureTask::NesSmbGym
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
@@ -2660,8 +2798,13 @@ fn resolve_external_rom_for_snapshots(
     }
     let mut expected_identity: Option<&str> = None;
     let mut saved_rom_path: Option<&std::path::Path> = None;
+    let rom_matches_suite = |task: CreatureTask| {
+        task == suite_task
+            || (matches!(suite_task, CreatureTask::NesSmb | CreatureTask::NesSmbGym)
+                && matches!(task, CreatureTask::NesSmb | CreatureTask::NesSmbGym))
+    };
     for snap in snapshots {
-        if snap.config.task != suite_task {
+        if !rom_matches_suite(snap.config.task) {
             continue;
         }
         if let Some(id) = snap.config.rom_identity.as_deref() {
@@ -2685,6 +2828,11 @@ fn resolve_external_rom_for_snapshots(
         CreatureTask::NesSmb => {
             crate::nes_training::smb::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
         }
+        CreatureTask::NesSmbGym => crate::nes_training::smb::resolve_gym_rom_for_run(
+            None,
+            saved_rom_path,
+            expected_identity,
+        )?,
         CreatureTask::NesContra => crate::nes_training::contra::resolve_rom_for_run(
             None,
             saved_rom_path,
@@ -2787,6 +2935,7 @@ impl LadderData {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_tier_ladder(
     task: CreatureTask,
     seed: u64,
@@ -2797,17 +2946,63 @@ fn evaluate_tier_ladder(
     pool: Option<&EpisodePool>,
     cancel: Option<&AtomicBool>,
 ) -> Result<LadderData, String> {
-    check_cancelled(cancel)?;
-    let tiers = task.curriculum_tiers();
+    evaluate_pattern_ladder(
+        task,
+        task.curriculum_tiers(),
+        seed,
+        cases_per_pattern,
+        untrained,
+        champions,
+        external_rom,
+        pool,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_pattern_ladder(
+    task: CreatureTask,
+    tiers: Vec<CoursePattern>,
+    seed: u64,
+    cases_per_pattern: usize,
+    untrained: &[Arc<C3Genome>],
+    champions: &[Arc<C3Genome>],
+    external_rom: Option<&Arc<engine_nes::CartridgeImage>>,
+    pool: Option<&EpisodePool>,
+    cancel: Option<&AtomicBool>,
+) -> Result<LadderData, String> {
     let tier_cases: Vec<Vec<[CreatureCase; 2]>> = tiers
         .iter()
         .map(|&p| creature_task::qualification_cases(task, seed, cases_per_pattern, &[p]))
         .collect();
+    evaluate_tier_cases_ladder(
+        tiers,
+        tier_cases,
+        cases_per_pattern,
+        untrained,
+        champions,
+        external_rom,
+        pool,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_tier_cases_ladder(
+    tiers: Vec<CoursePattern>,
+    tier_cases: Vec<Vec<[CreatureCase; 2]>>,
+    pairs_per_tier: usize,
+    untrained: &[Arc<C3Genome>],
+    champions: &[Arc<C3Genome>],
+    external_rom: Option<&Arc<engine_nes::CartridgeImage>>,
+    pool: Option<&EpisodePool>,
+    cancel: Option<&AtomicBool>,
+) -> Result<LadderData, String> {
+    check_cancelled(cancel)?;
     let all_flat: Vec<CreatureCase> = tier_cases
         .iter()
         .flat_map(|pairs| pairs.iter().flatten().copied())
         .collect();
-    let pairs_per_tier = cases_per_pattern;
 
     let mut unique: BTreeMap<String, Arc<C3Genome>> = BTreeMap::new();
     for g in untrained.iter().chain(champions.iter()) {
@@ -3146,6 +3341,9 @@ fn summarize_population_spread(
         jump_fraction: ctrl_or_zero(|c| c.jump_fraction),
         jump_press_hz: ctrl_or_zero(|c| c.jump_press_hz),
         grounded_jump_fraction: ctrl_or_zero(|c| c.grounded_jump_fraction),
+        jumps_per_visit: ctrl_or_zero(|c| c.jumps_per_visit),
+        jumps_per_clear: ctrl_or_zero(|c| c.jumps_per_clear),
+        left_move_fraction: ctrl_or_zero(|c| c.left_move_fraction),
         partial_jump_fraction: extract(|b| b.partial_jump_fraction),
         ceiling_bonk_fraction: extract(|b| b.ceiling_bonk_fraction),
         dive_fraction: ctrl_or_zero(|c| c.dive_fraction),

@@ -216,6 +216,8 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     activate("training.recipe.previous");
     assert_eq!(window.get_training_recipe_label(), "NES · Contra");
     activate("training.recipe.previous");
+    assert_eq!(window.get_training_recipe_label(), "NES · SMB1 Gym");
+    activate("training.recipe.previous");
     assert_eq!(
         window.get_training_recipe_label(),
         "NES · Super Mario Bros."

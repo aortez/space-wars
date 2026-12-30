@@ -9,7 +9,7 @@ use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
     NesBubbleBobbleCoursePattern, NesContraCoursePattern, NesFallingCoursePattern,
     NesLifeForceCoursePattern, NesSmb2CoursePattern, NesSmb3CoursePattern, NesSmbCoursePattern,
-    SpacelingCoursePattern, SpacewarsShipCoursePattern,
+    NesSmbGymCoursePattern, SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -251,6 +251,24 @@ impl TrainerConfig {
             population: 100,
             islands: 4,
             case_mix: vec![CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
+            cases_per_generation: 6,
+            auto_curriculum: true,
+            rom_path,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a procedural 3-tier SMB1 Gym curriculum run at Tier 0
+    /// (`GymBasics`: 1-screen bidirectional & switchback rooms + 4-screen
+    /// randomized runs), advancing through `GymCombos` (T1) and `GymRealSlices`
+    /// (T2) inside the authentic NTSC SMB1 engine with identical sensors and
+    /// controls to unmodified `nes-smb`.
+    pub fn nes_smb_gym(rom_path: Option<PathBuf>) -> Self {
+        Self {
+            task: CreatureTask::NesSmbGym,
+            population: 100,
+            islands: 4,
+            case_mix: vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)],
             cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
@@ -560,6 +578,12 @@ pub struct GenerationBehavior {
     pub wall_slide_fraction: f32,
     #[serde(default)]
     pub blast_knocks_per_visit: f32,
+    #[serde(default)]
+    pub left_move_fraction: f32,
+    #[serde(default)]
+    pub jumps_per_visit: f32,
+    #[serde(default)]
+    pub jumps_per_clear: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -740,6 +764,9 @@ fn summarize_generation_behavior<'a>(
     let mut wall_jumps = 0_u64;
     let mut wall_slide = 0_u64;
     let mut blast_knocks = 0_u64;
+    let mut left_move = 0_u64;
+    let mut clear_presses = 0_u64;
+    let mut clear_visits = 0_u64;
 
     for visit in visits {
         total_visits += 1;
@@ -770,6 +797,11 @@ fn summarize_generation_behavior<'a>(
             wall_jumps += u64::from(b.wall_jumps);
             wall_slide += u64::from(b.wall_slide_ticks);
             blast_knocks += u64::from(b.blast_knocks);
+            left_move += u64::from(b.left_move_ticks);
+            if exited {
+                clear_presses += u64::from(b.jump_presses);
+                clear_visits += 1;
+            }
         }
     }
     if active == 0 && tank.is_none() {
@@ -803,6 +835,9 @@ fn summarize_generation_behavior<'a>(
         wall_jumps_per_visit: ratio(wall_jumps, total_visits),
         wall_slide_fraction: ratio(wall_slide, active),
         blast_knocks_per_visit: ratio(blast_knocks, total_visits),
+        left_move_fraction: ratio(left_move, active),
+        jumps_per_visit: ratio(presses, total_visits),
+        jumps_per_clear: ratio(clear_presses, clear_visits),
     })
 }
 
@@ -885,6 +920,48 @@ fn meets_curriculum_grad_threshold(
     thresholds.primary_met(&fitness) && thresholds.review_met(&fitness)
 }
 
+/// Enforces per-category skill coverage during `NesSmbGym` graduation exams so
+/// an aggregate 75% score cannot graduate while failing every switchback (T0),
+/// underground corridor (T1), moving-lift stage (T1), or combo variant.
+/// Requires at least one full paired clear (both mirrored sides/phases `Exited`)
+/// in every obstacle category present in the exam; returns `true` for other tasks.
+pub(crate) fn graduation_exam_categories_met(task: CreatureTask, visits: &[Visit]) -> bool {
+    let (pairs, _) = visits.as_chunks::<2>();
+    graduation_exam_pair_outcomes_met(
+        task,
+        pairs
+            .iter()
+            .map(|[a, b]| (a.case, a.progress.outcome, b.progress.outcome)),
+    )
+}
+
+pub(crate) fn graduation_exam_pair_outcomes_met(
+    task: CreatureTask,
+    pairs: impl IntoIterator<
+        Item = (
+            CreatureCase,
+            Option<ClockDuckOutcome>,
+            Option<ClockDuckOutcome>,
+        ),
+    >,
+) -> bool {
+    if task != CreatureTask::NesSmbGym {
+        return true;
+    }
+    let mut present = 0_u32;
+    let mut cleared = 0_u32;
+    for (case, out_a, out_b) in pairs {
+        if let Some(cat) = creature_task::smb_gym_exam_category(case) {
+            let bit = 1_u32 << u32::from(cat);
+            present |= bit;
+            if out_a == Some(ClockDuckOutcome::Exited) && out_b == Some(ClockDuckOutcome::Exited) {
+                cleared |= bit;
+            }
+        }
+    }
+    (present & !cleared) == 0
+}
+
 /// Index of the protected exploratory ("wild") island when running multiple
 /// islands. Never overwritten by champion pins or stagnant migrations.
 const fn wild_island(num_islands: usize) -> Option<usize> {
@@ -953,6 +1030,19 @@ impl Trainer {
         let smb_rom = match config.task {
             CreatureTask::NesSmb => {
                 let image = crate::nes_training::smb::resolve_rom_for_run(
+                    config.rom_path.as_deref(),
+                    None,
+                    config.rom_identity.as_deref(),
+                )?;
+                if config.rom_identity.is_none() {
+                    config.rom_identity = Some(crate::nes_training::smb::format_rom_identity(
+                        image.identity(),
+                    ));
+                }
+                Some(image)
+            }
+            CreatureTask::NesSmbGym => {
+                let image = crate::nes_training::smb::resolve_gym_rom_for_run(
                     config.rom_path.as_deref(),
                     None,
                     config.rom_identity.as_deref(),
@@ -1087,6 +1177,14 @@ impl Trainer {
         let smb_rom = match state.config.task {
             CreatureTask::NesSmb => {
                 let image = crate::nes_training::smb::resolve_rom_for_run(
+                    rom_override.as_deref(),
+                    state.config.rom_path.as_deref(),
+                    state.config.rom_identity.as_deref(),
+                )?;
+                Some(image)
+            }
+            CreatureTask::NesSmbGym => {
+                let image = crate::nes_training::smb::resolve_gym_rom_for_run(
                     rom_override.as_deref(),
                     state.config.rom_path.as_deref(),
                     state.config.rom_identity.as_deref(),
@@ -1928,10 +2026,10 @@ impl Trainer {
             && tier < max_tier
             && let Some((cand_genome, cand_id, cand_fitness, cand_gen)) = exam_candidate
         {
-            let (exam_fitness, exam_visits) =
+            let (exam_fitness, exam_categories_ok, exam_visits) =
                 self.graduation_exam(&config, generation, tier, &cand_genome)?;
             checked += exam_visits;
-            if exam_fitness.worse.exits >= exam_threshold {
+            if exam_fitness.worse.exits >= exam_threshold && exam_categories_ok {
                 let next_t = tier + 1;
                 if champion.genome != cand_id {
                     champion = Champion {
@@ -2476,13 +2574,15 @@ impl Trainer {
 
     /// Scores `champion` on `GRADUATION_EXAM_CASES` pure primary-tier pairs
     /// (zero easier review courses) before advancing `curriculum_tier`.
+    /// For `NesSmbGym`, also enforces at least one full paired clear (both
+    /// sides/phases exited) in every major obstacle category present in the exam.
     fn graduation_exam(
         &self,
         config: &TrainerConfig,
         generation: u32,
         tier: u8,
         champion: &Arc<C3Genome>,
-    ) -> Result<(Fitness, usize), String> {
+    ) -> Result<(Fitness, bool, usize), String> {
         let cases: Vec<CreatureCase> = creature_task::curriculum_graduation_cases(
             config.task,
             config.seed,
@@ -2503,7 +2603,8 @@ impl Trainer {
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((merged(&visits), visits.len()))
+        let categories_ok = graduation_exam_categories_met(config.task, &visits);
+        Ok((merged(&visits), categories_ok, visits.len()))
     }
 
     /// The genomes a generation scores: the kept ones laid out by island, then

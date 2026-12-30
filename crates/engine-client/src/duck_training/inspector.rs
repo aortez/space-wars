@@ -2289,6 +2289,7 @@ impl View {
         if !matches!(
             task,
             engine_common::CreatureTask::NesSmb
+                | engine_common::CreatureTask::NesSmbGym
                 | engine_common::CreatureTask::NesContra
                 | engine_common::CreatureTask::NesSmb2
                 | engine_common::CreatureTask::NesBubbleBobble

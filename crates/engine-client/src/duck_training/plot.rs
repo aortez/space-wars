@@ -2082,6 +2082,7 @@ mod tests {
                         wall_jumps_per_visit: 0.0,
                         wall_slide_fraction: 0.0,
                         blast_knocks_per_visit: 0.0,
+                        ..Default::default()
                     }),
                     mutation_arms: Some([0.10, 0.14, 0.16, 0.10, 0.14, 0.10, 0.12, 0.14]),
                     migrated: g == 25 || g == 50,

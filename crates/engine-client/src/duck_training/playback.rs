@@ -1732,7 +1732,7 @@ impl Playback {
                         CreatureTask::Spaceling => " · Knocked".into(),
                         CreatureTask::SpacewarsShip => " · Swept".into(),
                         CreatureTask::NesFalling => " · Invuln".into(),
-                        CreatureTask::NesSmb => " · Super".into(),
+                        CreatureTask::NesSmb | CreatureTask::NesSmbGym => " · Super".into(),
                         CreatureTask::NesContra => " · Armed".into(),
                         CreatureTask::NesSmb2 => " · Carry".into(),
                         CreatureTask::NesBubbleBobble => " · Bubble".into(),
@@ -1757,6 +1757,13 @@ impl Playback {
                 let (w, l) = p.start_level(case.seed());
                 if p.has_multiple_levels() {
                     format!("{} · W{w}-{l}", p.label())
+                } else {
+                    p.label().to_owned()
+                }
+            }
+            engine_common::CoursePattern::NesSmbGym(p) => {
+                if let Some(detail) = self.episode.detail_label() {
+                    detail.to_owned()
                 } else {
                     p.label().to_owned()
                 }

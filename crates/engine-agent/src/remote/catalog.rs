@@ -401,6 +401,10 @@ pub fn expected_legs_per_visit(
                 SINGLE_STAGE_LEGS
             }
         }
+        CreatureTask::NesSmbGym => {
+            // T0 mixes 1-screen (1 zone) + 4-screen (~2.2 zones), T1 ~2.2 zones, T2 ~2.0 zones.
+            2.0
+        }
         CreatureTask::NesContra => {
             const LEGS_PER_STAGE: f64 = 7.0;
             let tier_legs = |t: u8| {
@@ -736,6 +740,9 @@ fn short_mix_label(
             CreatureTask::NesSmb => engine_common::NesSmbCoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::NesSmbCoursePattern::SmbFullGame)
                 .short_label(),
+            CreatureTask::NesSmbGym => engine_common::NesSmbGymCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesSmbGymCoursePattern::GymRealSlices)
+                .short_label(),
             CreatureTask::NesContra => engine_common::NesContraCoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::NesContraCoursePattern::ContraFullGame)
                 .short_label(),
@@ -762,6 +769,7 @@ fn short_mix_label(
             CreatureTask::SpacewarsShip => format!("SH T{tier} {name}"),
             CreatureTask::NesFalling => format!("NES T{tier} {name}"),
             CreatureTask::NesSmb => format!("SMB T{tier} {name}"),
+            CreatureTask::NesSmbGym => format!("GYM T{tier} {name}"),
             CreatureTask::NesContra => format!("CTR T{tier} {name}"),
             CreatureTask::NesSmb2 => format!("SMB2 T{tier} {name}"),
             CreatureTask::NesBubbleBobble => format!("BB T{tier} {name}"),
@@ -788,6 +796,7 @@ fn short_mix_label(
             CoursePattern::SpacewarsShip(p) => p.label(),
             CoursePattern::NesFalling(p) => p.short_label(),
             CoursePattern::NesSmb(p) => p.short_label(),
+            CoursePattern::NesSmbGym(p) => p.short_label(),
             CoursePattern::NesContra(p) => p.short_label(),
             CoursePattern::NesSmb2(p) => p.short_label(),
             CoursePattern::NesBubbleBobble(p) => p.short_label(),

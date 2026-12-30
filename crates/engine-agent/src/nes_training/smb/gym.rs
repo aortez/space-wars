@@ -1,0 +1,3261 @@
+//! Procedural SMB1 Gym course generator and real-stage slicer.
+//!
+//! Builds deterministic 32 KiB NROM PRG-ROM edits inside the authentic NTSC
+//! *Super Mario Bros.* engine (preserving exact NES physics, controls, enemy
+//! AI, collision, and PPU rendering) for the 3-tier `nes-smb-gym` curriculum:
+//!
+//! - **T0 (`GymBasics`)**: 50% 1-screen bidirectional L↔R & switchback rooms
+//!   (mirrored via `entrance_right` to force genuine left/right/climb control)
+//!   and 50% 4-screen randomized scrolling obstacle runs ending at a flagpole.
+//! - **T1 (`GymCombos`)**: low brick ceilings & underground sideways `$1F`
+//!   exit pipes (entering the untouched original `0x25` flagpole exit room),
+//!   staircases over pits, elevated islands with moving lifts, and tight
+//!   compound obstacles / overhang switchbacks (~20% Big Mario starts).
+//! - **T2 (`GymRealSlices`)**: perturbed 3–4 screen slices drawn from all 19
+//!   unique dry non-maze Worlds 2–8 SMB1 stages (overworld, athletic,
+//!   underground, and linear castles; holding out World 1 `1-1..1-4` as an
+//!   unseen zero-shot transfer suite), mixing ~70% random reachable 2D
+//!   waypoints with ~30% authentic stage endings (flagpole, sideways exit pipe,
+//!   or castle axe).
+
+use super::{
+    SMB_GRID_ROWS, SMB_GRID_TOP_Y, SMB_TILE_PX, format_rom_identity, is_smb_lift_id,
+    screen_to_world_y,
+};
+use engine_common::NesSmbGymCoursePattern;
+use engine_nes::{CartridgeIdentity, CartridgeImage};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, OnceLock},
+};
+
+/// Verified NTSC *Super Mario Bros.* cartridge identity (`smb.nes`).
+/// PRG table offsets below are specific to this exact revision.
+pub(crate) const VERIFIED_SMB1_IDENTITY: CartridgeIdentity = CartridgeIdentity {
+    byte_len: 40_976,
+    fnv1a64: 0xbf12_0bdc_b897_9836,
+};
+
+// PRG-ROM table offsets (`cpu_addr - 0x8000`) inside the 32 KiB NROM image.
+const PRG_AREA_ADDR_OFFSETS: usize = 0x1cbc; // $9CBC: World 1-1 area pointer is slot 0
+const PRG_ENEMY_ADDR_H_OFFSETS: usize = 0x1ce0; // $9CE0 (4 bytes: water, overworld, underground, castle)
+const PRG_ENEMY_DATA_ADDR_LO: usize = 0x1ce4; // $9CE4 (34 bytes)
+const PRG_ENEMY_DATA_ADDR_HI: usize = 0x1d06; // $9D06 (34 bytes)
+const PRG_AREA_DATA_H_OFFSETS: usize = 0x1d28; // $9D28 (4 bytes)
+const PRG_AREA_DATA_ADDR_LO: usize = 0x1d2c; // $9D2C (34 bytes)
+const PRG_AREA_DATA_ADDR_HI: usize = 0x1d4e; // $9D4E (34 bytes)
+
+// Scratch regions inside PRG-ROM strictly before `0x25`'s native data
+// (`$A68E..$A6F2` terrain, `$9F01..$9F1E` enemies), leaving `0x25` intact so
+// underground `$1F` sideways exit pipes still jump into the real flagpole room.
+const SCRATCH_TERRAIN_CPU_ADDR: u16 = 0xa1af;
+const SCRATCH_TERRAIN_OFFSET: usize = (SCRATCH_TERRAIN_CPU_ADDR - 0x8000) as usize;
+const SCRATCH_TERRAIN_MAX_BYTES: usize = 0x268d - SCRATCH_TERRAIN_OFFSET; // 1,246 bytes
+
+const SCRATCH_ENEMY_CPU_ADDR: u16 = 0x9d70;
+const SCRATCH_ENEMY_OFFSET: usize = (SCRATCH_ENEMY_CPU_ADDR - 0x8000) as usize;
+const SCRATCH_ENEMY_MAX_BYTES: usize = 0x1f00 - SCRATCH_ENEMY_OFFSET; // 400 bytes
+
+// Target area IDs written into `AreaAddrOffsets[0]` (`$9CBC`) by theme:
+// none of these touch `0x25`, and none carry castle-maze loop logic.
+const GYM_AREA_OVERWORLD: u8 = 0x20;
+const GYM_AREA_UNDERGROUND: u8 = 0x40;
+const GYM_AREA_CASTLE: u8 = 0x60;
+
+// Scrolling synthetic course flagpole column (`page 4, col 6 -> x = 1120 px`).
+const SYNTH_FLAG_PAGE: u8 = 4;
+const SYNTH_FLAG_COL: u8 = 6;
+const SYNTH_FLAG_X: i32 = (SYNTH_FLAG_PAGE as i32) * 256 + (SYNTH_FLAG_COL as i32) * 16;
+
+// Bounded FIFO cache so a generation's 100-brain population reuses each
+// generated `(pattern, seed, entrance_right)` cartridge image & plan.
+const GYM_PLAN_CACHE_CAPACITY: usize = 64;
+
+/// All 19 unique dry non-maze Worlds 2–8 stages in NTSC *Super Mario Bros.*,
+/// holding out World 1 (`1-1`, `1-2`, `1-3`, `1-4`) for genuinely unseen
+/// zero-shot transfer evaluation, excluding underwater stages (`2-2`, `7-2`)
+/// and castle loop mazes (`4-4`, `7-4`, `8-4`), and deduplicating identical
+/// shared area streams (`5-3=1-3`, `5-4=2-4`, `6-4=1-4`, `7-3=2-3`).
+pub(crate) const DRY_REAL_STAGES: &[(&str, u8)] = &[
+    ("2-1", 0x28),
+    ("2-3", 0x27),
+    ("2-4", 0x62),
+    ("3-1", 0x24),
+    ("3-2", 0x35),
+    ("3-3", 0x20),
+    ("3-4", 0x63),
+    ("4-1", 0x22),
+    ("4-2", 0x41),
+    ("4-3", 0x2c),
+    ("5-1", 0x2a),
+    ("5-2", 0x31),
+    ("6-1", 0x2e),
+    ("6-2", 0x23),
+    ("6-3", 0x2d),
+    ("7-1", 0x33),
+    ("8-1", 0x30),
+    ("8-2", 0x32),
+    ("8-3", 0x21),
+];
+
+/// Intermediate ledge target used strictly for monotonic progress/stall
+/// bookkeeping on 1-screen switchback rooms (never exposed as a separate sensor
+/// goal). Requires Mario to actually land grounded on top of the ledge surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwitchbackStep {
+    pub x: f32,
+    pub surface_y: f32,
+    pub half_width: f32,
+}
+
+/// Objective rule for a generated SMB1 Gym episode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GymGoal {
+    /// Authentic SMB1 stage exit (flagpole, sideways `$1F` exit pipe -> `0x25`
+    /// flagpole room, or castle axe).
+    NativeExit {
+        flagpole_x: Option<i32>,
+        max_valid_x: Option<i32>,
+        dead_end_x: Option<i32>,
+    },
+    /// 2D world-coordinate target `(x, y)` (Y-up world px, matching `SmbAdapter`),
+    /// reusing SMB1's `ObjectKind::ClockExit` + `goal` sensor channel.
+    Waypoint {
+        x: f32,
+        y: f32,
+        /// True for 1-screen bidirectional / switchback rooms where progress is
+        /// measured by approaching the waypoint (and optional switchback step).
+        bidirectional: bool,
+        /// Optional intermediate step ledge used ONLY for monotonic
+        /// progress/stall bookkeeping in switchback climb rooms; the brain's
+        /// goal sensor always points honestly at `(x, y)`.
+        progress_step: Option<SwitchbackStep>,
+        /// Maximum center X credited for scrolling slices so running past a
+        /// waypoint cannot farm extra progress or reset stall.
+        max_valid_x: Option<i32>,
+    },
+}
+
+/// Complete compiled SMB1 Gym episode plan ready to boot on [`NesMachine`].
+#[derive(Debug, Clone)]
+pub struct GymPlan {
+    pub image: Arc<CartridgeImage>,
+    pub goal: GymGoal,
+    /// Optional Screen-0 spawn X (`$0086`) applied right at gameplay handover
+    /// for mirrored right-to-left 1-screen arenas.
+    pub spawn_x: Option<u8>,
+    pub face_left: bool,
+    pub start_big: bool,
+    pub target_area_id: u8,
+    pub label_detail: String,
+}
+
+type PlanCacheKey = (u64, u64, NesSmbGymCoursePattern, u64, bool);
+
+#[derive(Default)]
+struct PlanCache {
+    entries: HashMap<PlanCacheKey, Arc<GymPlan>>,
+    order: VecDeque<PlanCacheKey>,
+}
+
+impl PlanCache {
+    fn get(&self, key: &PlanCacheKey) -> Option<Arc<GymPlan>> {
+        self.entries.get(key).map(Arc::clone)
+    }
+
+    fn insert(&mut self, key: PlanCacheKey, plan: Arc<GymPlan>) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.entries.entry(key) {
+            entry.insert(plan);
+            return;
+        }
+        while self.entries.len() >= GYM_PLAN_CACHE_CAPACITY {
+            let Some(oldest) = self.order.pop_front() else {
+                self.entries.clear();
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key);
+        self.entries.insert(key, plan);
+    }
+}
+
+fn plan_cache() -> &'static Mutex<PlanCache> {
+    static CACHE: OnceLock<Mutex<PlanCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PlanCache::default()))
+}
+
+/// Returns the deterministic subtype bucket for a `(pattern, seed)` pair.
+#[cfg(test)]
+pub const fn gym_subtype_bucket(pattern: NesSmbGymCoursePattern, seed: u64) -> usize {
+    match pattern {
+        // 0 = 1-screen bidirectional/switchback, 1 = 4-screen scrolling run
+        NesSmbGymCoursePattern::GymBasics => (seed & 1) as usize,
+        // 0 = underground ceiling+pipe, 1 = staircases, 2 = islands+lift, 3 = combos/overhang
+        NesSmbGymCoursePattern::GymCombos => (seed & 3) as usize,
+        // 0 = waypoint mid-slice, 1 = real ending slice
+        NesSmbGymCoursePattern::GymRealSlices => {
+            if (seed % 10) < 3 {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// Shared T0 1-screen archetype selector (`0` = Pit, `1` = Pipe, `2` = Switchback)
+/// decoded from bits `1..=2` so `balance_smb_gym_seed` controls exact room
+/// rotation independently of upper SHA-256 entropy bits.
+pub(crate) const fn gym_t0_room_archetype(seed: u64) -> u8 {
+    match (seed >> 1) & 3 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => ((seed >> 3) % 3) as u8,
+    }
+}
+
+/// Shared T1 motif (`0..=3`) and motif-3 overhang subvariant selector.
+pub(crate) const fn gym_t1_motif(seed: u64) -> (u8, bool) {
+    ((seed & 3) as u8, ((seed >> 2) & 1) != 0)
+}
+
+/// Verifies that `image` matches the exact NTSC *Super Mario Bros.* cartridge
+/// revision whose PRG-ROM stream tables SMB Gym edits.
+pub(crate) fn verify_gym_rom(image: &CartridgeImage) -> Result<(), String> {
+    let id = image.identity();
+    if id != VERIFIED_SMB1_IDENTITY {
+        return Err(format!(
+            "SMB Gym requires the verified NTSC Super Mario Bros. ROM ({}), got {}",
+            format_rom_identity(VERIFIED_SMB1_IDENTITY),
+            format_rom_identity(id),
+        ));
+    }
+    Ok(())
+}
+
+/// Builds or retrieves the cached [`GymPlan`] for `(source, pattern, seed, entrance_right)`.
+pub(in crate::nes_training) fn gym_plan(
+    source: &CartridgeImage,
+    pattern: NesSmbGymCoursePattern,
+    seed: u64,
+    entrance_right: bool,
+) -> Result<Arc<GymPlan>, String> {
+    verify_gym_rom(source)?;
+    let id = source.identity();
+    let key = (
+        id.byte_len as u64,
+        id.fnv1a64,
+        pattern,
+        seed,
+        entrance_right,
+    );
+    if let Some(cached) = plan_cache().lock().unwrap().get(&key) {
+        return Ok(cached);
+    }
+    let built = Arc::new(build_gym_plan(source, pattern, seed, entrance_right)?);
+    plan_cache().lock().unwrap().insert(key, Arc::clone(&built));
+    Ok(built)
+}
+
+fn layout_draws(pattern: NesSmbGymCoursePattern, seed: u64, salt: u8) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"spacewars.smb_gym.v1\0")
+        .chain_update(pattern.slug())
+        .chain_update(seed.to_le_bytes())
+        .chain_update([salt])
+        .finalize()
+        .into()
+}
+
+/// Converts 0-based grid `(col, row)` (`row 0` = screen Y 32, `row 11` = floor top)
+/// to Mario's center world coordinates (Y-up px, matching `SmbAdapter`).
+#[inline]
+fn tile_center_world(col: i32, row: usize) -> (f32, f32) {
+    let x = col as f32 * SMB_TILE_PX + 8.0;
+    let screen_mid_y = SMB_GRID_TOP_Y + (row as f32 + 0.5) * SMB_TILE_PX;
+    (x, screen_to_world_y(screen_mid_y))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TerrainCmd {
+    page: u8,
+    x: u8,
+    y: u8,
+    obj: u8,
+    order: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnemyCmdKind {
+    Spawn { id: u8, hard: bool },
+    AreaPtr { dest_area: u8, world_page: u8 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EnemyCmd {
+    page: u8,
+    x: u8,
+    y: u8,
+    kind: EnemyCmdKind,
+    order: u16,
+}
+
+struct StreamBuilder {
+    hdr: [u8; 2],
+    terrain: Vec<TerrainCmd>,
+    enemies: Vec<EnemyCmd>,
+    next_order: u16,
+}
+
+impl StreamBuilder {
+    fn new(hdr0: u8, hdr1: u8) -> Self {
+        Self {
+            hdr: [hdr0, hdr1],
+            terrain: Vec::new(),
+            enemies: Vec::new(),
+            next_order: 0,
+        }
+    }
+
+    fn push_terrain(&mut self, page: u8, x: u8, y: u8, obj: u8) {
+        let mut x = x & 0x0f;
+        let y = y & 0x0f;
+        // `0xFD` (`x = 15, y = 13`) is SMB1's terrain stream terminator.
+        if x == 15 && y == 13 {
+            x = 14;
+        }
+        let order = self.next_order;
+        self.next_order = self.next_order.wrapping_add(1);
+        self.terrain.push(TerrainCmd {
+            page: page & 0x1f,
+            x,
+            y,
+            obj: obj & 0x7f,
+            order,
+        });
+    }
+
+    fn push_enemy(&mut self, page: u8, x: u8, y: u8, id: u8, hard: bool) {
+        let x = x & 0x0f;
+        let y = y.min(13); // 14 = AreaPtr, 15 = SetPage
+        let order = self.next_order;
+        self.next_order = self.next_order.wrapping_add(1);
+        self.enemies.push(EnemyCmd {
+            page: page & 0x1f,
+            x,
+            y,
+            kind: EnemyCmdKind::Spawn {
+                id: id & 0x3f,
+                hard,
+            },
+            order,
+        });
+    }
+
+    fn push_area_ptr(&mut self, page: u8, x: u8, dest_area: u8, world_page: u8) {
+        let order = self.next_order;
+        self.next_order = self.next_order.wrapping_add(1);
+        self.enemies.push(EnemyCmd {
+            page: page & 0x1f,
+            x: x & 0x0f,
+            y: 0x0e,
+            kind: EnemyCmdKind::AreaPtr {
+                dest_area,
+                world_page,
+            },
+            order,
+        });
+    }
+
+    // --- Convenience terrain primitives (SMB1 native object encodings) ---
+
+    fn floor_style(&mut self, page: u8, x: u8, style: u8) {
+        self.push_terrain(page, x, 0x0e, style & 0x0f);
+    }
+
+    fn pit(&mut self, page: u8, x: u8, width: u8) {
+        let w = width.clamp(1, 16);
+        self.push_terrain(page, x, 0x0c, w - 1);
+    }
+
+    fn pipe(&mut self, page: u8, x: u8, height: u8) {
+        let h = height.clamp(2, 6);
+        self.push_terrain(page, x, 11 - h, 0x70 | (h - 1));
+    }
+
+    fn h_bricks(&mut self, page: u8, x: u8, y: u8, width: u8) {
+        let w = width.clamp(1, 16);
+        self.push_terrain(page, x, y.min(11), 0x20 | (w - 1));
+    }
+
+    fn h_blocks(&mut self, page: u8, x: u8, y: u8, width: u8) {
+        let w = width.clamp(1, 16);
+        self.push_terrain(page, x, y.min(11), 0x30 | (w - 1));
+    }
+
+    fn v_blocks(&mut self, page: u8, x: u8, y: u8, height: u8) {
+        let h = height.clamp(1, 12);
+        self.push_terrain(page, x, y.min(11), 0x60 | (h - 1));
+    }
+
+    fn coins(&mut self, page: u8, x: u8, y: u8, width: u8) {
+        let w = width.clamp(1, 16);
+        self.push_terrain(page, x, y.min(11), 0x40 | (w - 1));
+    }
+
+    fn question_coin(&mut self, page: u8, x: u8, y: u8) {
+        self.push_terrain(page, x, y.min(11), 0x01);
+    }
+
+    fn island(&mut self, page: u8, x: u8, y: u8, width: u8) {
+        let w = width.clamp(2, 16);
+        self.push_terrain(page, x, y.min(10), 0x10 | (w - 1));
+    }
+
+    fn staircase(&mut self, page: u8, x: u8, width: u8) {
+        let w = width.clamp(1, 9);
+        self.push_terrain(page, x, 0x0f, 0x30 | (w - 1));
+    }
+
+    fn scroll_lock(&mut self, page: u8, x: u8) {
+        self.push_terrain(page, x.min(14), 0x0d, 0x45);
+    }
+
+    fn flagpole_and_castle(&mut self, page: u8, flag_col: u8) {
+        self.push_terrain(page, flag_col, 0x0d, 0x41);
+        self.push_terrain(page, (flag_col + 4).min(15), 0x0f, 0x26);
+    }
+
+    fn encode(mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        self.terrain.sort_by_key(|c| (c.page, c.x, c.order));
+        self.enemies.sort_by_key(|c| (c.page, c.x, c.order));
+
+        let mut t_bytes = Vec::with_capacity(self.terrain.len() * 2 + 8);
+        t_bytes.push(self.hdr[0]);
+        t_bytes.push(self.hdr[1]);
+        let mut cur_page = 0_u8;
+        for cmd in &self.terrain {
+            let b0 = (cmd.x << 4) | cmd.y;
+            let mut b1 = cmd.obj & 0x7f;
+            if cmd.page > cur_page {
+                if cmd.page == cur_page + 1 {
+                    b1 |= 0x80;
+                    cur_page += 1;
+                } else {
+                    t_bytes.push(0x0d);
+                    t_bytes.push(cmd.page & 0x1f);
+                    cur_page = cmd.page;
+                }
+            }
+            debug_assert_ne!(
+                b0, 0xfd,
+                "terrain byte 0xFD collides with stream terminator"
+            );
+            t_bytes.push(b0);
+            t_bytes.push(b1);
+        }
+        t_bytes.push(0xfd);
+
+        let mut e_bytes = Vec::with_capacity(self.enemies.len() * 3 + 8);
+        let mut cur_epage = 0_u8;
+        for cmd in &self.enemies {
+            match cmd.kind {
+                EnemyCmdKind::Spawn { id, hard } => {
+                    let b0 = (cmd.x << 4) | cmd.y;
+                    let mut b1 = (id & 0x3f) | if hard { 0x40 } else { 0x00 };
+                    if cmd.page > cur_epage {
+                        if cmd.page == cur_epage + 1 {
+                            b1 |= 0x80;
+                            cur_epage += 1;
+                        } else {
+                            e_bytes.push(0x0f);
+                            e_bytes.push(cmd.page & 0x1f);
+                            cur_epage = cmd.page;
+                        }
+                    }
+                    debug_assert_ne!(b0, 0xff, "enemy byte 0xFF collides with stream terminator");
+                    e_bytes.push(b0);
+                    e_bytes.push(b1);
+                }
+                EnemyCmdKind::AreaPtr {
+                    dest_area,
+                    world_page,
+                } => {
+                    let mut b1 = dest_area & 0x7f;
+                    if cmd.page > cur_epage {
+                        if cmd.page == cur_epage + 1 {
+                            b1 |= 0x80;
+                            cur_epage += 1;
+                        } else {
+                            e_bytes.push(0x0f);
+                            e_bytes.push(cmd.page & 0x1f);
+                            cur_epage = cmd.page;
+                        }
+                    }
+                    e_bytes.push((cmd.x << 4) | 0x0e);
+                    e_bytes.push(b1);
+                    e_bytes.push(world_page);
+                }
+            }
+        }
+        e_bytes.push(0xff);
+
+        if t_bytes.len() > SCRATCH_TERRAIN_MAX_BYTES {
+            return Err(format!(
+                "SMB Gym terrain stream ({} B) exceeds scratch region ({SCRATCH_TERRAIN_MAX_BYTES} B)",
+                t_bytes.len()
+            ));
+        }
+        if e_bytes.len() > SCRATCH_ENEMY_MAX_BYTES {
+            return Err(format!(
+                "SMB Gym enemy stream ({} B) exceeds scratch region ({SCRATCH_ENEMY_MAX_BYTES} B)",
+                e_bytes.len()
+            ));
+        }
+        Ok((t_bytes, e_bytes))
+    }
+}
+
+fn patch_rom_with_streams(
+    source: &CartridgeImage,
+    target_area_id: u8,
+    terrain: &[u8],
+    enemies: &[u8],
+) -> Result<Arc<CartridgeImage>, String> {
+    if terrain.len() > SCRATCH_TERRAIN_MAX_BYTES {
+        return Err("SMB Gym terrain stream exceeds PRG scratch budget".into());
+    }
+    if enemies.len() > SCRATCH_ENEMY_MAX_BYTES {
+        return Err("SMB Gym enemy stream exceeds PRG scratch budget".into());
+    }
+    let area_type = usize::from((target_area_id >> 5) & 0x03);
+    let area_idx = usize::from(target_area_id & 0x1f);
+
+    let edited = source.with_prg_edit(|prg| {
+        // Point World 1-1 (`AreaAddrOffsets[0]`) to the gym's theme area ID.
+        prg[PRG_AREA_ADDR_OFFSETS] = target_area_id;
+
+        // Redirect that theme area's terrain & enemy pointers to the scratch spans
+        // (leaving `0x25`'s original tables and streams untouched).
+        let area_table_slot = usize::from(prg[PRG_AREA_DATA_H_OFFSETS + area_type]) + area_idx;
+        prg[PRG_AREA_DATA_ADDR_LO + area_table_slot] = (SCRATCH_TERRAIN_CPU_ADDR & 0x00ff) as u8;
+        prg[PRG_AREA_DATA_ADDR_HI + area_table_slot] = (SCRATCH_TERRAIN_CPU_ADDR >> 8) as u8;
+
+        let enemy_table_slot = usize::from(prg[PRG_ENEMY_ADDR_H_OFFSETS + area_type]) + area_idx;
+        prg[PRG_ENEMY_DATA_ADDR_LO + enemy_table_slot] = (SCRATCH_ENEMY_CPU_ADDR & 0x00ff) as u8;
+        prg[PRG_ENEMY_DATA_ADDR_HI + enemy_table_slot] = (SCRATCH_ENEMY_CPU_ADDR >> 8) as u8;
+
+        prg[SCRATCH_TERRAIN_OFFSET..SCRATCH_TERRAIN_OFFSET + terrain.len()]
+            .copy_from_slice(terrain);
+        prg[SCRATCH_ENEMY_OFFSET..SCRATCH_ENEMY_OFFSET + enemies.len()].copy_from_slice(enemies);
+    });
+    Ok(Arc::new(edited))
+}
+
+fn build_gym_plan(
+    source: &CartridgeImage,
+    pattern: NesSmbGymCoursePattern,
+    seed: u64,
+    entrance_right: bool,
+) -> Result<GymPlan, String> {
+    let draws = layout_draws(pattern, seed, 0);
+    match pattern {
+        NesSmbGymCoursePattern::GymBasics => {
+            if (seed & 1) == 0 {
+                build_t0_bidirectional_room(source, seed, entrance_right, &draws)
+            } else {
+                build_t0_scrolling_run(source, &draws)
+            }
+        }
+        NesSmbGymCoursePattern::GymCombos => build_t1_combo(source, seed, entrance_right, &draws),
+        NesSmbGymCoursePattern::GymRealSlices => build_t2_real_slice(source, seed, &draws),
+    }
+}
+
+/// Mirror a horizontal span `[col, col + width)` within Screen 0's playable
+/// interior `cols 0..=14` (col 15 is the right boundary wall).
+#[inline]
+fn mirror_span(col: u8, width: u8, mirrored: bool) -> u8 {
+    if mirrored {
+        15_u8.saturating_sub(col + width)
+    } else {
+        col
+    }
+}
+
+#[inline]
+fn mirror_col(col: u8, mirrored: bool) -> u8 {
+    mirror_span(col, 1, mirrored)
+}
+
+/// Tier 0 Subtype A: 1-screen bidirectional & switchback arenas (Screen 0,
+/// scroll-locked at col 14 with right wall at col 15, exact L↔R mirror via
+/// `entrance_right`).
+fn build_t0_bidirectional_room(
+    source: &CartridgeImage,
+    seed: u64,
+    entrance_right: bool,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    let mut b = StreamBuilder::new(0x50, 0x21);
+    // Lock camera on Screen 0 and seal col 15 so both sides have symmetrical walls.
+    b.scroll_lock(0, 14);
+    b.v_blocks(0, 15, 1, 10);
+
+    let archetype = gym_t0_room_archetype(seed);
+    // Exact mirror across Screen 0's `cols 0..=14` (`x = 0..240`, center `120`):
+    // `x = 24` (center `32`) <-> `x = 200` (center `208`).
+    let spawn_x = Some(if entrance_right { 200 } else { 24 });
+    let face_left = entrance_right;
+
+    let (goal_col, goal_row, progress_step, label) = match archetype {
+        0 => {
+            // Bidirectional pit crossing (+ optional overhead brick ceiling bar on
+            // 50% of seeds so low-clearance jumps are practiced cleanly without
+            // relying on Page-0 enemies that SMB1's scroll-locked loader skips).
+            let pit_w = 2 + (draws[1] % 2); // 2..=3 tiles
+            let pit_col = mirror_span(6 + (draws[2] % 2), pit_w, entrance_right);
+            b.pit(0, pit_col, pit_w);
+            if (draws[3] & 1) == 0 {
+                let ceil_col = mirror_span(5, 5, entrance_right);
+                b.h_bricks(0, ceil_col, 6, 5);
+            }
+            let target_col = mirror_col(13, entrance_right);
+            b.coins(0, target_col, 10, 1);
+            (target_col, 10_usize, None, "T0 1-Screen Pit")
+        }
+        1 => {
+            // Bidirectional pipe vault (height 2..=3).
+            let height = 2 + (draws[1] % 2);
+            let pipe_col = mirror_span(6 + (draws[2] % 2), 2, entrance_right);
+            b.pipe(0, pipe_col, height);
+            let target_col = mirror_col(13, entrance_right);
+            b.coins(0, target_col, 10, 1);
+            (target_col, 10_usize, None, "T0 1-Screen Pipe")
+        }
+        _ => {
+            // Switchback climb: must traverse away from start to the low ledge
+            // (`y = 8`), land on top, then REVERSE onto the high platform (`y = 5`)
+            // perched above the starting half. Unbreakable solid blocks prevent
+            // vertical smash shortcuts regardless of Mario's power-up state.
+            let step_col = mirror_span(10, 3, entrance_right);
+            b.h_blocks(0, step_col, 8, 3);
+            let high_col = mirror_span(2, 6, entrance_right);
+            b.h_blocks(0, high_col, 5, 6);
+            let target_col = mirror_col(3 + (draws[1] % 3), entrance_right);
+            b.coins(0, target_col, 4, 1);
+            let (step_x, _) = tile_center_world(i32::from(mirror_col(11, entrance_right)), 7);
+            let surface_y = screen_to_world_y(SMB_GRID_TOP_Y + 8.0 * SMB_TILE_PX);
+            (
+                target_col,
+                4_usize,
+                Some(SwitchbackStep {
+                    x: step_x,
+                    surface_y,
+                    half_width: 24.0,
+                }),
+                "T0 1-Screen Switchback",
+            )
+        }
+    };
+
+    let (gx, gy) = tile_center_world(i32::from(goal_col), goal_row);
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, GYM_AREA_OVERWORLD, &terrain, &enemies)?;
+    Ok(GymPlan {
+        image,
+        goal: GymGoal::Waypoint {
+            x: gx,
+            y: gy,
+            bidirectional: true,
+            progress_step,
+            max_valid_x: None,
+        },
+        spawn_x,
+        face_left,
+        start_big: false,
+        target_area_id: GYM_AREA_OVERWORLD,
+        label_detail: format!("{label} ({})", if entrance_right { "R->L" } else { "L->R" }),
+    })
+}
+
+/// Tier 0 Subtype B: 4-screen randomized scrolling obstacle run with tighter,
+/// irregular 5–11 tile spacing (pipes, pits, Goombas, Koopas, 2-Goomba pairs)
+/// ending at a real flagpole + castle on page 4.
+fn build_t0_scrolling_run(source: &CartridgeImage, draws: &[u8; 32]) -> Result<GymPlan, String> {
+    let mut b = StreamBuilder::new(0x50, 0x21);
+    let mut cursor: u8 = 11 + (draws[0] % 4); // clear runway on page 0 cols 0..10
+    let max_col: u8 = 58; // leave clean approach before page 4 col 6 flagpole (col 70)
+    let mut idx = 1_usize;
+
+    while cursor < max_col && idx + 2 < draws.len() {
+        let page = cursor / 16;
+        let col = cursor % 16;
+        // SMB1's `InitializeArea` skips Page-0 enemy records because `ScreenRight_PageLoc`
+        // starts at page 1 after initial nametable setup; keep Page-0 obstacles static
+        // terrain (Pipe / Pit) and place enemies on pages 1..=3 where they always spawn.
+        let kind = if page == 0 {
+            draws[idx] % 2
+        } else {
+            draws[idx] % 5
+        };
+        let param = draws[idx + 1];
+        let step_gap = 6 + (draws[idx + 2] % 5); // 6..=10 tiles center-to-center
+        idx += 3;
+        let footprint: u8 = match kind {
+            0 => {
+                // Pipe (height 2..=4); ensure pipe fits inside page without crossing awkward edges.
+                let h = 2 + (param % 3);
+                b.pipe(page, col, h);
+                2
+            }
+            1 => {
+                // Pit (width 2..=4).
+                let w = 2 + (param % 3);
+                b.pit(page, col, w);
+                w
+            }
+            2 => {
+                // Single Goomba or Green Koopa.
+                let enemy_id = if (param & 1) == 0 { 0x06 } else { 0x00 };
+                b.push_enemy(page, col, 11, enemy_id, false);
+                2
+            }
+            3 => {
+                // 2-Goomba squad or Red Koopa + overhead ? coin block.
+                if (param & 1) == 0 {
+                    b.push_enemy(page, col, 11, 0x37, false);
+                } else {
+                    b.push_enemy(page, col, 11, 0x03, false);
+                }
+                if col <= 13 {
+                    b.question_coin(page, col + 1, 7);
+                }
+                3
+            }
+            _ => {
+                // Low brick hurdle + coin guide + Goomba.
+                b.h_bricks(page, col, 7, 3);
+                b.coins(page, col, 6, 3);
+                b.push_enemy(page, (col + 2).min(15), 11, 0x06, false);
+                3
+            }
+        };
+        cursor = cursor.saturating_add(footprint + step_gap);
+    }
+
+    b.flagpole_and_castle(SYNTH_FLAG_PAGE, SYNTH_FLAG_COL);
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, GYM_AREA_OVERWORLD, &terrain, &enemies)?;
+    Ok(GymPlan {
+        image,
+        goal: GymGoal::NativeExit {
+            flagpole_x: Some(SYNTH_FLAG_X),
+            max_valid_x: Some(SYNTH_FLAG_X),
+            dead_end_x: Some(SYNTH_FLAG_X + 160),
+        },
+        spawn_x: None,
+        face_left: false,
+        start_big: false,
+        target_area_id: GYM_AREA_OVERWORLD,
+        label_detail: "T0 Scrolling Run".into(),
+    })
+}
+
+/// Tier 1 (`GymCombos`): 4 balanced motifs targeting ceilings/underground pipes,
+/// staircases over pits, elevated islands + moving lifts, and tight obstacle
+/// combos / overhang switchbacks (~20% Big Mario starts).
+fn build_t1_combo(
+    source: &CartridgeImage,
+    seed: u64,
+    entrance_right: bool,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    let (motif, overhang_sub) = gym_t1_motif(seed);
+    let start_big = draws[0].is_multiple_of(5);
+    match motif {
+        0 => build_t1_underground_ceiling(source, start_big, draws),
+        1 => build_t1_staircases(source, start_big, draws),
+        2 => build_t1_islands_and_lifts(source, start_big, draws),
+        _ => {
+            if !overhang_sub {
+                build_t1_tight_combos(source, start_big, draws)
+            } else {
+                build_t1_overhang_switchback(source, entrance_right, start_big, draws)
+            }
+        }
+    }
+}
+
+/// T1 Motif 0: Underground brick-ceiling corridor (`0x40`) with low brick
+/// overhangs, pits, Goombas/Buzzy Beetles, and the authentic `1-2` sideways
+/// `$1F` exit pipe jumping into untouched `0x25` page `0x0b` (real flagpole room).
+fn build_t1_underground_ceiling(
+    source: &CartridgeImage,
+    start_big: bool,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    // `0x50` = normal ground spawn, `0x02` = 1-row brick ceiling + 2-row floor
+    // (SMB1 `TerrainRenderList` `$93DC`: `0x02 = 0x0118`; `0x0f = 0xff1f` is solid wall).
+    let mut b = StreamBuilder::new(0x50, 0x02);
+
+    // Page 1: low brick ceiling stretch (`y = 5..=6`) over a Goomba + 2-tile pit.
+    let low_y = 5 + (draws[1] % 2);
+    b.h_bricks(1, 1, low_y, 10);
+    b.pit(1, 4 + (draws[2] % 2), 2);
+    b.push_enemy(1, 9 + (draws[3] % 2), 11, 0x06, false);
+
+    // Page 2: pipe + mid brick ceiling + Buzzy Beetle (`0x02`) or Red Koopa (`0x03`).
+    let pipe_h = 2 + (draws[4] % 2);
+    b.pipe(2, 2 + (draws[5] % 2), pipe_h);
+    b.h_bricks(2, 7, 6, 7);
+    let enemy_id = if (draws[6] & 1) == 0 { 0x02 } else { 0x03 };
+    b.push_enemy(2, 10 + (draws[7] % 2), 11, enemy_id, false);
+    b.pit(2, 13, 2);
+
+    // Page 3: authentic `1-2` raised floor (`0x06`) + sideways `$1F` exit pipe (`0x47`)
+    // into untouched `0x25` page `0x0b`, sealed behind the pipe with solid wall `0x0f`.
+    b.floor_style(3, 0, 0x06);
+    b.push_terrain(3, 6, 0x0f, 0x47);
+    b.floor_style(3, 9, 0x0f);
+    b.push_area_ptr(3, 14, 0x25, 0x0b);
+
+    // Max valid X inside underground `0x40` before the pipe wall (`page 3 col 8 -> 896 px`).
+    let pipe_max_x = 3 * 256 + 6 * 16;
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, GYM_AREA_UNDERGROUND, &terrain, &enemies)?;
+    Ok(GymPlan {
+        image,
+        goal: GymGoal::NativeExit {
+            flagpole_x: None,
+            max_valid_x: Some(pipe_max_x),
+            dead_end_x: Some(pipe_max_x + 96),
+        },
+        spawn_x: None,
+        face_left: false,
+        start_big,
+        target_area_id: GYM_AREA_UNDERGROUND,
+        label_detail: "T1 Underground Ceiling & Pipe".into(),
+    })
+}
+
+/// T1 Motif 1: Ascending/descending staircases, staircase-over-pit jumps, and
+/// classic end-of-stage staircase into flagpole.
+fn build_t1_staircases(
+    source: &CartridgeImage,
+    start_big: bool,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    let mut b = StreamBuilder::new(0x50, 0x21);
+
+    // Page 1: 4-step staircase -> 2..3 tile pit -> landing pillar + Goomba.
+    let s1_w = 3 + (draws[1] % 2); // 3..=4
+    let gap1 = 2 + (draws[2] % 2); // 2..=3
+    b.staircase(1, 2, s1_w);
+    b.pit(1, 2 + s1_w, gap1);
+    b.v_blocks(1, 2 + s1_w + gap1, 9, 2);
+    b.push_enemy(1, 13, 11, 0x06, false);
+
+    // Page 2: 5-step staircase -> 3-tile pit -> Red Koopa patrol.
+    let s2_w = 4 + (draws[3] % 2); // 4..=5
+    let gap2 = 2 + (draws[4] % 3); // 2..=4
+    b.staircase(2, 1, s2_w);
+    b.pit(2, 1 + s2_w, gap2);
+    b.push_enemy(2, 12 + (draws[5] % 2), 11, 0x03, false);
+
+    // Page 3: classic 6-step approach staircase right before Page 4 flagpole.
+    b.staircase(3, 6 + (draws[6] % 2), 6);
+    b.flagpole_and_castle(SYNTH_FLAG_PAGE, SYNTH_FLAG_COL);
+
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, GYM_AREA_OVERWORLD, &terrain, &enemies)?;
+    Ok(GymPlan {
+        image,
+        goal: GymGoal::NativeExit {
+            flagpole_x: Some(SYNTH_FLAG_X),
+            max_valid_x: Some(SYNTH_FLAG_X),
+            dead_end_x: Some(SYNTH_FLAG_X + 160),
+        },
+        spawn_x: None,
+        face_left: false,
+        start_big,
+        target_area_id: GYM_AREA_OVERWORLD,
+        label_detail: "T1 Staircases & Pit Gaps".into(),
+    })
+}
+
+/// T1 Motif 2: Elevated treetop/island platforms over abyssal gaps bridged by a
+/// horizontal patrol lift (`0x28`) and Red Koopas, finishing on solid ground.
+fn build_t1_islands_and_lifts(
+    source: &CartridgeImage,
+    start_big: bool,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    // Athletic overworld style (`0x11` = tree platforms, clouds, initial floor `0x01`).
+    let mut b = StreamBuilder::new(0x50, 0x11);
+
+    // Drop ground floor into abyss after safe runway `cols 0..=8`.
+    b.floor_style(0, 9, 0x00);
+    b.island(0, 11, 8, 5); // bridge off runway
+
+    // Page 1: staggered elevated islands + Red Koopa.
+    let y1 = 6 + (draws[1] % 3); // row 6..=8
+    b.island(1, 2, y1, 6);
+    b.push_enemy(1, 6, y1.saturating_sub(1), 0x03, false);
+    let y2 = 5 + (draws[2] % 3); // row 5..=7
+    b.island(1, 10, y2, 6);
+
+    // Page 2: open gap bridged by a horizontal patrol lift (`0x28`) -> high island.
+    let lift_y = 6 + (draws[3] % 3);
+    b.push_enemy(2, 3, lift_y, 0x28, false);
+    b.island(2, 10, 7, 6);
+    b.push_enemy(2, 13, 6, 0x06, false);
+
+    // Page 3: final elevated island stepping back onto solid ground before flagpole.
+    b.island(3, 2, 8, 5);
+    b.floor_style(3, 9, 0x01);
+    b.flagpole_and_castle(SYNTH_FLAG_PAGE, SYNTH_FLAG_COL);
+
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, GYM_AREA_OVERWORLD, &terrain, &enemies)?;
+    Ok(GymPlan {
+        image,
+        goal: GymGoal::NativeExit {
+            flagpole_x: Some(SYNTH_FLAG_X),
+            max_valid_x: Some(SYNTH_FLAG_X),
+            dead_end_x: Some(SYNTH_FLAG_X + 160),
+        },
+        spawn_x: None,
+        face_left: false,
+        start_big,
+        target_area_id: GYM_AREA_OVERWORLD,
+        label_detail: "T1 Islands & Patrol Lift".into(),
+    })
+}
+
+/// T1 Motif 3a: Tight compound scrolling obstacles (pipe directly before pit,
+/// enemy behind pipe, brick bridge above walker patrol, enemy near pit lip).
+fn build_t1_tight_combos(
+    source: &CartridgeImage,
+    start_big: bool,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    let mut b = StreamBuilder::new(0x50, 0x21);
+
+    // Page 1: pipe 2 tiles before a 2–3 tile pit + Goomba on landing.
+    let p1_h = 2 + (draws[1] % 2);
+    b.pipe(1, 2, p1_h);
+    b.pit(1, 6, 2 + (draws[2] % 2));
+    b.push_enemy(1, 11, 11, 0x06, false);
+
+    // Page 2: brick overhang bridge over a 2-Goomba squad + tall pipe with Koopa behind.
+    b.h_bricks(2, 1, 7, 6);
+    b.coins(2, 2, 6, 4);
+    b.push_enemy(2, 4, 11, 0x37, false);
+    b.pipe(2, 9, 3 + (draws[3] % 2));
+    b.push_enemy(2, 13, 11, 0x00, false);
+
+    // Page 3: pit with Red Koopa at lip + quick 2-tile pipe before final sprint.
+    b.push_enemy(3, 2, 11, 0x03, false);
+    b.pit(3, 5, 3);
+    b.pipe(3, 10, 2 + (draws[4] % 2));
+
+    b.flagpole_and_castle(SYNTH_FLAG_PAGE, SYNTH_FLAG_COL);
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, GYM_AREA_OVERWORLD, &terrain, &enemies)?;
+    Ok(GymPlan {
+        image,
+        goal: GymGoal::NativeExit {
+            flagpole_x: Some(SYNTH_FLAG_X),
+            max_valid_x: Some(SYNTH_FLAG_X),
+            dead_end_x: Some(SYNTH_FLAG_X + 160),
+        },
+        spawn_x: None,
+        face_left: false,
+        start_big,
+        target_area_id: GYM_AREA_OVERWORLD,
+        label_detail: "T1 Tight Obstacle Combos".into(),
+    })
+}
+
+/// T1 Motif 3b: 1-screen bidirectional ceiling-overhang switchback room (exact
+/// L↔R mirror via `entrance_right`): low ceiling over a pit forces a controlled
+/// low jump, then stepping up and reversing back onto the roof to the waypoint.
+fn build_t1_overhang_switchback(
+    source: &CartridgeImage,
+    entrance_right: bool,
+    start_big: bool,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    let mut b = StreamBuilder::new(0x50, 0x21);
+    b.scroll_lock(0, 14);
+    b.v_blocks(0, 15, 1, 10);
+
+    // Central unbreakable overhang (`y = 6`, cols 2..=8 mirrored) above a 2-tile
+    // pit so Big Mario cannot break straight upward through the ceiling to bypass
+    // the pit and step-up switchback.
+    let roof_col = mirror_span(2, 7, entrance_right);
+    b.h_blocks(0, roof_col, 6, 7);
+    let pit_col = mirror_span(5, 2, entrance_right);
+    b.pit(0, pit_col, 2);
+
+    // Step-up ledge on the far side (`y = 8`, cols 11..=13) to climb onto the roof.
+    let step_col = mirror_span(11, 3, entrance_right);
+    b.h_blocks(0, step_col, 8, 3);
+    if (draws[1] & 1) == 0 {
+        // Optional raised block on the roof middle for tighter return-jump clearance.
+        let bump_col = mirror_col(6, entrance_right);
+        b.h_blocks(0, bump_col, 5, 1);
+    }
+
+    let target_col = mirror_col(3 + (draws[2] % 3), entrance_right);
+    b.coins(0, target_col, 5, 1);
+    let (gx, gy) = tile_center_world(i32::from(target_col), 5);
+    let (step_x, _) = tile_center_world(i32::from(mirror_col(12, entrance_right)), 7);
+    let surface_y = screen_to_world_y(SMB_GRID_TOP_Y + 8.0 * SMB_TILE_PX);
+    let spawn_x = Some(if entrance_right { 200 } else { 24 });
+
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, GYM_AREA_OVERWORLD, &terrain, &enemies)?;
+    Ok(GymPlan {
+        image,
+        goal: GymGoal::Waypoint {
+            x: gx,
+            y: gy,
+            bidirectional: true,
+            progress_step: Some(SwitchbackStep {
+                x: step_x,
+                surface_y,
+                half_width: 24.0,
+            }),
+            max_valid_x: None,
+        },
+        spawn_x,
+        face_left: entrance_right,
+        start_big,
+        target_area_id: GYM_AREA_OVERWORLD,
+        label_detail: format!(
+            "T1 Overhang Switchback ({})",
+            if entrance_right { "R->L" } else { "L->R" }
+        ),
+    })
+}
+
+// ============================================================================
+// Tier 2: Generic Real-Level Stream Decoder, Slicer, and Perturbation Engine
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct DecodedStage {
+    hdr: [u8; 2],
+    terrain: Vec<TerrainCmd>,
+    enemies: Vec<EnemyCmd>,
+    max_page: u8,
+    /// Native ending page (flagpole, castle axe, or underground sideways pipe).
+    ending_page: u8,
+    flagpole_pos: Option<(u8, u8)>,
+    axe_pos: Option<(u8, u8)>,
+    exit_pipe_pos: Option<(u8, u8)>,
+}
+
+fn read_stage_from_prg(prg: &[u8], area_id: u8) -> Result<DecodedStage, String> {
+    let area_type = usize::from((area_id >> 5) & 0x03);
+    let area_idx = usize::from(area_id & 0x1f);
+    let a_slot = usize::from(prg[PRG_AREA_DATA_H_OFFSETS + area_type]) + area_idx;
+    let e_slot = usize::from(prg[PRG_ENEMY_ADDR_H_OFFSETS + area_type]) + area_idx;
+    let a_addr = u16::from(prg[PRG_AREA_DATA_ADDR_LO + a_slot])
+        | (u16::from(prg[PRG_AREA_DATA_ADDR_HI + a_slot]) << 8);
+    let e_addr = u16::from(prg[PRG_ENEMY_DATA_ADDR_LO + e_slot])
+        | (u16::from(prg[PRG_ENEMY_DATA_ADDR_HI + e_slot]) << 8);
+    let mut p = usize::from(a_addr.checked_sub(0x8000).ok_or("bad SMB area ptr")?);
+    let hdr = [prg[p], prg[p + 1]];
+    p += 2;
+
+    let mut terrain = Vec::new();
+    let mut page = 0_u8;
+    let mut max_page = 0_u8;
+    let mut flagpole_pos = None;
+    let mut axe_pos = None;
+    let mut exit_pipe_pos = None;
+    let mut order = 0_u16;
+
+    while p < prg.len() && prg[p] != 0xfd {
+        let b0 = prg[p];
+        let b1 = prg[p + 1];
+        p += 2;
+        if (b1 & 0x80) != 0 {
+            page = page.saturating_add(1);
+        }
+        let x = b0 >> 4;
+        let y = b0 & 0x0f;
+        let obj = b1 & 0x7f;
+        if y == 0x0d && (obj & 0x40) == 0 {
+            page = obj & 0x1f;
+            max_page = max_page.max(page);
+            continue;
+        }
+        max_page = max_page.max(page);
+        if y == 0x0d && obj == 0x41 {
+            flagpole_pos = Some((page, x));
+        } else if y == 0x0d && obj == 0x42 {
+            axe_pos = Some((page, x));
+        } else if y == 0x0f && (obj & 0xf0) == 0x40 {
+            exit_pipe_pos = Some((page, x));
+        }
+        terrain.push(TerrainCmd {
+            page,
+            x,
+            y,
+            obj,
+            order,
+        });
+        order = order.wrapping_add(1);
+    }
+
+    let mut ep = usize::from(e_addr.checked_sub(0x8000).ok_or("bad SMB enemy ptr")?);
+    let mut enemies = Vec::new();
+    let mut epage = 0_u8;
+    let mut eorder = 0_u16;
+    while ep < prg.len() && prg[ep] != 0xff {
+        let b0 = prg[ep];
+        let x = b0 >> 4;
+        let y = b0 & 0x0f;
+        if y == 0x0e {
+            let b1 = prg[ep + 1];
+            let world_page = prg[ep + 2];
+            ep += 3;
+            // SMB1's `$C1BC` enemy parser applies bit 7 as a page-advance flag
+            // on 3-byte `AreaPtr` records too (e.g. `1-1` `1E C2 00` advances
+            // to page 1 with destination `0x42`).
+            if (b1 & 0x80) != 0 {
+                epage = epage.saturating_add(1);
+            }
+            enemies.push(EnemyCmd {
+                page: epage,
+                x,
+                y,
+                kind: EnemyCmdKind::AreaPtr {
+                    dest_area: b1 & 0x7f,
+                    world_page,
+                },
+                order: eorder,
+            });
+            eorder = eorder.wrapping_add(1);
+        } else if y == 0x0f {
+            epage = prg[ep + 1] & 0x1f;
+            ep += 2;
+        } else {
+            let b1 = prg[ep + 1];
+            ep += 2;
+            if (b1 & 0x80) != 0 {
+                epage = epage.saturating_add(1);
+            }
+            enemies.push(EnemyCmd {
+                page: epage,
+                x,
+                y,
+                kind: EnemyCmdKind::Spawn {
+                    id: b1 & 0x3f,
+                    hard: (b1 & 0x40) != 0,
+                },
+                order: eorder,
+            });
+            eorder = eorder.wrapping_add(1);
+        }
+    }
+
+    let ending_page = flagpole_pos
+        .or(axe_pos)
+        .or(exit_pipe_pos)
+        .map_or(max_page, |(pg, _)| pg);
+
+    Ok(DecodedStage {
+        hdr,
+        terrain,
+        enemies,
+        max_page,
+        ending_page,
+        flagpole_pos,
+        axe_pos,
+        exit_pipe_pos,
+    })
+}
+
+/// Exact 13-row solid occupancy mask from SMB1's ROM `TerrainRenderList` (`$93DC`).
+/// Bit `r` (`0` = top row, `11..12` = standard ground floor) is solid.
+fn floor_style_solid_mask(style: u8) -> u16 {
+    const TABLE: [u16; 16] = [
+        0x0000, // 0x00: void / abyss
+        0x1800, // 0x01: rows 11..12 (standard 2-row ground floor)
+        0x1801, // 0x02: row 0 ceiling + rows 11..12 floor (underground corridor)
+        0x1807, // 0x03: rows 0..2 ceiling + rows 11..12 floor (castle)
+        0x180f, // 0x04: rows 0..3 ceiling + rows 11..12 floor
+        0x18ff, // 0x05: rows 0..7 + rows 11..12 (3-tile tunnel)
+        0x1f01, // 0x06: row 0 ceiling + rows 8..12 raised floor (1-2 exit landing)
+        0x1f07, // 0x07: rows 0..2 ceiling + rows 8..12 raised castle floor
+        0x1f0f, // 0x08: rows 0..3 ceiling + rows 8..12
+        0x1f81, // 0x09: rows 0, 7 + rows 8..12
+        0x0001, // 0x0a: row 0 ceiling only (underground pit)
+        0x1f8f, // 0x0b: rows 0..3, 7 + rows 8..12
+        0x1ff1, // 0x0c: rows 0, 4..7 + rows 8..12
+        0x18f9, // 0x0d: rows 0, 3..7 + rows 11..12
+        0x18f1, // 0x0e: rows 0, 4..7 + rows 11..12
+        0x1fff, // 0x0f: all 13 rows solid wall
+    ];
+    TABLE[usize::from(style & 0x0f)]
+}
+
+/// Exact 13-row solid + occupied tile grids matching SMB1's `AreaParserCore`
+/// timing (`y == 0x0e` floor-style changes take effect on the NEXT column
+/// `c_abs + 1`) and full object footprints (including 2-tile jumpsprings `0x0b`,
+/// hidden blocks `0x02`/`0x03`, `y == 0x0c` bridges/`?` rows, castles, and coins).
+struct SliceOccupancy {
+    solid: Vec<u16>,
+    occupied: Vec<u16>,
+}
+
+fn rasterize_slice_occupancy(
+    hdr1: u8,
+    terrain: &[TerrainCmd],
+    total_pages: usize,
+) -> SliceOccupancy {
+    let total_cols = total_pages * 16;
+    let mut solid = vec![0_u16; total_cols];
+    let mut occupied = vec![0_u16; total_cols];
+    let mut style = hdr1 & 0x0f;
+    let mut sorted: Vec<TerrainCmd> = terrain.to_vec();
+    sorted.sort_by_key(|c| (c.page, c.x, c.order));
+
+    // In SMB1 `$C49B`, each column renders with the CURRENT `TerrainControl`,
+    // and any `y == 0x0e` style change at `col_abs` updates `TerrainControl`
+    // for the FOLLOWING column (`col_abs + 1`).
+    let mut cmd_idx = 0_usize;
+    for col_abs in 0..total_cols {
+        let base_mask = floor_style_solid_mask(style);
+        solid[col_abs] = base_mask;
+        occupied[col_abs] = base_mask;
+        while cmd_idx < sorted.len() {
+            let c = sorted[cmd_idx];
+            let c_abs = usize::from(c.page) * 16 + usize::from(c.x);
+            if c_abs > col_abs {
+                break;
+            }
+            if c.y == 0x0e && (c.obj & 0x40) == 0 {
+                style = c.obj & 0x0f;
+            }
+            cmd_idx += 1;
+        }
+    }
+
+    let mark_occ = |occ: &mut [u16], c: usize, r: usize| {
+        if c < occ.len() && r < SMB_GRID_ROWS {
+            occ[c] |= 1_u16 << r;
+        }
+    };
+    let mark_solid = |sol: &mut [u16], occ: &mut [u16], c: usize, r: usize| {
+        if c < sol.len() && r < SMB_GRID_ROWS {
+            sol[c] |= 1_u16 << r;
+            occ[c] |= 1_u16 << r;
+        }
+    };
+
+    for c in &sorted {
+        let base = usize::from(c.page) * 16 + usize::from(c.x);
+        match c.y {
+            0x0c => {
+                let w = usize::from(c.obj & 0x0f) + 1;
+                match c.obj & 0x70 {
+                    // Pit (`0x00..0x0f`) or lava/water pit (`0x50..0x5f`) clears ground rows 8..12.
+                    0x00 | 0x50 => {
+                        for dc in 0..w {
+                            if let Some(mask) = solid.get_mut(base + dc) {
+                                *mask &= !((1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12));
+                            }
+                            if let Some(mask) = occupied.get_mut(base + dc) {
+                                *mask &= !((1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12));
+                            }
+                        }
+                    }
+                    0x10 => {
+                        // Horizontal balance-lift pulley rope at row 0.
+                        for dc in 0..w {
+                            mark_occ(&mut occupied, base + dc, 0);
+                        }
+                    }
+                    0x20 => {
+                        for dc in 0..w {
+                            mark_solid(&mut solid, &mut occupied, base + dc, 7);
+                        }
+                    }
+                    0x30 => {
+                        for dc in 0..w {
+                            mark_solid(&mut solid, &mut occupied, base + dc, 8);
+                        }
+                    }
+                    0x40 => {
+                        for dc in 0..w {
+                            mark_solid(&mut solid, &mut occupied, base + dc, 10);
+                        }
+                    }
+                    0x60 => {
+                        for dc in 0..w {
+                            mark_solid(&mut solid, &mut occupied, base + dc, 3);
+                        }
+                    }
+                    0x70 => {
+                        for dc in 0..w {
+                            mark_solid(&mut solid, &mut occupied, base + dc, 7);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            0x0d | 0x0e => {}
+            0x0f => {
+                let n = usize::from(c.obj & 0x0f) + 1;
+                match c.obj & 0x70 {
+                    0x10 => {
+                        // Vertical balance-lift pulley rope.
+                        for dr in 0..n {
+                            mark_occ(&mut occupied, base, dr);
+                        }
+                    }
+                    0x20 => {
+                        // Small/big castle footprint.
+                        for dc in 0..5 {
+                            for r in 6..11 {
+                                mark_occ(&mut occupied, base + dc, r);
+                            }
+                        }
+                    }
+                    0x30 if c.obj <= 0x38 => {
+                        for dc in 0..n {
+                            let h = (dc + 1).min(8);
+                            for dr in 0..h {
+                                mark_solid(
+                                    &mut solid,
+                                    &mut occupied,
+                                    base + dc,
+                                    10_usize.saturating_sub(dr),
+                                );
+                            }
+                        }
+                    }
+                    0x40 => {
+                        // Sideways L-shaped exit pipe (4 cols wide).
+                        for dc in 0..4 {
+                            for r in 0..11 {
+                                mark_solid(&mut solid, &mut occupied, base + dc, r);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            y @ 0..=11 => {
+                let row = usize::from(y);
+                let hi = c.obj & 0x70;
+                let n = usize::from(c.obj & 0x0f) + 1;
+                match hi {
+                    0x00 => match c.obj {
+                        // Hidden blocks (`0x02`/`0x03`): non-solid until bumped, but
+                        // occupied so waypoints never collide with them.
+                        0x02 | 0x03 => mark_occ(&mut occupied, base, row),
+                        // Sideways pipe body (2 cols × 2 rows).
+                        0x09 => {
+                            for dc in 0..2 {
+                                for dr in 0..2 {
+                                    mark_solid(&mut solid, &mut occupied, base + dc, row + dr);
+                                }
+                            }
+                        }
+                        // Jumpspring (`0x0b`): 2 tiles tall (`$67` at `row`, `$68` at `row + 1`).
+                        0x0b => {
+                            mark_solid(&mut solid, &mut occupied, base, row);
+                            mark_solid(&mut solid, &mut occupied, base, row + 1);
+                        }
+                        // Standard solid blocks / bricks / ? blocks / firebar pivots.
+                        0x00..=0x0a => mark_solid(&mut solid, &mut occupied, base, row),
+                        _ => mark_occ(&mut occupied, base, row),
+                    },
+                    0x10 => {
+                        // Treetop / mushroom / bridge platform top row (+ support column below).
+                        for dc in 0..n {
+                            mark_solid(&mut solid, &mut occupied, base + dc, row);
+                        }
+                    }
+                    0x20 | 0x30 => {
+                        for dc in 0..n {
+                            mark_solid(&mut solid, &mut occupied, base + dc, row);
+                        }
+                    }
+                    0x40 => {
+                        // Floating coins: non-solid, marked occupied so we don't duplicate/clobber.
+                        for dc in 0..n {
+                            mark_occ(&mut occupied, base + dc, row);
+                        }
+                    }
+                    0x50 | 0x60 => {
+                        for dr in 0..n {
+                            mark_solid(&mut solid, &mut occupied, base, row + dr);
+                        }
+                    }
+                    0x70 => {
+                        let h = usize::from(c.obj & 0x07) + 1;
+                        for dc in 0..2 {
+                            for dr in 0..h {
+                                mark_solid(&mut solid, &mut occupied, base + dc, row + dr);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    SliceOccupancy { solid, occupied }
+}
+
+/// Returns the lowest standable floor row (`r in 4..=12` where `r` is solid and
+/// `r - 1`, `r - 2` are non-solid) in column `mask`, if any.
+fn standable_floor_row(solid_mask: u16) -> Option<usize> {
+    (4..=12).rev().find(|&r| {
+        (solid_mask & (1 << r)) != 0
+            && (solid_mask & (1 << (r - 1))) == 0
+            && (solid_mask & (1 << (r - 2))) == 0
+    })
+}
+
+/// Verifies that the post-spawn opening (`cols 6..=13`) after the `cols 0..=5`
+/// spawn guard does not start with an impassable sheer wall (e.g. a 5–6 tile
+/// high pipe/barrier in `5-2`/`6-2`/`8-2` whose stepping stones were erased by
+/// the spawn runway) or a solid ceiling-to-floor blockage.
+///
+/// Runs a conservative forward jump-arc reachability DP from the spawn runway
+/// (`cols 2..=5`, `row 11`) using SMB1's real 4-tile short-run climb cap so
+/// 2–4 tile pipes, stepped staircases, ceilings with >=2-tile headroom, and
+/// bridged pits pass while 5+ tile sheer barriers are rejected.
+fn opening_clear_of_sheer_barriers(occ: &SliceOccupancy) -> bool {
+    let n = occ.solid.len().min(16);
+    if n <= 13 {
+        return false;
+    }
+    let can_pass = |c: usize, r: usize| -> bool {
+        (2..SMB_GRID_ROWS).contains(&r)
+            && (occ.solid[c] & (1 << (r - 1))) == 0
+            && (occ.solid[c] & (1 << (r - 2))) == 0
+    };
+    let can_stand =
+        |c: usize, r: usize| -> bool { can_pass(c, r) && (occ.solid[c] & (1 << r)) != 0 };
+
+    // `grounded[c]` bit `r` is set if Mario can stand on `(c, r)` from spawn.
+    // `passed[c]` is set if Mario can pass cleanly through or land on column `c`.
+    let mut grounded = [0_u16; 16];
+    let mut passed = [false; 16];
+    for c in 2..=5 {
+        if can_stand(c, 11) {
+            grounded[c] |= 1 << 11;
+            passed[c] = true;
+        }
+    }
+
+    for c0 in 2..n {
+        let mut mask = grounded[c0];
+        if mask == 0 {
+            continue;
+        }
+        for r0 in 2..=11_usize {
+            if (mask & (1 << r0)) == 0 {
+                continue;
+            }
+            // 1. Walk right onto `c0 + 1` (or step off a ledge and fall onto the
+            //    first solid surface directly below).
+            if c0 + 1 < n && can_pass(c0 + 1, r0) {
+                passed[c0 + 1] = true;
+                if can_stand(c0 + 1, r0) {
+                    grounded[c0 + 1] |= 1 << r0;
+                } else if (occ.solid[c0 + 1] & (1 << r0)) == 0 {
+                    for r_land in (r0 + 1)..=11 {
+                        if !can_pass(c0 + 1, r_land) {
+                            break;
+                        }
+                        if can_stand(c0 + 1, r_land) {
+                            grounded[c0 + 1] |= 1 << r_land;
+                            break;
+                        }
+                    }
+                }
+            }
+            // 2. Running/standing jump right (`dx in 1..=4`) within SMB1's real
+            //    short-run jump envelope (<=4 rows at dx=1..2, <=3 at dx=3, <=1 at dx=4).
+            for dx in 1..=4_usize {
+                let c1 = c0 + dx;
+                if c1 >= n {
+                    break;
+                }
+                let max_climb = match dx {
+                    1 => 4,
+                    2 | 3 => 3,
+                    _ => 1,
+                };
+                let min_r = r0.saturating_sub(max_climb).max(2);
+                for r1 in min_r..=11 {
+                    if !can_pass(c1, r1) {
+                        continue;
+                    }
+                    let peak_r = r0.min(r1);
+                    // Takeoff column must not have a low solid ceiling blocking ascent.
+                    if r1 < r0 && !(peak_r..=r0).all(|ry| can_pass(c0, ry)) {
+                        continue;
+                    }
+                    // Every intermediate column must be open at the jump's peak clearance.
+                    if !((c0 + 1)..c1).all(|cm| can_pass(cm, peak_r)) {
+                        continue;
+                    }
+                    passed[c1] = true;
+                    if can_stand(c1, r1) {
+                        grounded[c1] |= 1 << r1;
+                    } else if (occ.solid[c1] & (1 << r1)) == 0 {
+                        for r_land in (r1 + 1)..=11 {
+                            if !can_pass(c1, r_land) {
+                                break;
+                            }
+                            if can_stand(c1, r_land) {
+                                grounded[c1] |= 1 << r_land;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            // Refresh in case a step-down in the same column wasn't needed; monotonic left->right.
+            mask = grounded[c0];
+        }
+    }
+
+    // Every post-spawn column `6..=13` that contains any solid collision must be
+    // reachable (pure abyss columns `solid == 0` on athletic moving-lift stages
+    // are not solid barriers).
+    (6..=13).all(|c| occ.solid[c] == 0 || passed[c])
+}
+
+/// Tier 2 (`GymRealSlices`): slices 3–4 screens from one of the 19 unique dry
+/// non-maze Worlds 2–8 SMB1 stages, ensures a safe playable spawn opening
+/// (rejecting any window whose immediate post-spawn zone starts with an
+/// impassable 5+ tile sheer barrier), applies constraint-checked perturbations,
+/// and assigns either a reachable 2D waypoint (~70%) or the stage's real ending (~30%).
+fn build_t2_real_slice(
+    source: &CartridgeImage,
+    seed: u64,
+    draws: &[u8; 32],
+) -> Result<GymPlan, String> {
+    let prg = source.prg_rom();
+    // Portable 64-bit arithmetic so 32-bit and 64-bit hosts pick identical stages.
+    let base_stage_idx =
+        ((seed / 3).wrapping_add(u64::from(draws[0])) % (DRY_REAL_STAGES.len() as u64)) as usize;
+    let include_ending = (seed % 10) < 3;
+    let slice_span = 3 + (draws[1] & 1); // 3 or 4 pages (span 3..=4 -> pages `start..=end`)
+
+    for stage_offset in 0..DRY_REAL_STAGES.len() {
+        let stage_idx = (base_stage_idx + stage_offset) % DRY_REAL_STAGES.len();
+        let (stage_name, source_area_id) = DRY_REAL_STAGES[stage_idx];
+        let stage = read_stage_from_prg(prg, source_area_id)?;
+        let area_type = (source_area_id >> 5) & 0x03;
+
+        let mut windows: Vec<(u8, u8)> = Vec::new();
+        if include_ending {
+            let end = stage.ending_page;
+            let tail = if area_type == 2 {
+                end // stop right at exit pipe page; drop warp zone on `end + 1`
+            } else {
+                stage.max_page.min(end.saturating_add(1))
+            };
+            // Prefer a 4-page ending slice (`end - 3`), falling back to nearby
+            // starts (`end - 4`, `end - 2`) if the default start lands right before
+            // a sheer barrier.
+            for back in [3_u8, 4, 2] {
+                let start = end.saturating_sub(back);
+                if start < end && !windows.iter().any(|&(s, _)| s == start) {
+                    windows.push((start, tail));
+                }
+            }
+        } else {
+            // Keep mid-slices strictly before the native ending page so Mario must
+            // reach the sampled 2D waypoint instead of triggering an accidental flagpole/axe.
+            let max_end = stage.ending_page.saturating_sub(1).max(3);
+            let max_start = max_end.saturating_sub(slice_span - 1);
+            let start0 = if max_start == 0 {
+                0
+            } else {
+                draws[2] % (max_start + 1)
+            };
+            for off in 0..=max_start {
+                let start = (start0 + off) % (max_start + 1);
+                let end = (start + slice_span - 1).min(max_end);
+                windows.push((start, end));
+            }
+        }
+
+        for (start_page, end_page) in windows {
+            if let Some(plan) = try_build_t2_slice_window(
+                source,
+                stage_name,
+                source_area_id,
+                &stage,
+                start_page,
+                end_page,
+                include_ending,
+                draws,
+            )? {
+                return Ok(plan);
+            }
+        }
+    }
+
+    Err(format!(
+        "SMB Gym T2 seed {seed}: no passable opening window found across {} stages",
+        DRY_REAL_STAGES.len()
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_build_t2_slice_window(
+    source: &CartridgeImage,
+    stage_name: &str,
+    source_area_id: u8,
+    stage: &DecodedStage,
+    start_page: u8,
+    end_page: u8,
+    include_ending: bool,
+    draws: &[u8; 32],
+) -> Result<Option<GymPlan>, String> {
+    let area_type = (source_area_id >> 5) & 0x03;
+    let target_area_id = match area_type {
+        2 => GYM_AREA_UNDERGROUND,
+        3 => GYM_AREA_CASTLE,
+        _ => GYM_AREA_OVERWORLD,
+    };
+
+    // Determine active floor style in effect right after the protected spawn
+    // runway `(start_page, cols 0..=5)` so restoring at `(0, 6)` matches the
+    // original stage even if it changed floor style within cols `0..=5`.
+    let mut active_floor_style = stage.hdr[1] & 0x0f;
+    for c in &stage.terrain {
+        if (c.page < start_page || (c.page == start_page && c.x <= 5))
+            && c.y == 0x0e
+            && (c.obj & 0x40) == 0
+        {
+            active_floor_style = c.obj & 0x0f;
+        }
+    }
+
+    // Normalize `hdr0` to ground-level spawn (`bits 5..3 = 0b010`) so mid-stage
+    // slices never drop Mario from the top into a ceiling or spawn inside walls,
+    // and ensure a solid open runway (`0x01` overworld/castle, `0x02` underground
+    // ceiling+floor) on page 0 cols 0..=5 before restoring `active_floor_style`.
+    let hdr0 = (stage.hdr[0] & !0x38) | 0x10;
+    let safe_spawn_style = match area_type {
+        2 => 0x02,
+        _ => 0x01,
+    };
+    if active_floor_style == 0x0f {
+        // Never restore a full solid brick wall (`0x0f`) right at col 6.
+        active_floor_style = safe_spawn_style;
+    }
+    let need_floor_restore = active_floor_style != safe_spawn_style;
+    let hdr1 = (stage.hdr[1] & 0xf0) | safe_spawn_style;
+
+    let mut b = StreamBuilder::new(hdr0, hdr1);
+    if need_floor_restore {
+        b.floor_style(0, 6, active_floor_style);
+    }
+
+    let mut pert_idx = 4_usize;
+    let mut next_draw = || {
+        let v = draws[pert_idx % draws.len()];
+        pert_idx += 1;
+        v
+    };
+
+    for c in &stage.terrain {
+        if c.page < start_page || c.page > end_page {
+            continue;
+        }
+        let rel_page = c.page - start_page;
+
+        // Protect spawn zone `(page 0, cols 0..=5)` from instant pits, walls, pipes,
+        // or floor drops; keep background/scenery overrides (`y == 0x0e && obj >= 0x40`).
+        if rel_page == 0 && c.x <= 5 {
+            if c.y == 0x0e && (c.obj & 0x40) != 0 {
+                b.push_terrain(0, c.x, c.y, c.obj);
+            }
+            continue;
+        }
+
+        // Drop non-ending scroll locks, flagpoles, axes, and bridges on mid-slices.
+        if !include_ending
+            && ((c.y == 0x0d && matches!(c.obj, 0x41..=0x47))
+                || (c.y == 0x0f && (c.obj & 0xf0) == 0x40))
+        {
+            continue;
+        }
+
+        let mut y = c.y;
+        let mut obj = c.obj;
+
+        // Strip enterable bonus-pipe flag (`$08`) on vertical pipes so Mario cannot
+        // enter an un-rebased bonus room whose return pointer points off-course.
+        if y <= 11 && (obj & 0x70) == 0x70 {
+            let was_enterable = (obj & 0x08) != 0;
+            obj &= !0x08;
+            // Perturb non-enterable floor-resting pipes by ±1 tile clamped to [2, 4].
+            if !was_enterable {
+                let h = (obj & 0x07) + 1;
+                if y + h == 11 && (2..=4).contains(&h) {
+                    let delta = (next_draw() % 3) as i8 - 1;
+                    let new_h = (h as i8 + delta).clamp(2, 4) as u8;
+                    y = 11 - new_h;
+                    obj = 0x70 | (new_h - 1);
+                }
+            }
+        } else if y == 0x0c && obj <= 0x0f {
+            // Perturb dry floor pit width by ±1 tile clamped to 2..=4 tiles (`obj` in `1..=3`).
+            let w = obj + 1;
+            if (2..=4).contains(&w) {
+                let delta = (next_draw() % 3) as i8 - 1;
+                let new_w = (w as i8 + delta).clamp(2, 4) as u8;
+                obj = new_w - 1;
+            }
+        }
+
+        b.push_terrain(rel_page, c.x, y, obj);
+    }
+
+    // For underground ending slices (`1-2`, `4-2`), seal behind the `$1F` exit pipe
+    // and ensure a valid World-1 `AREAPTR` into untouched `0x25` page `0x0b`.
+    let mut kept_underground_exit_ptr = false;
+    for e in &stage.enemies {
+        if e.page < start_page || e.page > end_page {
+            continue;
+        }
+        let rel_page = e.page - start_page;
+        match e.kind {
+            EnemyCmdKind::AreaPtr { dest_area, .. } => {
+                // Keep ONLY an underground ending's exit pipe pointer to `0x25`,
+                // rewriting world bits to World 1 (`0x0b`).
+                if include_ending && area_type == 2 && (dest_area & 0x7f) == 0x25 {
+                    b.push_area_ptr(rel_page, e.x, 0x25, 0x0b);
+                    kept_underground_exit_ptr = true;
+                }
+            }
+            EnemyCmdKind::Spawn { mut id, hard } => {
+                // Drop Warp Zone triggers (`0x34`), and drop Bowser/Toad on mid-slices.
+                if id == 0x34 || (!include_ending && matches!(id, 0x2d | 0x35)) {
+                    continue;
+                }
+                // Keep spawn clear of lethal collisions on page 0 cols 0..=6 while
+                // preserving non-lethal moving lifts (`0x24..=0x2c`) that support
+                // athletic stage crossings.
+                if rel_page == 0 && e.x < 7 && !is_smb_lift_id(id) {
+                    continue;
+                }
+                let mut ex = e.x;
+                // Perturb ground walking enemies by X ±2 tiles and ~15% Goomba↔Koopa swap.
+                if matches!(id, 0x00 | 0x02 | 0x03 | 0x06) {
+                    let shift = (next_draw() % 5) as i8 - 2;
+                    let min_x = if rel_page == 0 { 7 } else { 0 };
+                    ex = (ex as i8 + shift).clamp(min_x, 15) as u8;
+                    if next_draw() % 7 == 0 {
+                        id = match id {
+                            0x06 => 0x00,
+                            0x00 => 0x06,
+                            other => other,
+                        };
+                    }
+                }
+                b.push_enemy(rel_page, ex, e.y, id, hard);
+            }
+        }
+    }
+
+    if include_ending && area_type == 2 && !kept_underground_exit_ptr {
+        let pipe_rel_page = stage
+            .exit_pipe_pos
+            .map_or(end_page - start_page, |(pg, _)| {
+                pg.saturating_sub(start_page)
+            });
+        b.push_area_ptr(pipe_rel_page, 14, 0x25, 0x0b);
+    }
+
+    let total_pages = usize::from(end_page - start_page) + 1;
+
+    // Verify the opening transition off the safe spawn runway (`cols 0..=6`, row 11)
+    // onto the first real standable platform in `cols 7..=31`. Athletic stages with
+    // `floor_style = 0x00` and Page-0 lifts (e.g. `1-3 pg5`, `4-3 pg3`) can otherwise
+    // leave an uncrossable >4-tile void after `col 6`; insert 3-tile stepping blocks
+    // with <=3-tile gaps and <=2-row vertical steps to guarantee a playable opening.
+    {
+        let opening_occ = rasterize_slice_occupancy(b.hdr[1], &b.terrain, total_pages);
+        let search_end = (total_pages * 16).min(32);
+        let first_landing =
+            (7..search_end).find_map(|c| standable_floor_row(opening_occ.solid[c]).map(|r| (c, r)));
+        if let Some((target_col, target_row)) = first_landing {
+            let mut cur_edge = 6_usize;
+            let mut cur_row = 11_usize;
+            let mut max_hops = 5_usize;
+            while max_hops > 0
+                && (target_col > cur_edge + 4
+                    || (target_col > cur_edge + 3 && target_row < cur_row)
+                    || cur_row.saturating_sub(target_row) > 3)
+            {
+                max_hops -= 1;
+                let step_col = (cur_edge + 3).min(target_col.saturating_sub(2));
+                if step_col <= cur_edge {
+                    break;
+                }
+                let step_row = if target_row < cur_row {
+                    cur_row.saturating_sub(2).max(target_row)
+                } else {
+                    cur_row.min(11)
+                };
+                let step_w = 3_usize.min(target_col.saturating_sub(step_col).max(1));
+                let pg = (step_col / 16) as u8;
+                let local_c = (step_col % 16) as u8;
+                // Keep each horizontal block strip within one page (`local_c + w <= 16`).
+                let clamped_w = step_w.min(16 - usize::from(local_c)).max(1) as u8;
+                b.h_blocks(pg, local_c, step_row as u8, clamped_w);
+                cur_edge = step_col + usize::from(clamped_w) - 1;
+                cur_row = step_row;
+            }
+        }
+    }
+
+    // Reject candidate windows whose immediate post-spawn zone (`cols 6..=13`)
+    // begins with an impassable 5+ tile sheer wall or ceiling-to-floor blockage
+    // (for instance when `cols 0..=5` spawn protection erased the stepping
+    // staircase or pipes leading up to a 6-tile wall in `5-2`, `6-2`, or `8-2`).
+    let post_repair_occ = rasterize_slice_occupancy(b.hdr[1], &b.terrain, total_pages);
+    if !opening_clear_of_sheer_barriers(&post_repair_occ) {
+        return Ok(None);
+    }
+
+    let goal = if include_ending {
+        if let Some((fp_pg, fp_x)) = stage.flagpole_pos {
+            let fx = i32::from(fp_pg.saturating_sub(start_page)) * 256 + i32::from(fp_x) * 16;
+            GymGoal::NativeExit {
+                flagpole_x: Some(fx),
+                max_valid_x: Some(fx),
+                dead_end_x: Some(fx + 160),
+            }
+        } else if let Some((ax_pg, ax_x)) = stage.axe_pos {
+            let ax = i32::from(ax_pg.saturating_sub(start_page)) * 256 + i32::from(ax_x) * 16;
+            GymGoal::NativeExit {
+                flagpole_x: None,
+                max_valid_x: Some(ax),
+                dead_end_x: None,
+            }
+        } else if let Some((ep_pg, ep_x)) = stage.exit_pipe_pos {
+            let px = i32::from(ep_pg.saturating_sub(start_page)) * 256 + i32::from(ep_x) * 16;
+            GymGoal::NativeExit {
+                flagpole_x: None,
+                max_valid_x: Some(px),
+                dead_end_x: Some(px + 96),
+            }
+        } else {
+            GymGoal::NativeExit {
+                flagpole_x: None,
+                max_valid_x: None,
+                dead_end_x: None,
+            }
+        }
+    } else {
+        // Sample a guaranteed standable, reachable 2D waypoint on the final page
+        // (cols 3..=11) from the exact ROM-timed solidity & occupancy grid so the
+        // marker never overwrites solid blocks, hidden blocks, or jumpsprings.
+        let target_page = end_page - start_page;
+        let occ = &post_repair_occ;
+        let mut candidates: Vec<(usize, usize)> = Vec::new();
+        for local_col in 3..=11_usize {
+            let abs_col = usize::from(target_page) * 16 + local_col;
+            let sol_mask = occ.solid[abs_col];
+            let occ_mask = occ.occupied[abs_col];
+            // Standable cell `(abs_col, r)`: solid floor at `r + 1`, completely
+            // unoccupied & non-solid at `r` and `r - 1` (2-tile Big Mario headroom).
+            for r in 3..=10_usize {
+                let floor_solid = (sol_mask & (1 << (r + 1))) != 0;
+                let feet_free = ((sol_mask | occ_mask) & (1 << r)) == 0;
+                let head_free = ((sol_mask | occ_mask) & (1 << (r - 1))) == 0;
+                if floor_solid && feet_free && head_free {
+                    candidates.push((local_col, r));
+                }
+            }
+        }
+        let (target_local_col, target_row) = if !candidates.is_empty() {
+            candidates[usize::from(draws[3]) % candidates.len()]
+        } else {
+            // Pure mid-air gap on target page: add a 3-tile solid landing pad
+            // at `row 8` and place the waypoint cleanly on top at `row 7`.
+            b.h_blocks(target_page, 6, 8, 3);
+            (7, 7)
+        };
+        // Mark the waypoint visually with a floating coin right at the free target cell.
+        b.coins(target_page, target_local_col as u8, target_row as u8, 1);
+        let abs_col = i32::from(target_page) * 16 + target_local_col as i32;
+        let (gx, gy) = tile_center_world(abs_col, target_row);
+        GymGoal::Waypoint {
+            x: gx,
+            y: gy,
+            bidirectional: false,
+            progress_step: None,
+            max_valid_x: Some(gx.round() as i32),
+        }
+    };
+
+    let start_big = draws[31].is_multiple_of(5);
+    let (terrain, enemies) = b.encode()?;
+    let image = patch_rom_with_streams(source, target_area_id, &terrain, &enemies)?;
+    let mode_tag = if include_ending { "end" } else { "way" };
+    Ok(Some(GymPlan {
+        image,
+        goal,
+        spawn_x: None,
+        face_left: false,
+        start_big,
+        target_area_id,
+        label_detail: format!("T2 {stage_name} pg{start_page}-{end_page} ({mode_tag})"),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_nes::test_rom::NromBuilder;
+
+    #[test]
+    fn refuses_unverified_rom_identity() {
+        let other = CartridgeImage::parse(&NromBuilder::new_16k().build()).unwrap();
+        for pattern in NesSmbGymCoursePattern::ALL {
+            assert!(gym_plan(&other, pattern, 0, false).is_err());
+        }
+    }
+
+    #[test]
+    fn stream_builder_avoids_sentinel_bytes_and_encodes_page_jumps() {
+        let mut b = StreamBuilder::new(0x50, 0x21);
+        b.scroll_lock(0, 15); // clamped away from 0xFD
+        b.pipe(3, 4, 3); // jumps 0 -> 3 via explicit SetPage
+        b.push_enemy(2, 8, 11, 0x06, false); // jumps 0 -> 2 via explicit SetPage
+        b.push_area_ptr(3, 14, 0x25, 0x0b);
+        let (t, e) = b.encode().unwrap();
+        assert_eq!(*t.last().unwrap(), 0xfd);
+        assert_eq!(*e.last().unwrap(), 0xff);
+        // No premature 0xFD in terrain command byte 0 positions.
+        let (pairs, rem) = t[2..t.len() - 1].as_chunks::<2>();
+        assert!(rem.is_empty());
+        for pair in pairs {
+            assert_ne!(pair[0], 0xfd);
+        }
+        assert!(t.len() <= SCRATCH_TERRAIN_MAX_BYTES);
+        assert!(e.len() <= SCRATCH_ENEMY_MAX_BYTES);
+    }
+
+    #[test]
+    fn subtype_buckets_cover_every_tier() {
+        assert_eq!(gym_subtype_bucket(NesSmbGymCoursePattern::GymBasics, 0), 0);
+        assert_eq!(gym_subtype_bucket(NesSmbGymCoursePattern::GymBasics, 1), 1);
+        let combo_buckets: Vec<usize> = (0..4)
+            .map(|s| gym_subtype_bucket(NesSmbGymCoursePattern::GymCombos, s))
+            .collect();
+        assert_eq!(combo_buckets, vec![0, 1, 2, 3]);
+        assert_eq!(
+            gym_subtype_bucket(NesSmbGymCoursePattern::GymRealSlices, 0),
+            1
+        );
+        assert_eq!(
+            gym_subtype_bucket(NesSmbGymCoursePattern::GymRealSlices, 5),
+            0
+        );
+    }
+
+    #[test]
+    fn gym_task_contract_and_batch_balancing_match_smb_binding() {
+        use crate::creature_task::{
+            self, CreatureCase, binding_for_task, is_single_stage_nes_pattern, training_cases,
+        };
+        use crate::trainer::{GenerationBehavior, TrainerConfig};
+        use engine_common::{CoursePattern, CreatureTask};
+
+        assert_eq!(
+            binding_for_task(CreatureTask::NesSmbGym),
+            binding_for_task(CreatureTask::NesSmb)
+        );
+        assert_eq!(CreatureTask::NesSmbGym.tier_count(), 3);
+        assert_eq!(
+            CreatureTask::parse_slug("nes-smb-gym"),
+            Some(CreatureTask::NesSmbGym)
+        );
+        assert_eq!(
+            CreatureTask::parse_slug("smb-gym"),
+            Some(CreatureTask::NesSmbGym)
+        );
+
+        let cfg = TrainerConfig::nes_smb_gym(None);
+        cfg.validate().unwrap();
+        for pattern in NesSmbGymCoursePattern::ALL {
+            let cp = CoursePattern::NesSmbGym(pattern);
+            assert!(!is_single_stage_nes_pattern(cp));
+            assert_eq!(CoursePattern::parse_slug(cp.slug()), Some(cp));
+            assert_eq!(serde_json::to_value(cp).unwrap(), cp.slug());
+        }
+
+        // T0 training batch of 6 pairs must be balanced 50/50 between 1-screen (even)
+        // and 4-screen scrolling (odd) seeds, AND cover all 3 1-screen archetypes on every gen!
+        for generation in 1..=6_u64 {
+            let t0 = training_cases(
+                CreatureTask::NesSmbGym,
+                7,
+                generation,
+                &[CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)],
+                6,
+            )
+            .unwrap();
+            let one_screen: Vec<u64> = t0
+                .iter()
+                .map(|pair| pair[0].seed())
+                .filter(|&s| (s & 1) == 0)
+                .collect();
+            let scrolling = t0.iter().filter(|pair| (pair[0].seed() & 1) == 1).count();
+            assert_eq!(one_screen.len(), 3);
+            assert_eq!(scrolling, 3);
+            let mut archs = [0usize; 3];
+            for s in one_screen {
+                archs[usize::from(gym_t0_room_archetype(s))] += 1;
+            }
+            assert_eq!(
+                archs,
+                [1, 1, 1],
+                "gen {generation}: T0 1-screen cases must cover Pit, Pipe, and Switchback evenly"
+            );
+            // Replay JSON roundtrip stays lossless.
+            let raw = serde_json::to_vec(&t0[0][0]).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<CreatureCase>(&raw).unwrap(),
+                t0[0][0]
+            );
+        }
+
+        // T1 training batch of 4 pairs covers all 4 combo motifs, and singleton
+        // T1 review phases across 8 generations visit BOTH motif-3 subvariants.
+        let t1 = training_cases(
+            CreatureTask::NesSmbGym,
+            7,
+            1,
+            &[CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymCombos)],
+            4,
+        )
+        .unwrap();
+        let mut motifs = [0usize; 4];
+        for pair in &t1 {
+            motifs[usize::from(gym_t1_motif(pair[0].seed()).0)] += 1;
+        }
+        assert_eq!(motifs, [1, 1, 1, 1]);
+
+        let mut saw_tight = false;
+        let mut saw_overhang = false;
+        for generation in 0..8_u64 {
+            let singleton = training_cases(
+                CreatureTask::NesSmbGym,
+                7,
+                generation,
+                &[CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymCombos)],
+                1,
+            )
+            .unwrap();
+            let (m, overhang) = gym_t1_motif(singleton[0][0].seed());
+            if m == 3 {
+                if overhang {
+                    saw_overhang = true;
+                } else {
+                    saw_tight = true;
+                }
+            }
+        }
+        assert!(
+            saw_tight && saw_overhang,
+            "singleton T1 batches must rotate across both tight-combo and overhang motif-3 variants"
+        );
+
+        // N5: Unsupported ROM must fail fast BEFORE creating any Gym run directory or manifest.
+        {
+            use crate::trainer::Trainer;
+            use std::time::{SystemTime, UNIX_EPOCH};
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let tmp = std::env::temp_dir().join(format!("spacewars-smb-gym-badrom-{stamp}"));
+            std::fs::create_dir_all(&tmp).unwrap();
+            let bad_rom_path = tmp.join("fake.nes");
+            std::fs::write(&bad_rom_path, NromBuilder::new_16k().build()).unwrap();
+            let run_dir = tmp.join("run");
+            let err = Trainer::new(
+                TrainerConfig::nes_smb_gym(Some(bad_rom_path)),
+                run_dir.clone(),
+            )
+            .err()
+            .expect("synthetic NROM must be rejected for NesSmbGym");
+            assert!(err.contains("verified NTSC Super Mario Bros. ROM"), "{err}");
+            assert!(
+                !run_dir.join("manifest.json").exists(),
+                "rejected Gym ROM must not write a checkpoint manifest"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+
+        // N6: Left-movement threshold matches SMB1's applied D-pad Left (`< -250`).
+        assert!(!creature_task::is_left_move_active(
+            CreatureTask::NesSmbGym,
+            -200
+        ));
+        assert!(!creature_task::is_left_move_active(
+            CreatureTask::NesSmbGym,
+            -250
+        ));
+        assert!(creature_task::is_left_move_active(
+            CreatureTask::NesSmbGym,
+            -251
+        ));
+        assert!(creature_task::is_left_move_active(
+            CreatureTask::ClockDuck,
+            -100
+        ));
+
+        // Jump-efficiency & left-move telemetry keys appear on both SMB tasks without duck leakage.
+        let sample = GenerationBehavior {
+            left_move_fraction: 0.22,
+            jumps_per_visit: 5.5,
+            jumps_per_clear: 3.0,
+            ..Default::default()
+        };
+        let gym_b = creature_task::labeled_behavior(CreatureTask::NesSmbGym, sample);
+        assert_eq!(gym_b.get("jumps_per_visit"), Some(&5.5));
+        assert_eq!(gym_b.get("jumps_per_clear"), Some(&3.0));
+        assert_eq!(gym_b.get("left_move_fraction"), Some(&0.22));
+        assert!(!gym_b.contains_key("ledge_fraction"));
+        assert!(!gym_b.contains_key("wall_jumps_per_visit"));
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_t0_bidirectional_and_switchback_rooms_boot_and_behave_honestly() {
+        use crate::creature_task::EpisodeDriver;
+        use crate::nes_training::{NesEpisode, NesSmbGymCase, smb};
+        use engine_common::{ClockDuckOutcome, brain_controls::CreatureControls};
+        use engine_nes::VideoOutput;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+
+        // Seeds 0, 2, 4 select the 3 T0 1-screen archetypes (Pit, Pipe, Switchback).
+        for seed in [0_u64, 2, 4] {
+            for entrance_right in [false, true] {
+                let case =
+                    NesSmbGymCase::seeded(seed, NesSmbGymCoursePattern::GymBasics, entrance_right);
+                let mut headless = NesEpisode::new_smb_gym_with_rom(
+                    case,
+                    EpisodeDriver::External,
+                    VideoOutput::Disabled,
+                    Arc::clone(&rom),
+                )
+                .unwrap_or_else(|e| panic!("seed {seed} right={entrance_right} failed boot: {e}"));
+                let video = NesEpisode::new_smb_gym_with_rom(
+                    case,
+                    EpisodeDriver::External,
+                    VideoOutput::Enabled,
+                    Arc::clone(&rom),
+                )
+                .unwrap();
+                assert_eq!(
+                    headless.machine().state_hash(),
+                    video.machine().state_hash(),
+                    "headless vs video mismatch on T0 seed {seed} right={entrance_right}"
+                );
+
+                // Verify Mario starts alive, grounded, at the mirrored spawn X, camera locked at 0.
+                let ram = headless.machine().bus().ram();
+                assert!(smb::SmbAdapter::is_ram_gameplay_active(ram));
+                assert!(!smb::SmbAdapter::is_ram_dying(ram));
+                let start_x = smb::SmbAdapter::mario_world_x(ram);
+                let expected_x = if entrance_right { 200 } else { 24 };
+                assert!(
+                    start_x.abs_diff(expected_x) <= 2,
+                    "seed {seed} right={entrance_right}: expected spawn x~{expected_x}, got {start_x}"
+                );
+                let cam_x = (u16::from(ram[0x071a]) << 8) | u16::from(ram[0x071c]);
+                assert_eq!(
+                    cam_x, 0,
+                    "1-screen room should stay scroll-locked at cam_x=0"
+                );
+
+                // Stepping left on a right-side spawn genuinely moves Mario left!
+                if entrance_right {
+                    let left_ctrl = CreatureControls {
+                        move_milli: -1000,
+                        jump: false,
+                        run: true,
+                        dive: false,
+                    };
+                    for _ in 0..20 {
+                        headless.step_headless(left_ctrl);
+                    }
+                    let moved_x = smb::SmbAdapter::mario_world_x(headless.machine().bus().ram());
+                    assert!(
+                        moved_x + 12 < start_x,
+                        "seed {seed} R->L: Mario did not walk left ({start_x} -> {moved_x})"
+                    );
+                }
+
+                // Pure run-right + bunny-hop CANNOT clear R->L rooms OR the L->R switchback room!
+                if entrance_right || seed == 4 {
+                    let mut bunny = NesEpisode::new_smb_gym_with_rom(
+                        case,
+                        EpisodeDriver::External,
+                        VideoOutput::Disabled,
+                        Arc::clone(&rom),
+                    )
+                    .unwrap();
+                    for t in 0..600_u64 {
+                        let p = bunny.step_headless(CreatureControls {
+                            move_milli: 1000,
+                            jump: (t % 20) < 10,
+                            run: true,
+                            dive: false,
+                        });
+                        if p.outcome.is_some() {
+                            break;
+                        }
+                    }
+                    assert_ne!(
+                        bunny.progress().outcome,
+                        Some(ClockDuckOutcome::Exited),
+                        "pure run-right bunny-hop must NOT clear seed {seed} right={entrance_right}"
+                    );
+                }
+
+                // Scripted Mario clears the straight bidirectional Pit and Pipe rooms on BOTH sides,
+                // and reaches Step 1 + clears the Switchback climb room on BOTH sides!
+                {
+                    let mut scripted = NesEpisode::new_smb_gym_with_rom(
+                        case,
+                        EpisodeDriver::Scripted,
+                        VideoOutput::Disabled,
+                        Arc::clone(&rom),
+                    )
+                    .unwrap();
+                    for _ in 0..case.visit_ticks() {
+                        let p = scripted.step_headless(CreatureControls::default());
+                        if p.outcome.is_some() {
+                            break;
+                        }
+                    }
+                    if seed == 0 || seed == 2 {
+                        assert_eq!(
+                            scripted.progress().outcome,
+                            Some(ClockDuckOutcome::Exited),
+                            "scripted Mario failed to clear T0 1-screen seed {seed} right={entrance_right} (progress={:?})",
+                            scripted.progress()
+                        );
+                    } else {
+                        // B4 regression: bonking the underside of the `y = 8` ledge
+                        // (without landing grounded on top) must NOT advance Leg 1 (`cleared >= 2`).
+                        let dir = if entrance_right { -1000_i16 } else { 1000_i16 };
+                        let mut bonk_ep = NesEpisode::new_smb_gym_with_rom(
+                            case,
+                            EpisodeDriver::External,
+                            VideoOutput::Disabled,
+                            Arc::clone(&rom),
+                        )
+                        .unwrap();
+                        for t in 0..95_u64 {
+                            // Walk straight underneath the ledge, then jump right underneath it.
+                            let jump = (64..=74).contains(&t);
+                            let p = bonk_ep.step_headless(CreatureControls {
+                                move_milli: if t < 75 { dir } else { -dir },
+                                jump,
+                                run: true,
+                                dive: false,
+                            });
+                            if p.outcome.is_some() {
+                                break;
+                            }
+                        }
+                        assert!(
+                            bonk_ep.progress().cleared < 2,
+                            "B4: bonking underside of switchback ledge falsely credited Leg 1 (seed {seed} right={entrance_right}, progress={:?})",
+                            bonk_ep.progress()
+                        );
+                        // Scripted jumps early before the ledge edge and lands on top (`cleared >= 2`).
+                        assert!(
+                            scripted.progress().cleared >= 2
+                                || scripted.progress().outcome == Some(ClockDuckOutcome::Exited),
+                            "T0 switchback seed {seed} right={entrance_right} step ledge unreachable (progress={:?})",
+                            scripted.progress()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_t0_scrolling_and_t1_all_motifs_boot_and_step_cleanly() {
+        use crate::creature_task::EpisodeDriver;
+        use crate::nes_training::{NesEpisode, NesSmbGymCase, smb};
+        use engine_common::brain_controls::CreatureControls;
+        use engine_nes::VideoOutput;
+        use spacewars_ai::c3::CreatureObservation;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+
+        // T0 scrolling runs (odd seeds) + all 4 T1 motifs (including 3a scrolling & 3b overhang switchback).
+        let cases = [
+            NesSmbGymCase::seeded(1, NesSmbGymCoursePattern::GymBasics, false),
+            NesSmbGymCase::seeded(3, NesSmbGymCoursePattern::GymBasics, true),
+            NesSmbGymCase::seeded(0, NesSmbGymCoursePattern::GymCombos, false), // Underground ceiling + $1F pipe
+            NesSmbGymCase::seeded(1, NesSmbGymCoursePattern::GymCombos, false), // Staircases
+            NesSmbGymCase::seeded(2, NesSmbGymCoursePattern::GymCombos, false), // Islands + patrol lift
+            NesSmbGymCase::seeded(3, NesSmbGymCoursePattern::GymCombos, false), // Tight combos
+            NesSmbGymCase::seeded(7, NesSmbGymCoursePattern::GymCombos, false), // Overhang switchback L->R
+            NesSmbGymCase::seeded(7, NesSmbGymCoursePattern::GymCombos, true), // Overhang switchback R->L
+        ];
+
+        let mut obs = CreatureObservation::default();
+        for case in cases {
+            let mut ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::Scripted,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap_or_else(|e| panic!("case {case:?} failed boot: {e}"));
+            let ram = ep.machine().bus().ram();
+            assert!(smb::SmbAdapter::is_ram_gameplay_active(ram));
+            assert!(!smb::SmbAdapter::is_ram_dying(ram));
+            ep.observation_into(&mut obs).unwrap();
+            assert!(obs.self_goal.iter().all(|v| v.is_finite()));
+            assert!(
+                obs.geometry.cells.iter().any(|c| c[0] > 0.0),
+                "case {case:?} had empty polar cells"
+            );
+
+            // Idle 20 frames on spawn runway must not die immediately.
+            let mut idle = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::External,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            for _ in 0..20 {
+                let p = idle.step_headless(CreatureControls::default());
+                assert!(
+                    p.outcome.is_none(),
+                    "case {case:?} died/ended within 20 idle frames ({:?})",
+                    p.outcome
+                );
+            }
+
+            // Step scripted for 120 frames to verify active play & no ROM lockup.
+            for _ in 0..120 {
+                let p = ep.step_headless(CreatureControls::default());
+                if p.outcome.is_some() {
+                    break;
+                }
+            }
+            ep.observation_into(&mut obs).unwrap();
+            assert!(obs.self_goal.iter().all(|v| v.is_finite()));
+        }
+
+        // Verify T1 Underground Motif 0 (`seed = 0`) actually enters the sideways `$1F`
+        // exit pipe, transitions cleanly from `0x40 -> 0x25`, and clears the real flagpole!
+        {
+            let case = NesSmbGymCase::seeded(0, NesSmbGymCoursePattern::GymCombos, false);
+            let mut ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::Scripted,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let mut saw_0x40 = false;
+            let mut saw_0x25_exit_room = false;
+            for _ in 0..case.visit_ticks() {
+                let ram = ep.machine().bus().ram();
+                let area_id = ((ram[0x074e] & 3) << 5) | (ram[0x074f] & 0x1f);
+                if area_id == 0x40 {
+                    saw_0x40 = true;
+                } else if area_id == 0x25 {
+                    saw_0x25_exit_room = true;
+                }
+                let p = ep.step_headless(CreatureControls::default());
+                if p.outcome.is_some() {
+                    break;
+                }
+            }
+            assert!(saw_0x40, "T1 Motif 0 did not boot into underground 0x40");
+            assert!(
+                saw_0x25_exit_room,
+                "T1 Motif 0 failed to transition through $1F sideways exit pipe into 0x25 (progress={:?})",
+                ep.progress()
+            );
+            assert_eq!(
+                ep.progress().outcome,
+                Some(engine_common::ClockDuckOutcome::Exited),
+                "T1 Motif 0 did not clear the untouched 0x25 flagpole (progress={:?})",
+                ep.progress()
+            );
+        }
+
+        // Verify a T1 seed with `start_big == true` actually spawns Big Mario (`$0756 == 1 && $0754 == 0`).
+        {
+            let big_seed = (0..256_u64)
+                .find(|&s| {
+                    layout_draws(NesSmbGymCoursePattern::GymCombos, s, 0)[0].is_multiple_of(5)
+                })
+                .expect("expected a Big Mario T1 seed");
+            let case = NesSmbGymCase::seeded(big_seed, NesSmbGymCoursePattern::GymCombos, false);
+            let ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::External,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let ram = ep.machine().bus().ram();
+            assert_eq!(ram[0x0756], 1, "Big Mario should set $0756 = 1");
+            assert_eq!(ram[0x0754], 0, "Big Mario should set $0754 = 0");
+        }
+    }
+
+    #[test]
+    fn graduation_exam_requires_paired_clear_in_every_smb_gym_category() {
+        use crate::creature_task::{curriculum_graduation_cases, smb_gym_exam_category};
+        use crate::trainer::graduation_exam_pair_outcomes_met;
+        use engine_common::{ClockDuckOutcome, CreatureTask};
+
+        let exited = Some(ClockDuckOutcome::Exited);
+        let failed = Some(ClockDuckOutcome::TimedOut);
+
+        // T0 (`GymBasics`): every 8-pair exam must contain all 4 categories
+        // (0=Pit, 1=Pipe, 2=Switchback, 3=Scrolling), and failing any single
+        // category (or clearing only one half of a pair) must fail the gate.
+        for generation in 1..=8_u64 {
+            let exam =
+                curriculum_graduation_cases(CreatureTask::NesSmbGym, 1, generation, 0, 8).unwrap();
+            let mut present_mask = 0_u32;
+            for [a, _] in &exam {
+                let cat = smb_gym_exam_category(*a).expect("T0 exam case must have category");
+                present_mask |= 1 << u32::from(cat);
+            }
+            assert_eq!(
+                present_mask, 0b1111,
+                "T0 gen {generation} exam must include Pit, Pipe, Switchback, and Scrolling"
+            );
+
+            // Clearing everything EXCEPT Switchback (cat 2) achieves 6-7/8 overall
+            // exits, yet must be REJECTED by the per-category gate.
+            let no_switchback = exam.iter().map(|[a, _]| {
+                if smb_gym_exam_category(*a) == Some(2) {
+                    (*a, failed, failed)
+                } else {
+                    (*a, exited, exited)
+                }
+            });
+            assert!(
+                !graduation_exam_pair_outcomes_met(CreatureTask::NesSmbGym, no_switchback),
+                "T0 gen {generation}: failing all switchbacks must not pass category gate"
+            );
+
+            // Clearing only ONE direction (`L->R` only) of Switchback must also fail.
+            let half_switchback = exam.iter().map(|[a, _]| {
+                if smb_gym_exam_category(*a) == Some(2) {
+                    (*a, exited, failed)
+                } else {
+                    (*a, exited, exited)
+                }
+            });
+            assert!(
+                !graduation_exam_pair_outcomes_met(CreatureTask::NesSmbGym, half_switchback),
+                "T0 gen {generation}: unpaired one-sided switchback clear must not pass"
+            );
+
+            // Clearing 6/8 pairs with >=1 full paired clear in every category passes!
+            let mut scrolling_skipped = 0;
+            let balanced_6_of_8 = exam.iter().map(|[a, _]| {
+                if smb_gym_exam_category(*a) == Some(3) && scrolling_skipped < 2 {
+                    scrolling_skipped += 1;
+                    (*a, failed, failed)
+                } else {
+                    (*a, exited, exited)
+                }
+            });
+            assert!(
+                graduation_exam_pair_outcomes_met(CreatureTask::NesSmbGym, balanced_6_of_8),
+                "T0 gen {generation}: 6/8 covering all 4 categories must pass"
+            );
+        }
+
+        // T1 (`GymCombos`): every 8-pair exam must contain all 5 categories
+        // (0=Underground, 1=Staircases, 2=Islands+Lift, 3=Tight Combos, 4=Overhang),
+        // and failing any category (e.g. Underground or Islands+Lift) must fail!
+        for generation in 1..=8_u64 {
+            let exam =
+                curriculum_graduation_cases(CreatureTask::NesSmbGym, 1, generation, 1, 8).unwrap();
+            let mut present_mask = 0_u32;
+            for [a, _] in &exam {
+                let cat = smb_gym_exam_category(*a).expect("T1 exam case must have category");
+                present_mask |= 1 << u32::from(cat);
+            }
+            assert_eq!(
+                present_mask, 0b1_1111,
+                "T1 gen {generation} exam must include all 5 combo categories"
+            );
+
+            for blocked_cat in 0..=4_u8 {
+                let missing_one = exam.iter().map(|[a, _]| {
+                    if smb_gym_exam_category(*a) == Some(blocked_cat) {
+                        (*a, failed, failed)
+                    } else {
+                        (*a, exited, exited)
+                    }
+                });
+                assert!(
+                    !graduation_exam_pair_outcomes_met(CreatureTask::NesSmbGym, missing_one),
+                    "T1 gen {generation}: failing category {blocked_cat} must not pass"
+                );
+            }
+
+            // Clearing 6/8 (skipping 1 Underground + 1 Staircase while keeping the other) passes.
+            let mut skipped_u = false;
+            let mut skipped_s = false;
+            let balanced_t1 = exam.iter().map(|[a, _]| match smb_gym_exam_category(*a) {
+                Some(0) if !skipped_u => {
+                    skipped_u = true;
+                    (*a, failed, failed)
+                }
+                Some(1) if !skipped_s => {
+                    skipped_s = true;
+                    (*a, failed, failed)
+                }
+                _ => (*a, exited, exited),
+            });
+            assert!(
+                graduation_exam_pair_outcomes_met(CreatureTask::NesSmbGym, balanced_t1),
+                "T1 gen {generation}: 6/8 with >=1 paired clear per category must pass"
+            );
+        }
+    }
+
+    #[test]
+    fn t2_holds_out_world_1_and_transfer_seeds_cover_all_16_delays() {
+        use crate::nes_training::smb::{smb_delay_covering_seeds, smb_title_wait_frames};
+
+        // World 1 (`1-1=0x25`, `1-2=0x40`, `1-3=0x26`, `1-4=0x60`) is strictly held out of T2.
+        assert_eq!(DRY_REAL_STAGES.len(), 19);
+        for &(name, area_id) in DRY_REAL_STAGES {
+            assert!(
+                !name.starts_with("1-"),
+                "World 1 stage {name} leaked into DRY_REAL_STAGES"
+            );
+            assert!(
+                !matches!(area_id, 0x25 | 0x40 | 0x26 | 0x60),
+                "World 1 area id 0x{area_id:02x} ({name}) leaked into DRY_REAL_STAGES"
+            );
+        }
+
+        // For every analysis seed (including seed 19 where raw draws collided),
+        // 8 pairs must cover all 16 distinct start delays `0..15` with zero repeats.
+        for seed in 0..64_u64 {
+            let seeds = smb_delay_covering_seeds(seed, 8);
+            assert_eq!(seeds.len(), 8);
+            let mut seen = [false; 16];
+            for s in seeds {
+                let d0 = smb_title_wait_frames(s, 0);
+                let d1 = smb_title_wait_frames(s, 1);
+                assert_ne!(
+                    d0 & 1,
+                    d1 & 1,
+                    "seed {seed}: paired variants must oppose parity"
+                );
+                assert!(!seen[d0], "seed {seed}: duplicate delay {d0}");
+                assert!(!seen[d1], "seed {seed}: duplicate delay {d1}");
+                seen[d0] = true;
+                seen[d1] = true;
+            }
+            assert!(seen.iter().all(|&x| x), "seed {seed}: missed a start delay");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_t2_all_19_worlds_2_to_8_stages_boot_safely_for_waypoints_and_endings() {
+        use crate::creature_task::EpisodeDriver;
+        use crate::nes_training::{NesEpisode, smb};
+        use engine_common::brain_controls::CreatureControls;
+        use engine_nes::VideoOutput;
+        use spacewars_ai::c3::CreatureObservation;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+        let mut obs = CreatureObservation::default();
+
+        // Exercise EVERY SINGLE ONE of the 19 unique dry non-maze Worlds 2–8 stages,
+        // for BOTH a mid-stage waypoint slice and a real ending slice (38 ROM builds)!
+        for (stage_idx, &(stage_name, source_area_id)) in DRY_REAL_STAGES.iter().enumerate() {
+            for include_ending in [false, true] {
+                // Find a deterministic seed that selects `stage_idx` and `include_ending`.
+                let mut chosen_seed = None;
+                for s in 0..10_000_u64 {
+                    if ((s % 10) < 3) != include_ending {
+                        continue;
+                    }
+                    let draws = layout_draws(NesSmbGymCoursePattern::GymRealSlices, s, 0);
+                    let idx = ((s / 3).wrapping_add(u64::from(draws[0]))
+                        % (DRY_REAL_STAGES.len() as u64)) as usize;
+                    if idx == stage_idx {
+                        chosen_seed = Some(s);
+                        break;
+                    }
+                }
+                let seed = chosen_seed.unwrap_or_else(|| {
+                    panic!("could not find seed for stage {stage_name} ending={include_ending}")
+                });
+                let plan = gym_plan(
+                    &rom,
+                    NesSmbGymCoursePattern::GymRealSlices,
+                    seed,
+                    false,
+                )
+                .unwrap_or_else(|e| {
+                    panic!("stage {stage_name} (0x{source_area_id:02x}) ending={include_ending} failed build: {e}")
+                });
+                // Verify untouched `0x25` original PRG-ROM bytes ($A68E..$A6F2).
+                assert_eq!(
+                    &plan.image.prg_rom()[0x268e..=0x26f2],
+                    &rom.prg_rom()[0x268e..=0x26f2],
+                    "stage {stage_name} overwrote original 0x25 area data!"
+                );
+
+                let image = Arc::clone(&plan.image);
+                let adapter = smb::SmbAdapter::new_gym(
+                    NesSmbGymCoursePattern::GymRealSlices,
+                    Arc::clone(&plan),
+                );
+                let mut ep = NesEpisode::new(
+                    image,
+                    Box::new(adapter),
+                    seed,
+                    0,
+                    EpisodeDriver::External,
+                    VideoOutput::Disabled,
+                )
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "stage {stage_name} ({}) failed boot: {e}",
+                        plan.label_detail
+                    )
+                });
+                let ram = ep.machine().bus().ram();
+                assert!(
+                    smb::SmbAdapter::is_ram_gameplay_active(ram),
+                    "stage {stage_name} ({}) not active on boot",
+                    plan.label_detail
+                );
+                assert!(
+                    !smb::SmbAdapter::is_ram_dying(ram),
+                    "stage {stage_name} ({}) dying on boot",
+                    plan.label_detail
+                );
+                ep.observation_into(&mut obs).unwrap();
+                assert!(obs.self_goal.iter().all(|v| v.is_finite()));
+                assert!(
+                    obs.geometry.cells.iter().any(|c| c[0] > 0.0),
+                    "stage {stage_name} ({}) had no visible floor tiles",
+                    plan.label_detail
+                );
+
+                // Must survive 25 idle frames on the safe spawn runway AND be free to move right!
+                let start_x = smb::SmbAdapter::mario_world_x(ep.machine().bus().ram());
+                for f in 0..25 {
+                    let p = ep.step_headless(CreatureControls::default());
+                    assert!(
+                        p.outcome.is_none(),
+                        "stage {stage_name} ({}) terminated on idle frame {f}: {:?}",
+                        plan.label_detail,
+                        p.outcome
+                    );
+                }
+                let run_right = CreatureControls {
+                    move_milli: 1000,
+                    jump: false,
+                    run: true,
+                    dive: false,
+                };
+                for _ in 0..45 {
+                    let p = ep.step_headless(run_right);
+                    if p.outcome.is_some() {
+                        break;
+                    }
+                }
+                let moved_x = smb::SmbAdapter::mario_world_x(ep.machine().bus().ram());
+                assert!(
+                    moved_x >= start_x + 32,
+                    "stage {stage_name} ({}) blocked at spawn runway ({start_x} -> {moved_x})",
+                    plan.label_detail
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_trainer_generation_telemetry_and_real_smb_transfer_analysis() {
+        use crate::{
+            duck_analysis::{self, AnalysisConfig, AnalysisSuite},
+            duck_recipe,
+            nes_training::smb,
+            trainer::{Trainer, TrainerConfig},
+        };
+        use engine_common::{CoursePattern, CreatureTask, NesSmbCoursePattern};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("spacewars-smb-gym-test-{stamp}"));
+
+        let mut cfg = TrainerConfig::nes_smb_gym(None);
+        cfg.population = 4;
+        cfg.islands = 1;
+        cfg.cases_per_generation = 2;
+        cfg.generations = 2;
+        cfg.workers = 2;
+
+        let mut trainer = Trainer::new(cfg, dir.clone()).unwrap();
+        let gen1 = trainer.run_generation().unwrap();
+        let behavior = gen1
+            .summary()
+            .behavior
+            .expect("generation behavior should be populated");
+        assert!(behavior.jumps_per_visit >= 0.0);
+        assert!((0.0..=1.0).contains(&behavior.left_move_fraction));
+        drop(trainer);
+
+        // Resume works cleanly.
+        let mut resumed = Trainer::resume(dir.clone()).unwrap();
+        let _gen2 = resumed.run_generation().unwrap();
+        drop(resumed);
+
+        // Zero-shot cross-task evaluation on unmodified real SMB1 1-1 works directly!
+        let champ = Trainer::read_champion(&dir).unwrap();
+        let transfer = duck_recipe::evaluate_held_out_for_task_with_rom(
+            CreatureTask::NesSmb,
+            &champ,
+            1,
+            1,
+            Some(CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)),
+            None,
+            Some(Arc::clone(&rom)),
+        )
+        .unwrap();
+        assert_eq!(transfer.candidate.episodes, 2);
+
+        // Offline analysis automatically populates `real_smb_transfer` (1-1..1-4) and markdown!
+        let acfg = AnalysisConfig {
+            suite: AnalysisSuite::Auto,
+            cases_per_pattern: 1,
+            population_sample: 2,
+            archive_points: 1,
+            untrained_count: 1,
+            probe_observations: 16,
+            include_lesions: false,
+            ..AnalysisConfig::default()
+        };
+        let report = duck_analysis::analyze_runs(std::slice::from_ref(&dir), &acfg, None).unwrap();
+        assert_eq!(report.runs.len(), 1);
+        let run = &report.runs[0];
+        assert_eq!(
+            run.real_smb_transfer.len(),
+            4,
+            "NesSmbGym analysis must auto-evaluate unmodified 1-1..1-4 transfer"
+        );
+        let md = duck_analysis::format::render_markdown(&report);
+        assert!(md.contains(
+            "Held-Out Real SMB1 Transfer (Unseen World 1: 1-1..1-4; 1 pair / 2 start delays per stage)"
+        ));
+        assert!(md.contains("Jumps / visit"));
+        assert!(md.contains("Left move share"));
+
+        // N4 regression: mixed-order analysis `[native_smb, gym]` and `[gym, native_smb]`
+        // must attach `real_smb_transfer` ONLY to the Gym run in BOTH directory orders!
+        let smb_dir = std::env::temp_dir().join(format!("spacewars-smb-native-test-{stamp}"));
+        let mut smb_cfg = TrainerConfig::nes_smb(None);
+        smb_cfg.population = 4;
+        smb_cfg.islands = 1;
+        smb_cfg.cases_per_generation = 1;
+        smb_cfg.generations = 1;
+        smb_cfg.workers = 2;
+        let mut smb_trainer = Trainer::new(smb_cfg, smb_dir.clone()).unwrap();
+        let _ = smb_trainer.run_generation().unwrap();
+        drop(smb_trainer);
+
+        for (order_name, pair) in [
+            ("native_first", [smb_dir.clone(), dir.clone()]),
+            ("gym_first", [dir.clone(), smb_dir.clone()]),
+        ] {
+            let mixed = duck_analysis::analyze_runs(&pair, &acfg, None).unwrap();
+            assert_eq!(mixed.runs.len(), 2, "{order_name}");
+            for r in &mixed.runs {
+                if r.directory == dir.display().to_string() {
+                    assert_eq!(
+                        r.real_smb_transfer.len(),
+                        4,
+                        "{order_name}: Gym run must always receive 4 real SMB transfer rows"
+                    );
+                    assert_eq!(r.real_smb_transfer_pairs, Some(1));
+                } else {
+                    assert!(
+                        r.real_smb_transfer.is_empty(),
+                        "{order_name}: native SMB run must NOT receive held-out Gym transfer rows"
+                    );
+                    assert_eq!(r.real_smb_transfer_pairs, None);
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&smb_dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_codex_regressions_b1_b2_b3_n1() {
+        use crate::creature_task::EpisodeDriver;
+        use crate::nes_training::{NesEpisode, NesSmbGymCase, smb};
+        use engine_common::brain_controls::CreatureControls;
+        use engine_nes::VideoOutput;
+        use engine_rapier::world::polar::policy::ObjectKind;
+        use spacewars_ai::c3::CreatureObservation;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+
+        // B2: AreaPtr bit-7 page advance matches native SMB1 1-1 (`pg 1 col 6` Goomba)
+        // and 1-2 (`pg 2 col 13` coin-room AreaPtr).
+        let stage_1_1 = read_stage_from_prg(rom.prg_rom(), 0x25).unwrap();
+        assert!(
+            stage_1_1.enemies.iter().any(|e| {
+                e.page == 1 && e.x == 6 && matches!(e.kind, EnemyCmdKind::Spawn { id: 0x06, .. })
+            }),
+            "B2: 1-1 first Goomba must decode at page 1 col 6: {:?}",
+            &stage_1_1.enemies[..stage_1_1.enemies.len().min(4)]
+        );
+        let stage_1_2 = read_stage_from_prg(rom.prg_rom(), 0x40).unwrap();
+        assert!(
+            stage_1_2.enemies.iter().any(|e| {
+                e.page == 2
+                    && e.x == 13
+                    && matches!(
+                        e.kind,
+                        EnemyCmdKind::AreaPtr {
+                            dest_area: 0x42,
+                            ..
+                        }
+                    )
+            }),
+            "B2: 1-2 bonus AreaPtr must decode at page 2 col 13"
+        );
+
+        // B1: Athletic abyss openings (`4-3 pg3` & `6-3 pg5`, where `floor_style = 0x00`
+        // previously left an uncrossable void after col 6) must be bridged by stepping
+        // blocks and crossable onto page 1+ via ordinary controller running jumps!
+        for target_prefix in ["T2 4-3 pg3-", "T2 6-3 pg5-"] {
+            let seed = (0..2_000_u64)
+                .filter(|s| s % 10 >= 3)
+                .find(|&s| {
+                    gym_plan(&rom, NesSmbGymCoursePattern::GymRealSlices, s, false)
+                        .is_ok_and(|p| p.label_detail.starts_with(target_prefix))
+                })
+                .unwrap_or_else(|| panic!("expected a T2 seed for {target_prefix}"));
+            let case = NesSmbGymCase::seeded(seed, NesSmbGymCoursePattern::GymRealSlices, false);
+            let mut ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::Scripted,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let mut max_x = 0_u32;
+            for _ in 0..240 {
+                let p = ep.step_headless(CreatureControls::default());
+                max_x = max_x.max(smb::SmbAdapter::mario_world_x(ep.machine().bus().ram()));
+                if p.outcome.is_some() {
+                    break;
+                }
+            }
+            assert!(
+                max_x >= 260,
+                "B1: {target_prefix} (seed {seed}) opening should be crossable onto page 1+ (max_x={max_x})"
+            );
+        }
+
+        // B3: 60 waypoint seeds + an explicit `6-3` jumpspring slice must place
+        // waypoints on genuine standable cells without solid headroom or spring clobber.
+        let mut saw_spring_stage = false;
+        for seed in (0..400_u64).filter(|s| s % 10 >= 3) {
+            let plan = gym_plan(&rom, NesSmbGymCoursePattern::GymRealSlices, seed, false).unwrap();
+            let is_6_3 = plan.label_detail.contains("6-3");
+            if seed >= 90 && !is_6_3 {
+                continue;
+            }
+            let GymGoal::Waypoint { x, y, .. } = plan.goal else {
+                continue;
+            };
+            let target_col = ((x - 8.0) / SMB_TILE_PX).round() as usize;
+            let target_row = ((240.0 - y - SMB_GRID_TOP_Y) / SMB_TILE_PX - 0.5).round() as usize;
+            let decoded = read_stage_from_prg(plan.image.prg_rom(), plan.target_area_id).unwrap();
+            let total_pages = usize::from(decoded.max_page).max(target_col / 16) + 1;
+            let occ = rasterize_slice_occupancy(decoded.hdr[1], &decoded.terrain, total_pages);
+            assert!(
+                (occ.solid[target_col] & (1 << (target_row + 1))) != 0,
+                "B3 seed {seed} ({}): waypoint ({target_col},{target_row}) lacks solid floor below",
+                plan.label_detail
+            );
+            assert!(
+                (occ.solid[target_col] & (1 << target_row)) == 0
+                    && (occ.solid[target_col] & (1 << (target_row - 1))) == 0,
+                "B3 seed {seed} ({}): waypoint ({target_col},{target_row}) has solid collision at feet or head",
+                plan.label_detail
+            );
+            if is_6_3 && decoded.terrain.iter().any(|c| c.y <= 11 && c.obj == 0x0b) {
+                saw_spring_stage = true;
+                let spring_clobbered = decoded.terrain.iter().any(|c| {
+                    c.y <= 11
+                        && c.obj == 0x0b
+                        && usize::from(c.page) * 16 + usize::from(c.x) == target_col
+                        && (usize::from(c.y) == target_row || usize::from(c.y) + 1 == target_row)
+                });
+                assert!(
+                    !spring_clobbered,
+                    "B3 seed {seed} ({}): waypoint coin overlaps jumpspring",
+                    plan.label_detail
+                );
+            }
+        }
+        assert!(
+            saw_spring_stage,
+            "expected at least one 6-3 jumpspring slice in B3 regression sweep"
+        );
+
+        // N1: Off-screen scrolling waypoint must NOT emit `ObjectKind::ClockExit`, and
+        // running past a waypoint must NOT increase progress or reset stall!
+        {
+            let seed = 55_u64;
+            let plan = gym_plan(&rom, NesSmbGymCoursePattern::GymRealSlices, seed, false).unwrap();
+            let GymGoal::Waypoint { x: wp_x, .. } = plan.goal else {
+                panic!("expected seed 55 to be a waypoint slice");
+            };
+            let case = NesSmbGymCase::seeded(seed, NesSmbGymCoursePattern::GymRealSlices, false);
+            let ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::External,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let mut obs = CreatureObservation::default();
+            ep.observation_into(&mut obs).unwrap();
+            let ram = ep.machine().bus().ram();
+            let cam_x = f32::from((u16::from(ram[0x071a]) << 8) | u16::from(ram[0x071c]));
+            if wp_x > cam_x + 256.0 {
+                let emitted_exit = obs
+                    .objects
+                    .iter()
+                    .any(|o| o[0] > 0.5 && o[ObjectKind::ClockExit as usize] > 0.5);
+                assert!(
+                    !emitted_exit,
+                    "N1: off-screen waypoint at {wp_x} emitted ClockExit while cam_x={cam_x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_codex_round2_regressions_opening_switchback_page0_goal_y() {
+        use crate::creature_task::{EpisodeDriver, curriculum_training_cases};
+        use crate::nes_training::{NesEpisode, NesSmbGymCase, smb};
+        use engine_common::{ClockDuckOutcome, CreatureTask, brain_controls::CreatureControls};
+        use engine_nes::VideoOutput;
+        use spacewars_ai::c3::CreatureObservation;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+
+        // 1. T2 sheer opening barriers: verify the former broken `5-2`/`6-2`/`8-2`
+        //    6-tile-wall windows are explicitly rejected AND that 4,000 T2 curriculum
+        //    slices (plus seeds 318 & 329) produce ZERO impassable openings.
+        {
+            let draws0 = layout_draws(NesSmbGymCoursePattern::GymRealSlices, 318, 0);
+            for &(name, area_id, bad_start) in &[("6-2", 0x23_u8, 5_u8), ("8-2", 0x32_u8, 1_u8)] {
+                let stage = read_stage_from_prg(rom.prg_rom(), area_id).unwrap();
+                let res = try_build_t2_slice_window(
+                    &rom,
+                    name,
+                    area_id,
+                    &stage,
+                    bad_start,
+                    bad_start + 2,
+                    false,
+                    &draws0,
+                )
+                .unwrap();
+                assert!(
+                    res.is_none(),
+                    "sheer 6-tile wall window {name} pg{bad_start} must be rejected"
+                );
+            }
+
+            let mut checked = 0_usize;
+            for generation in 1..=670_u64 {
+                let batch = curriculum_training_cases(CreatureTask::NesSmbGym, 1, generation, 2, 6)
+                    .unwrap();
+                for pair in batch {
+                    let seed = pair[0].seed();
+                    let plan =
+                        build_gym_plan(&rom, NesSmbGymCoursePattern::GymRealSlices, seed, false)
+                            .unwrap_or_else(|e| {
+                                panic!("T2 gen {generation} seed {seed} failed: {e}")
+                            });
+                    let decoded =
+                        read_stage_from_prg(plan.image.prg_rom(), plan.target_area_id).unwrap();
+                    let total_pages = usize::from(decoded.max_page).max(2) + 1;
+                    let occ =
+                        rasterize_slice_occupancy(decoded.hdr[1], &decoded.terrain, total_pages);
+                    assert!(
+                        opening_clear_of_sheer_barriers(&occ),
+                        "T2 gen {generation} seed {seed} ({}) failed opening barrier check",
+                        plan.label_detail
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked >= 4_000);
+
+            // Live emulator check on seeds 318 & 329: no 5+ tile sheer barrier in
+            // live RAM collision buffer `$0500..$05CF` cols 6..=12.
+            for seed in [318_u64, 329] {
+                let case =
+                    NesSmbGymCase::seeded(seed, NesSmbGymCoursePattern::GymRealSlices, false);
+                let ep = NesEpisode::new_smb_gym_with_rom(
+                    case,
+                    EpisodeDriver::External,
+                    VideoOutput::Disabled,
+                    Arc::clone(&rom),
+                )
+                .unwrap();
+                let ram = ep.machine().bus().ram();
+                for col in 6..=12_usize {
+                    let solid_5_to_10 = (5..=10_usize).all(|row| ram[0x0500 + row * 16 + col] != 0);
+                    assert!(
+                        !solid_5_to_10,
+                        "T2 seed {seed}: live emulator collision RAM has 6-tile sheer wall at col {col}"
+                    );
+                }
+            }
+        }
+
+        // 2. Big Mario switchback ceiling cheat (T1 seed 7, BOTH directions):
+        //    unbreakable roof blocks + `step_reached` clear gate prevent vertical
+        //    ceiling-shortcut clears in both L->R and R->L rooms!
+        for entrance_right in [false, true] {
+            let case = NesSmbGymCase::seeded(7, NesSmbGymCoursePattern::GymCombos, entrance_right);
+            let mut ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::External,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let dir = if entrance_right { -1000_i16 } else { 1000_i16 };
+            // Reproduce the exact cheat: nudge slightly under the roof, stop,
+            // and spam vertical jumps straight into the `y = 6` overhang ceiling.
+            for t in 0..240_u64 {
+                let p = ep.step_headless(CreatureControls {
+                    move_milli: if t < 12 { dir } else { 0 },
+                    jump: (t >= 14) && ((t % 24) < 12),
+                    run: false,
+                    dive: false,
+                });
+                if p.outcome.is_some() {
+                    break;
+                }
+            }
+            assert_ne!(
+                ep.progress().outcome,
+                Some(ClockDuckOutcome::Exited),
+                "T1 seed 7 right={entrance_right}: Big Mario cheated switchback through roof!"
+            );
+            // Verify roof row `y = 6` blocks (`cols 2..=8` or mirrored `6..=12`) stayed intact.
+            let ram = ep.machine().bus().ram();
+            let roof_start = usize::from(mirror_span(2, 7, entrance_right));
+            for col in roof_start..roof_start + 7 {
+                assert_ne!(
+                    ram[0x0500 + 6 * 16 + col],
+                    0,
+                    "T1 seed 7 right={entrance_right}: roof block at col {col} was broken!"
+                );
+            }
+        }
+
+        // 3. T0 scrolling runs (including seed 17) must NEVER encode Page-0 enemies,
+        //    and Page-1+ enemies genuinely spawn into live RAM `$000F..$0013` as Mario runs!
+        {
+            let mut enemy_seed = None;
+            for seed in (1..128_u64).step_by(2) {
+                let plan =
+                    build_gym_plan(&rom, NesSmbGymCoursePattern::GymBasics, seed, false).unwrap();
+                let decoded =
+                    read_stage_from_prg(plan.image.prg_rom(), plan.target_area_id).unwrap();
+                let page0_enemies: Vec<_> = decoded
+                    .enemies
+                    .iter()
+                    .filter(|e| e.page == 0 && matches!(e.kind, EnemyCmdKind::Spawn { .. }))
+                    .collect();
+                assert!(
+                    page0_enemies.is_empty(),
+                    "T0 scrolling seed {seed} encoded unspawnable Page-0 enemies: {page0_enemies:?}"
+                );
+                if enemy_seed.is_none()
+                    && decoded
+                        .enemies
+                        .iter()
+                        .any(|e| e.page == 1 && matches!(e.kind, EnemyCmdKind::Spawn { .. }))
+                {
+                    enemy_seed = Some(seed);
+                }
+            }
+            let spawn_seed = enemy_seed.expect("expected a T0 scrolling seed with a Page-1 enemy");
+            let case = NesSmbGymCase::seeded(spawn_seed, NesSmbGymCoursePattern::GymBasics, false);
+            let mut ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::Scripted,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let mut saw_live_enemy = false;
+            for _ in 0..300 {
+                let p = ep.step_headless(CreatureControls::default());
+                let ram = ep.machine().bus().ram();
+                if (0..5).any(|slot| ram[0x000f + slot] != 0) {
+                    saw_live_enemy = true;
+                    break;
+                }
+                if p.outcome.is_some() {
+                    break;
+                }
+            }
+            assert!(
+                saw_live_enemy,
+                "T0 scrolling seed {spawn_seed} should spawn its Page-1 enemy in live RAM"
+            );
+        }
+
+        // 4. Honest off-screen scrolling waypoint Y: distant off-screen waypoints
+        //    must report neutral `goal_dy == 0.0` (never leaking distant target Y),
+        //    while visible 1-screen waypoints expose their true vertical offset.
+        {
+            let mut offscreen_obs: Vec<(u64, f32, [f32; 2])> = Vec::new();
+            for seed in (3..80_u64).filter(|s| s % 10 >= 3) {
+                let plan =
+                    gym_plan(&rom, NesSmbGymCoursePattern::GymRealSlices, seed, false).unwrap();
+                let GymGoal::Waypoint { x, y, .. } = plan.goal else {
+                    continue;
+                };
+                if x <= 320.0 {
+                    continue;
+                }
+                let case =
+                    NesSmbGymCase::seeded(seed, NesSmbGymCoursePattern::GymRealSlices, false);
+                let ep = NesEpisode::new_smb_gym_with_rom(
+                    case,
+                    EpisodeDriver::External,
+                    VideoOutput::Disabled,
+                    Arc::clone(&rom),
+                )
+                .unwrap();
+                let mut obs = CreatureObservation::default();
+                ep.observation_into(&mut obs).unwrap();
+                assert!(
+                    obs.self_goal[1].abs() < 1e-5,
+                    "T2 seed {seed} ({}): off-screen waypoint at ({x},{y}) leaked goal_dy={}",
+                    plan.label_detail,
+                    obs.self_goal[1]
+                );
+                offscreen_obs.push((seed, y, [obs.self_goal[0], obs.self_goal[1]]));
+                if offscreen_obs.len() >= 12 {
+                    break;
+                }
+            }
+            assert!(
+                offscreen_obs.len() >= 6,
+                "expected at least 6 off-screen T2 waypoint samples"
+            );
+            // Confirm our samples actually spanned distinct waypoint Y heights while
+            // emitting identical initial `self_goal[0..2]`!
+            let min_y = offscreen_obs
+                .iter()
+                .map(|x| x.1)
+                .fold(f32::INFINITY, f32::min);
+            let max_y = offscreen_obs
+                .iter()
+                .map(|x| x.1)
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                max_y - min_y >= 16.0,
+                "samples should cover distinct waypoint heights ({min_y}..{max_y})"
+            );
+            for w in offscreen_obs.windows(2) {
+                assert!(
+                    (w[0].2[0] - w[1].2[0]).abs() < 1e-5 && (w[0].2[1] - w[1].2[1]).abs() < 1e-5,
+                    "off-screen goal channels differed across seeds {} vs {}: {:?} vs {:?}",
+                    w[0].0,
+                    w[1].0,
+                    w[0].2,
+                    w[1].2
+                );
+            }
+
+            // Visible 1-screen switchback (`seed 4`) still reports genuine non-zero goal_dy!
+            let sw_case = NesSmbGymCase::seeded(4, NesSmbGymCoursePattern::GymBasics, false);
+            let sw_ep = NesEpisode::new_smb_gym_with_rom(
+                sw_case,
+                EpisodeDriver::External,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let mut sw_obs = CreatureObservation::default();
+            sw_ep.observation_into(&mut sw_obs).unwrap();
+            assert!(
+                sw_obs.self_goal[1] > 0.05,
+                "visible 1-screen switchback should expose positive goal_dy (got {})",
+                sw_obs.self_goal[1]
+            );
+        }
+    }
+}
