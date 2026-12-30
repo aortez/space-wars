@@ -25,6 +25,10 @@ pub(crate) const SITES: usize = 2;
 const MAX_WOOD: usize = 96;
 const MAX_ROOTS: usize = 35;
 const MAX_FOLIAGE: usize = 64;
+// A blast can put hundreds of wood contacts ahead of the wheel supports
+// in the shared solver batches. Reserve eight extra visits per wood slot.
+pub(super) const CONTACT_BUDGET: usize =
+    engine_rapier::grass::damage::CONTACT_BUDGET + 8 * SITES * MAX_WOOD;
 const STREAM: u64 = 0x5343_5049_4e45_5301;
 // Standalone only, far above the duel's sequential round and grain IDs.
 const FIRST_PLATE: u64 = 1 << 40;
