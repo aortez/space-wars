@@ -185,14 +185,83 @@ impl NeuralCrowMember {
         self.stages[idx]
     }
 
+    /// Drops autonomous floor stages when the flat floor becomes unavailable
+    /// (e.g. Tanks raises hills over `floor_y`) and retargets damaged digit
+    /// perches against live standing cells.
+    fn sync_availability(
+        &mut self,
+        layout: Layout,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT]>,
+        ground_available: bool,
+    ) {
+        if self.directed_goal.is_some() {
+            return;
+        }
+        if !ground_available && self.stages.len() > 1 {
+            let exit_idx = self.stages.len() - 1;
+            let mut removed_before = 0usize;
+            let mut removed_current = false;
+            let mut idx = 0usize;
+            self.stages.retain(|stage| {
+                let keep = idx == exit_idx || !stage.on_floor;
+                if !keep {
+                    if idx < self.stage_index {
+                        removed_before += 1;
+                    } else if idx == self.stage_index {
+                        removed_current = true;
+                    }
+                }
+                idx += 1;
+                keep
+            });
+            self.stage_index = self
+                .stage_index
+                .saturating_sub(removed_before)
+                .min(self.stages.len().saturating_sub(1));
+            if removed_current {
+                self.settle_ticks = 0;
+                self.perch_key = None;
+            }
+        }
+        let stage = self.current_stage();
+        if stage.kind == StageKind::Perch && !stage.on_floor {
+            let pitch = layout.pitch;
+            let candidates = super::perches_with_standing(layout, segments, event, standing);
+            let still_lit = candidates
+                .iter()
+                .flatten()
+                .any(|p| (p.feet - stage.target).length() <= pitch * 1.2);
+            if !still_lit {
+                if let Some(nearest) = candidates.iter().flatten().copied().min_by(|a, b| {
+                    (a.feet - stage.target)
+                        .length_squared()
+                        .total_cmp(&(b.feet - stage.target).length_squared())
+                }) {
+                    self.stages[self.stage_index].target = nearest.feet;
+                    self.perch_key = Some(nearest.key);
+                    self.settle_ticks = 0;
+                } else {
+                    self.stage_index = self.stages.len().saturating_sub(1);
+                    self.perch_key = None;
+                    self.settle_ticks = 0;
+                }
+            }
+        }
+    }
+
     fn step(
         &mut self,
         layout: Layout,
         world: &mut PhysicsWorld,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT]>,
+        ground_available: bool,
     ) -> CrowStepOutcome {
         self.crow.step(world, event);
+        self.sync_availability(layout, segments, event, standing, ground_available);
         let pitch = layout.pitch;
         let radius = pitch * RADIUS_PITCH;
         let center = self.crow.position + Vec2::new(0.0, radius);
@@ -236,27 +305,6 @@ impl NeuralCrowMember {
         let stage = self.current_stage();
         match stage.kind {
             StageKind::Perch => {
-                // If a minute rollover turned off the digit cell under this
-                // perch goal, retarget cleanly to the nearest lit perch.
-                if !stage.on_floor {
-                    let candidates = super::perches(layout, segments, event);
-                    let still_lit = candidates
-                        .iter()
-                        .flatten()
-                        .any(|p| (p.feet - stage.target).length() <= pitch * 1.2);
-                    if !still_lit
-                        && let Some(nearest) =
-                            candidates.iter().flatten().copied().min_by(|a, b| {
-                                (a.feet - stage.target)
-                                    .length_squared()
-                                    .total_cmp(&(b.feet - stage.target).length_squared())
-                            })
-                    {
-                        self.stages[self.stage_index].target = nearest.feet;
-                        self.perch_key = Some(nearest.key);
-                        self.settle_ticks = 0;
-                    }
-                }
                 let target = self.stages[self.stage_index].target;
                 let dx = (self.crow.position.x - target.x).abs();
                 let dy = (self.crow.position.y - target.y).abs();
@@ -363,6 +411,7 @@ impl NeuralCrowFlock {
         water_tolerance: ClockCrowWaterTolerance,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT]>,
         ground_available: bool,
         world: &mut PhysicsWorld,
     ) -> Self {
@@ -371,10 +420,11 @@ impl NeuralCrowFlock {
         let left_bound = layout.bounds_min.x + layout.frame_width + radius * 1.6;
         let right_bound = layout.bounds_max.x - layout.frame_width - radius * 1.6;
         let top_y = (layout.canopy_y - pitch * 1.4).max(layout.floor_y + pitch * 4.0);
-        let candidates: Vec<Perch> = super::perches(layout, segments, event)
-            .into_iter()
-            .flatten()
-            .collect();
+        let candidates: Vec<Perch> =
+            super::perches_with_standing(layout, segments, event, standing)
+                .into_iter()
+                .flatten()
+                .collect();
 
         let mut claimed_x: Vec<f32> = Vec::new();
         let mut members: [Option<NeuralCrowMember>; MAX_CROWS] = [const { None }; MAX_CROWS];
@@ -482,6 +532,8 @@ impl NeuralCrowFlock {
         world: &mut PhysicsWorld,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT]>,
+        ground_available: bool,
     ) {
         let bodies: Vec<Bird> = self
             .members
@@ -492,6 +544,7 @@ impl NeuralCrowFlock {
         self.digits
             .synchronize_many(world, self.layout, segments, event, &bodies);
         for slot in self.members.iter_mut().flatten() {
+            slot.sync_availability(self.layout, segments, event, standing, ground_available);
             slot.crow.synchronize_body(world);
         }
     }
@@ -500,13 +553,22 @@ impl NeuralCrowFlock {
         &mut self,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT]>,
+        ground_available: bool,
         world: &mut PhysicsWorld,
     ) -> (bool, [bool; MAX_CROWS]) {
         let mut outcomes = [CrowStepOutcome::Active; MAX_CROWS];
         let mut physical = [false; MAX_CROWS];
         for (idx, outcome) in outcomes.iter_mut().enumerate() {
             if let Some(member) = &mut self.members[idx] {
-                *outcome = member.step(self.layout, world, segments, event);
+                *outcome = member.step(
+                    self.layout,
+                    world,
+                    segments,
+                    event,
+                    standing,
+                    ground_available,
+                );
                 if *outcome == CrowStepOutcome::DepartedPhysically {
                     physical[idx] = true;
                 }
@@ -534,6 +596,15 @@ impl NeuralCrowFlock {
         self.members()
             .map(|m| m.diagnostics(self.visit_id, self.water_tolerance))
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_autonomous_floor_stage(&self, member: usize) -> bool {
+        self.member(member).is_some_and(|m| {
+            m.stages
+                .get(m.stage_index..)
+                .is_some_and(|rem| rem.iter().any(|stage| stage.on_floor))
+        })
     }
 
     pub(crate) fn member_scene_kinematics(
@@ -710,13 +781,19 @@ impl crate::ClockState {
         }
         let ground_available = self.crow_ground_available();
         let kind = self.event_kind();
+        let standing = self.active_tanks_standing();
         let Some(visit) = self.crow_visit.as_mut() else {
             return false;
         };
         let Some(world) = self.arena.held_mut(Owner::Crow) else {
             return false;
         };
-        visit.claim_for_brain(world, &self.segments, kind, ground_available)
+        let claimed =
+            visit.claim_for_brain(world, &self.segments, kind, standing, ground_available);
+        if claimed && let Some(crate::events::ActiveEvent::Tanks(tanks)) = &mut self.active_event {
+            tanks.clear_crow_perches(&mut self.arena);
+        }
+        claimed
     }
 
     /// True when the active live crow visit is driven by external neural

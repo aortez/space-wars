@@ -3394,30 +3394,25 @@ mod tests {
         );
         assert!(trig.ok, "{:?}", trig.error);
 
-        // Wait until tanks beam down and crows are present together.
+        // Wait until tanks beam down, hills finish rising, and crows are present together.
         let (ready, _) = host.handle_request(
-            StageSessionRequest::from_json_line(
-                r#"{"op":"step","until":{"actor_present":"clock.tank:0"},"timeout_seconds":6.0}"#,
-            )
-            .unwrap(),
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":3.5}"#).unwrap(),
         );
-        assert!(
-            ready.ok && ready.condition_matched == Some(true),
-            "{ready:?}"
-        );
+        assert!(ready.ok, "{ready:?}");
         let actors = &ready.scene.as_ref().unwrap().actors;
         assert!(actors.iter().any(|a| a.id == "clock.tank:0"));
         assert!(actors.iter().any(|a| a.id == "clock.tank:1"));
         assert!(actors.iter().any(|a| a.id == "clock.crow:0"));
 
-        // Direct and give dialogue to both a tank and a crow simultaneously.
+        // Direct and give dialogue to both a tank and a crow simultaneously
+        // (including directing the crow to `floor(0)` over raised Tanks hills!).
         let (act, _) = host.handle_request(
             StageSessionRequest::from_json_line(
                 r#"{"op":"cue","beats":[
                     {"type":"direct","actor":"clock.tank:0","goal":{"directive":"hold","ttl_ms":15000},"save_lease_as":"tank0_hold"},
-                    {"type":"direct","actor":"clock.crow:0","goal":{"directive":"perch","target":"digit(1)","ttl_ms":15000},"save_lease_as":"crow0_perch"},
+                    {"type":"direct","actor":"clock.crow:0","goal":{"directive":"perch","target":"floor(0)","ttl_ms":15000},"save_lease_as":"crow0_hill"},
                     {"type":"say","actor":"clock.tank:0","text":"Watch the skylight, bird!","ttl_ms":2000,"wait":false},
-                    {"type":"say","actor":"clock.crow:0","text":"My perch first!","ttl_ms":2000,"wait":false},
+                    {"type":"say","actor":"clock.crow:0","text":"Nice hill you brought!","ttl_ms":2000,"wait":false},
                     {"type":"hold","seconds":0.25}
                 ]}"#,
             )
@@ -3425,6 +3420,71 @@ mod tests {
         );
         assert!(act.ok, "{:?}", act.error);
         assert!(act.leases.contains_key("tank0_hold"));
-        assert!(act.leases.contains_key("crow0_perch"));
+        let crow_hill = act.leases.get("crow0_hill").expect("crow0_hill lease");
+        assert!(
+            matches!(crow_hill.status.as_deref(), Some("active" | "arrived")),
+            "B3: directed floor(0) target during Tanks must resolve onto live hills, got {crow_hill:?}"
+        );
+        let crow_actor = act
+            .scene
+            .as_ref()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.crow:0")
+            .unwrap();
+        let goal_y = crow_actor
+            .current_goal
+            .as_ref()
+            .and_then(|g| g.pos)
+            .map(|p| p[1])
+            .expect("crow goal pos");
+        let floor_y = act
+            .scene
+            .as_ref()
+            .unwrap()
+            .clock
+            .as_ref()
+            .unwrap()
+            .floor_y
+            .unwrap();
+        assert!(
+            goal_y > floor_y + 1.0,
+            "B3: directed floor(0) target must sit on top of raised Tanks hills (goal_y={goal_y:.2}, floor_y={floor_y:.2})"
+        );
+
+        // Reverse same-tick staging order: Crow first, then Tanks on the same tick!
+        let mut host2 = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Crow Then Tanks","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start2.ok);
+        let (trig2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"trigger","event":"crow","crow_count":2},
+                    {"type":"trigger","event":"tanks"}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(
+            trig2.ok,
+            "same-tick Crow then Tanks staging must succeed: {:?}",
+            trig2.error
+        );
+        let (ready2, _) = host2.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor_present":"clock.tank:0"},"timeout_seconds":6.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(ready2.ok && ready2.condition_matched == Some(true));
+        let actors2 = &ready2.scene.as_ref().unwrap().actors;
+        assert!(actors2.iter().any(|a| a.id == "clock.tank:0"));
+        assert!(actors2.iter().any(|a| a.id == "clock.crow:0"));
     }
 }

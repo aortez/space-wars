@@ -98,8 +98,8 @@ const LANES: [f32; MAX_CROWS] = [0.0, 0.6, 0.25, 1.0];
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Perch {
-    key: [u8; 3],
-    feet: Vec2,
+    pub(crate) key: [u8; 3],
+    pub(crate) feet: Vec2,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -201,6 +201,18 @@ fn perches(
     segments: &[SegmentState],
     event: Option<ClockEventKind>,
 ) -> [Option<Perch>; PERCH_COLUMNS] {
+    perches_with_standing(layout, segments, event, None)
+}
+
+/// Standing-cell-aware version of [`perches`]: when `standing` supplies a
+/// damaged digit's remaining standing cell mask (during Tanks), unaffected
+/// columns on that digit stay perchable while knocked-loose cells drop out.
+pub(crate) fn perches_with_standing(
+    layout: Layout,
+    segments: &[SegmentState],
+    event: Option<ClockEventKind>,
+    standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
+) -> [Option<Perch>; PERCH_COLUMNS] {
     let mut result: [Option<Perch>; PERCH_COLUMNS] = [None; PERCH_COLUMNS];
     if matches!(
         event,
@@ -221,6 +233,12 @@ fn perches(
         .iter()
         .filter(|s| s.lit && s.representation == SegmentRepresentation::Anchored)
     {
+        if standing
+            .and_then(|s| s[usize::from(segment.id.digit_slot)])
+            .is_some()
+        {
+            continue;
+        }
         for cell in segment.cells() {
             let index = usize::from(segment.id.digit_slot) * 6 + cell.x as usize;
             let feet = layout.cell_center(segment.id, cell)
@@ -233,20 +251,40 @@ fn perches(
             }
         }
     }
+    if let Some(standing) = standing {
+        for (slot, mask) in standing.into_iter().enumerate() {
+            let Some(mask) = mask else {
+                continue;
+            };
+            for cell in mask.cells() {
+                let index = slot * 6 + cell.x as usize;
+                let feet = layout.slot_cell_center(slot, cell)
+                    + Vec2::new(0.0, layout.pitch * body::CELL_HALF_PITCH);
+                if result[index].is_none_or(|old| feet.y > old.feet.y) {
+                    result[index] = Some(Perch {
+                        key: [slot as u8, cell.x as u8, cell.y as u8],
+                        feet,
+                    });
+                }
+            }
+        }
+    }
     result
 }
 
-/// Top lit anchored perch foot positions for digit `slot`, ordered left to right.
+/// Top lit anchored (or Tanks-standing) perch foot positions for digit `slot`,
+/// ordered left to right.
 pub(crate) fn digit_perches(
     layout: Layout,
     segments: &[SegmentState],
     event: Option<ClockEventKind>,
+    standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
     slot: usize,
 ) -> Vec<Vec2> {
     if slot >= DIGIT_SLOT_COUNT {
         return Vec::new();
     }
-    let all = perches(layout, segments, event);
+    let all = perches_with_standing(layout, segments, event, standing);
     let start = slot * 6;
     all[start..start + 6]
         .iter()
@@ -682,16 +720,27 @@ impl Crow {
 
     /// React to support changes even in a zero-dt control/read synchronization.
     /// Position and age remain frozen until an actual simulation tick.
+    #[cfg(test)]
     pub fn synchronize(
         &mut self,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
         environment: Environment<'_>,
     ) {
+        self.synchronize_with_standing(segments, event, None, environment);
+    }
+
+    pub(crate) fn synchronize_with_standing(
+        &mut self,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
+        environment: Environment<'_>,
+    ) {
         if self.phase == Phase::Leaving || self.directed_mode.is_some() {
             return;
         }
-        let candidates = perches(self.layout, segments, event);
+        let candidates = perches_with_standing(self.layout, segments, event, standing);
         let valid = self.target.is_some_and(|target| match target {
             Target::Digit(p) => {
                 candidates.iter().flatten().any(|c| c.key == p.key)
@@ -781,6 +830,7 @@ impl Crow {
         &mut self,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
         environment: Environment<'_>,
     ) -> bool {
         if self.member != 0
@@ -789,7 +839,7 @@ impl Crow {
         {
             return false;
         }
-        let candidates = perches(self.layout, segments, event);
+        let candidates = perches_with_standing(self.layout, segments, event, standing);
         let top = environment
             .treetops
             .into_iter()
@@ -821,13 +871,14 @@ impl Crow {
         &mut self,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
         environment: Environment<'_>,
     ) -> bool {
         if self.excursion_attempted {
             return false;
         }
         self.excursion_attempted = true;
-        if self.try_tree(segments, event, environment) {
+        if self.try_tree(segments, event, standing, environment) {
             return true;
         }
         // Allow the full approach timeout and two pecks before the ordinary
@@ -902,10 +953,22 @@ impl Crow {
         self.step_outcome(segments, event, environment, world) != CrowStepOutcome::Active
     }
 
+    #[cfg(test)]
     pub(crate) fn step_outcome(
         &mut self,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        environment: Environment<'_>,
+        world: &PhysicsWorld,
+    ) -> CrowStepOutcome {
+        self.step_outcome_with_standing(segments, event, None, environment, world)
+    }
+
+    pub(crate) fn step_outcome_with_standing(
+        &mut self,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
         environment: Environment<'_>,
         world: &PhysicsWorld,
     ) -> CrowStepOutcome {
@@ -921,7 +984,10 @@ impl Crow {
         if knock_delta >= self.layout.pitch * KNOCK_DELTA_PITCH
             && knock_speed >= self.layout.pitch * KNOCK_SPEED_PITCH
         {
-            self.handle_knock(&perches(self.layout, segments, event), environment);
+            self.handle_knock(
+                &perches_with_standing(self.layout, segments, event, standing),
+                environment,
+            );
         }
         if self.knocked_ticks > 0 {
             return self.step_knocked();
@@ -946,7 +1012,7 @@ impl Crow {
                 self.to.y = p.feet.y;
             }
         }
-        self.synchronize(segments, event, environment);
+        self.synchronize_with_standing(segments, event, standing, environment);
         let held_on_stage = matches!(
             self.directed_mode,
             Some(DirectedCrowMode::Perch | DirectedCrowMode::Peck)
@@ -984,6 +1050,12 @@ impl Crow {
             );
         let supported = if let Some(top) = self.treetop() {
             self.body.on_wood(world, top.body)
+        } else if matches!(self.target, Some(Target::Ground(_)))
+            && event == Some(ClockEventKind::Tanks)
+        {
+            // Directed crows landing on sloped Scorched Earth hills rest on
+            // curved terrain where the disc sits slightly above centerline y.
+            footing
         } else {
             !falling_bodies
                 || self.on_snow
@@ -997,7 +1069,10 @@ impl Crow {
         if matches!(self.phase, Phase::Perched | Phase::Pecking)
             && (slipped || self.knocked_off(footing))
         {
-            self.escape(&perches(self.layout, segments, event), environment);
+            self.escape(
+                &perches_with_standing(self.layout, segments, event, standing),
+                environment,
+            );
             return CrowStepOutcome::Active;
         }
         if self.phase == Phase::Pecking
@@ -1044,12 +1119,12 @@ impl Crow {
             // Consider one excursion from the face after a short look around,
             // before spending the visit's time budget on additional hops.
             if self.phase_tick >= EXCURSION_LOOK_TICKS
-                && self.try_excursion(segments, event, environment)
+                && self.try_excursion(segments, event, standing, environment)
             {
                 return CrowStepOutcome::Active;
             }
             if self.phase_tick >= self.duration {
-                let candidates = perches(self.layout, segments, event);
+                let candidates = perches_with_standing(self.layout, segments, event, standing);
                 if let Some(target) = self.choose(&candidates, true, environment) {
                     self.hops += 1;
                     self.travel(Target::Digit(target), Phase::Hopping);
@@ -1189,6 +1264,23 @@ impl Crow {
                 || self.position.y < self.to.y - self.layout.pitch * SPOT_DEPTH)
     }
 
+    fn begin_leaving_preserving_momentum(&mut self) {
+        self.target = None;
+        self.from = self.position;
+        self.to = Vec2::new(
+            if self.facing_right {
+                self.layout.bounds_max.x + self.layout.pitch * 2.0
+            } else {
+                self.layout.bounds_min.x - self.layout.pitch * 2.0
+            },
+            Self::cruise_height(self.layout),
+        );
+        self.phase = Phase::Leaving;
+        self.phase_tick = 0;
+        self.duration = EXIT_TICKS;
+        self.flight.retarget(self.position, false, self.layout);
+    }
+
     /// Transitions a crow struck by a strong external impulse (shell hit,
     /// blast shockwave, or flying debris) into a brief startled tumble without
     /// wiping out its knocked momentum.
@@ -1219,20 +1311,7 @@ impl Crow {
             return;
         }
         if self.phase == Phase::Pecking || self.treetop().is_some() {
-            self.target = None;
-            self.from = self.position;
-            self.to = Vec2::new(
-                if self.facing_right {
-                    self.layout.bounds_max.x + self.layout.pitch * 2.0
-                } else {
-                    self.layout.bounds_min.x - self.layout.pitch * 2.0
-                },
-                Self::cruise_height(self.layout),
-            );
-            self.phase = Phase::Leaving;
-            self.phase_tick = 0;
-            self.duration = EXIT_TICKS;
-            self.flight.retarget(self.position, false, self.layout);
+            self.begin_leaving_preserving_momentum();
             return;
         }
         if was_landed {
@@ -1245,20 +1324,7 @@ impl Crow {
                 self.duration = MAX_FLIGHT_TICKS;
                 self.flight.retarget(self.position, false, self.layout);
             } else {
-                self.target = None;
-                self.from = self.position;
-                self.to = Vec2::new(
-                    if self.facing_right {
-                        self.layout.bounds_max.x + self.layout.pitch * 2.0
-                    } else {
-                        self.layout.bounds_min.x - self.layout.pitch * 2.0
-                    },
-                    Self::cruise_height(self.layout),
-                );
-                self.phase = Phase::Leaving;
-                self.phase_tick = 0;
-                self.duration = EXIT_TICKS;
-                self.flight.retarget(self.position, false, self.layout);
+                self.begin_leaving_preserving_momentum();
             }
         }
     }
@@ -1273,8 +1339,13 @@ impl Crow {
             Some(DirectedCrowMode::Perch | DirectedCrowMode::Peck)
         );
         self.age += 1;
-        if !held_on_stage && self.age >= self.hard_deadline {
-            return CrowStepOutcome::TimedOut;
+        if !held_on_stage {
+            if self.age >= self.hard_deadline {
+                return CrowStepOutcome::TimedOut;
+            }
+            if self.age >= self.leave_deadline && self.phase != Phase::Leaving {
+                self.begin_leaving_preserving_momentum();
+            }
         }
         self.phase_tick += 1;
         let gravity = self.flight.gravity(self.layout);
@@ -1405,6 +1476,7 @@ impl CrowVisit {
     /// the side its first crow drew, led by the crow going furthest, so none
     /// overtakes another on the way in, and each of the rest comes in a gap
     /// further back than the one before it, in a lane of its own.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         layout: Layout,
         seed: u64,
@@ -1413,12 +1485,13 @@ impl CrowVisit {
         water_tolerance: ClockCrowWaterTolerance,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
     ) -> Self {
         assert!(
             (1..=MAX_CROWS).contains(&size),
             "a visit of one to {MAX_CROWS} crows, not {size}"
         );
-        let candidates = perches(layout, segments, event);
+        let candidates = perches_with_standing(layout, segments, event, standing);
         let mut crows = [const { None }; MAX_CROWS];
         let mut from_left = None;
         for member in 0..size {
@@ -1501,6 +1574,7 @@ impl CrowVisit {
         world: &mut PhysicsWorld,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
         ground_available: bool,
     ) -> bool {
         let members = match &mut self.mode {
@@ -1529,6 +1603,7 @@ impl CrowVisit {
             self.water_tolerance,
             segments,
             event,
+            standing,
             ground_available,
             world,
         );
@@ -1650,6 +1725,24 @@ impl CrowVisit {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_autonomous_floor_stage(&self, member: usize) -> bool {
+        match &self.mode {
+            CrowVisitMode::Neural(flock) => flock.has_autonomous_floor_stage(member),
+            CrowVisitMode::Scripted { .. } => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_leave_deadline(&mut self, member: usize, deadline: u64) {
+        if let CrowVisitMode::Scripted { crows, .. } = &mut self.mode
+            && let Some(crow) = crows.get_mut(member).and_then(Option::as_mut)
+        {
+            crow.leave_deadline = deadline;
+            crow.hard_deadline = crow.hard_deadline.max(deadline.saturating_add(EXIT_TICKS));
+        }
+    }
+
     /// Lightweight canonical-meter kinematics and active goal for live crow
     /// `member`: `(pos, vel, energy, optional (goal_kind, goal_pos))`.
     pub(crate) fn member_scene_kinematics(
@@ -1686,6 +1779,7 @@ impl CrowVisit {
     }
 
     /// The scripted crow with the lowest member of those that have not left.
+    #[cfg(test)]
     pub fn first(&self) -> &Crow {
         self.crows()
             .next()
@@ -1742,12 +1836,35 @@ impl CrowVisit {
         }
     }
 
+    /// Effective perch-holding foot positions for scripted crows, or `None`
+    /// when the visit is in neural Joust mode.
+    pub(crate) fn scripted_perch_feet(&self) -> Option<[Option<Vec2>; MAX_CROWS]> {
+        let CrowVisitMode::Scripted { crows, .. } = &self.mode else {
+            return None;
+        };
+        Some(crows.each_ref().map(|crow| {
+            crow.as_ref().map(|crow| {
+                // A directed crow descending to a lower perch or the stage floor
+                // should pass cleanly past higher digit perches above its target.
+                let effective_y = if crow.directed_mode.is_some()
+                    && !matches!(crow.phase, Phase::Perched | Phase::Pecking)
+                {
+                    crow.position.y.min(crow.to.y)
+                } else {
+                    crow.position.y
+                };
+                Vec2::new(crow.position.x, effective_y)
+            })
+        }))
+    }
+
     /// Each crow reacts to support changes, as [`Crow::synchronize`] does,
     /// in turn, so that each knows what those before it have claimed.
     pub fn synchronize(
         &mut self,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
         environment: Environment<'_>,
         world: &mut PhysicsWorld,
     ) {
@@ -1759,11 +1876,17 @@ impl CrowVisit {
                         ..environment
                     };
                     if let Some(crow) = &mut crows[member] {
-                        crow.synchronize(segments, event, env);
+                        crow.synchronize_with_standing(segments, event, standing, env);
                     }
                 }
             }
-            CrowVisitMode::Neural(flock) => flock.synchronize(world, segments, event),
+            CrowVisitMode::Neural(flock) => flock.synchronize(
+                world,
+                segments,
+                event,
+                standing,
+                environment.ground_available,
+            ),
         }
     }
 
@@ -1775,6 +1898,7 @@ impl CrowVisit {
         world: &mut PhysicsWorld,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
     ) {
         match &mut self.mode {
             CrowVisitMode::Scripted { crows, perches: p } => {
@@ -1794,7 +1918,7 @@ impl CrowVisit {
                 });
                 p.place(
                     world,
-                    &perches(self.layout, segments, event),
+                    &perches_with_standing(self.layout, segments, event, standing),
                     &feet,
                     self.layout,
                 );
@@ -1815,6 +1939,7 @@ impl CrowVisit {
         &mut self,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
+        standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
         environment: Environment<'_>,
         world: &mut PhysicsWorld,
     ) -> bool {
@@ -1827,7 +1952,8 @@ impl CrowVisit {
                         ..environment
                     };
                     if let Some(crow) = &mut crows[member] {
-                        *outcome = crow.step_outcome(segments, event, env, world);
+                        *outcome =
+                            crow.step_outcome_with_standing(segments, event, standing, env, world);
                         if *outcome == CrowStepOutcome::DepartedPhysically {
                             self.departed_physically[member] = true;
                         }
@@ -1850,7 +1976,13 @@ impl CrowVisit {
                 false
             }
             CrowVisitMode::Neural(flock) => {
-                let (finished, physical) = flock.step(segments, event, world);
+                let (finished, physical) = flock.step(
+                    segments,
+                    event,
+                    standing,
+                    environment.ground_available,
+                    world,
+                );
                 for (slot, exited) in self.departed_physically.iter_mut().zip(physical) {
                     *slot |= exited;
                 }

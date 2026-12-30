@@ -602,7 +602,7 @@ const FIRST_CROW: u32 = 1 << 1;
 
 /// The collision groups the birds belong to, and nothing else does: one for
 /// each crow a visit may hold.
-const BIRDS: u32 = ((1 << crate::crow::MAX_CROWS) - 1) * FIRST_CROW;
+pub(crate) const BIRDS: u32 = ((1 << crate::crow::MAX_CROWS) - 1) * FIRST_CROW;
 
 /// A bird, the magpie, a bird at the chess board or a visit's first crow: it
 /// meets everything there is but the frame and a visit's later crows.
@@ -627,14 +627,6 @@ pub(crate) const JOUST_CROW: CollisionGroups =
 /// `crows`: a perch that holds only those crows.
 pub(crate) const fn holding(crows: u32) -> CollisionGroups {
     CollisionGroups::new(u32::MAX, !BIRDS | crows)
-}
-
-/// A perch collider that meets ONLY the scripted crows whose groups are in
-/// `crows`, used while another solid digit face (such as Tanks' `TANKS_DIGITS`)
-/// already occupies those cells so shells, tanks and loose blocks always hit
-/// the digit face rather than a duplicate perch box.
-pub(crate) const fn holding_only_crows(crows: u32) -> CollisionGroups {
-    CollisionGroups::new(1, crows)
 }
 
 /// What stands for the edges of the view: the walls at its sides and the
@@ -1704,10 +1696,16 @@ mod tests {
         for kind in ClockEventKind::ALL {
             if kind == ClockEventKind::Tanks {
                 assert_eq!(
-                    admits(&[Owner::Event(kind), Owner::Soil, Owner::Fixture(0)]),
+                    admits(&[
+                        Owner::Event(kind),
+                        Owner::Crow,
+                        Owner::Stranded,
+                        Owner::Soil,
+                        Owner::Fixture(0),
+                    ]),
                     Ok(())
                 );
-                for other in [Owner::Visit, Owner::Spider, Owner::Crow, Owner::Chess] {
+                for other in [Owner::Visit, Owner::Spider, Owner::Chess] {
                     assert_eq!(
                         admits(&[Owner::Event(kind), other]),
                         Err(Unavailable::Capacity),

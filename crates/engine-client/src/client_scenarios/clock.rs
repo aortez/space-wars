@@ -2082,13 +2082,13 @@ impl ClockClientScenario {
         match target {
             DirectorTarget::Point { pos } => Some(Vec2::new(pos[0], pos[1])),
             DirectorTarget::Floor { x } => {
-                let y = self.state.scene_floor_y()
-                    + if ground_exit {
-                        self.state.duck_body_radius().unwrap_or(1.4)
-                    } else {
-                        0.0
-                    };
-                Some(Vec2::new(*x, y))
+                if ground_exit {
+                    let y =
+                        self.state.scene_floor_y() + self.state.duck_body_radius().unwrap_or(1.4);
+                    Some(Vec2::new(*x, y))
+                } else {
+                    self.state.scene_ground_y_at(*x).map(|y| Vec2::new(*x, y))
+                }
             }
             DirectorTarget::SelfPos => lease.and_then(|l| {
                 member_hint

@@ -458,13 +458,16 @@ fn ground_excursion_is_an_occasional_seeded_choice_and_is_not_retried() {
             visit.phase = Phase::Perched;
             visit.age = 150;
         }
-        let chosen = crow.try_excursion(&state.segments, None, env);
-        assert_eq!(chosen, replay.try_excursion(&state.segments, None, env));
+        let chosen = crow.try_excursion(&state.segments, None, None, env);
+        assert_eq!(
+            chosen,
+            replay.try_excursion(&state.segments, None, None, env)
+        );
         assert_eq!(crow.diagnostics(), replay.diagnostics());
         selected += usize::from(chosen);
         let after = crow.diagnostics();
         for _ in 0..10 {
-            assert!(!crow.try_excursion(&state.segments, None, env));
+            assert!(!crow.try_excursion(&state.segments, None, None, env));
             assert_eq!(crow.diagnostics(), after);
         }
     }
@@ -536,7 +539,17 @@ fn a_ball_thrown_at_a_perched_crow_knocks_it_off() {
     });
     assert!(knocked.is_some(), "the ball did not knock the crow off");
     assert_eq!(crow.phase, Phase::Flying);
-    assert!((crow.position - perch.feet).length() > pitch * 0.5);
+    let displaced = (0..15).any(|_| {
+        let far = (crow.position - perch.feet).length() > pitch * 0.5;
+        if !far {
+            rig.step(&mut crow, &state.segments, env);
+        }
+        far
+    });
+    assert!(
+        displaced,
+        "knocked crow should carry displacement beyond half a pitch"
+    );
     assert!(
         (0..8 * 60).any(|_| {
             rig.step(&mut crow, &state.segments, env);

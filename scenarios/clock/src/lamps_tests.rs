@@ -247,9 +247,9 @@ const HOT_AFTER_SECONDS: u32 = 10;
 fn a_bulb_goes_out_after_long_bright_work_and_the_lamps_never_move_the_scene() {
     use ClockLampActivity::{Out, Track};
     // Demo at this seed overheats a bulb during an event once in its three
-    // minutes, as 9 of the first 80 seeds do at the HyperPixel's pace. Its
-    // run holds no Tanks fight, so tuning the duel cannot move it.
-    let seed = 5;
+    // minutes, as 9 of the first 80 seeds do at the HyperPixel's pace. Tanks
+    // stays disabled so tuning the duel cannot move it.
+    let seed = 7;
     // Fix the initial catalog as well as the seed. Changing it after
     // startup draws another deadline and loses the original hot spell.
     let run = |mode| {
@@ -258,6 +258,7 @@ fn a_bulb_goes_out_after_long_bright_work_and_the_lamps_never_move_the_scene() {
             mode,
             seed,
             ClockEvents {
+                tanks: false,
                 snow: false,
                 evergreen: false,
                 cocoa: false,

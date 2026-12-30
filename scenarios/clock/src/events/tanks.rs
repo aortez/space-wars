@@ -1264,6 +1264,66 @@ impl TanksEvent {
         self.damage.cells(self.layout)
     }
 
+    pub(crate) fn standing_cells(
+        &self,
+    ) -> [Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT] {
+        self.damage.standing()
+    }
+
+    pub(crate) fn sync_crow_perches(
+        &mut self,
+        arena: &mut ClockArena,
+        perches: &[Option<crate::crow::Perch>; crate::crow::PERCH_COLUMNS],
+        crows: &[Option<Vec2>; crate::crow::MAX_CROWS],
+    ) {
+        if let Some(world) = arena.held_mut(OWNER) {
+            self.digits
+                .apply_crow_perches(world, self.layout, perches, crows);
+        }
+    }
+
+    pub(crate) fn clear_crow_perches(&mut self, arena: &mut ClockArena) {
+        if let Some(world) = arena.held_mut(OWNER) {
+            self.digits.clear_crow_perches(world);
+        }
+    }
+
+    /// Live terrain/floor surface height at world `x` during a Tanks duel, or
+    /// `None` if `x` is outside the room, blocked by a tank, or leaves too
+    /// little headroom under the digits for a crow to stand.
+    pub(crate) fn surface_y_at(&self, world: &PhysicsWorld, x: f32) -> Option<f32> {
+        let min_x = self.layout.bounds_min.x + self.layout.frame_width + self.layout.pitch * 0.5;
+        let max_x = self.layout.bounds_max.x - self.layout.frame_width - self.layout.pitch * 0.5;
+        if !(min_x..=max_x).contains(&x) {
+            return None;
+        }
+        let top = digits::bottom(self.layout) - 0.1;
+        let bottom = self.layout.floor_y - 0.5;
+        if top <= bottom {
+            return None;
+        }
+        let hit = world.cast_ray(
+            Vec2::new(x, top),
+            -Vec2::Y,
+            engine_rapier::world::RayCastOptions {
+                max_distance: top - bottom,
+                collision_groups: CollisionGroups::new(
+                    u32::MAX,
+                    !(crate::arena::BIRDS
+                        | 1
+                        | scenario_scorched_earth::host::SHELL
+                        | scenario_scorched_earth::host::SCENERY),
+                ),
+                exclude_entity: Some(digits::BODY),
+                ..Default::default()
+            },
+        )?;
+        let on_ground = hit.collider.entity == self.ground.entity
+            || canonical::ARENA_FLOOR.contains(&hit.collider.entity.value());
+        let headroom = self.layout.pitch * 0.9;
+        (on_ground && hit.distance >= headroom).then_some(hit.point.y)
+    }
+
     pub fn cracks(&self) -> impl Iterator<Item = (Vec2, Vec2, f32)> + '_ {
         self.damage.cracks()
     }

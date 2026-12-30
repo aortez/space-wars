@@ -20,8 +20,8 @@
 //! and the fixture moves on exactly as it would have alone. A visit, an event
 //! or a resident the arena has no room for is refused before anything
 //! changes, so the residents and everyone else holding the arena stay as they
-//! were. The crow's room is kept for it, so it comes beside a full arena and
-//! no claim is refused because it is about, the duel apart. Debug builds
+//! were. The crow's room is kept for it, so it comes beside a full arena
+//! (including Tanks) and no claim is refused because it is about. Debug builds
 //! audit every step: each body belongs to exactly one owner holding the
 //! arena, within its budget, and the world's identities name live objects
 //! one to one.
@@ -1038,10 +1038,10 @@ fn arena_contract_holds_no_more_residents_than_its_limit() {
 
 /// The crow holds the arena as a visit does. Beside a duck's visit and two
 /// fixtures it still comes, into room kept for it, and its being there
-/// changes no other claim's admission. When an event with no perches for it
-/// starts, it leaves, taking its claim and its bodies with it while the event
-/// goes on. Only the duel, which takes the arena whole, refuses it and is
-/// refused by it.
+/// changes no other claim's admission. It also shares the arena with Tanks in
+/// either start order, while Duck visits still wait for Tanks. When an event
+/// with no perches for it starts, it leaves, taking its claim and its bodies
+/// with it while the event goes on.
 #[test]
 fn arena_contract_the_crow_comes_and_goes_in_room_of_its_own() {
     let mut state = plain();

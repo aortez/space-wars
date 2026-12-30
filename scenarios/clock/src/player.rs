@@ -574,12 +574,14 @@ impl ClockState {
         let layout = Layout::new(self.aspect_ratio());
         self.player_crow_sequence = self.player_crow_sequence.wrapping_add(1).max(1);
         let kind = self.event_kind();
-        let mut crow = crow::PlayerCrow::new(
+        let standing = self.active_tanks_standing();
+        let mut crow = crow::PlayerCrow::new_with_standing(
             layout,
             self.player_crow_sequence,
             player,
             &self.segments,
             kind,
+            standing,
         );
         let world = self.arena.claim_resident(Owner::Crow, layout);
         crow.enter(world, &self.segments, kind);

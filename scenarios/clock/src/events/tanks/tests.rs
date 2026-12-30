@@ -458,11 +458,7 @@ fn start_fighting(state: &mut ClockState) {
 
 #[test]
 fn visitors_and_player_ducks_are_excluded_in_both_directions() {
-    for visitor in [
-        ClockEventKind::Duck,
-        ClockEventKind::Crow,
-        ClockEventKind::Spider,
-    ] {
+    for visitor in [ClockEventKind::Duck, ClockEventKind::Spider] {
         let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
         state.preview_event(visitor);
         let before = (
@@ -494,16 +490,17 @@ fn visitors_and_player_ducks_are_excluded_in_both_directions() {
     let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
     state.preview_event(ClockEventKind::Tanks);
     let before = state.tanks_state();
-    for visitor in [
-        ClockEventKind::Duck,
-        ClockEventKind::Crow,
-        ClockEventKind::Spider,
-    ] {
+    for visitor in [ClockEventKind::Duck, ClockEventKind::Spider] {
         state.preview_event(visitor);
         assert_eq!(state.tanks_state(), before);
     }
     state.toggle_player_duck(1);
     assert!(state.player_duck_session().is_none());
+    assert_eq!(state.tanks_state(), before);
+
+    // Crows share Tanks' arena in both start orders without replacing Tanks.
+    state.preview_event(ClockEventKind::Crow);
+    assert!(state.crow_state().is_some());
     assert_eq!(state.tanks_state(), before);
 }
 
