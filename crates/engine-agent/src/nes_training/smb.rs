@@ -538,6 +538,18 @@ pub(crate) fn resolve_rom_for_run_in_dir(
     )
 }
 
+/// Resolves and verifies the NTSC SMB1 ROM specifically required by `nes-smb-gym`
+/// (`VERIFIED_SMB1_IDENTITY`) before creating a training directory or checkpoint.
+pub fn resolve_gym_rom_for_run(
+    explicit_override: Option<&Path>,
+    saved_rom_path: Option<&Path>,
+    expected_identity: Option<&str>,
+) -> Result<Arc<CartridgeImage>, String> {
+    let image = resolve_rom_for_run(explicit_override, saved_rom_path, expected_identity)?;
+    gym::verify_gym_rom(&image)?;
+    Ok(image)
+}
+
 /// Resolves the SMB1 ROM from (1) explicit registration, (2) `SPACEWARS_NES_SMB_ROM`,
 /// or (3) auto-discovery in `<config-dir>/roms/`, without mutating global state.
 pub fn resolve_rom() -> Result<Arc<CartridgeImage>, String> {
@@ -1354,7 +1366,10 @@ impl SmbAdapter {
             }
             gym::GymGoal::NativeExit { .. } => None,
         });
-        let visible_waypoint = gym_waypoint.filter(|wp| (wp.x - player_pos.x).abs() <= 256.0);
+        // Emit `ObjectKind::ClockExit` only once the waypoint falls inside the
+        // actual visible tile window, matching native flagpole/axe/pipe visibility.
+        let visible_waypoint =
+            gym_waypoint.filter(|wp| wp.x >= 0.0 && wp.x <= (visible_cols as f32) * SMB_TILE_PX);
         let goal_pos = visible_waypoint.or_else(|| {
             if gym_waypoint.is_some() {
                 None
@@ -1925,20 +1940,27 @@ impl SmbAdapter {
                     self.cleared = true;
                 }
                 let total_progress = if bidirectional {
-                    if let Some((sx, sy)) = progress_step {
-                        let step = Vec2::new(sx, sy);
+                    if let Some(step) = progress_step {
+                        let step_pos = Vec2::new(step.x, step.surface_y + 8.0);
+                        let top_screen_y =
+                            Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
+                        let feet_world_y = screen_to_world_y(top_screen_y + 32.0);
+                        let grounded = ram[ADDR_FLOAT_STATE] == 0;
+                        // Require Mario to actually land grounded on top of the ledge
+                        // (not merely bonk its underside while ascending below it).
                         if !gym_rt.step_reached
-                            && (player_pos.x - sx).abs() <= 28.0
-                            && (player_pos.y - sy).abs() <= 24.0
+                            && grounded
+                            && (player_pos.x - step.x).abs() <= step.half_width
+                            && feet_world_y >= step.surface_y - 4.0
                         {
                             gym_rt.step_reached = true;
                         }
                         if !gym_rt.step_reached {
-                            let d0 = (gym_rt.start_pos - step).length().max(16.0);
-                            let d = (player_pos - step).length();
+                            let d0 = (gym_rt.start_pos - step_pos).length().max(16.0);
+                            let d = (player_pos - step_pos).length();
                             (((d0 - d).max(0.0) / d0) * 256.0).round() as u32
                         } else {
-                            let d1 = (step - target).length().max(16.0);
+                            let d1 = (step_pos - target).length().max(16.0);
                             let d = (player_pos - target).length();
                             256_u32
                                 .saturating_add((((d1 - d).max(0.0) / d1) * 256.0).round() as u32)
@@ -1949,8 +1971,15 @@ impl SmbAdapter {
                         (((d0 - d).max(0.0) / d0) * 512.0).round() as u32
                     }
                 } else {
-                    let stage_delta = effective_x.saturating_sub(self.start_x).max(0) as u32;
-                    let vert_bonus = if (player_pos.x - x).abs() <= 48.0 {
+                    // Measure scrolling waypoint progress in consistent center-X
+                    // coordinates clamped strictly at the waypoint X so running past
+                    // the waypoint never farms extra progress or resets stall.
+                    let goal_center_x = x.round() as i32;
+                    let start_center_x = self.start_x.saturating_add(8);
+                    let cur_center_x = self.unwrapped_x.saturating_add(8);
+                    let clamped_center_x = cur_center_x.min(goal_center_x);
+                    let stage_delta = clamped_center_x.saturating_sub(start_center_x).max(0) as u32;
+                    let vert_bonus = if (player_pos.x - x).abs() <= 32.0 {
                         (64.0 - (player_pos.y - y).abs().min(64.0)).round() as u32
                     } else {
                         0
@@ -2321,9 +2350,16 @@ impl NesGameAdapter for SmbAdapter {
                 ..
             } = gym_rt.plan.goal
         {
-            let (tx, ty) = match progress_step {
-                Some((sx, sy)) if !gym_rt.step_reached => (sx, sy),
-                _ => (x, y),
+            let (tx, ty, jump_early) = match progress_step {
+                Some(step) if !gym_rt.step_reached => {
+                    // Take off just OUTSIDE the ledge's horizontal edge rather than
+                    // running directly underneath and bonking its underside.
+                    let dist_x = (step.x - pos.x).abs();
+                    let approaching_edge =
+                        dist_x > step.half_width + 2.0 && dist_x < step.half_width + 30.0;
+                    (step.x, step.surface_y + 8.0, approaching_edge)
+                }
+                _ => (x, y, y > pos.y + 12.0 && (x - pos.x).abs() < 64.0),
             };
             let dir = if tx < pos.x - 6.0 {
                 -1_i32
@@ -2332,7 +2368,10 @@ impl NesGameAdapter for SmbAdapter {
             } else {
                 0_i32
             };
-            (dir, ty > pos.y + 12.0 && (tx - pos.x).abs() < 40.0)
+            (
+                dir,
+                jump_early || (ty > pos.y + 12.0 && (tx - pos.x).abs() < 40.0),
+            )
         } else {
             (1_i32, false)
         };

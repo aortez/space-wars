@@ -910,8 +910,15 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             settings.apply(&mut default_config);
             default_config.validate()?;
             match default_config.task {
-                CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
+                CreatureTask::NesSmb => {
                     let _ = engine_agent::nes_training::smb::resolve_rom_for_run(
+                        default_config.rom_path.as_deref(),
+                        None,
+                        default_config.rom_identity.as_deref(),
+                    )?;
+                }
+                CreatureTask::NesSmbGym => {
+                    let _ = engine_agent::nes_training::smb::resolve_gym_rom_for_run(
                         default_config.rom_path.as_deref(),
                         None,
                         default_config.rom_identity.as_deref(),
@@ -1038,11 +1045,19 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     .as_ref()
                     .filter(|c| matches!(c.task, CreatureTask::NesSmb | CreatureTask::NesSmbGym))
                     .and_then(|c| c.rom_identity.as_deref());
-                let image = engine_agent::nes_training::smb::resolve_rom_for_run(
-                    rom.as_deref(),
-                    saved_rom,
-                    expected_id,
-                )?;
+                let image = if resolved_task == CreatureTask::NesSmbGym {
+                    engine_agent::nes_training::smb::resolve_gym_rom_for_run(
+                        rom.as_deref(),
+                        saved_rom,
+                        expected_id,
+                    )?
+                } else {
+                    engine_agent::nes_training::smb::resolve_rom_for_run(
+                        rom.as_deref(),
+                        saved_rom,
+                        expected_id,
+                    )?
+                };
                 engine_agent::nes_training::smb::register_rom_image(std::sync::Arc::clone(&image));
                 Some(image)
             } else if resolved_task == CreatureTask::NesContra {
@@ -1225,10 +1240,11 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut smb_saved_path: Option<PathBuf> = None;
             let mut smb_expected_ids: Vec<String> = Vec::new();
-            let mut needs_smb =
-                pattern.is_some_and(|p| {
-                    matches!(p.task(), CreatureTask::NesSmb | CreatureTask::NesSmbGym)
-                }) || matches!(suite, AnalyzeSuiteArg::NesSmb | AnalyzeSuiteArg::NesSmbGym);
+            let mut needs_smb_gym = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmbGym)
+                || matches!(suite, AnalyzeSuiteArg::NesSmbGym);
+            let mut needs_smb = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmb)
+                || matches!(suite, AnalyzeSuiteArg::NesSmb)
+                || needs_smb_gym;
             let mut contra_saved_path: Option<PathBuf> = None;
             let mut contra_expected_ids: Vec<String> = Vec::new();
             let mut needs_contra = pattern.is_some_and(|p| p.task() == CreatureTask::NesContra)
@@ -1253,6 +1269,9 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 if let Ok(cfg) = Trainer::read_config(dir) {
                     if matches!(cfg.task, CreatureTask::NesSmb | CreatureTask::NesSmbGym) {
                         needs_smb = true;
+                        if cfg.task == CreatureTask::NesSmbGym {
+                            needs_smb_gym = true;
+                        }
                         if smb_saved_path.is_none() {
                             smb_saved_path = cfg.rom_path;
                         }
@@ -1304,11 +1323,19 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             }
             if needs_smb {
                 let first_expected = smb_expected_ids.first().map(String::as_str);
-                let image = engine_agent::nes_training::smb::resolve_rom_for_run(
-                    rom.as_deref(),
-                    smb_saved_path.as_deref(),
-                    first_expected,
-                )?;
+                let image = if needs_smb_gym {
+                    engine_agent::nes_training::smb::resolve_gym_rom_for_run(
+                        rom.as_deref(),
+                        smb_saved_path.as_deref(),
+                        first_expected,
+                    )?
+                } else {
+                    engine_agent::nes_training::smb::resolve_rom_for_run(
+                        rom.as_deref(),
+                        smb_saved_path.as_deref(),
+                        first_expected,
+                    )?
+                };
                 for expected in &smb_expected_ids {
                     engine_agent::nes_training::smb::verify_rom_identity(&image, expected)?;
                 }

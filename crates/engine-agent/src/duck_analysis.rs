@@ -753,9 +753,12 @@ pub struct RunAnalysis {
     pub population_members: Vec<PopulationMemberReport>,
     pub tier_ladder: Vec<TierLadderRow>,
     /// Zero-shot transfer evaluation on unmodified real SMB1 (`1-1`..`1-4`)
-    /// populated automatically when analyzing `NesSmbGym` runs.
+    /// populated automatically for `NesSmbGym` runs regardless of directory order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub real_smb_transfer: Vec<TierLadderRow>,
+    /// Mirrored pairs per stage evaluated in [`Self::real_smb_transfer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_smb_transfer_pairs: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_telemetry: Option<MutationTelemetrySummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -872,7 +875,8 @@ fn run_profiled_model_with_options(
         let mut p1_action = CreatureAction::neutral_for(case.task());
         let mut p2_action = CreatureAction::neutral_for(case.task());
         let mut invalid_decisions = 0_u32;
-        let mut roll_state = RolloutAccumulator::new(true, episode.is_spaceling_planet());
+        let mut roll_state =
+            RolloutAccumulator::for_task(case.task(), true, episode.is_spaceling_planet());
         let progress = loop {
             let active = episode.controls_active();
             let sample = if active { episode.tick_sample() } else { None };
@@ -929,6 +933,7 @@ fn run_profiled_model_with_options(
                 p1_action = next_p1;
                 invalid_decisions += u32::from(inv_p1);
                 duck_recipe::record_visit_behavior(
+                    case.task(),
                     &mut behavior,
                     &observation,
                     episode.secondary_posture(),
@@ -1041,6 +1046,7 @@ fn run_profiled_model_with_options(
             };
             let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
             duck_recipe::record_visit_behavior(
+                case.task(),
                 &mut behavior,
                 &observation,
                 episode.secondary_posture(),
@@ -1122,8 +1128,11 @@ fn run_profiled_reference_with_rom(
     let mut p2_action = CreatureAction::neutral_for(case.task());
     let dual_random_nes = episode.supports_second_seat() && policy == Reference::Random;
     let mut invalid_decisions = 0_u32;
-    let mut state =
-        RolloutAccumulator::new(policy != Reference::Scripted, episode.is_spaceling_planet());
+    let mut state = RolloutAccumulator::for_task(
+        case.task(),
+        policy != Reference::Scripted,
+        episode.is_spaceling_planet(),
+    );
 
     let mut episode = episode;
     let progress = loop {
@@ -1224,7 +1233,8 @@ fn run_profiled(
 ) -> Result<(Visit, VisitTelemetry), EvolutionError> {
     let mut action = CreatureAction::neutral_for(case.task());
     let mut invalid_decisions = 0_u32;
-    let mut state = RolloutAccumulator::new(
+    let mut state = RolloutAccumulator::for_task(
+        case.task(),
         reference != Some(Reference::Scripted),
         episode.is_spaceling_planet(),
     );
@@ -1299,6 +1309,7 @@ struct ActiveJump {
 }
 
 struct RolloutAccumulator {
+    task: CreatureTask,
     telemetry: VisitTelemetry,
     radial_up: bool,
     prev_sample: Option<CreatureTickSample>,
@@ -1309,8 +1320,14 @@ struct RolloutAccumulator {
 }
 
 impl RolloutAccumulator {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new(track_controls: bool, radial_up: bool) -> Self {
+        Self::for_task(CreatureTask::ClockDuck, track_controls, radial_up)
+    }
+
+    fn for_task(task: CreatureTask, track_controls: bool, radial_up: bool) -> Self {
         Self {
+            task,
             telemetry: VisitTelemetry {
                 controls: track_controls.then(ControlTelemetry::default),
                 ..VisitTelemetry::default()
@@ -1485,12 +1502,12 @@ impl RolloutAccumulator {
             } else {
                 0_i8
             };
+            if creature_task::is_left_move_active(self.task, ctrl.move_milli) {
+                c.left_move_decisions += 1;
+            }
             if sign == 0 {
                 c.neutral_decisions += 1;
             } else {
-                if sign < 0 {
-                    c.left_move_decisions += 1;
-                }
                 if self.last_move_sign != 0 && self.last_move_sign != sign {
                     c.direction_flips += 1;
                 }
@@ -1971,6 +1988,18 @@ pub fn analyze_runs_cancellable(
         .first()
         .map_or(CreatureTask::ClockDuck, |p| p.task());
     let external_rom = resolve_external_rom_for_snapshots(suite_task, &snapshots)?;
+    let gym_transfer_rom = if snapshots
+        .iter()
+        .any(|s| s.config.task == CreatureTask::NesSmbGym)
+    {
+        if suite_task == CreatureTask::NesSmbGym {
+            external_rom.clone()
+        } else {
+            resolve_external_rom_for_snapshots(CreatureTask::NesSmbGym, &snapshots)?
+        }
+    } else {
+        None
+    };
     let cases_by_pattern: Vec<(CoursePattern, Vec<[CreatureCase; 2]>)> = suite_patterns
         .iter()
         .copied()
@@ -2274,14 +2303,17 @@ pub fn analyze_runs_cancellable(
             None
         };
 
-    // 7a. For `NesSmbGym` runs, evaluate zero-shot transfer on unmodified real SMB1 (`1-1..1-4`).
+    // 7a. For any analyzed `NesSmbGym` run (independent of suite or directory order),
+    // evaluate zero-shot transfer on unmodified real SMB1 (`1-1..1-4`).
     check_cancelled(cancel)?;
-    let real_smb_transfer_data = if suite_task == CreatureTask::NesSmbGym {
+    let gym_champs: Vec<Arc<C3Genome>> = plans
+        .iter()
+        .filter(|p| p.snapshot.config.task == CreatureTask::NesSmbGym)
+        .filter_map(|p| p.champion_genome.clone())
+        .collect();
+    let transfer_pairs = config.cases_per_pattern.min(2);
+    let real_smb_transfer_data = if !gym_champs.is_empty() {
         use engine_common::NesSmbCoursePattern;
-        let champ_genomes: Vec<Arc<C3Genome>> = plans
-            .iter()
-            .filter_map(|p| p.champion_genome.clone())
-            .collect();
         let real_stages = vec![
             CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
             CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_2),
@@ -2292,10 +2324,10 @@ pub fn analyze_runs_cancellable(
             CreatureTask::NesSmb,
             real_stages,
             config.seed,
-            config.cases_per_pattern.min(2),
+            transfer_pairs,
             &untrained_genomes,
-            &champ_genomes,
-            external_rom.as_ref(),
+            &gym_champs,
+            gym_transfer_rom.as_ref(),
             pool,
             cancel,
         )?)
@@ -2476,9 +2508,14 @@ pub fn analyze_runs_cancellable(
             Vec::new()
         };
 
-        let real_smb_transfer = match (champion_genome_id.as_deref(), &real_smb_transfer_data) {
-            (Some(champ_id), Some(transfer)) => transfer.rows_for(champ_id),
-            _ => Vec::new(),
+        let (real_smb_transfer, real_smb_transfer_pairs) = if snap.config.task
+            == CreatureTask::NesSmbGym
+            && let (Some(champ_id), Some(transfer)) =
+                (champion_genome_id.as_deref(), &real_smb_transfer_data)
+        {
+            (transfer.rows_for(champ_id), Some(transfer_pairs))
+        } else {
+            (Vec::new(), None)
         };
 
         let mutation_telemetry = summarize_mutation_telemetry(&snap.history);
@@ -2520,6 +2557,7 @@ pub fn analyze_runs_cancellable(
             population_members,
             tier_ladder,
             real_smb_transfer,
+            real_smb_transfer_pairs,
             mutation_telemetry,
             lesions,
             memory_units,
@@ -2761,9 +2799,14 @@ fn resolve_external_rom_for_snapshots(
         }
     }
     let rom = match suite_task {
-        CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
+        CreatureTask::NesSmb => {
             crate::nes_training::smb::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
         }
+        CreatureTask::NesSmbGym => crate::nes_training::smb::resolve_gym_rom_for_run(
+            None,
+            saved_rom_path,
+            expected_identity,
+        )?,
         CreatureTask::NesContra => crate::nes_training::contra::resolve_rom_for_run(
             None,
             saved_rom_path,

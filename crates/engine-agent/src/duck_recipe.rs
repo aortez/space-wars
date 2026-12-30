@@ -1443,6 +1443,7 @@ impl Visit {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_visit_behavior(
+    task: CreatureTask,
     behavior: &mut VisitBehavior,
     observation: &spacewars_ai::c3::CreatureObservation,
     secondary_posture: bool,
@@ -1457,7 +1458,10 @@ pub(crate) fn record_visit_behavior(
     behavior.run_ticks += u32::from(controls.run);
     behavior.jump_ticks += u32::from(controls.jump);
     behavior.dive_ticks += u32::from(controls.dive);
-    behavior.left_move_ticks += u32::from(controls.move_milli < -100);
+    behavior.left_move_ticks += u32::from(creature_task::is_left_move_active(
+        task,
+        controls.move_milli,
+    ));
     behavior.ledge_ticks += u32::from(secondary_posture);
     behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(wall_slide_ticks);
     behavior.wall_jumps = behavior.wall_jumps.max(wall_jumps);
@@ -1534,6 +1538,7 @@ pub fn run_model_with_rom(
                     p1_action = next_p1;
                     invalid_decisions += u32::from(inv_p1);
                     record_visit_behavior(
+                        case.task(),
                         &mut behavior,
                         &p1_obs,
                         episode.secondary_posture(),
@@ -1611,6 +1616,7 @@ pub fn run_model_with_rom(
             .map_err(|e| EvolutionError(e.to_string()))?;
         let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
         record_visit_behavior(
+            case.task(),
             behavior,
             &observation,
             episode.secondary_posture(),
@@ -1682,6 +1688,7 @@ pub fn run_model_against_tank(
                 own_ctrl = own_decision.controls;
                 invalid_decisions += u32::from(own_decision.invalid);
                 record_visit_behavior(
+                    case.task(),
                     &mut behavior,
                     &own_obs,
                     episode.secondary_posture(),
@@ -1795,6 +1802,7 @@ pub fn run_model_against_ship(
                 own_ctrl = own_decision.controls;
                 invalid_decisions += u32::from(own_decision.invalid);
                 record_visit_behavior(
+                    case.task(),
                     &mut behavior,
                     &own_obs,
                     episode.secondary_posture(),

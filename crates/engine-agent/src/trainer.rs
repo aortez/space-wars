@@ -986,8 +986,21 @@ impl Trainer {
     ) -> Result<Self, String> {
         config.validate()?;
         let smb_rom = match config.task {
-            CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
+            CreatureTask::NesSmb => {
                 let image = crate::nes_training::smb::resolve_rom_for_run(
+                    config.rom_path.as_deref(),
+                    None,
+                    config.rom_identity.as_deref(),
+                )?;
+                if config.rom_identity.is_none() {
+                    config.rom_identity = Some(crate::nes_training::smb::format_rom_identity(
+                        image.identity(),
+                    ));
+                }
+                Some(image)
+            }
+            CreatureTask::NesSmbGym => {
+                let image = crate::nes_training::smb::resolve_gym_rom_for_run(
                     config.rom_path.as_deref(),
                     None,
                     config.rom_identity.as_deref(),
@@ -1120,8 +1133,16 @@ impl Trainer {
             );
         }
         let smb_rom = match state.config.task {
-            CreatureTask::NesSmb | CreatureTask::NesSmbGym => {
+            CreatureTask::NesSmb => {
                 let image = crate::nes_training::smb::resolve_rom_for_run(
+                    rom_override.as_deref(),
+                    state.config.rom_path.as_deref(),
+                    state.config.rom_identity.as_deref(),
+                )?;
+                Some(image)
+            }
+            CreatureTask::NesSmbGym => {
+                let image = crate::nes_training::smb::resolve_gym_rom_for_run(
                     rom_override.as_deref(),
                     state.config.rom_path.as_deref(),
                     state.config.rom_identity.as_deref(),

@@ -2087,9 +2087,22 @@ fn balance_tank_batch(entries: &mut [(u64, CoursePattern)], phase: u64) {
     }
 }
 
+/// Shared leftward-movement predicate used consistently by both per-generation
+/// telemetry (`VisitBehavior`) and offline `duck_analysis` (`ControlProfile`).
+/// For SMB1 / SMB1 Gym, matches the actual applied NES D-pad Left threshold
+/// (`move_milli < -250` in `SmbAdapter::controls_to_nes_buttons`); for analog
+/// tasks, matches `MOVE_ACTIVE_MILLI` (`move_milli <= -100`).
+pub const fn is_left_move_active(task: CreatureTask, move_milli: i16) -> bool {
+    match task {
+        CreatureTask::NesSmb | CreatureTask::NesSmbGym => move_milli < -250,
+        _ => move_milli <= -100,
+    }
+}
+
 /// Balances `NesSmbGym` subtypes within each tier (`GymBasics` 50/50 1-screen
-/// bidirectional vs 4-screen scrolling + rotating 1-screen archetypes;
-/// `GymCombos` balanced across all 4 motifs) while preserving upper domain bits.
+/// bidirectional vs 4-screen scrolling with exact 3-archetype rotation in bits
+/// `1..=2`; `GymCombos` balanced across all 4 motifs with uncorrelated motif-3
+/// subvariant rotation in bit 2) while preserving upper domain bits.
 fn balance_smb_gym_seed(
     seed: u64,
     pattern: NesSmbGymCoursePattern,
@@ -2100,6 +2113,8 @@ fn balance_smb_gym_seed(
         NesSmbGymCoursePattern::GymBasics => {
             let subtype = (phase ^ slot as u64) & 1;
             if subtype == 0 {
+                // `gym_t0_room_archetype` decodes bits `1..=2` (`0..=2` exact)
+                // independently of upper SHA-256 bits.
                 let arch = ((phase.wrapping_add((slot / 2) as u64)) % 3) << 1;
                 (seed & !0x07) | arch
             } else {
@@ -2107,8 +2122,11 @@ fn balance_smb_gym_seed(
             }
         }
         NesSmbGymCoursePattern::GymCombos => {
-            let motif = (phase.wrapping_add(slot as u64)) & 3;
-            let sub = ((phase.wrapping_add((slot / 4) as u64)) & 1) << 2;
+            // 8-state cycle `(motif 0..=3, sub 0..=1)` so singleton review slots
+            // rotate cleanly through both motif-3 subvariants (Tight & Overhang).
+            let cycle = phase.wrapping_add(slot as u64);
+            let motif = cycle & 3;
+            let sub = ((cycle >> 2) & 1) << 2;
             (seed & !0x07) | motif | sub
         }
         NesSmbGymCoursePattern::GymRealSlices => seed,
