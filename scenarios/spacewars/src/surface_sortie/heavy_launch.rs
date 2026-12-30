@@ -37,7 +37,7 @@ mod rendezvous;
 mod scratch_pad;
 pub use defense::{CanopyObservation, TurretObservation};
 pub use field_rescue::{FieldRescueLauncher, FieldRescueStage};
-pub use foundry_launch::{FoundryLauncher, FoundryStage};
+pub use foundry_launch::{FoundryLauncher, FoundryStage, PlanetaryDoctrine};
 pub use isru_rescue::{IsruRescueLauncher, IsruRescueStage};
 pub use outpost::{
     BASE_REPAIR_ENERGY_PER_HP, FOUNDRY_BASE_REPAIR_RATE, FOUNDRY_REPAIR_RANGE, FOUNDRY_REPAIR_RATE,
@@ -2981,6 +2981,16 @@ impl SurfaceSortieState {
         FoundryLauncher::resume_for(self, player)
     }
 
+    /// Hand off the Field Foundry mission for `player` with an explicit
+    /// strategic [`PlanetaryDoctrine`] playstyle.
+    pub fn foundry_controller_for_with_doctrine(
+        &self,
+        player: usize,
+        doctrine: PlanetaryDoctrine,
+    ) -> Option<FoundryLauncher> {
+        FoundryLauncher::resume_for_with_doctrine(self, player, doctrine)
+    }
+
     /// Compute one 60 Hz action packet from `FoundryLauncher` using only
     /// ordinary surface, mining, grip, tool, valve, transfer, and ship controls.
     pub fn foundry_actions(&self, launcher: &mut FoundryLauncher) -> Option<Vec<Action>> {
@@ -3085,7 +3095,11 @@ impl SurfaceSortieState {
                     -12.5_f32
                 };
                 let right_lim = if preserve_turret_apron {
-                    -8.15_f32
+                    if heavy.surface_radius < 55.0 {
+                        -8.15_f32
+                    } else {
+                        -8.70_f32
+                    }
                 } else {
                     -7.5_f32
                 };
@@ -3099,17 +3113,22 @@ impl SurfaceSortieState {
         } else {
             (-9.5_f32, 20usize, -5.6_f32)
         };
+        let (keepout_scan, keepout_cell) = if heavy.surface_radius < 55.0 {
+            (0.58_f32, 0.85_f32)
+        } else {
+            (1.00_f32, 1.20_f32)
+        };
         let max_yi = if preserve_turret_apron { 38 } else { 24 };
-        let scan_right_limit = |x_start: f32, x_steps: usize, x_max: f32| {
+        let scan_zone = |x_start: f32, x_steps: usize, x_max: f32, depth_steps: usize| {
             let mut best: Option<(f32, Vec2, Vec2)> = None;
             for xi in 0..=x_steps {
                 let x = x_start + xi as f32 * 0.25;
-                if x > x_max || turret_keepout_x.is_some_and(|tx| (x - tx).abs() < 0.58) {
+                if x > x_max || turret_keepout_x.is_some_and(|tx| (x - tx).abs() < keepout_scan) {
                     continue;
                 }
                 let mut rock_overburden = 0u32;
                 let mut last_rock_coord = None;
-                for yi in 0..=max_yi {
+                for yi in 0..=depth_steps {
                     let y = 0.2 - yi as f32 * 0.25;
                     let sample = local_origin + local_right * x + local_up * y;
                     let Some(coord) = terrain.field.local_to_cell(sample) else {
@@ -3132,7 +3151,9 @@ impl SurfaceSortieState {
                     let cell_world = frame.position + cell_local.rotate_radians(frame.angle);
                     let rel = cell_world - pad_origin;
                     let pad_loc = Vec2::new(rel.dot(pad_right), rel.dot(pad_up));
-                    if pad_loc.x > x_max {
+                    if pad_loc.x > x_max
+                        || turret_keepout_x.is_some_and(|tx| (pad_loc.x - tx).abs() < keepout_cell)
+                    {
                         continue;
                     }
                     // Strongly prefer exposed surface ORE (zero rock overburden)
@@ -3160,13 +3181,35 @@ impl SurfaceSortieState {
             }
             best
         };
-        let mut best = scan_right_limit(x_start, x_steps, x_max);
-        // If a fortified small planet exhausted every ORE cell left of the
-        // turret apron (`-8.15 m`), fall back to surviving ORE up to `-7.2 m`
-        // while still honoring `turret_keepout_x` around the anchored turret.
+        let mut best = scan_zone(x_start, x_steps, x_max, max_yi);
+        // If a fortified planet exhausted every ORE cell left of the turret
+        // apron, fall back to surviving ORE up to `-7.2 m` while still honoring
+        // `turret_keepout_x` around the anchored turret.
         if best.is_none() && preserve_turret_apron && heavy.turret.is_some() && x_max < -7.2 {
             let fallback_steps = (((-7.2 - x_start) / 0.25).round() as usize).max(x_steps);
-            best = scan_right_limit(x_start, fallback_steps, -7.2);
+            best = scan_zone(x_start, fallback_steps, -7.2, max_yi);
+        }
+        // If a Fortifier (which smelts 8–9 castings while protecting its turret
+        // footing) or bombarded quarry mined out the primary shallow bench,
+        // first scan horizontally along the shallow surface bench (so boulders
+        // never calve into unclimbable 8–9 m vertical shafts), and only deepen
+        // as a last resort while still protecting the turret anchor.
+        if best.is_none() && heavy.foundry.is_some() {
+            let wide_left = if heavy.turret.is_some() {
+                -21.5_f32
+            } else {
+                -15.5_f32
+            };
+            let wide_right = if preserve_turret_apron {
+                -6.8_f32
+            } else {
+                -6.5_f32
+            };
+            let wide_steps = (((wide_right - wide_left) / 0.25).round() as usize).max(24);
+            best = scan_zone(wide_left, wide_steps, wide_right, max_yi);
+            if best.is_none() {
+                best = scan_zone(wide_left, wide_steps, wide_right, 52);
+            }
         }
         best.map(|(_, world_pos, pad_loc)| (world_pos, pad_loc))
     }
@@ -3349,6 +3392,7 @@ impl SurfaceSortieState {
         );
         let windy = self.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
         launcher.set_crosswind_seat_assist(self.combat_enabled() && windy);
+        launcher.set_boulder_clear_assist(self.combat_enabled());
         Some(launcher)
     }
 

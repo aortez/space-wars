@@ -273,6 +273,30 @@ without weakening game rules:
       aborting cleanly back to the cockpit if threatened or if the planet is
       lost). Standard `Start: Ships` matches emit zero `outpost_opportunities`
       and never activate `MissionGoal::Colonize`.
+    - *Strategic bot doctrines (`PlanetaryDoctrine`: `Rusher`, `Balanced`, `Fortifier`):*
+      Orthogonal to controller capability generations (`SpacewarsController`),
+      each Planetary Start bot runs under a shared surface-and-orbit doctrine
+      used by both `FoundryLauncher` and `MissionBot` (defaulting to `Balanced`
+      in 1v1 matches, and deterministically mixing all three doctrines across
+      3- and 4-seat matches via `PlanetaryDoctrine::for_multi_seat` without
+      stacking two `Fortifier`s on the same 2v2 team):
+      - **`Rusher`:** Skips all homeworld defenses on the surface to win the
+        race to space; in orbit, presses homeworld raids aggressively—even
+        diving into armed `130 m` anti-air flak down to `50%` hull (`32 HP`).
+      - **`Balanced` (default):** Races normally, reactively forging an
+        overhead `FoundryCanopy` first (instant bolted blast cover against an
+        inbound orbital raider) and a `DefenseTurret` underneath if a rival
+        reaches orbit before launch staging; in orbit, hits unguarded pads
+        first, breaks off flak at `65%` hull (`40 HP`), claims a closer
+        unclaimed neutral planet before crossing the solar system into distant
+        (`> 350 m`) armed flak, and colonizes during raid cooldowns.
+      - **`Fortifier`:** Proactively bolts an early `DefenseTurret` right after
+        anchoring sills and claiming bedrock (before `FrontPier`, at `-6.92 m`
+        on compact worlds and `-7.95 m` clear of `TrussDeck` on flatter worlds
+        `R >= 55 m`) so `130 m` live flak is already armed before rushers
+        arrive, adding reactive `FoundryCanopy` cover if raided pre-staging; in
+        orbit, prioritizes unclaimed neutral planets and forward strongholds
+        over flak-guarded raids while still taking free unguarded strikes.
 
 ## Verified end-to-end results
 
@@ -307,10 +331,10 @@ the complete live match stack enabled—seeded atmospheres, seeded planetary
 winds, seeded lakes and water cycle, climate plants, garrisons, bases, and full
 combat:
 
-| Mode | Seed | Seats launched | Emergent orbital activity | Terrain / physics audit |
-|---|---:|---|---|---|
-| 4-seat FFA | `42` | `2/4` (`P3 @ 14,120`, `P4 @ 24,606`; `<= 36,000` ticks) | `6` orbital raids (`6` cannon shots crippling `P1` and `P2`'s launch pads), `2` planet capture sorties, `1` field-foundry repair | Clean (`0` issues) |
-| 4-seat 2v2 | `7` | `2/4`, both teams (`P1 @ 18,228`, `P4 @ 22,951`; `<= 42,000` ticks) | `4` enemy-only orbital raids (`5` cannon shots), `4` cooperative capture sorties, `1` field-foundry repair, zero teammate targeting or friendly raids | Clean (`0` issues) |
+| Mode | Seed | Doctrines | Seats launched | Emergent orbital activity | Terrain / physics audit |
+|---|---:|---|---|---|---|
+| 4-seat FFA | `42` | `[Balanced, Balanced, Rusher, Fortifier]` | `2/4` (`P3` Rusher `@ 19,656`, `P4` Fortifier `@ 25,944`; `<= 36,000` ticks) | `P4` Fortifier arms turret; `6` raids (`8` cannon shots killing `P2` on-pad), `1` capture sortie, `1` field-foundry repair | Clean (`0` issues) |
+| 4-seat 2v2 | `7` | `[Balanced, Rusher, Fortifier, Balanced]` | `2/4`, both teams (`P2` Rusher `@ 18,313`, `P4` Balanced `@ 20,909`; `<= 42,000` ticks) | `P3` Fortifier arms turret + reactive canopy & fires `9` flak shots; `3` enemy-only raids (`6` cannon shots crippling `2` pads), `2` capture sorties, `2` field-foundry repairs, `1` forward outpost anchored, zero teammate targeting or friendly raids | Clean (`0` issues) |
 
 Stress-testing all four bots simultaneously under real wind, localized moving
 storms, tidal gravity, and diverse planet radii uncovered and resolved several

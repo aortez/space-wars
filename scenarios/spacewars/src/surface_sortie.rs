@@ -42,7 +42,8 @@ pub use heavy_launch::{
     ForwardOutpostBuilder, ForwardOutpostDeployObservation, ForwardOutpostObservation,
     ForwardOutpostStage, FoundryLauncher, FoundryStage, HeavyLaunchObservation, IsruRescueLauncher,
     IsruRescueStage, MAX_FORWARD_OUTPOSTS, OUTPOST_DEPLOY_SECONDS, OUTPOST_SHIP_RANGE,
-    RendezvousLauncher, RendezvousStage, ScratchPadLauncher, ScratchPadStage, TurretObservation,
+    PlanetaryDoctrine, RendezvousLauncher, RendezvousStage, ScratchPadLauncher, ScratchPadStage,
+    TurretObservation,
 };
 pub(crate) mod launch;
 pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};

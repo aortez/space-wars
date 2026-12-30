@@ -444,7 +444,11 @@ impl MaterialMissionClientScenario {
             .is_some_and(|obs| !obs.boarded && !obs.launch_phase_complete())
         {
             if self.planetary_launchers[seat].is_none() {
-                self.planetary_launchers[seat] = self.sortie.state.foundry_controller_for(seat);
+                let doctrine = self.pilots[seat].planetary_doctrine();
+                self.planetary_launchers[seat] = self
+                    .sortie
+                    .state
+                    .foundry_controller_for_with_doctrine(seat, doctrine);
             }
         } else if self.sortie.state.location(seat) == PilotLocation::OnFoot
             && self.outpost_builders[seat].is_none()
@@ -490,6 +494,13 @@ impl MaterialMissionClientScenario {
 
     fn bot_label(&self, seat: usize) -> String {
         if let Some(launcher) = self.planetary_launchers[seat] {
+            if self.pilots.len() > 2 {
+                return format!(
+                    "Planetary · {} · {}",
+                    launcher.doctrine().label(),
+                    foundry_stage_summary(launcher.stage())
+                );
+            }
             return format!("Planetary · {}", foundry_stage_summary(launcher.stage()));
         }
         if let Some(builder) = self.outpost_builders[seat].as_ref() {
@@ -892,9 +903,23 @@ fn with_seats(
         sortie.starfield =
             super::starfield::Pinpoints::new(seed, settings.spacewars_match.starfield);
     }
+    let planetary_doctrines: [scenario_spacewars::surface_sortie::PlanetaryDoctrine;
+        MAX_SPACEWARS_SEATS] = std::array::from_fn(|seat| {
+        if seat < seat_count && sortie.state.is_planetary_start() {
+            scenario_spacewars::surface_sortie::PlanetaryDoctrine::for_multi_seat(
+                seed, seat, seat_count,
+            )
+        } else {
+            scenario_spacewars::surface_sortie::PlanetaryDoctrine::Balanced
+        }
+    });
     let planetary_launchers = std::array::from_fn(|seat| {
         (seat < seat_count && bots[seat] && sortie.state.is_planetary_start())
-            .then(|| sortie.state.foundry_controller_for(seat))
+            .then(|| {
+                sortie
+                    .state
+                    .foundry_controller_for_with_doctrine(seat, planetary_doctrines[seat])
+            })
             .flatten()
     });
     let c3_ship = c3_ship_seats.contains(&true).then(|| {
@@ -964,6 +989,7 @@ fn with_seats(
                         == MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1,
                 )
                 .with_learned_transfer(learned_seats[seat])
+                .with_planetary_doctrine(planetary_doctrines[seat])
             })
             .collect(),
         recovery_profiles,
@@ -1704,7 +1730,9 @@ impl ClientScenario for MaterialMissionClientScenario {
         for seat in 0..self.pilots.len() {
             if let Some(launcher) = self.planetary_launchers[seat] {
                 start_line.push_str(&format!(
-                    "\nplanetary_p{}_stage={:?}",
+                    "\nplanetary_p{}_doctrine={}\nplanetary_p{}_stage={:?}",
+                    seat + 1,
+                    launcher.doctrine().label(),
                     seat + 1,
                     launcher.stage()
                 ));
@@ -3675,6 +3703,10 @@ fn four_seat_all_bot_planetary_start_initializes_renders_and_anchors_cleanly() {
                 diag.contains(&format!("planetary_p{seat}_stage=AnchorFoundry")),
                 "mode={mode:?} seed={seed} missing P{seat} planetary launcher: {diag}"
             );
+            assert!(
+                diag.contains(&format!("planetary_p{seat}_doctrine=")),
+                "mode={mode:?} seed={seed} missing P{seat} planetary doctrine: {diag}"
+            );
         }
 
         let host = match_box
@@ -3684,6 +3716,22 @@ fn four_seat_all_bot_planetary_start_initializes_renders_and_anchors_cleanly() {
         assert_eq!(host.sortie.state.player_count(), 4);
         assert_eq!(host.bots, [true, true, true, true]);
         assert!(host.planetary_launchers.iter().all(Option::is_some));
+        let assigned_doctrines: Vec<_> = (0..4)
+            .map(|seat| {
+                let d = host.planetary_launchers[seat].unwrap().doctrine();
+                assert_eq!(d, host.pilots[seat].planetary_doctrine());
+                d
+            })
+            .collect();
+        assert!(
+            assigned_doctrines
+                .contains(&scenario_spacewars::surface_sortie::PlanetaryDoctrine::Rusher)
+                && assigned_doctrines
+                    .contains(&scenario_spacewars::surface_sortie::PlanetaryDoctrine::Balanced)
+                && assigned_doctrines
+                    .contains(&scenario_spacewars::surface_sortie::PlanetaryDoctrine::Fortifier),
+            "4-seat match should mix Rusher, Balanced, and Fortifier doctrines: {assigned_doctrines:?}"
+        );
         assert_eq!(host.frames(vp).len(), 3);
         assert!(host.spectate_single_view());
         assert!(!host.render_frames(vp).is_empty());

@@ -413,6 +413,7 @@ pub struct MaterialMissionPilot {
     gap_launch: Option<u64>,
     pod_survival: pod_survival::PodSurvival,
     multi_seat: crate::multi_seat::MultiSeatView,
+    planetary_doctrine: scenario_spacewars::surface_sortie::PlanetaryDoctrine,
 }
 
 impl MaterialMissionPilot {
@@ -523,9 +524,11 @@ impl MaterialMissionPilot {
             gap_launch: None,
             pod_survival: pod_survival::PodSurvival::default(),
             multi_seat: crate::multi_seat::MultiSeatView::default(),
+            planetary_doctrine: scenario_spacewars::surface_sortie::PlanetaryDoctrine::Balanced,
         }
     }
     pub fn reset(&mut self, context: BrainReset) {
+        let planetary_doctrine = self.planetary_doctrine;
         #[cfg(feature = "terrain-recovery")]
         let terrain_recovery = self.terrain_recovery;
         #[cfg(feature = "terrain-recovery")]
@@ -586,6 +589,7 @@ impl MaterialMissionPilot {
         self.configure_active_flight_checks(active_flight_checks);
         self.enable_destination_retry(destination_retry);
         self.enable_pursuit_disengagement(disengagement);
+        self.planetary_doctrine = planetary_doctrine;
         if let Some((probe, boundary, cover)) = handoff {
             self.configure_handoff_probe(probe);
             self.configure_disengagement_boundary(boundary);
@@ -597,6 +601,15 @@ impl MaterialMissionPilot {
     }
     pub fn policy(&self) -> crate::mission_policy::MissionPolicy {
         self.policy
+    }
+    pub fn planetary_doctrine(&self) -> scenario_spacewars::surface_sortie::PlanetaryDoctrine {
+        self.planetary_doctrine
+    }
+    pub fn configure_planetary_doctrine(
+        &mut self,
+        doctrine: scenario_spacewars::surface_sortie::PlanetaryDoctrine,
+    ) {
+        self.planetary_doctrine = doctrine;
     }
     pub(crate) fn configure_powered_capture(&mut self, enabled: bool) {
         assert!(!enabled || self.policy == crate::mission_policy::MissionPolicy::ValuePlanner);

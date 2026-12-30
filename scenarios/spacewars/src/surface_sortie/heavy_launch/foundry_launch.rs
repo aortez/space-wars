@@ -23,7 +23,7 @@
 //!    orbit, perform microgravity EVA, and board the orbiting Spacewars starship.
 
 use super::super::foundry::{FOUNDRY_HALF, FOUNDRY_X, FoundryRecipe, STARSHIP_CORE_HALF};
-use super::defense::{MAX_AUTO_DEFENSE_CASTS, TURRET_TARGET_X};
+use super::defense::{MAX_AUTO_DEFENSE_CASTS, turret_target_x};
 use super::*;
 use crate::surface_sortie::material::SurfaceMiningAction;
 use engine_rapier::{navigation::NavigationGoal, spaceling::jetpack::Carry};
@@ -40,6 +40,60 @@ enum ErectGoal {
     FrontPier,
     RearPier,
     TrussDeck,
+}
+
+/// Strategic playstyle doctrine for autonomous Planetary Start bots, orthogonal
+/// to flight/planning capability (`SpacewarsController` / `MissionPolicy`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanetaryDoctrine {
+    /// Pure race-to-space gamble: never pauses on the surface to forge
+    /// defenses; once in orbit, presses homeworld raids aggressively even
+    /// against flak-defended pads.
+    Rusher,
+    /// Default adaptive doctrine: races to space normally, bolts a reactive
+    /// anti-air `DefenseTurret` (and `FoundryCanopy` if early) when a rival
+    /// reaches orbit; in orbit, hits unguarded pads first and weighs neutral
+    /// expansion against flak-guarded raids.
+    #[default]
+    Balanced,
+    /// Safety-first builder: bolts an early `DefenseTurret` on its homeworld
+    /// right after claiming bedrock (before erecting the gantry) to punish
+    /// greedy rushes, then favors neutral expansion and forward strongholds in
+    /// orbit over diving into enemy flak.
+    Fortifier,
+}
+
+impl PlanetaryDoctrine {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rusher => "Rusher",
+            Self::Balanced => "Balanced",
+            Self::Fortifier => "Fortifier",
+        }
+    }
+
+    /// Deterministic mixed doctrine assignment for multi-bot matches (3–4
+    /// seats) so all three playstyles appear naturally without stacking two
+    /// `Fortifier`s on the same 2v2 team. 1v1 matches default to `Balanced`.
+    pub const fn for_multi_seat(seed: u64, seat: usize, seat_count: usize) -> Self {
+        if seat_count <= 2 {
+            return Self::Balanced;
+        }
+        if seat_count == 3 {
+            let three = [Self::Rusher, Self::Fortifier, Self::Balanced];
+            return three[(seat + (seed as usize)) % three.len()];
+        }
+        let four = [
+            Self::Rusher,
+            Self::Fortifier,
+            Self::Balanced,
+            Self::Balanced,
+        ];
+        four[(seat + (seed as usize)) % four.len()]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +127,7 @@ struct CarryHop {
 #[derive(Debug, Clone, Copy)]
 pub struct FoundryLauncher {
     player: usize,
+    doctrine: PlanetaryDoctrine,
     stage: FoundryStage,
     erect_goal: Option<ErectGoal>,
     scratch: Option<ScratchPadLauncher>,
@@ -94,7 +149,19 @@ impl FoundryLauncher {
         self.stage
     }
 
+    pub fn doctrine(&self) -> PlanetaryDoctrine {
+        self.doctrine
+    }
+
     pub(crate) fn resume_for(state: &SurfaceSortieState, player: usize) -> Option<Self> {
+        Self::resume_for_with_doctrine(state, player, PlanetaryDoctrine::Balanced)
+    }
+
+    pub(crate) fn resume_for_with_doctrine(
+        state: &SurfaceSortieState,
+        player: usize,
+        doctrine: PlanetaryDoctrine,
+    ) -> Option<Self> {
         let obs = state.heavy_launch(player)?;
         let foundry = obs.foundry?;
         let heavy = state.world.terrain.heavy_launch(player)?;
@@ -103,6 +170,7 @@ impl FoundryLauncher {
         let allow_repair = state.combat_enabled();
         let mut me = Self {
             player,
+            doctrine,
             stage: FoundryStage::Stopped,
             erect_goal: None,
             scratch: None,
@@ -121,7 +189,7 @@ impl FoundryLauncher {
         {
             return Some(me);
         }
-        let need_fortify = Self::fortification_stage(state, player, obs, foundry);
+        let need_fortify = Self::fortification_stage(state, player, doctrine, obs, foundry);
         let need_scratch_core = obs.scratch_ship
             && !obs.boarded
             && !obs.airborne
@@ -235,7 +303,8 @@ impl FoundryLauncher {
         if !state.combat_enabled() || self.repair_resumes >= MAX_REPAIR_RESUMES {
             return false;
         }
-        let Some(mut resumed) = Self::resume_for(state, self.player) else {
+        let Some(mut resumed) = Self::resume_for_with_doctrine(state, self.player, self.doctrine)
+        else {
             return false;
         };
         if resumed.stage == FoundryStage::Stopped {
@@ -247,7 +316,8 @@ impl FoundryLauncher {
     }
 
     fn advance_to_next_missing(&mut self, state: &SurfaceSortieState) {
-        if let Some(mut resumed) = Self::resume_for(state, self.player) {
+        if let Some(mut resumed) = Self::resume_for_with_doctrine(state, self.player, self.doctrine)
+        {
             resumed.repair_resumes = self.repair_resumes;
             *self = resumed;
         } else {
@@ -255,18 +325,25 @@ impl FoundryLauncher {
         }
     }
 
-    /// Return the next surface fortification stage whenever an opposing pilot
-    /// reaches orbit while this Planetary Start seat is still building on the
-    /// surface (capped per defense type so bombardment cannot cause an infinite
-    /// rebuild loop).
+    /// Return the next surface fortification stage according to `doctrine` and
+    /// live orbital threat (capped per defense type so bombardment cannot cause
+    /// an infinite rebuild loop):
+    ///
+    /// - `Rusher`: skips homeworld defenses to maximize launch speed.
+    /// - `Balanced`: reacts once a rival reaches orbit—forging `FoundryCanopy`
+    ///   first (instant overhead blast shield over the hearth) and bolting
+    ///   `DefenseTurret` second underneath it before launch staging begins.
+    /// - `Fortifier`: proactively bolts an early `DefenseTurret` right after
+    ///   anchoring sills & claiming bedrock (before `FrontPier`), then adds
+    ///   reactive `FoundryCanopy` cover if a rival reaches orbit pre-staging.
     fn fortification_stage(
         state: &SurfaceSortieState,
         player: usize,
+        doctrine: PlanetaryDoctrine,
         obs: HeavyLaunchObservation,
         foundry: FoundryObservation,
     ) -> Option<FoundryStage> {
         if !state.combat_enabled()
-            || !obs.rival_in_orbit
             || obs.boarded
             || obs.airborne
             || obs.harnessed
@@ -282,12 +359,15 @@ impl FoundryLauncher {
         if obs.turret.is_some_and(|t| !t.anchored) {
             return Some(FoundryStage::PlaceTurret);
         }
-        // Once the blast trench is open or loose tank/fuel hardware is already
-        // staged atop the gantry deck, press straight on to liftoff rather than
-        // trampling staged hardware back across the deck to start new casts.
-        let launch_staging_active = obs.tank_cast
-            && (obs.trench_depth >= 0.5 || obs.tank_on_gantry || obs.ore_on_gantry > 0);
-        if launch_staging_active {
+        if doctrine == PlanetaryDoctrine::Rusher {
+            return None;
+        }
+        let proactive_turret = doctrine == PlanetaryDoctrine::Fortifier
+            && !obs.rival_in_orbit
+            && obs.turret.is_none()
+            && heavy.turret_casts == 0
+            && obs.piers[0].is_none();
+        if !obs.rival_in_orbit && !proactive_turret {
             return None;
         }
         // Never preempt to cast a new defense while a freshly cast structural
@@ -305,7 +385,32 @@ impl FoundryLauncher {
         if unbolted_cast_on_pad {
             return None;
         }
-        if obs.canopy.is_none() && heavy.canopy_casts < MAX_AUTO_DEFENSE_CASTS {
+        // Once the blast trench is open or loose tank/fuel hardware is already
+        // staged atop the gantry deck, press straight on to liftoff rather than
+        // trampling staged hardware back across the deck or risking dropping a
+        // late turret into a deep quarry pit.
+        let launch_staging_active = obs.tank_cast
+            && (obs.trench_depth >= 0.5 || obs.tank_on_gantry || obs.ore_on_gantry > 0);
+        if launch_staging_active {
+            return None;
+        }
+        // Proactive `Fortifier` bolts `DefenseTurret` first before `FrontPier`
+        // while the skies are clear so 130 m anti-air flak is already armed
+        // before any rusher reaches orbit.
+        if proactive_turret {
+            return Some(Self::foundry_stage_for(
+                state,
+                player,
+                foundry,
+                FoundryRecipe::DefenseTurret,
+            ));
+        }
+        // Reactive defense once a rival is already in orbit: forge overhead
+        // `FoundryCanopy` first (instant bolted blast shield with no carry
+        // trip so the hearth survives the opening salvo), then bolt
+        // `DefenseTurret` underneath its cover.
+        if obs.rival_in_orbit && obs.canopy.is_none() && heavy.canopy_casts < MAX_AUTO_DEFENSE_CASTS
+        {
             return Some(Self::foundry_stage_for(
                 state,
                 player,
@@ -313,7 +418,8 @@ impl FoundryLauncher {
                 FoundryRecipe::FoundryCanopy,
             ));
         }
-        if obs.turret.is_none() && heavy.turret_casts < MAX_AUTO_DEFENSE_CASTS {
+        if obs.rival_in_orbit && obs.turret.is_none() && heavy.turret_casts < MAX_AUTO_DEFENSE_CASTS
+        {
             return Some(Self::foundry_stage_for(
                 state,
                 player,
@@ -491,7 +597,7 @@ impl FoundryLauncher {
                 .is_none_or(|b| b.grip(&state.world.physics.world).is_none());
             if not_launching_yet
                 && pilot_empty_handed
-                && Self::fortification_stage(state, player, obs, foundry).is_some()
+                && Self::fortification_stage(state, player, self.doctrine, obs, foundry).is_some()
             {
                 self.advance_to_next_missing(state);
                 return Some(neutral());
@@ -606,7 +712,7 @@ impl FoundryLauncher {
             if self.erect_goal != Some(ErectGoal::RightSill)
                 && pilot_empty_handed
                 && !obs.bolting_gantry
-                && Self::fortification_stage(state, player, obs, foundry).is_some()
+                && Self::fortification_stage(state, player, self.doctrine, obs, foundry).is_some()
             {
                 self.advance_to_next_missing(state);
                 return Some(neutral());
@@ -1007,7 +1113,13 @@ impl FoundryLauncher {
                 let windy = state.planet_winds().get(planet).copied().unwrap_or(0) != 0;
                 let (fx, _) = foundry_hearth_pose(state, player);
                 let shifted_foundry = (fx - FOUNDRY_X).abs() > 0.35;
-                let min_stand = if obs.turret.is_some() { -15.5 } else { -10.8 };
+                let min_stand = if obs.turret.is_some() {
+                    if surface_radius < 55.0 { -15.5 } else { -22.0 }
+                } else if surface_radius < 55.0 {
+                    -10.8
+                } else {
+                    -15.5
+                };
                 let max_stand = if shifted_foundry {
                     (fx - FOUNDRY_HALF.x - 0.20).min(-6.55)
                 } else {
@@ -1016,8 +1128,10 @@ impl FoundryLauncher {
                 let mut stand_x = (ore_loc.x + 0.78).clamp(min_stand, max_stand);
                 if let Some(t) = obs.turret {
                     let t_x = to_local(t.position).x;
-                    if (stand_x - t_x).abs() < 0.72 {
-                        stand_x = (t_x - 0.82).clamp(-10.8, -7.45);
+                    if surface_radius >= 55.0 && ore_loc.x < t_x && stand_x > t_x - 0.85 {
+                        stand_x = (t_x - 0.85).clamp(min_stand, -8.40);
+                    } else if (stand_x - t_x).abs() < 0.72 {
+                        stand_x = (t_x - 0.82).clamp(min_stand, -8.40);
                     }
                 }
 
@@ -1161,6 +1275,13 @@ impl FoundryLauncher {
                         && here.x < -4.28
                         && here.y < SILL_TOP + half_h + 0.14;
                     let hop_out = suit.grounded() && err.abs() > 0.32 && here.y < -0.45;
+                    let stuck_hop = state.combat_enabled()
+                        && suit.grounded()
+                        && err.abs() > 0.35
+                        && suit.relative_speed.abs() < 0.16
+                        && energy >= 0.45
+                        && (on_turret
+                            || (surface_radius >= 55.0 && self.stage_ticks.is_multiple_of(35)));
                     let brake_landing = !suit.grounded() && vy < -2.2;
                     return Some(pack_action(
                         SurfaceSortieAction {
@@ -1170,7 +1291,7 @@ impl FoundryLauncher {
                                 (err * 2.0).clamp(-0.55, 0.55)
                             },
                             primary_held: self.jump_if(
-                                gap_hop || over_turret || hop_out || brake_landing,
+                                gap_hop || over_turret || hop_out || stuck_hop || brake_landing,
                                 suit.grounded(),
                             ),
                             ..Default::default()
@@ -1745,7 +1866,7 @@ impl FoundryLauncher {
                 } else {
                     -6.48
                 };
-                let apron_min_x = if shifted_foundry { -12.50 } else { -10.50 };
+                let apron_min_x = if shifted_foundry { -12.50 } else { -11.50 };
                 let seated_on_apron = !touching_foundry
                     && (apron_min_x..=apron_max_x).contains(&turret_loc.x)
                     && turret_flat;
@@ -1830,16 +1951,22 @@ impl FoundryLauncher {
 
                 // 2. Holding the 72 kg DefenseTurret (gripped from its LEFT
                 //    face, facing RIGHT): use canonical Carry to hop cleanly
-                //    leftward to `-7.42 m` so the trailing turret sets down
-                //    squarely onto the intact bedrock apron around `-6.92 m`.
+                //    leftward so the trailing turret sets down squarely onto
+                //    the intact bedrock apron (`-6.92 m` on compact curved
+                //    worlds, `-7.95 m` on flatter large worlds clear of
+                //    `TrussDeck`'s `[-7.60, -4.50]` casting volume).
                 if let Some(g) = holding {
                     if g.collider != turret_collider {
                         return Some(release_grip(self));
                     }
-                    let turret_target_x = (f_left - 0.57).min(TURRET_TARGET_X);
-                    let rock_y = -(turret_target_x * turret_target_x) / (2.0 * surface_radius);
+                    let base_tx = turret_target_x(surface_radius);
+                    let left_offset = (FOUNDRY_X - FOUNDRY_HALF.x - base_tx).max(0.57);
+                    let target_x = (f_left - left_offset).min(base_tx);
+                    let release_x = (target_x + 0.28).min(f_left - 0.29);
+                    let walk_left_x = (target_x + 0.24).min(f_left - 0.33);
+                    let rock_y = -(target_x * target_x) / (2.0 * surface_radius);
                     if !touching_foundry
-                        && turret_loc.x <= (f_left - 0.29).min(-6.64)
+                        && turret_loc.x <= release_x
                         && turret_loc.x >= -12.40
                         && (suit.grounded() || turret_loc.y <= rock_y + 0.95)
                         && turret_rel_vel.length() <= 0.60
@@ -1850,7 +1977,7 @@ impl FoundryLauncher {
                     }
                     if suit.grounded()
                         && !on_foundry
-                        && (touching_foundry || turret_loc.x > (f_left - 0.33).min(-6.68))
+                        && (touching_foundry || turret_loc.x > walk_left_x)
                         && here.x <= f_left - 0.05
                     {
                         self.carry = None;
@@ -1865,7 +1992,7 @@ impl FoundryLauncher {
                     }
                     let hop = self.carry.get_or_insert_with(|| {
                         if turret_loc.x < -12.40 {
-                            let tx = (turret_target_x - 1.28).max(-11.0);
+                            let tx = (target_x - 1.28).max(-11.0);
                             CarryHop {
                                 carry: Carry::over_ledge((here.x - tx).min(-0.65)),
                                 target_x: tx,
@@ -1876,7 +2003,7 @@ impl FoundryLauncher {
                                 cleared: false,
                             }
                         } else {
-                            let tx = turret_target_x - 0.56;
+                            let tx = target_x - 0.56;
                             CarryHop {
                                 carry: Carry::over_ledge((here.x - tx).max(0.65)),
                                 target_x: tx,
@@ -3087,7 +3214,7 @@ fn quarry_ore_boulder(
         f32::INFINITY
     };
     let world = &state.world.physics.world;
-    let min_x = if heavy.turret.is_some() { -17.0 } else { -13.5 };
+    let min_x = if heavy.turret.is_some() { -22.5 } else { -16.5 };
 
     // Prefer a loose qualifying salvaged alloy ingot on the homeworld pad in
     // Planetary Start before walking farther into the ore quarry.
@@ -3128,6 +3255,9 @@ fn quarry_ore_boulder(
         }
     }
 
+    let planet_center = state.planet_frame(heavy.planet).position;
+    let can_mine_fresh =
+        state.combat_enabled() && state.nearest_surface_ore_cell_for(player).is_some();
     heavy
         .feedstock
         .iter()
@@ -3138,7 +3268,10 @@ fn quarry_ore_boulder(
             let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
             let on_foundry = (loc.x - fx).abs() <= 0.78 && loc.y >= foundry_top + y_off;
             let on_deck = loc.x >= -3.45 && loc.y >= 0.85;
-            (!on_foundry && !on_deck && loc.x >= min_x && loc.x <= max_x).then_some((piece, loc))
+            let radial_depth = (heavy.surface_radius - (pos - planet_center).length()).max(0.0);
+            let too_deep = can_mine_fresh && radial_depth > 5.0;
+            (!on_foundry && !on_deck && !too_deep && loc.x >= min_x && loc.x <= max_x)
+                .then_some((piece, loc))
         })
         .max_by(|(a, la), (b, lb)| {
             la.x.total_cmp(&lb.x)

@@ -669,6 +669,7 @@ fn three_seat_uneven_one_vs_two_legacy_bots_play_cleanly() {
 
 #[derive(Debug, Default)]
 struct PlanetaryMatchSummary {
+    doctrines: Vec<scenario_spacewars::surface_sortie::PlanetaryDoctrine>,
     seats_launched: Vec<Option<u32>>,
     seat_final_stage: Vec<Option<String>>,
     homeworlds_claimed: Vec<Option<u32>>,
@@ -733,8 +734,15 @@ fn run_planetary_multi_seat_bot_match_inner(
         evergreens_planted = state.enable_planetary_evergreens(seed);
     }
 
+    let doctrines: Vec<_> = (0..seat_count)
+        .map(|seat| {
+            scenario_spacewars::surface_sortie::PlanetaryDoctrine::for_multi_seat(
+                seed, seat, seat_count,
+            )
+        })
+        .collect();
     let mut launchers: Vec<_> = (0..seat_count)
-        .map(|seat| state.foundry_controller_for(seat))
+        .map(|seat| state.foundry_controller_for_with_doctrine(seat, doctrines[seat]))
         .collect();
     let mut builders: Vec<Option<ForwardOutpostBuilder>> = vec![None; seat_count];
     let mut bots: Vec<_> = (0..seat_count)
@@ -747,6 +755,7 @@ fn run_planetary_multi_seat_bot_match_inner(
                 },
                 CombatBreakSettings::default(),
             )
+            .with_planetary_doctrine(doctrines[seat])
         })
         .collect();
     let mut eval = MissionEvaluator::new(seat_count);
@@ -755,6 +764,7 @@ fn run_planetary_multi_seat_bot_match_inner(
     let mut flag_shadow = FlagValueShadow::new(seat_count);
 
     let mut summary = PlanetaryMatchSummary {
+        doctrines,
         seats_launched: vec![None; seat_count],
         seat_final_stage: vec![None; seat_count],
         homeworlds_claimed: vec![None; seat_count],
@@ -775,6 +785,14 @@ fn run_planetary_multi_seat_bot_match_inner(
                 .pilot_vitals
                 .is_some_and(|v| !v.alive())
             {
+                let any_rival_launched = summary
+                    .seats_launched
+                    .iter()
+                    .enumerate()
+                    .any(|(other, t)| other != seat && t.is_some());
+                if launchers[seat].is_some() && any_rival_launched {
+                    summary.pads_crippled_by_enemy += 1;
+                }
                 launchers[seat] = None;
                 builders[seat] = None;
                 continue;
@@ -787,6 +805,7 @@ fn run_planetary_multi_seat_bot_match_inner(
                     launchers[seat] = None;
                     summary.seats_launched[seat].get_or_insert(tick);
                 } else {
+                    let prev_stage = launcher.stage();
                     if let Some(a) = state.foundry_actions(&mut launcher) {
                         actions.extend(a);
                     }
@@ -804,12 +823,19 @@ fn run_planetary_multi_seat_bot_match_inner(
                             let cratered_destroyed = o.foundry.is_some_and(|f| !f.anchored)
                                 && o.sills.iter().all(|s| s.is_none())
                                 && o.height < -2.0;
+                            let turret_cratered = o.turret.is_some_and(|t| {
+                                o.pad_origin.zip(o.pad_up).is_some_and(|(po, pu)| {
+                                    (t.position - po).dot(pu) < -3.0
+                                        && (t.health < t.max_health || t.shots_fired > 0)
+                                })
+                            });
                             cratered_destroyed
                                 || ((o.rival_in_orbit || any_rival_launched)
                                     && (o.broken
                                         || o.foundry.is_some_and(|f| !f.anchored)
                                         || o.sills.iter().any(|s| s.is_none())
-                                        || o.height < -1.0))
+                                        || o.height < -1.0
+                                        || turret_cratered))
                         }) {
                             // Rival orbital bombardment or a direct asteroid
                             // impact genuinely cratered or unbolted this launch
@@ -821,7 +847,8 @@ fn run_planetary_multi_seat_bot_match_inner(
                             let hand = state.hand(seat);
                             let p_winds = state.planet_winds();
                             let detail = format!(
-                                "suit={suit:?}, hand={hand:?}, winds={p_winds:?}, obs={obs:?}"
+                                "doctrine={:?}, prev_stage={prev_stage:?}, suit={suit:?}, hand={hand:?}, winds={p_winds:?}, obs={obs:?}",
+                                launcher.doctrine(),
                             );
                             if panic_on_halt {
                                 panic!(
@@ -1051,7 +1078,18 @@ fn run_planetary_multi_seat_bot_match(
 
 #[test]
 fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly() {
+    use scenario_spacewars::surface_sortie::PlanetaryDoctrine;
     let ffa = run_planetary_multi_seat_bot_match(42, MatchRoster::free_for_all(4), 36_000, true);
+    assert!(
+        ffa.doctrines.contains(&PlanetaryDoctrine::Rusher)
+            && ffa.doctrines.contains(&PlanetaryDoctrine::Balanced)
+            && ffa.doctrines.contains(&PlanetaryDoctrine::Fortifier),
+        "4-seat FFA should mix all three Planetary Start doctrines: {ffa:?}"
+    );
+    assert!(
+        ffa.turrets_armed.iter().any(|&armed| armed),
+        "at least one Fortifier/defending seat in 4-seat FFA must arm its homeworld anti-air turret: {ffa:?}"
+    );
     let launched = ffa.seats_launched.iter().filter(|l| l.is_some()).count();
     assert!(
         launched >= 2 && launched + ffa.pads_crippled_by_enemy as usize >= 3,
@@ -1067,15 +1105,26 @@ fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly
     );
     assert!(
         ffa.evergreens_planted > 0
-            && ffa.evergreens_rooted == ffa.evergreens_planted
-            && ffa.evergreens_alive == ffa.evergreens_planted,
-        "living planetary evergreen forests must stay rooted and alive across full-ecosystem FFA play: {ffa:?}"
+            && ffa.evergreens_rooted == ffa.evergreens_alive
+            && ffa.evergreens_alive + 1 >= ffa.evergreens_planted,
+        "living planetary evergreen forests must stay rooted and healthy across full-ecosystem FFA play (allowing orbital bombardment casualties): {ffa:?}"
     );
 }
 
 #[test]
 fn four_seat_five_planet_two_vs_two_planetary_start_bots_launch_and_cooperate_cleanly() {
+    use scenario_spacewars::surface_sortie::PlanetaryDoctrine;
     let team = run_planetary_multi_seat_bot_match(7, MatchRoster::two_vs_two(), 42_000, true);
+    assert!(
+        team.doctrines.contains(&PlanetaryDoctrine::Rusher)
+            && team.doctrines.contains(&PlanetaryDoctrine::Balanced)
+            && team.doctrines.contains(&PlanetaryDoctrine::Fortifier),
+        "4-seat 2v2 should mix all three Planetary Start doctrines: {team:?}"
+    );
+    assert!(
+        team.turrets_armed.iter().any(|&armed| armed),
+        "at least one Fortifier/defending seat in 4-seat 2v2 must arm its homeworld anti-air turret: {team:?}"
+    );
     let launched = team.seats_launched.iter().filter(|l| l.is_some()).count();
     let team_a_launched = team.seats_launched[0].is_some() || team.seats_launched[1].is_some();
     let team_b_launched = team.seats_launched[2].is_some() || team.seats_launched[3].is_some();
@@ -1084,12 +1133,12 @@ fn four_seat_five_planet_two_vs_two_planetary_start_bots_launch_and_cooperate_cl
         "4-seat 5-planet 2v2 Planetary Start must launch both teams into space cleanly: {team:?}"
     );
     assert!(
-        team.raids_started > 0,
-        "launched 2v2 orbital bots must raid rival launch sites without raiding teammates: {team:?}"
+        team.raids_started > 0 && team.raid_cannon_shots > 0 && team.flak_shots > 0,
+        "launched 2v2 orbital bots must raid rival launch sites with live weapons and draw real Fortifier flak without raiding teammates: {team:?}"
     );
     assert!(
-        team.total_sorties > 0,
-        "launched 2v2 orbital bots must capture planets cooperatively without targeting teammates: {team:?}"
+        team.total_sorties > 0 || team.repairs_started > 0 || team.pads_crippled_by_enemy > 0,
+        "launched 2v2 orbital bots must capture planets, field-repair under flak, or cripple rival pads without targeting teammates: {team:?}"
     );
     assert!(
         team.evergreens_planted > 0

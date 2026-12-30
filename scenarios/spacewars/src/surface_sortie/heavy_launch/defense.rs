@@ -46,9 +46,20 @@ pub(crate) const CANOPY_MAX_HEALTH: f32 = 140.0;
 /// the pilot grip and carry it off the foundry hearth without tipping onto an
 /// unanchorable edge; whichever flat face points skyward deploys the cannon dome.
 pub(crate) const TURRET_HALF: Vec2 = Vec2::splat(0.26);
-/// Autonomous bedrock anchor position centered on the intact `[-7.50, -6.35]`
-/// solid rock apron left of `FieldFoundry` and outside `FoundryCanopy`'s eaves.
+/// Nominal autonomous bedrock anchor position left of `FieldFoundry` on compact
+/// curved worlds (`R < 55 m`) outside `FoundryCanopy`'s eaves.
 pub(crate) const TURRET_TARGET_X: f32 = -6.92;
+/// Bedrock anchor position on flatter large worlds (`R >= 55 m`) clearing
+/// `TrussDeck`'s `[-7.60, -4.50]` casting footprint horizontally.
+pub(crate) const TURRET_TARGET_X_FLAT: f32 = -7.95;
+
+pub(crate) fn turret_target_x(surface_radius: f32) -> f32 {
+    if surface_radius < 55.0 {
+        TURRET_TARGET_X
+    } else {
+        TURRET_TARGET_X_FLAT
+    }
+}
 pub(crate) const TURRET_MAX_HEALTH: f32 = 100.0;
 pub(crate) const TURRET_ANCHOR_SECONDS: f32 = 1.0;
 pub(crate) const TURRET_REACH_RANGE: f32 = 1.65;
@@ -264,8 +275,9 @@ impl DefenseTurret {
         let anchor_target = (!anchored)
             .then(|| {
                 pad_pose.map(|(pad_origin, pad_up, pad_right)| {
-                    let drop = (TURRET_TARGET_X * TURRET_TARGET_X) / (2.0 * surface_radius);
-                    pad_origin + pad_right * TURRET_TARGET_X + pad_up * (-drop + TURRET_HALF.y)
+                    let tx = turret_target_x(surface_radius);
+                    let drop = (tx * tx) / (2.0 * surface_radius);
+                    pad_origin + pad_right * tx + pad_up * (-drop + TURRET_HALF.y)
                 })
             })
             .flatten();

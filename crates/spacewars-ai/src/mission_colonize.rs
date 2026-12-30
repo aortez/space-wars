@@ -22,7 +22,8 @@
 
 use super::*;
 use scenario_spacewars::surface_sortie::{
-    LandingPhase, TransferResult, combat::SurfaceWeaponAction, mission::MissionOutpostOpportunity,
+    LandingPhase, PlanetaryDoctrine, TransferResult, combat::SurfaceWeaponAction,
+    mission::MissionOutpostOpportunity,
 };
 
 /// Minimum starship hull HP required to embark on a fresh forward outpost
@@ -95,17 +96,36 @@ fn colonize_priority(opp: &MissionOutpostOpportunity) -> u8 {
     }
 }
 
+#[cfg(test)]
 fn colonize_candidate(o: &MissionObservationV1) -> Option<&MissionOutpostOpportunity> {
+    colonize_candidate_for(o, PlanetaryDoctrine::Balanced, false)
+}
+
+fn colonize_candidate_for(
+    o: &MissionObservationV1,
+    doctrine: PlanetaryDoctrine,
+    raid_on_cooldown: bool,
+) -> Option<&MissionOutpostOpportunity> {
     // Press orbital superiority against a vulnerable pre-launch rival
     // (clearing defending tanks via `Assault` and striking their launch
     // complex via `Raid`) before stepping out of the cockpit to build a
-    // forward outpost.
+    // forward outpost. `Fortifier` only defers for unguarded pre-launch pads
+    // (not flak-guarded ones), and `Balanced` proceeds to colonize when its
+    // raid against a flak-guarded rival is on cooldown.
     if o.launch_sites.iter().any(|site| {
-        site.hostile
-            && site.pre_launch
-            && (site.foundry_anchored
-                || site.turret.is_some_and(|t| t.armed)
-                || site.canopy.is_some())
+        if !site.hostile || !site.pre_launch {
+            return false;
+        }
+        let guarded = site.turret.is_some_and(|t| t.armed);
+        let active = site.foundry_anchored || guarded || site.canopy.is_some();
+        if !active {
+            return false;
+        }
+        match doctrine {
+            PlanetaryDoctrine::Rusher => true,
+            PlanetaryDoctrine::Balanced => !guarded || !raid_on_cooldown,
+            PlanetaryDoctrine::Fortifier => !guarded,
+        }
     }) {
         return None;
     }
@@ -168,7 +188,11 @@ impl MaterialMissionPilot {
                 {
                     return None;
                 }
-                let opp = colonize_candidate(o)?;
+                let opp = colonize_candidate_for(
+                    o,
+                    self.planetary_doctrine,
+                    p.tick < self.next_raid_tick,
+                )?;
                 let sortie = ColonizeSortie {
                     planet: opp.planet,
                     started_tick: p.tick,
