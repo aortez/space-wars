@@ -64,7 +64,10 @@ use std::{cmp::Ordering, ops::Add};
 /// live vertical wall contact or from a ledge hang, spending `0.17` takeoff +
 /// `0.19/s` ascent hold with a hard `0.08` energy floor so climbs stay bounded)
 /// and downward wall-slide damping while pushing into a vertical wall.
-pub const RECIPE: &str = "clock_duck_arrival_v18";
+/// Version 19 emits the active 2D waypoint beacon in `observation.objects` as
+/// an `ObjectKind::Planet` (`Item`) landmark with landmark radius `1.5r`,
+/// while keeping the locked exit portal omitted until all waypoints are claimed.
+pub const RECIPE: &str = "clock_duck_arrival_v19";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 

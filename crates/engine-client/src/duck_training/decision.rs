@@ -831,7 +831,9 @@ impl Decision {
             }
         }
 
-        // Layer 2: Secondary landmarks (`ClockEntrance`) and major anchors/pickups (`Planet`).
+        // Layer 2: Boundary rings for secondary landmarks (`ClockEntrance`) and
+        // major anchors/pickups (`Planet`) stay underneath the velocity and goal
+        // vectors so large planet rings never cut across the goal shaft.
         let landmark_color = Rgb8Pixel::new(92, 232, 152);
         let landmark_vel_color = Rgb8Pixel::new(152, 245, 192);
         let item_color = Rgb8Pixel::new(212, 130, 255);
@@ -840,19 +842,14 @@ impl Decision {
             if !matches!(obj.kind, RadarObjectKind::Landmark | RadarObjectKind::Item) {
                 continue;
             }
-            let (color, vel_color) = match obj.kind {
-                RadarObjectKind::Landmark => (landmark_color, landmark_vel_color),
-                RadarObjectKind::Item => (item_color, item_vel_color),
+            let color = match obj.kind {
+                RadarObjectKind::Landmark => landmark_color,
+                RadarObjectKind::Item => item_color,
                 _ => unreachable!(),
             };
-            let pos = project_local(obj.local_pos, scale);
             let rad_px = visible_circle_extent_px(obj.local_pos, obj.radius, scale);
             if rad_px >= 6.0 {
                 plot_projected_circle(pixels, obj.local_pos, obj.radius, scale, color);
-            }
-            plot_diamond(pixels, pos.x.round() as i32, pos.y.round() as i32, color);
-            if obj.world_vel.length() > 0.04 {
-                draw_velocity_tick(pixels, pos, obj.local_vel, 4.0, vel_color);
             }
         }
 
@@ -879,7 +876,26 @@ impl Decision {
             line_colored(pixels, tip, base - wing, gold);
         }
 
-        // Layer 4: Primary targets / objectives (`ClockExit`) on top of the goal
+        // Layer 4a: Landmark and Item center diamonds (+ velocity ticks) above
+        // the goal arrow so active waypoints (`Item`) and perches (`Mark`) at the
+        // arrow tip stay clearly visible instead of disappearing behind the arrowhead.
+        for obj in &self.objects {
+            if !matches!(obj.kind, RadarObjectKind::Landmark | RadarObjectKind::Item) {
+                continue;
+            }
+            let (color, vel_color) = match obj.kind {
+                RadarObjectKind::Landmark => (landmark_color, landmark_vel_color),
+                RadarObjectKind::Item => (item_color, item_vel_color),
+                _ => unreachable!(),
+            };
+            let pos = project_local(obj.local_pos, scale);
+            plot_diamond(pixels, pos.x.round() as i32, pos.y.round() as i32, color);
+            if obj.world_vel.length() > 0.04 {
+                draw_velocity_tick(pixels, pos, obj.local_vel, 5.0, vel_color);
+            }
+        }
+
+        // Layer 4b: Primary targets / objectives (`ClockExit`) on top of the goal
         // arrow in bright teal so close-range doors/targets never hide behind it.
         let target_color = Rgb8Pixel::new(56, 235, 184);
         let target_core = Rgb8Pixel::new(212, 255, 244);
@@ -902,6 +918,26 @@ impl Decision {
             );
             if obj.world_vel.length() > 0.04 {
                 draw_velocity_tick(pixels, pos, obj.local_vel, 5.5, target_vel_color);
+            }
+        }
+
+        // Preserve a visible gold goal-direction accent when a short nonzero goal
+        // arrow (e.g. close approach in Linear mode) is covered by the actor dot
+        // and a foreground Landmark/Item/Target marker sitting at its tip.
+        if direction.length() > 1e-4 {
+            let unit = direction.normalized();
+            let length = project_frac(direction.length().min(1.), scale) * RADIUS;
+            let tip = center + unit * length;
+            let obscured_by_marker = length < 10.0
+                && self.objects.iter().any(|obj| {
+                    matches!(
+                        obj.kind,
+                        RadarObjectKind::Landmark | RadarObjectKind::Item | RadarObjectKind::Target
+                    ) && (project_local(obj.local_pos, scale) - tip).length() <= 5.0
+                });
+            if obscured_by_marker {
+                let gold = Rgb8Pixel::new(255, 193, 89);
+                thick_line_colored_in_radar(pixels, tip + unit * 5.0, tip + unit * 9.0, gold);
             }
         }
 
@@ -1347,9 +1383,9 @@ fn plot_projected_circle(
 }
 
 fn plot_diamond(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, color: Rgb8Pixel) {
-    for dy in -2..=2_i32 {
-        for dx in -2..=2_i32 {
-            if dx.abs() + dy.abs() <= 2 {
+    for dy in -3..=3_i32 {
+        for dx in -3..=3_i32 {
+            if dx.abs() + dy.abs() <= 3 {
                 set_pixel(pixels, cx + dx, cy + dy, color);
             }
         }
@@ -2211,12 +2247,12 @@ mod tests {
         for scale in [PolarScale::Log, PolarScale::Linear] {
             let pts = ring_coords(&out_of_range, scale);
             assert!(
-                pts.len() <= 13,
+                pts.len() <= 25,
                 "out-of-range object must only plot its rim diamond, not a bogus ring ({scale:?}: {} px)",
                 pts.len()
             );
             assert!(
-                pts.iter().all(|&(x, _)| x as f32 >= CENTER + RADIUS - 3.0),
+                pts.iter().all(|&(x, _)| x as f32 >= CENTER + RADIUS - 4.0),
                 "out-of-range object must not leak pixels inward ({scale:?})"
             );
         }
@@ -2318,6 +2354,149 @@ mod tests {
         assert!(
             !img.as_slice().contains(&gold),
             "combat-only SpacewarsShip radar must not draw any false gold goal pixels"
+        );
+    }
+
+    #[test]
+    fn polar_image_draws_active_duck_waypoint_item_above_overlapping_goal_arrow() {
+        use engine_agent::creature_task::{CreatureCase, EpisodeDriver};
+        use engine_common::ClockDuckCoursePattern;
+        use scenario_clock::duck_training::DuckCase;
+
+        let case = CreatureCase::ClockDuck(DuckCase {
+            pattern: ClockDuckCoursePattern::Overhangs,
+            ..DuckCase::seeded(7)
+        });
+        let mut episode = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+        let sensor = episode.shared_sensor().unwrap();
+        let genome = C3Genome::random(7, 1);
+        let mut state = C3State::default();
+        while !episode.controls_active()
+            || !episode
+                .progress()
+                .tick
+                .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            assert!(episode.step(Default::default()).outcome.is_none());
+        }
+        let tick = episode.progress().tick;
+        let decision = Decision::read(
+            &episode,
+            &sensor,
+            &genome,
+            &mut state,
+            C3Lesion::None,
+            tick,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(
+            decision
+                .objects
+                .iter()
+                .any(|o| o.kind == RadarObjectKind::Item),
+            "2D ClockDuck decision must include active waypoint as an Item object"
+        );
+        let violet = Rgb8Pixel::new(212, 130, 255);
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let img = decision.polar_image(scale).to_rgb8().unwrap();
+            let buf = img.as_slice();
+            let raw_violet = buf.iter().filter(|&&p| p == violet).count();
+            let mut compact_violet = 0usize;
+            for sy in 0..79_usize {
+                let src_y = (sy * SIDE) / 79;
+                for sx in 0..79_usize {
+                    let src_x = (sx * SIDE) / 79;
+                    if buf[src_y * SIDE + src_x] == violet {
+                        compact_violet += 1;
+                    }
+                }
+            }
+            assert!(
+                raw_violet >= 18 && compact_violet >= 2,
+                "active waypoint Item diamond must sit cleanly on top of the goal arrow and survive 79px downscale ({scale:?}: raw={raw_violet}, compact={compact_violet})"
+            );
+        }
+    }
+
+    #[test]
+    fn polar_image_preserves_short_linear_goal_accent_when_landmark_or_item_overlaps_tip() {
+        let gold = Rgb8Pixel::new(255, 193, 89);
+        let count_downscaled = |buf: &[Rgb8Pixel], dst_side: usize, target: Rgb8Pixel| -> usize {
+            let mut hits = 0;
+            for sy in 0..dst_side {
+                let src_y = (sy * SIDE) / dst_side;
+                for sx in 0..dst_side {
+                    let src_x = (sx * SIDE) / dst_side;
+                    if buf[src_y * SIDE + src_x] == target {
+                        hits += 1;
+                    }
+                }
+            }
+            hits
+        };
+        let make = |kind: RadarObjectKind, pos: Vec2, goal: Vec2| Decision {
+            task: CreatureTask::ClockDuck,
+            tick: 0,
+            action_count: 4,
+            outputs: [0.0; MAX_ACTIONS],
+            prev_state: C3State::default(),
+            hidden: [0.0; RECURRENT_UNITS],
+            gate: [0.0; RECURRENT_UNITS],
+            action: CreatureAction::Creature(CreatureControls::default()),
+            applied: CreatureControls::default(),
+            jump_rising: false,
+            fire_rising: false,
+            grounded: true,
+            ledge_attached: false,
+            waypoints: 0,
+            velocity: Vec2::ZERO,
+            contributions: [[0.0; RECURRENT_UNITS]; MAX_ACTIONS],
+            biases: [0.0; MAX_ACTIONS],
+            attribution: None,
+            cells: vec![0_u8; 1472].into_boxed_slice(),
+            ray_hits: [0; RAY_COUNT],
+            objects: vec![RadarObject {
+                kind,
+                local_pos: pos,
+                local_vel: Vec2::ZERO,
+                world_vel: Vec2::ZERO,
+                radius: 0.02,
+                hazard_radius: 0.0,
+            }],
+            goal,
+        };
+
+        // Close-range Linear approach (~4 px from center): both the foreground diamond
+        // AND the gold directional accent must remain visible, including at 79 px downscale.
+        let close = Vec2::new(0.043, 0.01);
+        for (kind, marker_rgb) in [
+            (RadarObjectKind::Item, Rgb8Pixel::new(212, 130, 255)),
+            (RadarObjectKind::Landmark, Rgb8Pixel::new(92, 232, 152)),
+        ] {
+            let img = make(kind, close, close)
+                .polar_image(PolarScale::Linear)
+                .to_rgb8()
+                .unwrap();
+            let buf = img.as_slice();
+            let raw_gold = buf.iter().filter(|&&p| p == gold).count();
+            let compact_gold = count_downscaled(buf, 79, gold);
+            let raw_marker = buf.iter().filter(|&&p| p == marker_rgb).count();
+            assert!(
+                raw_marker >= 15 && raw_gold >= 8 && compact_gold >= 1,
+                "close Linear goal accent and foreground marker must both survive ({raw_marker} marker px, {raw_gold} raw gold, {compact_gold} compact gold)"
+            );
+        }
+
+        // Zero goal must still suppress all gold pixels even with a nearby Item.
+        let zero_img = make(RadarObjectKind::Item, close, Vec2::ZERO)
+            .polar_image(PolarScale::Linear)
+            .to_rgb8()
+            .unwrap();
+        assert!(
+            !zero_img.as_slice().contains(&gold),
+            "zero goal must not emit any gold accent pixels"
         );
     }
 }
