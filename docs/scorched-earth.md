@@ -571,8 +571,9 @@ pairing on the same hills with fresh memories. A different seed changes
 the starting point in the roster. **CPU stationary** also stops neural
 driving while leaving aim, power and fire under the pilot's control.
 
-The starting choice follows Clock's tank setting. To pick a specific
-saved brain for both games, set `SPACEWARS_CLOCK_TANK_BRAIN` to its slug.
+The starting choice follows Clock's tank setting. With `--config-dir DIR`,
+both games read saved brains from `DIR/training/creature-brains`. To pick
+a specific saved brain for both games, set `SPACEWARS_CLOCK_TANK_BRAIN` to its slug.
 Use `neural` for the full roster or `scripted` to disable saved pilots.
 With no compatible `tank_polar_v3` brains, the original six CPU choices
 remain available. Courses, terrain trials and plant experiments keep

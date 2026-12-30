@@ -11,6 +11,7 @@ use engine_common::{CreatureTask, brain_controls::BodyProfile};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub(crate) const ENV_CLOCK_DUCK_BRAIN: &str = "SPACEWARS_CLOCK_DUCK_BRAIN";
 pub(crate) const ENV_CLOCK_CROW_BRAIN: &str = "SPACEWARS_CLOCK_CROW_BRAIN";
@@ -164,7 +165,19 @@ impl TankHistory {
     }
 }
 
+// The launcher can load scenarios on another thread. Bind its library to
+// the same directory as settings.toml before starting any scenario.
+static CLIENT_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn init_library(config_dir: &Path) {
+    CLIENT_LIBRARY.get_or_init(|| creature_brains::library_dir(&config_dir.join("training")));
+}
+
 pub(crate) fn library_dir() -> Option<PathBuf> {
+    if let Some(dir) = CLIENT_LIBRARY.get() {
+        return Some(dir.clone());
+    }
+
     crate::settings::config_dir()
         .ok()
         .map(|dir| creature_brains::library_dir(&dir.join("training")))

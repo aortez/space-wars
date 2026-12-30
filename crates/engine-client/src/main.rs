@@ -449,6 +449,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    creature_brain_host::init_library(config_directory);
     let rom_catalog = Rc::new(RefCell::new(nes_roms::NesRomCatalog::new(config_directory)));
     {
         let mut catalog = rom_catalog.borrow_mut();
