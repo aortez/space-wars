@@ -63,6 +63,7 @@ pub(super) struct InspectionKey {
     pub total_ticks: u64,
     pub events_len: usize,
     pub lesion: C3Lesion,
+    pub polar_log_scale: bool,
 }
 
 #[derive(Clone)]

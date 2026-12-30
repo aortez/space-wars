@@ -19,14 +19,38 @@ pub(super) const SENSORY_LABELS: [&str; 8] = [
 ];
 
 const RAY_COUNT: usize = 128;
+const BAND_COUNT: usize = BAND_EDGES_BODY_LENGTHS.len() - 1;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
+const OBJECT_RADIUS: usize = OBJECT_MOTION_START + 7;
+const OBJECT_HAZARD_RADIUS: usize = OBJECT_MOTION_START + 8;
 const OBJECT_HAZARD_ENABLED: usize = OBJECT_MOTION_START + 9;
+/// Non-hazard `OtherSolid` objects larger than this fraction of the sensor
+/// horizon and stationary in world space are static backdrop slabs/walls
+/// already rasterized into `Cells` and `Rays`.
+const MAX_STATIC_SOLID_RADIUS_FRAC: f32 = 0.06;
 
-#[derive(Clone, Copy)]
+/// Radial projection for the Polar senses radar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum PolarScale {
+    /// Band-uniform ("Log") mapping giving each of the 23 radial CNN bands
+    /// equal screen thickness so close-range geometry is clearly legible.
+    #[default]
+    Log,
+    /// Linear world-distance mapping (`0..37.5 BL`) preserving straight walls.
+    Linear,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum RadarObjectKind {
-    Entrance,
-    Exit,
-    Powerup,
+    /// Neutral physical body (`OtherSolid` without hazard flag).
+    Solid,
+    /// Secondary landmark / friendly / minor pickup (`ClockEntrance`).
+    Landmark,
+    /// Major anchor / beneficial pickup (`Planet`).
+    Item,
+    /// Primary objective / target (`ClockExit`).
+    Target,
+    /// Active threat (`hazard_enabled` or `Sun`).
     Hazard,
 }
 
@@ -35,6 +59,9 @@ struct RadarObject {
     kind: RadarObjectKind,
     local_pos: Vec2,
     local_vel: Vec2,
+    world_vel: Vec2,
+    radius: f32,
+    hazard_radius: f32,
 }
 
 pub(super) struct Decision {
@@ -130,36 +157,59 @@ impl Decision {
                 *dst = q.saturating_add(1);
             }
         }
+        let motion = observation.self_goal;
+        let origin_velocity = Vec2::new(motion[6], motion[7]);
         let mut objects = Vec::new();
         for row in &observation.objects {
             if row[0] < 0.5 {
                 continue;
             }
+            let local_pos = Vec2::new(row[OBJECT_MOTION_START], row[OBJECT_MOTION_START + 1]);
+            let local_vel = Vec2::new(row[OBJECT_MOTION_START + 2], row[OBJECT_MOTION_START + 3]);
+            let world_vel = local_vel + origin_velocity;
+            let radius = row[OBJECT_RADIUS].max(0.0);
+            let hazard_radius = row[OBJECT_HAZARD_RADIUS].max(0.0);
             let kind = if row[OBJECT_HAZARD_ENABLED] > 0.5 || row[ObjectKind::Sun as usize] > 0.5 {
                 Some(RadarObjectKind::Hazard)
             } else if row[ObjectKind::ClockExit as usize] > 0.5 {
-                Some(RadarObjectKind::Exit)
-            } else if row[ObjectKind::ClockEntrance as usize] > 0.5 {
-                Some(RadarObjectKind::Entrance)
+                Some(RadarObjectKind::Target)
             } else if row[ObjectKind::Planet as usize] > 0.5 {
-                Some(RadarObjectKind::Powerup)
+                Some(RadarObjectKind::Item)
+            } else if row[ObjectKind::ClockEntrance as usize] > 0.5 {
+                Some(RadarObjectKind::Landmark)
+            } else if row[ObjectKind::OtherSolid as usize] > 0.5
+                && (world_vel.length() > 0.03 || radius <= MAX_STATIC_SOLID_RADIUS_FRAC)
+            {
+                Some(RadarObjectKind::Solid)
             } else {
                 None
             };
             if let Some(kind) = kind {
                 objects.push(RadarObject {
                     kind,
-                    local_pos: Vec2::new(row[OBJECT_MOTION_START], row[OBJECT_MOTION_START + 1]),
-                    local_vel: Vec2::new(
-                        row[OBJECT_MOTION_START + 2],
-                        row[OBJECT_MOTION_START + 3],
-                    ),
+                    local_pos,
+                    local_vel,
+                    world_vel,
+                    radius,
+                    hazard_radius,
                 });
             }
         }
         // The goal is relative to the center of mass. The polar sensor is at the body origin.
-        let motion = observation.self_goal;
-        let goal = Vec2::new(motion[0] + motion[8], motion[1] + motion[9]);
+        // Suppress the goal vector when a multi-order organism explicitly has no active goal
+        // (e.g. combat-only SpacewarsShip where `goal_com` is zeroed, leaving only the COM offset).
+        let has_goal = match episode.task() {
+            CreatureTask::SpacewarsShip => observation.ship_extras[12] > 0.5,
+            CreatureTask::ClockTank => {
+                observation.tank_extras[10] > 0.5 || observation.tank_extras[11] > 0.5
+            }
+            _ => true,
+        };
+        let goal = if has_goal {
+            Vec2::new(motion[0] + motion[8], motion[1] + motion[9])
+        } else {
+            Vec2::ZERO
+        };
         let velocity = Vec2::new(motion[4], motion[5]);
         let grounded = motion[18] > 0.5;
         let ledge_attached = episode.secondary_posture();
@@ -644,15 +694,6 @@ pub(super) fn placeholder_outputs(task: CreatureTask) -> Vec<crate::DuckOutput> 
         .collect()
 }
 
-pub(super) fn polar_marker_legend(task: CreatureTask) -> (&'static str, slint::Color) {
-    match task {
-        CreatureTask::ClockDuck => ("Door", slint::Color::from_rgb_u8(56, 235, 184)),
-        CreatureTask::ClockCrow => ("Exit", slint::Color::from_rgb_u8(56, 235, 184)),
-        CreatureTask::Spaceling => ("Target", slint::Color::from_rgb_u8(56, 235, 184)),
-        _ => ("Haz", slint::Color::from_rgb_u8(255, 82, 82)),
-    }
-}
-
 pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
     match task {
         CreatureTask::SpacewarsShip => {
@@ -732,10 +773,10 @@ impl Decision {
         }
     }
 
-    pub fn polar_image(&self) -> Image {
+    pub fn polar_image(&self, scale: PolarScale) -> Image {
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(SIDE as u32, SIDE as u32);
         let pixels = buffer.make_mut_slice();
-        for (pixel, sample) in pixels.iter_mut().zip(map_pixels()) {
+        for (pixel, sample) in pixels.iter_mut().zip(map_pixels(scale)) {
             *pixel = match sample {
                 Some((index, grid)) => cell_color(self.cells[usize::from(*index)], *grid),
                 None => Rgb8Pixel::new(9, 19, 30),
@@ -743,43 +784,80 @@ impl Decision {
         }
         let center = Vec2::splat(CENTER);
 
-        // Overlay the 128 depth ray hits as luminous cyan dots.
+        // Overlay the 128 depth ray hits as luminous 2×2 cyan dots so sparse ray
+        // clusters remain legible even when downscaled to 800×480 (~79 px radar).
         let ray_color = Rgb8Pixel::new(138, 236, 252);
         for (i, &code) in self.ray_hits.iter().enumerate() {
             if code == 0 {
                 continue;
             }
             let frac = f32::from(code - 1) / 254.0;
+            let r_px = project_frac(frac, scale) * RADIUS;
             let bearing = (i as f32 + 0.5) * TAU / RAY_COUNT as f32;
-            let px = (CENTER + bearing.cos() * frac * RADIUS).round() as i32;
-            let py = (CENTER - bearing.sin() * frac * RADIUS).round() as i32;
-            plot_dot(pixels, px, py, 0, ray_color);
+            let px = (CENTER + bearing.cos() * r_px).round() as i32;
+            let py = (CENTER - bearing.sin() * r_px).round() as i32;
+            plot_ray_dot(pixels, px, py, ray_color);
         }
 
-        // Overlay non-exit, non-hazard landmarks & pickups (entrance/coin = green
-        // diamond, power-up/planet = violet diamond). Exit doors are drawn above
-        // the goal arrow below so they remain distinct even right at the arrow tip.
+        // Layer 1: Neutral moving/compact solids (`OtherSolid` without hazard flag).
+        let solid_color = Rgb8Pixel::new(138, 168, 192);
+        let solid_vel_color = Rgb8Pixel::new(175, 200, 220);
         for obj in &self.objects {
-            if matches!(obj.kind, RadarObjectKind::Hazard | RadarObjectKind::Exit) {
+            if obj.kind != RadarObjectKind::Solid {
                 continue;
             }
-            let dir = Vec2::new(obj.local_pos.x, -obj.local_pos.y);
-            let len = dir.length();
-            let clamped = if len > 1.0 { dir / len } else { dir };
-            let px = (CENTER + clamped.x * RADIUS).round() as i32;
-            let py = (CENTER + clamped.y * RADIUS).round() as i32;
-            match obj.kind {
-                RadarObjectKind::Entrance => {
-                    plot_diamond(pixels, px, py, Rgb8Pixel::new(92, 232, 152));
-                }
-                RadarObjectKind::Powerup => {
-                    plot_diamond(pixels, px, py, Rgb8Pixel::new(212, 130, 255));
-                }
-                RadarObjectKind::Exit | RadarObjectKind::Hazard => {}
+            let pos = project_local(obj.local_pos, scale);
+            let rad_px = visible_circle_extent_px(obj.local_pos, obj.radius, scale);
+            if rad_px >= 5.0 {
+                plot_projected_circle(pixels, obj.local_pos, obj.radius, scale, solid_color);
+                plot_dot(
+                    pixels,
+                    pos.x.round() as i32,
+                    pos.y.round() as i32,
+                    1,
+                    solid_color,
+                );
+            } else {
+                plot_square(
+                    pixels,
+                    pos.x.round() as i32,
+                    pos.y.round() as i32,
+                    1,
+                    solid_color,
+                );
+            }
+            if obj.world_vel.length() > 0.04 {
+                draw_velocity_tick(pixels, pos, obj.local_vel, 4.0, solid_vel_color);
             }
         }
 
-        // Overlay local velocity vector (soft coral).
+        // Layer 2: Secondary landmarks (`ClockEntrance`) and major anchors/pickups (`Planet`).
+        let landmark_color = Rgb8Pixel::new(92, 232, 152);
+        let landmark_vel_color = Rgb8Pixel::new(152, 245, 192);
+        let item_color = Rgb8Pixel::new(212, 130, 255);
+        let item_vel_color = Rgb8Pixel::new(232, 176, 255);
+        for obj in &self.objects {
+            if !matches!(obj.kind, RadarObjectKind::Landmark | RadarObjectKind::Item) {
+                continue;
+            }
+            let (color, vel_color) = match obj.kind {
+                RadarObjectKind::Landmark => (landmark_color, landmark_vel_color),
+                RadarObjectKind::Item => (item_color, item_vel_color),
+                _ => unreachable!(),
+            };
+            let pos = project_local(obj.local_pos, scale);
+            let rad_px = visible_circle_extent_px(obj.local_pos, obj.radius, scale);
+            if rad_px >= 6.0 {
+                plot_projected_circle(pixels, obj.local_pos, obj.radius, scale, color);
+            }
+            plot_diamond(pixels, pos.x.round() as i32, pos.y.round() as i32, color);
+            if obj.world_vel.length() > 0.04 {
+                draw_velocity_tick(pixels, pos, obj.local_vel, 4.0, vel_color);
+            }
+        }
+
+        // Layer 3: Local velocity vector (soft coral) and Goal direction arrow
+        // (exact gold RGB preserved for tests).
         let vel_dir = Vec2::new(self.velocity.x, -self.velocity.y);
         if vel_dir.length() > 0.02 {
             let tip = center + vel_dir * (RADIUS * 0.45);
@@ -787,11 +865,10 @@ impl Decision {
             line_colored(pixels, center, clamped, Rgb8Pixel::new(242, 132, 168));
         }
 
-        // Goal direction arrow (exact gold RGB preserved for tests).
         let direction = Vec2::new(self.goal.x, -self.goal.y);
         if direction.length() > 0. {
             let unit = direction.normalized();
-            let length = direction.length().min(1.) * RADIUS;
+            let length = project_frac(direction.length().min(1.), scale) * RADIUS;
             let tip = center + unit * length;
             let head = 12.0_f32.min(length * 0.5);
             let wing = Vec2::new(-unit.y, unit.x) * (head * 0.55);
@@ -802,47 +879,79 @@ impl Decision {
             line_colored(pixels, tip, base - wing, gold);
         }
 
-        // Overlay exit doors / flagpoles on top of the goal arrow in bright teal
-        // matching Clock's open exit portal so close-range doors never hide behind
-        // the gold goal vector.
-        let exit_color = Rgb8Pixel::new(56, 235, 184);
-        let exit_core = Rgb8Pixel::new(212, 255, 244);
+        // Layer 4: Primary targets / objectives (`ClockExit`) on top of the goal
+        // arrow in bright teal so close-range doors/targets never hide behind it.
+        let target_color = Rgb8Pixel::new(56, 235, 184);
+        let target_core = Rgb8Pixel::new(212, 255, 244);
+        let target_vel_color = Rgb8Pixel::new(136, 245, 214);
         for obj in &self.objects {
-            if !matches!(obj.kind, RadarObjectKind::Exit) {
+            if obj.kind != RadarObjectKind::Target {
                 continue;
             }
-            let dir = Vec2::new(obj.local_pos.x, -obj.local_pos.y);
-            let len = dir.length();
-            let clamped = if len > 1.0 { dir / len } else { dir };
-            let px = (CENTER + clamped.x * RADIUS).round() as i32;
-            let py = (CENTER + clamped.y * RADIUS).round() as i32;
-            plot_exit_marker(pixels, px, py, exit_color, exit_core);
-        }
-
-        // Overlay active hazards / enemies on top of the goal vector so threats
-        // directly ahead (e.g. SMB1 Goombas/Koopas along +x) remain clearly visible.
-        let hazard_color = Rgb8Pixel::new(255, 82, 82);
-        let hazard_vel_color = Rgb8Pixel::new(255, 148, 102);
-        for obj in &self.objects {
-            if !matches!(obj.kind, RadarObjectKind::Hazard) {
-                continue;
+            let pos = project_local(obj.local_pos, scale);
+            let rad_px = visible_circle_extent_px(obj.local_pos, obj.radius, scale);
+            if rad_px >= 7.0 {
+                plot_projected_circle(pixels, obj.local_pos, obj.radius, scale, target_color);
             }
-            let dir = Vec2::new(obj.local_pos.x, -obj.local_pos.y);
-            let len = dir.length();
-            let clamped = if len > 1.0 { dir / len } else { dir };
-            let pos = Vec2::new(CENTER + clamped.x * RADIUS, CENTER + clamped.y * RADIUS);
-            let rel_vel = Vec2::new(obj.local_vel.x, -obj.local_vel.y);
-            if rel_vel.length() > 0.04 {
-                let tick = (rel_vel * 10.0).clamp_length(14.0);
-                thin_line_colored(pixels, pos, pos + tick, hazard_vel_color);
-            }
-            plot_dot(
+            plot_exit_marker(
                 pixels,
                 pos.x.round() as i32,
                 pos.y.round() as i32,
-                2,
-                hazard_color,
+                target_color,
+                target_core,
             );
+            if obj.world_vel.length() > 0.04 {
+                draw_velocity_tick(pixels, pos, obj.local_vel, 5.5, target_vel_color);
+            }
+        }
+
+        // Layer 5: Active hazards / enemies on top so threats remain visible
+        // even directly ahead along the goal vector or over targets.
+        let hazard_color = Rgb8Pixel::new(255, 82, 82);
+        let hazard_halo_color = Rgb8Pixel::new(204, 62, 62);
+        let hazard_vel_color = Rgb8Pixel::new(255, 148, 102);
+        for obj in &self.objects {
+            if obj.kind != RadarObjectKind::Hazard {
+                continue;
+            }
+            let pos = project_local(obj.local_pos, scale);
+            let rad_px = visible_circle_extent_px(obj.local_pos, obj.radius, scale);
+            let haz_px = visible_circle_extent_px(obj.local_pos, obj.hazard_radius, scale);
+            let halo_gap_px =
+                radial_clearance_px(obj.local_pos.length(), obj.radius, obj.hazard_radius, scale);
+            if haz_px >= 5.0 && halo_gap_px >= 1.5 {
+                plot_projected_circle(
+                    pixels,
+                    obj.local_pos,
+                    obj.hazard_radius,
+                    scale,
+                    hazard_halo_color,
+                );
+            }
+            let tick_offset = if rad_px >= 6.0 {
+                plot_projected_circle(pixels, obj.local_pos, obj.radius, scale, hazard_color);
+                plot_dot(
+                    pixels,
+                    pos.x.round() as i32,
+                    pos.y.round() as i32,
+                    2,
+                    hazard_color,
+                );
+                4.0
+            } else {
+                let dot_r = if rad_px >= 3.5 { 3 } else { 2 };
+                plot_dot(
+                    pixels,
+                    pos.x.round() as i32,
+                    pos.y.round() as i32,
+                    dot_r,
+                    hazard_color,
+                );
+                if dot_r >= 3 { 5.0 } else { 4.0 }
+            };
+            if obj.local_vel.length() > 0.04 {
+                draw_velocity_tick(pixels, pos, obj.local_vel, tick_offset, hazard_vel_color);
+            }
         }
 
         // Actor center dot.
@@ -958,31 +1067,159 @@ const SIDE: usize = 193;
 const CENTER: f32 = (SIDE / 2) as f32;
 const RADIUS: f32 = CENTER - 3.;
 
-/// Map the fixed display raster to the observation's unequal radial bands once.
+/// Maps normalized radial distance `frac` (`0..=1` of `DISTANCE_SCALE`) into
+/// display radius fraction (`0..=1` of `RADIUS`).
+fn project_frac(frac: f32, scale: PolarScale) -> f32 {
+    let clamped = frac.clamp(0.0, 1.0);
+    match scale {
+        PolarScale::Linear => clamped,
+        PolarScale::Log => {
+            let range = clamped * DISTANCE_SCALE;
+            let band = BAND_EDGES_BODY_LENGTHS[1..]
+                .partition_point(|outer| *outer < range)
+                .min(BAND_COUNT - 1);
+            let inner = BAND_EDGES_BODY_LENGTHS[band];
+            let outer = BAND_EDGES_BODY_LENGTHS[band + 1];
+            let t = ((range - inner) / (outer - inner).max(1e-6)).clamp(0.0, 1.0);
+            (band as f32 + t) / BAND_COUNT as f32
+        }
+    }
+}
+
+fn project_local(local_pos: Vec2, scale: PolarScale) -> Vec2 {
+    let dir = Vec2::new(local_pos.x, -local_pos.y);
+    let len = dir.length();
+    if len <= 1e-6 {
+        return Vec2::splat(CENTER);
+    }
+    let r_px = project_frac(len.min(1.0), scale) * RADIUS;
+    Vec2::new(CENTER + (dir.x / len) * r_px, CENTER + (dir.y / len) * r_px)
+}
+
+fn project_signed_px(signed_dist: f32, scale: PolarScale) -> f32 {
+    signed_dist.signum() * project_frac(signed_dist.abs(), scale) * RADIUS
+}
+
+/// Estimates the visible half-extent in pixels of a sensor-space circle
+/// (`center_local`, `radius`) clipped against the unit sensor horizon.
+/// Returns `0.0` when the perimeter does not intersect `|p| < 1.0`.
+fn visible_circle_extent_px(center_local: Vec2, radius: f32, scale: PolarScale) -> f32 {
+    if radius <= 0.0
+        || !radius.is_finite()
+        || !center_local.x.is_finite()
+        || !center_local.y.is_finite()
+    {
+        return 0.0;
+    }
+    let dist = center_local.length();
+    if dist - radius >= 1.0 || radius - dist >= 1.0 {
+        return 0.0;
+    }
+    let far_s = (dist + radius).clamp(-1.0, 1.0);
+    let near_s = (dist - radius).clamp(-1.0, 1.0);
+    let radial_half =
+        0.5 * (project_signed_px(far_s, scale) - project_signed_px(near_s, scale)).abs();
+    if dist + radius > 1.0 && dist > 1e-6 {
+        let cos_alpha = ((1.0 + dist * dist - radius * radius) / (2.0 * dist)).clamp(-1.0, 1.0);
+        let sin_alpha = (1.0 - cos_alpha * cos_alpha).max(0.0).sqrt();
+        radial_half.max(sin_alpha * RADIUS)
+    } else {
+        radial_half
+    }
+}
+
+/// Radial separation in pixels between an object's physical perimeter and its
+/// outer hazard halo inside the visible sensor horizon.
+fn radial_clearance_px(dist: f32, inner_r: f32, outer_r: f32, scale: PolarScale) -> f32 {
+    if outer_r <= inner_r || !outer_r.is_finite() {
+        return 0.0;
+    }
+    let in_near = (dist - inner_r).clamp(-1.0, 1.0);
+    let out_near = (dist - outer_r).clamp(-1.0, 1.0);
+    let in_far = (dist + inner_r).clamp(-1.0, 1.0);
+    let out_far = (dist + outer_r).clamp(-1.0, 1.0);
+    let near_gap = (project_signed_px(in_near, scale) - project_signed_px(out_near, scale)).abs();
+    let far_gap = (project_signed_px(out_far, scale) - project_signed_px(in_far, scale)).abs();
+    near_gap.max(far_gap)
+}
+
+fn draw_velocity_tick(
+    pixels: &mut [Rgb8Pixel],
+    pos: Vec2,
+    local_vel: Vec2,
+    start_offset_px: f32,
+    color: Rgb8Pixel,
+) {
+    let rel_vel = Vec2::new(local_vel.x, -local_vel.y);
+    let speed = rel_vel.length();
+    if speed <= 0.04 {
+        return;
+    }
+    let unit = rel_vel / speed;
+    let start = pos + unit * start_offset_px;
+    let length = (speed * 24.0).clamp(6.0, 16.0);
+    thick_line_colored_in_radar(pixels, start, start + unit * length, color);
+}
+
+/// Map the fixed display raster to the observation's radial bands once per scale.
 /// Sector zero starts at +x and bearings increase toward local +y (screen up).
-fn map_pixels() -> &'static [Option<(u16, bool)>] {
-    static PIXELS: OnceLock<Vec<Option<(u16, bool)>>> = OnceLock::new();
-    PIXELS.get_or_init(|| {
-        (0..SIDE * SIDE)
-            .map(|i| {
-                let local = Vec2::new((i % SIDE) as f32 - CENTER, CENTER - (i / SIDE) as f32);
-                let range = local.length() / RADIUS * DISTANCE_SCALE;
-                if range > DISTANCE_SCALE {
-                    return None;
-                }
-                let band = BAND_EDGES_BODY_LENGTHS[1..].partition_point(|outer| *outer < range);
-                let turn = local.y.atan2(local.x).rem_euclid(TAU) / TAU;
-                let sector = (turn * SECTORS as f32) as usize % SECTORS;
-                let outer = BAND_EDGES_BODY_LENGTHS[band + 1];
-                let ring = ((band + 1).is_multiple_of(4) || outer == DISTANCE_SCALE)
-                    && (outer - range) * RADIUS / DISTANCE_SCALE < 0.8;
-                Some((
-                    (band * SECTORS + sector) as u16,
-                    ring || local.x == 0. || local.y == 0.,
-                ))
+fn map_pixels(scale: PolarScale) -> &'static [Option<(u16, bool)>] {
+    match scale {
+        PolarScale::Linear => {
+            static LINEAR: OnceLock<Vec<Option<(u16, bool)>>> = OnceLock::new();
+            LINEAR.get_or_init(|| {
+                (0..SIDE * SIDE)
+                    .map(|i| {
+                        let local =
+                            Vec2::new((i % SIDE) as f32 - CENTER, CENTER - (i / SIDE) as f32);
+                        let range = local.length() / RADIUS * DISTANCE_SCALE;
+                        if range > DISTANCE_SCALE {
+                            return None;
+                        }
+                        let band = BAND_EDGES_BODY_LENGTHS[1..]
+                            .partition_point(|outer| *outer < range)
+                            .min(BAND_COUNT - 1);
+                        let turn = local.y.atan2(local.x).rem_euclid(TAU) / TAU;
+                        let sector = (turn * SECTORS as f32) as usize % SECTORS;
+                        let outer = BAND_EDGES_BODY_LENGTHS[band + 1];
+                        let ring = ((band + 1).is_multiple_of(4) || outer == DISTANCE_SCALE)
+                            && (outer - range) * RADIUS / DISTANCE_SCALE < 0.8;
+                        Some((
+                            (band * SECTORS + sector) as u16,
+                            ring || local.x == 0. || local.y == 0.,
+                        ))
+                    })
+                    .collect()
             })
-            .collect()
-    })
+        }
+        PolarScale::Log => {
+            static LOG: OnceLock<Vec<Option<(u16, bool)>>> = OnceLock::new();
+            LOG.get_or_init(|| {
+                let band_px = RADIUS / BAND_COUNT as f32;
+                (0..SIDE * SIDE)
+                    .map(|i| {
+                        let local =
+                            Vec2::new((i % SIDE) as f32 - CENTER, CENTER - (i / SIDE) as f32);
+                        let u = local.length() / RADIUS;
+                        if u > 1.0 {
+                            return None;
+                        }
+                        let band_f = u * BAND_COUNT as f32;
+                        let band = (band_f.floor() as usize).min(BAND_COUNT - 1);
+                        let turn = local.y.atan2(local.x).rem_euclid(TAU) / TAU;
+                        let sector = (turn * SECTORS as f32) as usize % SECTORS;
+                        let dist_to_edge_px = ((band + 1) as f32 - band_f) * band_px;
+                        let ring = ((band + 1).is_multiple_of(4) || band == BAND_COUNT - 1)
+                            && dist_to_edge_px < 0.85;
+                        Some((
+                            (band * SECTORS + sector) as u16,
+                            ring || local.x == 0. || local.y == 0.,
+                        ))
+                    })
+                    .collect()
+            })
+        }
+    }
 }
 
 fn cell_color(code: u8, grid: bool) -> Rgb8Pixel {
@@ -998,10 +1235,35 @@ fn cell_color(code: u8, grid: bool) -> Rgb8Pixel {
     )
 }
 
+fn in_radar(x: i32, y: i32) -> bool {
+    let dx = x as f32 - CENTER;
+    let dy = y as f32 - CENTER;
+    let r = RADIUS + 0.5;
+    dx * dx + dy * dy <= r * r
+}
+
 fn set_pixel(pixels: &mut [Rgb8Pixel], x: i32, y: i32, color: Rgb8Pixel) {
     if (0..SIDE as i32).contains(&x) && (0..SIDE as i32).contains(&y) {
         pixels[y as usize * SIDE + x as usize] = color;
     }
+}
+
+fn set_pixel_in_radar(pixels: &mut [Rgb8Pixel], x: i32, y: i32, color: Rgb8Pixel) {
+    if in_radar(x, y) {
+        set_pixel(pixels, x, y, color);
+    }
+}
+
+fn plot_plus_in_radar(pixels: &mut [Rgb8Pixel], px: i32, py: i32, color: Rgb8Pixel) {
+    set_pixel_in_radar(pixels, px, py, color);
+    set_pixel_in_radar(pixels, px - 1, py, color);
+    set_pixel_in_radar(pixels, px + 1, py, color);
+    set_pixel_in_radar(pixels, px, py - 1, color);
+    set_pixel_in_radar(pixels, px, py + 1, color);
+}
+
+fn plot_ray_dot(pixels: &mut [Rgb8Pixel], px: i32, py: i32, color: Rgb8Pixel) {
+    plot_plus_in_radar(pixels, px, py, color);
 }
 
 fn plot_dot(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, radius: i32, color: Rgb8Pixel) {
@@ -1011,6 +1273,75 @@ fn plot_dot(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, radius: i32, color: Rgb8
                 set_pixel(pixels, cx + dx, cy + dy, color);
             }
         }
+    }
+}
+
+fn plot_square(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, half: i32, color: Rgb8Pixel) {
+    for dy in -half..=half {
+        for dx in -half..=half {
+            set_pixel(pixels, cx + dx, cy + dy, color);
+        }
+    }
+}
+
+/// Clips the sensor-space segment `a -> b` to the closed unit horizon disk `|p| <= 1`.
+fn clip_segment_to_unit_disk(a: Vec2, b: Vec2) -> Option<(Vec2, Vec2)> {
+    let d = b - a;
+    let qa = d.x * d.x + d.y * d.y;
+    let aa = a.x * a.x + a.y * a.y;
+    if qa <= 1e-12 {
+        return (aa <= 1.0).then_some((a, b));
+    }
+    let qb = 2.0 * (a.x * d.x + a.y * d.y);
+    let qc = aa - 1.0;
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc < 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let t0 = ((-qb - root) / (2.0 * qa)).max(0.0);
+    let t1 = ((-qb + root) / (2.0 * qa)).min(1.0);
+    if t0 > t1 {
+        return None;
+    }
+    Some((a + d * t0, a + d * t1))
+}
+
+/// Projects the true sensor-space perimeter `|p - center_local| = radius`
+/// through `scale` after clipping against the unit sensor horizon `|p| <= 1`,
+/// preserving exact boundaries for centered, enclosing, and horizon-crossing circles.
+fn plot_projected_circle(
+    pixels: &mut [Rgb8Pixel],
+    center_local: Vec2,
+    radius: f32,
+    scale: PolarScale,
+    color: Rgb8Pixel,
+) {
+    if radius <= 0.0
+        || !radius.is_finite()
+        || !center_local.x.is_finite()
+        || !center_local.y.is_finite()
+    {
+        return;
+    }
+    let dist = center_local.length();
+    if dist - radius >= 1.0 || radius - dist >= 1.0 {
+        return;
+    }
+    const CIRCLE_SEGMENTS: usize = 160;
+    let mut prev = center_local + Vec2::new(radius, 0.0);
+    for i in 1..=CIRCLE_SEGMENTS {
+        let angle = (i as f32) * TAU / CIRCLE_SEGMENTS as f32;
+        let next = center_local + Vec2::new(angle.cos(), angle.sin()) * radius;
+        if let Some((c0, c1)) = clip_segment_to_unit_disk(prev, next) {
+            line_colored_in_radar(
+                pixels,
+                project_local(c0, scale),
+                project_local(c1, scale),
+                color,
+            );
+        }
+        prev = next;
     }
 }
 
@@ -1050,12 +1381,27 @@ fn line_colored(pixels: &mut [Rgb8Pixel], from: Vec2, to: Vec2, color: Rgb8Pixel
     }
 }
 
-fn thin_line_colored(pixels: &mut [Rgb8Pixel], from: Vec2, to: Vec2, color: Rgb8Pixel) {
+fn line_colored_in_radar(pixels: &mut [Rgb8Pixel], from: Vec2, to: Vec2, color: Rgb8Pixel) {
     let delta = to - from;
     let steps = delta.x.abs().max(delta.y.abs()).ceil().max(1.) as usize;
     for i in 0..=steps {
         let point = from + delta * (i as f32 / steps as f32);
-        set_pixel(
+        let x = point.x.round() as i32;
+        let y = point.y.round() as i32;
+        set_pixel_in_radar(pixels, x, y, color);
+        set_pixel_in_radar(pixels, x + 1, y, color);
+        set_pixel_in_radar(pixels, x, y + 1, color);
+    }
+}
+
+/// 3px-wide rounded stroke so velocity ticks survive nearest-neighbor downscaling
+/// to compact 800×480 radars (~79 px, max sample stride 3 px) at every bearing.
+fn thick_line_colored_in_radar(pixels: &mut [Rgb8Pixel], from: Vec2, to: Vec2, color: Rgb8Pixel) {
+    let delta = to - from;
+    let steps = delta.x.abs().max(delta.y.abs()).ceil().max(1.) as usize;
+    for i in 0..=steps {
+        let point = from + delta * (i as f32 / steps as f32);
+        plot_plus_in_radar(
             pixels,
             point.x.round() as i32,
             point.y.round() as i32,
@@ -1084,17 +1430,30 @@ mod tests {
 
     #[test]
     fn polar_pixels_preserve_sensor_radius_and_bearing() {
-        let index = |dx: i32, dy: i32| {
+        let index = |scale: PolarScale, dx: i32, dy: i32| {
             let sample = (CENTER as i32 + dy) as usize * SIDE + (CENTER as i32 + dx) as usize;
-            map_pixels()[sample]
+            map_pixels(scale)[sample]
                 .map(|(cell, _)| (usize::from(cell) / SECTORS, usize::from(cell) % SECTORS))
         };
-        // Forty image pixels are 16.13 body lengths, between 14.25 and 16.75.
-        assert_eq!(index(40, 0), Some((16, 0)));
-        assert_eq!(index(0, -40), Some((16, 16)));
-        assert_eq!(index(-40, 0), Some((16, 32)));
-        assert_eq!(index(0, 40), Some((16, 48)));
-        assert_eq!(index(95, 0), None);
+        // Linear: forty image pixels are 16.13 body lengths, between 14.25 and 16.75 (band 16).
+        assert_eq!(index(PolarScale::Linear, 40, 0), Some((16, 0)));
+        assert_eq!(index(PolarScale::Linear, 0, -40), Some((16, 16)));
+        assert_eq!(index(PolarScale::Linear, -40, 0), Some((16, 32)));
+        assert_eq!(index(PolarScale::Linear, 0, 40), Some((16, 48)));
+        assert_eq!(index(PolarScale::Linear, 95, 0), None);
+
+        // Log (band-uniform): forty image pixels are 40/93 * 23 = 9.89 -> band 9 across all bearings,
+        // expanding near-field resolution ~4-5x relative to linear.
+        assert_eq!(index(PolarScale::Log, 40, 0), Some((9, 0)));
+        assert_eq!(index(PolarScale::Log, 0, -40), Some((9, 16)));
+        assert_eq!(index(PolarScale::Log, -40, 0), Some((9, 32)));
+        assert_eq!(index(PolarScale::Log, 0, 40), Some((9, 48)));
+        assert_eq!(index(PolarScale::Log, 95, 0), None);
+
+        // Close-range object (1.75 BL = band 6 edge) projects much farther from center in Log mode.
+        let close_frac = 1.75 / DISTANCE_SCALE;
+        assert!(project_frac(close_frac, PolarScale::Log) > 0.25);
+        assert!(project_frac(close_frac, PolarScale::Linear) < 0.05);
     }
 
     #[test]
@@ -1179,16 +1538,18 @@ mod tests {
                 .is_err()
             );
 
-            let image = decision.polar_image().to_rgb8().unwrap();
-            let arrow = Rgb8Pixel::new(255, 193, 89);
-            let mut count = 0;
-            for (i, pixel) in image.as_slice().iter().enumerate() {
-                if *pixel == arrow {
-                    assert_eq!((i % SIDE) < SIDE / 2, entrance_right);
-                    count += 1;
+            for scale in [PolarScale::Log, PolarScale::Linear] {
+                let image = decision.polar_image(scale).to_rgb8().unwrap();
+                let arrow = Rgb8Pixel::new(255, 193, 89);
+                let mut count = 0;
+                for (i, pixel) in image.as_slice().iter().enumerate() {
+                    if *pixel == arrow {
+                        assert_eq!((i % SIDE) < SIDE / 2, entrance_right);
+                        count += 1;
+                    }
                 }
+                assert!(count > 20);
             }
-            assert!(count > 20);
         }
     }
 
@@ -1224,7 +1585,7 @@ mod tests {
                     false,
                 )
                 .unwrap();
-                let image = decision.polar_image().to_rgb8().unwrap();
+                let image = decision.polar_image(PolarScale::Log).to_rgb8().unwrap();
                 if image.as_slice().contains(&hazard_rgb) {
                     saw_hazard_pixels = true;
                     break;
@@ -1505,29 +1866,29 @@ mod tests {
         haz_cells[target_cell] = 4 * 25;
         let haz = make_decision(haz_cells);
 
-        let px_idx = map_pixels()
-            .iter()
-            .position(|sample| matches!(sample, Some((idx, _)) if usize::from(*idx) == target_cell))
-            .expect("target polar cell must map to at least one radar pixel");
-        let clean_buf = clean.polar_image().to_rgb8().expect("clean rgb8 image");
-        let haz_buf = haz.polar_image().to_rgb8().expect("hazard rgb8 image");
-        let p_clean = clean_buf.as_slice()[px_idx];
-        let p_haz = haz_buf.as_slice()[px_idx];
-        assert!(
-            p_haz.r > p_clean.r.saturating_add(120),
-            "spatial hazard cell must strongly tint radar red even with zero object markers: clean={p_clean:?} haz={p_haz:?}"
-        );
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let px_idx = map_pixels(scale)
+                .iter()
+                .position(
+                    |sample| matches!(sample, Some((idx, _)) if usize::from(*idx) == target_cell),
+                )
+                .expect("target polar cell must map to at least one radar pixel");
+            let clean_buf = clean
+                .polar_image(scale)
+                .to_rgb8()
+                .expect("clean rgb8 image");
+            let haz_buf = haz.polar_image(scale).to_rgb8().expect("hazard rgb8 image");
+            let p_clean = clean_buf.as_slice()[px_idx];
+            let p_haz = haz_buf.as_slice()[px_idx];
+            assert!(
+                p_haz.r > p_clean.r.saturating_add(120),
+                "spatial hazard cell must strongly tint radar red even with zero object markers ({scale:?}): clean={p_clean:?} haz={p_haz:?}"
+            );
+        }
     }
 
     #[test]
     fn polar_image_draws_teal_exit_door_above_overlapping_goal_arrow() {
-        assert_eq!(polar_marker_legend(CreatureTask::ClockDuck).0, "Door");
-        assert_eq!(polar_marker_legend(CreatureTask::ClockCrow).0, "Exit");
-        assert_eq!(polar_marker_legend(CreatureTask::Spaceling).0, "Target");
-        assert_eq!(polar_marker_legend(CreatureTask::ClockTank).0, "Haz");
-        assert_eq!(polar_marker_legend(CreatureTask::SpacewarsShip).0, "Haz");
-        assert_eq!(polar_marker_legend(CreatureTask::NesSmb).0, "Haz");
-
         let make_decision = |pos: Vec2, with_exit: bool| Decision {
             task: CreatureTask::ClockDuck,
             tick: 0,
@@ -1551,9 +1912,12 @@ mod tests {
             ray_hits: [0; RAY_COUNT],
             objects: if with_exit {
                 vec![RadarObject {
-                    kind: RadarObjectKind::Exit,
+                    kind: RadarObjectKind::Target,
                     local_pos: pos,
                     local_vel: Vec2::ZERO,
+                    world_vel: Vec2::ZERO,
+                    radius: 0.024,
+                    hazard_radius: 0.0,
                 }]
             } else {
                 Vec::new()
@@ -1565,36 +1929,366 @@ mod tests {
 
         // Verify both full-resolution visibility AND survival under nearest-neighbor
         // downscaling across 800×480 (~76 px radar) and 1280×720 (~134 px radar)
-        // for neighboring close-range exit positions.
-        for dx_px in 0..4_i32 {
-            for dy_px in 0..4_i32 {
-                let pos = Vec2::new(0.08 + dx_px as f32 / RADIUS, 0.06 + dy_px as f32 / RADIUS);
-                let with_exit = make_decision(pos, true).polar_image().to_rgb8().unwrap();
-                let without_exit = make_decision(pos, false).polar_image().to_rgb8().unwrap();
-                let teal_count = with_exit.as_slice().iter().filter(|&&p| p == teal).count();
-                assert!(
-                    teal_count >= 24 && with_exit.as_slice().contains(&core),
-                    "source marker missing at offset ({dx_px},{dy_px}): teal_count={teal_count}"
-                );
-                for dst_side in [76_usize, 112_usize, 134_usize] {
-                    let mut visible_teal = 0usize;
-                    for sy in 0..dst_side {
-                        let src_y = (sy * SIDE) / dst_side;
-                        for sx in 0..dst_side {
-                            let src_x = (sx * SIDE) / dst_side;
-                            let idx = src_y * SIDE + src_x;
-                            let p = with_exit.as_slice()[idx];
-                            if (p == teal || p == core) && without_exit.as_slice()[idx] != p {
-                                visible_teal += 1;
+        // for neighboring close-range exit positions in both Log and Linear modes.
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            for dx_px in 0..4_i32 {
+                for dy_px in 0..4_i32 {
+                    let pos = Vec2::new(0.08 + dx_px as f32 / RADIUS, 0.06 + dy_px as f32 / RADIUS);
+                    let with_exit = make_decision(pos, true)
+                        .polar_image(scale)
+                        .to_rgb8()
+                        .unwrap();
+                    let without_exit = make_decision(pos, false)
+                        .polar_image(scale)
+                        .to_rgb8()
+                        .unwrap();
+                    let teal_count = with_exit.as_slice().iter().filter(|&&p| p == teal).count();
+                    assert!(
+                        teal_count >= 24 && with_exit.as_slice().contains(&core),
+                        "source marker missing at ({dx_px},{dy_px}) {scale:?}: teal_count={teal_count}"
+                    );
+                    for dst_side in [76_usize, 112_usize, 134_usize] {
+                        let mut visible_teal = 0usize;
+                        for sy in 0..dst_side {
+                            let src_y = (sy * SIDE) / dst_side;
+                            for sx in 0..dst_side {
+                                let src_x = (sx * SIDE) / dst_side;
+                                let idx = src_y * SIDE + src_x;
+                                let p = with_exit.as_slice()[idx];
+                                if (p == teal || p == core) && without_exit.as_slice()[idx] != p {
+                                    visible_teal += 1;
+                                }
                             }
                         }
+                        assert!(
+                            visible_teal >= 1,
+                            "teal exit marker vanished at {dst_side}px downscale for ({dx_px},{dy_px}) {scale:?}"
+                        );
                     }
-                    assert!(
-                        visible_teal >= 1,
-                        "teal exit marker vanished at {dst_side}px downscale for offset ({dx_px},{dy_px})"
-                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn polar_image_renders_generic_radii_hazard_halos_and_moving_solids() {
+        let decision = Decision {
+            task: CreatureTask::SpacewarsShip,
+            tick: 0,
+            action_count: 6,
+            outputs: [0.0; MAX_ACTIONS],
+            prev_state: C3State::default(),
+            hidden: [0.0; RECURRENT_UNITS],
+            gate: [0.0; RECURRENT_UNITS],
+            action: CreatureAction::Creature(CreatureControls::default()),
+            applied: CreatureControls::default(),
+            jump_rising: false,
+            fire_rising: false,
+            grounded: false,
+            ledge_attached: false,
+            waypoints: 0,
+            velocity: Vec2::ZERO,
+            contributions: [[0.0; RECURRENT_UNITS]; MAX_ACTIONS],
+            biases: [0.0; MAX_ACTIONS],
+            attribution: None,
+            cells: vec![0_u8; 1472].into_boxed_slice(),
+            ray_hits: [0; RAY_COUNT],
+            objects: vec![
+                // Large planet rendered as hollow violet ring + diamond.
+                RadarObject {
+                    kind: RadarObjectKind::Item,
+                    local_pos: Vec2::new(-0.45, 0.30),
+                    local_vel: Vec2::ZERO,
+                    world_vel: Vec2::ZERO,
+                    radius: 0.18,
+                    hazard_radius: 0.0,
+                },
+                // Hazard with explicit outer hazard_radius halo.
+                RadarObject {
+                    kind: RadarObjectKind::Hazard,
+                    local_pos: Vec2::new(0.45, 0.25),
+                    local_vel: Vec2::new(-0.2, 0.0),
+                    world_vel: Vec2::new(-0.2, 0.0),
+                    radius: 0.04,
+                    hazard_radius: 0.18,
+                },
+                // Compact / moving neutral solid (`OtherSolid`) rendered in slate.
+                RadarObject {
+                    kind: RadarObjectKind::Solid,
+                    local_pos: Vec2::new(0.0, -0.35),
+                    local_vel: Vec2::new(0.25, 0.0),
+                    world_vel: Vec2::new(0.25, 0.0),
+                    radius: 0.04,
+                    hazard_radius: 0.0,
+                },
+                // Moving landmark to verify velocity ticks survive downscaling.
+                RadarObject {
+                    kind: RadarObjectKind::Landmark,
+                    local_pos: Vec2::new(-0.35, -0.25),
+                    local_vel: Vec2::new(0.10, 0.0),
+                    world_vel: Vec2::new(0.10, 0.0),
+                    radius: 0.02,
+                    hazard_radius: 0.0,
+                },
+            ],
+            goal: Vec2::ZERO,
+        };
+        let count_downscaled = |buf: &[Rgb8Pixel], dst_side: usize, target: Rgb8Pixel| -> usize {
+            let mut hits = 0;
+            for sy in 0..dst_side {
+                let src_y = (sy * SIDE) / dst_side;
+                for sx in 0..dst_side {
+                    let src_x = (sx * SIDE) / dst_side;
+                    if buf[src_y * SIDE + src_x] == target {
+                        hits += 1;
+                    }
+                }
+            }
+            hits
+        };
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let img = decision.polar_image(scale).to_rgb8().expect("rgb8 radar");
+            let buf = img.as_slice();
+            let violet = Rgb8Pixel::new(212, 130, 255);
+            let halo = Rgb8Pixel::new(204, 62, 62);
+            let solid = Rgb8Pixel::new(138, 168, 192);
+            let haz_vel = Rgb8Pixel::new(255, 148, 102);
+            let landmark_vel = Rgb8Pixel::new(152, 245, 192);
+            let solid_vel = Rgb8Pixel::new(175, 200, 220);
+            let violet_count = buf.iter().filter(|&&p| p == violet).count();
+            let halo_count = buf.iter().filter(|&&p| p == halo).count();
+            let solid_count = buf.iter().filter(|&&p| p == solid).count();
+            assert!(
+                violet_count > 30,
+                "large Planet/Item must render a hollow violet ring ({scale:?}: violet_count={violet_count})"
+            );
+            assert!(
+                halo_count > 20,
+                "hazard_radius must render a crimson danger halo ({scale:?}: halo_count={halo_count})"
+            );
+            assert!(
+                solid_count >= 9,
+                "moving/compact OtherSolid must render in slate ({scale:?}: solid_count={solid_count})"
+            );
+            for (name, rgb) in [
+                ("hazard vel tick", haz_vel),
+                ("landmark vel tick", landmark_vel),
+                ("solid vel tick", solid_vel),
+            ] {
+                let raw = buf.iter().filter(|&&p| p == rgb).count();
+                let compact = count_downscaled(buf, 79, rgb);
+                assert!(
+                    raw >= 10 && compact >= 1,
+                    "{name} must stay visible outside marker and survive 79px downscale ({scale:?}: raw={raw}, compact={compact})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn polar_image_projects_centered_enclosing_partial_and_out_of_range_circles_accurately() {
+        let make_single = |local_pos: Vec2, radius: f32| Decision {
+            task: CreatureTask::SpacewarsShip,
+            tick: 0,
+            action_count: 6,
+            outputs: [0.0; MAX_ACTIONS],
+            prev_state: C3State::default(),
+            hidden: [0.0; RECURRENT_UNITS],
+            gate: [0.0; RECURRENT_UNITS],
+            action: CreatureAction::Creature(CreatureControls::default()),
+            applied: CreatureControls::default(),
+            jump_rising: false,
+            fire_rising: false,
+            grounded: false,
+            ledge_attached: false,
+            waypoints: 0,
+            velocity: Vec2::ZERO,
+            contributions: [[0.0; RECURRENT_UNITS]; MAX_ACTIONS],
+            biases: [0.0; MAX_ACTIONS],
+            attribution: None,
+            cells: vec![0_u8; 1472].into_boxed_slice(),
+            ray_hits: [0; RAY_COUNT],
+            objects: vec![RadarObject {
+                kind: RadarObjectKind::Item,
+                local_pos,
+                local_vel: Vec2::ZERO,
+                world_vel: Vec2::ZERO,
+                radius,
+                hazard_radius: 0.0,
+            }],
+            goal: Vec2::ZERO,
+        };
+        let violet = Rgb8Pixel::new(212, 130, 255);
+        let ring_coords = |d: &Decision, scale: PolarScale| -> Vec<(i32, i32)> {
+            let img = d.polar_image(scale).to_rgb8().unwrap();
+            img.as_slice()
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, &p)| {
+                    (p == violet).then_some(((idx % SIDE) as i32, (idx / SIDE) as i32))
+                })
+                .collect()
+        };
+
+        // 1. Enclosing object (matching ShipLanding seed 37: d = 0.21577, r = 0.24277):
+        //    the circle encloses the observer so its top arc MUST appear above CENTER.
+        let enclosing = make_single(Vec2::new(0.0, -0.21577), 0.24277);
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let pts = ring_coords(&enclosing, scale);
+            let min_y = pts.iter().map(|&(_, y)| y).min().unwrap();
+            let max_y = pts.iter().map(|&(_, y)| y).max().unwrap();
+            let expected_top = CENTER - project_frac(0.24277 - 0.21577, scale) * RADIUS;
+            let expected_bot = CENTER + project_frac(0.24277 + 0.21577, scale) * RADIUS;
+            assert!(
+                (min_y as f32 - expected_top).abs() <= 2.5,
+                "enclosing top boundary mismatch ({scale:?}): min_y={min_y} expected={expected_top:.1}"
+            );
+            assert!(
+                (max_y as f32 - expected_bot).abs() <= 2.5,
+                "enclosing bottom boundary mismatch ({scale:?}): max_y={max_y} expected={expected_bot:.1}"
+            );
+        }
+
+        // 2. Centered object (`d = 0, r = 0.2`): must render at full projected radius in Log and Linear.
+        let centered = make_single(Vec2::ZERO, 0.2);
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let pts = ring_coords(&centered, scale);
+            let max_r = pts
+                .iter()
+                .map(|&(x, y)| Vec2::new(x as f32 - CENTER, y as f32 - CENTER).length())
+                .fold(0.0_f32, f32::max);
+            let expected_r = project_frac(0.2, scale) * RADIUS;
+            assert!(
+                (max_r - expected_r).abs() <= 2.5,
+                "centered ring radius mismatch ({scale:?}): max_r={max_r:.1} expected={expected_r:.1}"
+            );
+        }
+
+        // 3. Partially visible horizon-crossing object (`d = 1.1, r = 0.3`): draws its visible arc inside `|p| <= 1`.
+        let partial = make_single(Vec2::new(1.1, 0.0), 0.3);
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let pts = ring_coords(&partial, scale);
+            let min_x = pts.iter().map(|&(x, _)| x).min().unwrap();
+            let expected_x = CENTER + project_frac(0.8, scale) * RADIUS;
+            assert!(
+                (min_x as f32 - expected_x).abs() <= 2.5,
+                "horizon-crossing inner arc mismatch ({scale:?}): min_x={min_x} expected={expected_x:.1}"
+            );
+        }
+
+        // 4. Wholly out-of-range object (`d = 1.5, r = 0.2`): center diamond clamps to rim,
+        //    ZERO bogus inward ring extends into the radar interior.
+        let out_of_range = make_single(Vec2::new(1.5, 0.0), 0.2);
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let pts = ring_coords(&out_of_range, scale);
+            assert!(
+                pts.len() <= 13,
+                "out-of-range object must only plot its rim diamond, not a bogus ring ({scale:?}: {} px)",
+                pts.len()
+            );
+            assert!(
+                pts.iter().all(|&(x, _)| x as f32 >= CENTER + RADIUS - 3.0),
+                "out-of-range object must not leak pixels inward ({scale:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn polar_image_sparse_rays_survive_compact_downscale_and_dogfight_suppresses_goal_stub() {
+        // Sparse ray cluster (~12 adjacent rays along a surface) must survive 800×480 (~79 px) downscaling.
+        let mut ray_hits = [0_u8; RAY_COUNT];
+        for hit in &mut ray_hits[24..36] {
+            *hit = 70;
+        }
+        let decision = Decision {
+            task: CreatureTask::SpacewarsShip,
+            tick: 0,
+            action_count: 6,
+            outputs: [0.0; MAX_ACTIONS],
+            prev_state: C3State::default(),
+            hidden: [0.0; RECURRENT_UNITS],
+            gate: [0.0; RECURRENT_UNITS],
+            action: CreatureAction::Creature(CreatureControls::default()),
+            applied: CreatureControls::default(),
+            jump_rising: false,
+            fire_rising: false,
+            grounded: false,
+            ledge_attached: false,
+            waypoints: 0,
+            velocity: Vec2::ZERO,
+            contributions: [[0.0; RECURRENT_UNITS]; MAX_ACTIONS],
+            biases: [0.0; MAX_ACTIONS],
+            attribution: None,
+            cells: vec![0_u8; 1472].into_boxed_slice(),
+            ray_hits,
+            objects: Vec::new(),
+            goal: Vec2::ZERO,
+        };
+        let cyan = Rgb8Pixel::new(138, 236, 252);
+        for scale in [PolarScale::Log, PolarScale::Linear] {
+            let img = decision.polar_image(scale).to_rgb8().unwrap();
+            let buf = img.as_slice();
+            let mut survived = 0usize;
+            for sy in 0..79_usize {
+                let src_y = (sy * SIDE) / 79;
+                for sx in 0..79_usize {
+                    let src_x = (sx * SIDE) / 79;
+                    if buf[src_y * SIDE + src_x] == cyan {
+                        survived += 1;
+                    }
+                }
+            }
+            assert!(
+                survived >= 3,
+                "sparse depth rays must survive 79px downscale ({scale:?}: survived={survived})"
+            );
+        }
+
+        // Combat-only SpacewarsShip (`has_nav_goal == false`) must suppress the false gold goal stub.
+        use engine_agent::creature_task::{CreatureCase, EpisodeDriver};
+        use engine_common::SpacewarsShipCoursePattern;
+        use engine_common::brain_controls::BrainBinding;
+        use scenario_spacewars::surface_sortie::ship_training::ShipCase;
+
+        let case = CreatureCase::SpacewarsShip(ShipCase::seeded(
+            37,
+            SpacewarsShipCoursePattern::ShipDogfight,
+            false,
+        ));
+        let mut episode = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+        let sensor = episode.shared_sensor().unwrap();
+        let genome = C3Genome::random_for_binding(37, 0, BrainBinding::ship());
+        let mut state = C3State::default();
+        while !episode.controls_active()
+            || !episode
+                .progress()
+                .tick
+                .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            assert!(episode.step(Default::default()).outcome.is_none());
+        }
+        let tick = episode.progress().tick;
+        let dogfight = Decision::read(
+            &episode,
+            &sensor,
+            &genome,
+            &mut state,
+            C3Lesion::None,
+            tick,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            dogfight.goal,
+            Vec2::ZERO,
+            "combat-only SpacewarsShip must suppress the COM-offset goal stub"
+        );
+        let gold = Rgb8Pixel::new(255, 193, 89);
+        let img = dogfight.polar_image(PolarScale::Log).to_rgb8().unwrap();
+        assert!(
+            !img.as_slice().contains(&gold),
+            "combat-only SpacewarsShip radar must not draw any false gold goal pixels"
+        );
     }
 }
