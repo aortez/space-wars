@@ -409,6 +409,7 @@ pub fn flight_actions(action: FlightAction, owner: PlayerId) -> [Action; 3] {
             primary_held: false,
             brake_held: false,
             interact_held: false,
+            claim_held: false,
         }
         .encode(owner),
         SurfaceFlightAction {
@@ -708,6 +709,7 @@ mod tests {
                     primary_held: false,
                     brake_held: false,
                     interact_held: false,
+                    claim_held: false,
                 }
             ))
         );

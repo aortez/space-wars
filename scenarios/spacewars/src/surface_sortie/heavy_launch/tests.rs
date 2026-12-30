@@ -1845,11 +1845,33 @@ fn planetary_start_foundry_smelts_ore_into_operational_base_minerals() {
     }
     assert!(state.heavy_launch(0).unwrap().foundry.unwrap().anchored);
 
-    // Stand still on the homeworld long enough to raise seat 0's flag and
-    // complete its planetary base (`3 s` claim + `1 s` base build + settle).
+    // Step just off the left edge of the anchored foundry onto solid bedrock,
+    // hold claim to raise seat 0's flag, and wait for its planetary base while
+    // staying within induction reach of the hearth.
+    let foundry_id = state.world.terrain.heavy_launch(0).unwrap().ids.foundry;
+    for _ in 0..80 {
+        let on_rock = state
+            .spaceling_snapshot(0)
+            .is_some_and(|s| s.support.is_some_and(|c| c.collider.entity != foundry_id));
+        if on_rock {
+            break;
+        }
+        let actions = [SurfaceSortieAction {
+            horizontal: -0.5,
+            ..Default::default()
+        }
+        .encode(PlayerId::PLAYER_1)];
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+    }
     let mut operational = false;
     for _ in 0..1_800 {
-        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        let claim_held = state.committed_owner(home) != Some(PlayerId::PLAYER_1);
+        let actions = [SurfaceSortieAction {
+            claim_held,
+            ..Default::default()
+        }
+        .encode(PlayerId::PLAYER_1)];
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
         if state
             .base_project(home)
             .is_some_and(|p| p.phase == crate::surface_sortie::BasePhase::Operational)
@@ -1995,8 +2017,13 @@ fn planetary_start_anchored_foundry_doubles_ship_rebuild_speed_until_unbolted() 
         .encode(PlayerId::PLAYER_1)];
         SurfaceSortieScenario::step(&mut base_state, &actions, STEP);
     }
+    let claim = [SurfaceSortieAction {
+        claim_held: true,
+        ..Default::default()
+    }
+    .encode(PlayerId::PLAYER_1)];
     for _ in 0..300 {
-        SurfaceSortieScenario::step(&mut base_state, &stop, STEP);
+        SurfaceSortieScenario::step(&mut base_state, &claim, STEP);
         if base_state.committed_owner(home) == Some(PlayerId::PLAYER_1) {
             break;
         }
@@ -3499,16 +3526,26 @@ fn planetary_start_multi_planet_forward_outpost_deploys_mines_fortifies_and_fire
         state.forward_outpost_deploy_observation(0).is_none(),
         "cannot deploy Forward Foundry on an unclaimed planet"
     );
-    // Stand steady on Planet 1 to let the starship settle Landed on its real
-    // rear gear AND earn the real physical flag claim (~3 s).
+    // Stand steady on Planet 1 and hold the flag button to let the starship
+    // settle Landed on its real rear gear AND earn the real physical flag claim (~3 s).
+    let claim_p1 = [SurfaceSortieAction {
+        claim_held: true,
+        ..Default::default()
+    }
+    .encode(PlayerId::PLAYER_1)];
     for _ in 0..320 {
-        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        SurfaceSortieScenario::step(&mut state, &claim_p1, STEP);
         if state.committed_owner(planet1) == Some(PlayerId::PLAYER_1)
             && state.pilots[0].landing.phase == LandingPhase::Landed
         {
             break;
         }
     }
+    SurfaceSortieScenario::step(
+        &mut state,
+        &[SurfaceSortieAction::default().encode(PlayerId::PLAYER_1)],
+        STEP,
+    );
     assert_eq!(
         state.committed_owner(planet1),
         Some(PlayerId::PLAYER_1),
@@ -3846,4 +3883,71 @@ fn planetary_start_multi_planet_forward_outpost_deploys_mines_fortifies_and_fire
         fired,
         "forward outpost DefenseTurret on Planet 1 must fire real anti-air flak rounds at hostile ship"
     );
+}
+
+#[test]
+fn planetary_start_bot_deliberately_claims_homeworld_and_idle_pauses_never_raise_flags() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+    let home0 = state.world.terrain.heavy_launch(0).unwrap().planet;
+
+    // Standing idle or walking/pausing on bare rock without holding claim_held
+    // must never start raising a flag accidentally.
+    let mut idle_state = state.clone();
+    for _ in 0..80 {
+        SurfaceSortieScenario::step(
+            &mut idle_state,
+            &[SurfaceSortieAction {
+                horizontal: -0.6,
+                ..Default::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+            STEP,
+        );
+    }
+    for _ in 0..240 {
+        SurfaceSortieScenario::step(&mut idle_state, &[], STEP);
+    }
+    let idle_claim = idle_state.claim_observation(home0, 0).unwrap();
+    assert_eq!(idle_claim.owner, None);
+    assert!(idle_claim.flag.is_none());
+    assert_eq!(idle_claim.progress, 0.0);
+    assert!(matches!(
+        idle_claim.status,
+        PlanetClaimStatus::Ready | PlanetClaimStatus::NeedSettle
+    ));
+
+    // Autonomous FoundryLauncher anchors foundry + sills, explicitly enters
+    // ClaimHomeworld, plants the homeworld flag cleanly onto solid bedrock,
+    // and keeps that flag intact through the first quarry mining pass.
+    let mut launcher = state
+        .foundry_controller_for(0)
+        .expect("seat 0 foundry launcher");
+    let mut saw_claim_stage = false;
+    let mut mined_after_claim = false;
+    for _ in 0..1_800 {
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if launcher.stage() == FoundryStage::ClaimHomeworld {
+            saw_claim_stage = true;
+        }
+        if matches!(launcher.stage(), FoundryStage::FeedFoundryFor(_)) {
+            mined_after_claim = true;
+            break;
+        }
+    }
+    assert!(
+        saw_claim_stage,
+        "FoundryLauncher must deliberately enter ClaimHomeworld at match start"
+    );
+    assert!(
+        mined_after_claim,
+        "FoundryLauncher must proceed cleanly from ClaimHomeworld into quarry mining: stage={:?}",
+        launcher.stage()
+    );
+    let claimed = state.claim_observation(home0, 0).unwrap();
+    assert_eq!(claimed.owner, Some(PlayerId::PLAYER_1));
+    assert!(claimed.flag.is_some());
 }

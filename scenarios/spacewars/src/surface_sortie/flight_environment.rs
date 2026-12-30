@@ -420,6 +420,7 @@ impl FlightEnvironment {
                     primary_held: false,
                     brake_held: false,
                     interact_held: false,
+                    claim_held: false,
                 }
                 .encode(PlayerId::PLAYER_1),
                 SurfaceFlightAction {

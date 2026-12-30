@@ -240,6 +240,8 @@ pub struct SurfaceSortieAction {
     pub interact_held: bool,
     /// Brake aboard. A fresh press on foot grips, releases or picks up a seed.
     pub brake_held: bool,
+    /// Hold on foot to plant/raise your planet flag or haul down a rival's.
+    pub claim_held: bool,
 }
 
 impl SurfaceSortieAction {
@@ -251,6 +253,7 @@ impl SurfaceSortieAction {
             self.brake_held as u8,
         ]);
         payload.push(player.index() as u8);
+        payload.push(self.claim_held as u8);
         Action::scenario(CONTROL_V2, payload)
     }
 
@@ -262,7 +265,10 @@ impl SurfaceSortieAction {
         else {
             return None;
         };
-        if payload.len() != 8 || payload[4..7].iter().any(|&value| value > 1) {
+        if !matches!(payload.len(), 8 | 9)
+            || payload[4..7].iter().any(|&value| value > 1)
+            || payload.get(8).is_some_and(|&value| value > 1)
+        {
             return None;
         }
         let horizontal = f32::from_le_bytes(payload[..4].try_into().ok()?);
@@ -274,6 +280,7 @@ impl SurfaceSortieAction {
                 primary_held: payload[4] != 0,
                 interact_held: payload[5] != 0,
                 brake_held: payload[6] != 0,
+                claim_held: payload.get(8).is_some_and(|&value| value != 0),
             },
         ))
     }
@@ -1464,6 +1471,7 @@ impl Scenario for SurfaceSortieScenario {
             state.update_construction(match_dt);
             return result;
         }
+        let claim_held = effective_inputs.map(|input| input.claim_held);
         for (player, (before, effective)) in samples.into_iter().zip(effective_inputs).enumerate() {
             let Some(before) = before else { continue };
             let pilot = &mut state.pilots[player];
@@ -1491,7 +1499,7 @@ impl Scenario for SurfaceSortieScenario {
         }
         // Resolve all claimants together, then service each eligible vehicle once.
         state.update_outpost(Duration::from_secs_f32(dt));
-        state.update_planet_claims(match_dt);
+        state.update_planet_claims(match_dt, claim_held);
         state.update_recovery(Duration::from_secs_f32(dt));
         state.spawn_mined_isru_ore();
         state.update_mining();

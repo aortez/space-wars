@@ -483,6 +483,7 @@ pub(crate) enum GameKey {
     TerrainDrill,
     TerrainTool,
     TerrainView,
+    SurfaceClaim,
     P1Wing,
     P1Thrust,
     P1Brake,
@@ -797,6 +798,13 @@ impl ClientInput {
             || (arrows && self.is_pressed(GameKey::NesLeft));
         let right = (local_keyboard && self.is_pressed(keys.turn_right))
             || (arrows && self.is_pressed(GameKey::NesRight));
+        let claim_key = if player == 0 {
+            GameKey::SurfaceClaim
+        } else {
+            GameKey::P2ZoomIn
+        };
+        let pads = self.gamepads.borrow();
+        let pad = pads.seat(player).filter(|pad| pad.connected);
         SurfaceSortieAction {
             horizontal: if left || right {
                 f32::from(right) - f32::from(left)
@@ -810,11 +818,9 @@ impl ClientInput {
             interact_held: interact || (local_keyboard && self.is_pressed(keys.reverse)),
             brake_held: (local_keyboard && self.is_pressed(keys.brake))
                 || (arrows && mode == SurfaceKeys::Standard && self.is_pressed(GameKey::NesDown))
-                || self
-                    .gamepads
-                    .borrow()
-                    .seat(player)
-                    .is_some_and(|pad| pad.connected && pad.dpad_down),
+                || pad.is_some_and(|pad| pad.dpad_down),
+            claim_held: (local_keyboard && self.is_pressed(claim_key))
+                || pad.is_some_and(|pad| pad.dpad_up),
         }
     }
 
@@ -2845,6 +2851,7 @@ fn game_key_from_key_code(code: KeyCode) -> Option<GameKey> {
         KeyCode::ShiftLeft => Some(GameKey::ClockRunLeft),
         KeyCode::ShiftRight => Some(GameKey::ClockRunRight),
         KeyCode::KeyE => Some(GameKey::TerrainDrill),
+        KeyCode::KeyF => Some(GameKey::SurfaceClaim),
         KeyCode::KeyT => Some(GameKey::TerrainTool),
         KeyCode::KeyV => Some(GameKey::TerrainView),
         KeyCode::KeyJ => Some(GameKey::P1Wing),
@@ -4030,6 +4037,106 @@ mod tests {
         assert_eq!(
             history.recent.back().unwrap().contact,
             Some(BodyId::Planet(planet.index()))
+        );
+    }
+
+    #[test]
+    fn surface_claim_maps_f_insert_and_dpad_up_per_seat() {
+        assert_eq!(
+            game_key_from_key_code(KeyCode::KeyF),
+            Some(GameKey::SurfaceClaim)
+        );
+        assert_eq!(
+            game_key_from_key_code(KeyCode::Insert),
+            Some(GameKey::P2ZoomIn)
+        );
+
+        let gamepads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&gamepads));
+
+        assert!(
+            !input
+                .surface_pilot_input(0, SurfaceKeys::Standard)
+                .claim_held
+        );
+        assert!(
+            !input
+                .surface_pilot_input(1, SurfaceKeys::Standard)
+                .claim_held
+        );
+
+        input.press(GameKey::SurfaceClaim);
+        assert!(
+            input
+                .surface_pilot_input(0, SurfaceKeys::Standard)
+                .claim_held
+        );
+        assert!(
+            !input
+                .surface_pilot_input(1, SurfaceKeys::Standard)
+                .claim_held
+        );
+        input.release(GameKey::SurfaceClaim);
+
+        input.press(GameKey::P2ZoomIn);
+        assert!(
+            !input
+                .surface_pilot_input(0, SurfaceKeys::Standard)
+                .claim_held
+        );
+        assert!(
+            input
+                .surface_pilot_input(1, SurfaceKeys::Standard)
+                .claim_held
+        );
+        input.release(GameKey::P2ZoomIn);
+
+        gamepads.borrow_mut().set_seat(
+            0,
+            GamepadSeatInput {
+                connected: true,
+                dpad_up: true,
+                ..GamepadSeatInput::default()
+            },
+        );
+        assert!(
+            input
+                .surface_pilot_input(0, SurfaceKeys::Standard)
+                .claim_held
+        );
+        assert!(
+            !input
+                .surface_pilot_input(1, SurfaceKeys::Standard)
+                .claim_held
+        );
+
+        // Remote seats read their own gamepad override and never leak local keyboard.
+        gamepads.borrow_mut().set_remote_override(
+            1,
+            Some(GamepadSeatInput {
+                connected: true,
+                dpad_up: false,
+                ..GamepadSeatInput::default()
+            }),
+        );
+        input.press(GameKey::P2ZoomIn);
+        assert!(
+            !input
+                .surface_pilot_input(1, SurfaceKeys::Standard)
+                .claim_held
+        );
+        gamepads.borrow_mut().set_remote_override(
+            1,
+            Some(GamepadSeatInput {
+                connected: true,
+                dpad_up: true,
+                ..GamepadSeatInput::default()
+            }),
+        );
+        assert!(
+            input
+                .surface_pilot_input(1, SurfaceKeys::Standard)
+                .claim_held
         );
     }
 }

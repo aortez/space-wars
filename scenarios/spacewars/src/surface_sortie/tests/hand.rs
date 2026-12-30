@@ -312,8 +312,27 @@ fn the_same_beam_works_in_a_match_without_the_practice_mode() {
     idle(&mut s, 59);
     assert!(s.pilot_observation(0, None).ship_transfer_ready());
     // The nearby beam must leave room for both the claim and boarding prompts.
+    assert_eq!(s.player_hud(0).prompt.unwrap().title, "Claim this planet");
+    for _ in 0..30 {
+        tick(
+            &mut s,
+            SurfaceSortieAction {
+                claim_held: true,
+                ..Default::default()
+            },
+        );
+    }
     assert_eq!(s.player_hud(0).prompt.unwrap().title, "Raising your flag");
-    idle(&mut s, 180);
+    for _ in 0..180 {
+        tick(
+            &mut s,
+            SurfaceSortieAction {
+                claim_held: true,
+                ..Default::default()
+            },
+        );
+    }
+    idle(&mut s, 1);
     assert!(matches!(s.hand(0), Some(SurfaceHand::Reachable { .. })));
     assert_eq!(s.player_hud(0).prompt.unwrap().title, "At your hatch");
     press(&mut s, false, 0., true, 1);
@@ -652,12 +671,25 @@ fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
 fn an_interrupted_fetch_clears_a_jammed_hatch_before_boarding() {
     let mut state = SurfaceSortieScenario::init_material_match(42);
     SurfaceSortieScenario::prepare_hatch_trial(&mut state, HatchTrial::Jammed).unwrap();
-    // A slight change in the resting angle can make the log catch.
-    // Require both maneuvers across the starts. The two-tick case in
-    // particular can go either way on different math libraries.
-    let lifted = [0, 2, 60].map(|delay| {
+    // Open ground lets the pilot push the log aside (`false`); once a Base
+    // scaffold stands behind the log after claiming the planet, the log
+    // catches and forces a clearance lift (`true`).
+    let lifted = [0, 2, 185].map(|delay| {
         let mut trial = state.clone();
-        idle(&mut trial, delay);
+        if delay >= 180 {
+            for _ in 0..delay {
+                tick(
+                    &mut trial,
+                    SurfaceSortieAction {
+                        claim_held: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            idle(&mut trial, 1);
+        } else {
+            idle(&mut trial, delay);
+        }
         interrupted_fetch(trial)
     });
     assert!(lifted.contains(&false), "no push alone: {lifted:?}");

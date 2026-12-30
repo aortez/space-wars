@@ -920,14 +920,24 @@ fn forward_outpost_builder_salvages_battlefield_wreck_to_forge_defense_turret_wi
     );
 
     // Earn real flag claim + ship Landed state (~3 s).
+    let claim_p1 = [SurfaceSortieAction {
+        claim_held: true,
+        ..Default::default()
+    }
+    .encode(PlayerId::PLAYER_1)];
     for _ in 0..320 {
-        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        SurfaceSortieScenario::step(&mut state, &claim_p1, STEP);
         if state.committed_owner(planet1) == Some(PlayerId::PLAYER_1)
             && state.pilots[0].landing.phase == LandingPhase::Landed
         {
             break;
         }
     }
+    SurfaceSortieScenario::step(
+        &mut state,
+        &[SurfaceSortieAction::default().encode(PlayerId::PLAYER_1)],
+        STEP,
+    );
     assert_eq!(state.committed_owner(planet1), Some(PlayerId::PLAYER_1));
     assert_eq!(state.pilots[0].landing.phase, LandingPhase::Landed);
 

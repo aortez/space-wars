@@ -722,6 +722,7 @@ impl SurfaceSortieState {
             || mining
             || input.brake_held
             || input.interact_held
+            || input.claim_held
             || input.primary_held
             || tool == fire
         {

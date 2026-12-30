@@ -426,6 +426,7 @@ impl MaterialMissionPilot {
                             primary_held: jink_err.abs() < 0.65,
                             brake_held: inward_speed > 10.0,
                             interact_held: false,
+                            claim_held: false,
                         },
                         ..Default::default()
                     },
@@ -493,6 +494,7 @@ impl MaterialMissionPilot {
                         primary_held: false,
                         brake_held: brake,
                         interact_held: false,
+                        claim_held: false,
                     },
                     ..Default::default()
                 },

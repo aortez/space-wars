@@ -26,6 +26,7 @@ const NEUTRAL: SurfaceSortieAction = SurfaceSortieAction {
     primary_held: false,
     interact_held: false,
     brake_held: false,
+    claim_held: false,
 };
 const INTERACT: SurfaceSortieAction = SurfaceSortieAction {
     interact_held: true,
@@ -199,7 +200,14 @@ impl Match {
             let center = frame.position + offset;
             let velocity = ground + along * speed;
             self.put(seat, center, along, velocity, frame.angular_velocity);
-            self.step([NEUTRAL; 2]);
+            let mut inputs = [NEUTRAL; 2];
+            if self.state.location(1 - seat) == PilotLocation::OnFoot
+                && self.state.pilots[1 - seat].controls_armed
+                && self.state.world.planets[index].owner_id != Some(1 - seat)
+            {
+                inputs[1 - seat].claim_held = true;
+            }
+            self.step(inputs);
             self.playing();
             each(self);
         }
@@ -280,12 +288,20 @@ fn play(seed: u64, shape: DirtMode) -> [GuardObservation; 2] {
 
     game.settle(1);
     game.transfer(1, PilotLocation::OnFoot);
+    game.idle(1);
     let mut ticks = 0;
     while game.state.world.planets[2].owner_id.is_none() {
         assert!(ticks < 600, "{:?}", game.claim(2, 1));
-        game.idle(1);
+        game.step([
+            NEUTRAL,
+            SurfaceSortieAction {
+                claim_held: true,
+                ..NEUTRAL
+            },
+        ]);
         ticks += 1;
     }
+    game.idle(1);
     assert_eq!(game.state.world.planets[2].owner_id, Some(1));
     let base = game.state.base_project(2).unwrap();
     assert_eq!(base.owner, Some(P2));

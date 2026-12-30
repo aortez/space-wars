@@ -5,6 +5,7 @@ const REST: SurfaceSortieAction = SurfaceSortieAction {
     primary_held: false,
     interact_held: false,
     brake_held: false,
+    claim_held: false,
 };
 const GRIP: SurfaceSortieAction = SurfaceSortieAction {
     brake_held: true,

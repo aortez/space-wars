@@ -610,6 +610,17 @@ impl GroundNavigationTask {
             } else {
                 GroundGoal::Survey
             };
+            if self.telemetry.destination == GroundDestination::Flag
+                && p.balanced
+                && p.supported_planet == Some(p.planet.index)
+                && p.planet.claim.as_ref().is_some_and(|c| {
+                    c.owner != Some(p.owner)
+                        && c.status
+                            != scenario_spacewars::surface_sortie::PlanetClaimStatus::ApproachFlag
+                })
+            {
+                action.claim_held = true;
+            }
             if self.telemetry.destination == GroundDestination::Hatch {
                 let since = *self.hatch_missing_since.get_or_insert(p.tick);
                 if p.tick - since > 15 * 60 {
@@ -627,11 +638,21 @@ impl GroundNavigationTask {
             {
                 0.45
             }
-            GroundDestination::Flag => p
-                .planet
-                .claim
-                .as_ref()
-                .map_or(2.8, |claim| claim.flag_interaction_range - 0.2),
+            GroundDestination::Flag => p.planet.claim.as_ref().map_or(2.8, |claim| {
+                if claim.claimant == Some(p.owner)
+                    && matches!(
+                        claim.status,
+                        scenario_spacewars::surface_sortie::PlanetClaimStatus::Lowering
+                            | scenario_spacewars::surface_sortie::PlanetClaimStatus::Raising
+                            | scenario_spacewars::surface_sortie::PlanetClaimStatus::OpposingSurfaceForces
+                            | scenario_spacewars::surface_sortie::PlanetClaimStatus::Contested
+                    )
+                {
+                    claim.flag_interaction_range
+                } else {
+                    claim.flag_interaction_range - 0.2
+                }
+            }),
             GroundDestination::Hatch => HATCH_APPROACH_RANGE,
             GroundDestination::Rebuild { .. } => 1.4,
         };
@@ -681,6 +702,21 @@ impl GroundNavigationTask {
                 // Resuming an old jump edge here repeatedly interrupts claims.
                 GroundGoal::Settle
             };
+            if self.telemetry.destination == GroundDestination::Flag
+                && matches!(
+                    self.telemetry.goal,
+                    GroundGoal::Arrived | GroundGoal::Settle
+                )
+                && p.balanced
+                && p.supported_planet == Some(p.planet.index)
+                && p.planet.claim.as_ref().is_some_and(|c| {
+                    c.owner != Some(p.owner)
+                        && c.status
+                            != scenario_spacewars::surface_sortie::PlanetClaimStatus::ApproachFlag
+                })
+            {
+                action.claim_held = true;
+            }
             if p.tick.saturating_sub(start) > 90 * 60 && self.telemetry.goal != GroundGoal::Arrived
             {
                 self.block("ground traversal exceeded ninety seconds");

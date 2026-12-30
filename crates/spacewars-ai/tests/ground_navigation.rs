@@ -574,7 +574,13 @@ fn continuous_flag_walk_slows_at_the_selected_claim_footing() {
         assert!(!action.primary_held);
         advance(&mut o, 5);
         o.flight.pilot.actor.as_mut().unwrap().position = plan.actor_position();
-        assert_eq!(task.step(&o), SurfaceSortieAction::default());
+        assert_eq!(
+            task.step(&o),
+            SurfaceSortieAction {
+                claim_held: true,
+                ..SurfaceSortieAction::default()
+            }
+        );
         assert_eq!(task.telemetry().goal, GroundGoal::Arrived);
         assert!(task.telemetry().flag_approach.unwrap().reached);
     }
@@ -584,12 +590,16 @@ fn continuous_flag_walk_slows_at_the_selected_claim_footing() {
 fn powered_planner_finishes_its_own_raise_without_walking_to_a_new_endpoint() {
     let (mut task, mut o) = raising_flag_fixture(true);
     task.set_continuous_walk(true);
+    let hold_claim = SurfaceSortieAction {
+        claim_held: true,
+        ..SurfaceSortieAction::default()
+    };
     for tick in 1..=180 {
         advance(&mut o, tick);
-        assert_eq!(task.step(&o), SurfaceSortieAction::default());
+        assert_eq!(task.step(&o), hold_claim);
         assert_eq!(task.telemetry().goal, GroundGoal::Arrived);
         let before = task.telemetry().clone();
-        assert_eq!(task.step(&o), SurfaceSortieAction::default());
+        assert_eq!(task.step(&o), hold_claim);
         assert_eq!(task.telemetry(), &before);
     }
     // Preserve the historical joint planner as the comparison policy. In this
@@ -629,7 +639,13 @@ fn live_claim_ablation_walks_to_the_endpoint_and_survives_clone_and_reset() {
     // Restoring only this rule stops at the same supported native raise.
     task.set_live_claim_stopping(true);
     advance(&mut o, 4);
-    assert_eq!(task.step(&o), SurfaceSortieAction::default());
+    assert_eq!(
+        task.step(&o),
+        SurfaceSortieAction {
+            claim_held: true,
+            ..SurfaceSortieAction::default()
+        }
+    );
     assert_eq!(task.telemetry().goal, GroundGoal::Arrived);
 }
 
@@ -639,7 +655,13 @@ fn own_raise_does_not_override_support_flag_hatch_or_task_deadline_checks() {
     for fault in 0..5 {
         let (mut task, mut o) = raising_flag_fixture(true);
         task.set_continuous_walk(true);
-        assert_eq!(task.step(&o), SurfaceSortieAction::default());
+        assert_eq!(
+            task.step(&o),
+            SurfaceSortieAction {
+                claim_held: true,
+                ..SurfaceSortieAction::default()
+            }
+        );
         advance(&mut o, if fault == 4 { 5401 } else { 2 });
         let p = &mut o.flight.pilot;
         let claim = p.planet.claim.as_mut().unwrap();
@@ -1557,7 +1579,13 @@ fn changed_destination_replans_and_destroyed_flag_returns_to_normal_claim_rules(
     claim.owner = None;
     claim.flag = None;
     advance(&mut o, 7);
-    assert_eq!(task.step(&o), SurfaceSortieAction::default());
+    assert_eq!(
+        task.step(&o),
+        SurfaceSortieAction {
+            claim_held: true,
+            ..SurfaceSortieAction::default()
+        }
+    );
     assert_eq!(task.telemetry().goal, GroundGoal::Arrived);
     assert!(task.telemetry().path.is_empty());
     assert_eq!(task.telemetry().target, None);
@@ -1662,7 +1690,13 @@ fn missing_flag_anchor_relocates_but_only_real_claim_progress_finishes_it() {
     );
     o.flight.pilot.planet.claim.as_mut().unwrap().status = PlanetClaimStatus::Raising;
     advance(&mut o, 33);
-    assert_eq!(task.step(&o), SurfaceSortieAction::default());
+    assert_eq!(
+        task.step(&o),
+        SurfaceSortieAction {
+            claim_held: true,
+            ..SurfaceSortieAction::default()
+        }
+    );
     assert_eq!(task.telemetry().goal, GroundGoal::Arrived);
     assert!(task.telemetry().claim_target.is_none());
 }
@@ -1732,7 +1766,13 @@ fn claim_footing_rejects_stale_or_unmeasured_proposals_and_leaves_contests_alone
         let mut task = GroundNavigationTask::new(context, GroundDestination::Flag);
         task.step(&o);
         advance(&mut o, 120);
-        assert_eq!(task.step(&o), SurfaceSortieAction::default());
+        assert_eq!(
+            task.step(&o),
+            SurfaceSortieAction {
+                claim_held: true,
+                ..SurfaceSortieAction::default()
+            }
+        );
         assert_eq!(task.telemetry().claim_relocations, 0);
     }
 }

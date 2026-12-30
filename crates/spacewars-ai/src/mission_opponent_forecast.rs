@@ -276,6 +276,7 @@ impl ResponseState {
                 primary_held: thrust,
                 brake_held: brake,
                 interact_held: false,
+                claim_held: false,
             },
             ..Default::default()
         }

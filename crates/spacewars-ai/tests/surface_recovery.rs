@@ -2529,7 +2529,13 @@ fn physical_return_boards_and_departs_with_replacement_only_when_needed() {
             let mut intent = if claimed {
                 task.step(&o)
             } else {
-                FlightIntent::default()
+                FlightIntent {
+                    controls: SurfaceSortieAction {
+                        claim_held: p.controls_armed,
+                        ..SurfaceSortieAction::default()
+                    },
+                    ..FlightIntent::default()
+                }
             };
             if task.telemetry().status == TaskStatus::Succeeded {
                 assert!(matches!(p.location, PilotLocation::Aboard(_)));

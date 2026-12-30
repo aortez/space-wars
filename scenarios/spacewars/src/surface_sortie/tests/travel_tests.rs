@@ -80,7 +80,16 @@ fn claiming_two_planets_and_departing_preserves_both_flags_using_only_actions() 
 
 fn local_claim(state: &mut SurfaceSortieState) {
     disembark(state);
-    idle(state, 240);
+    for _ in 0..240 {
+        tick(
+            state,
+            SurfaceSortieAction {
+                claim_held: true,
+                ..SurfaceSortieAction::default()
+            },
+        );
+    }
+    idle(state, 1);
     assert_eq!(
         state.world.planets[state.motion_observation(0).planet].owner_id,
         Some(0)
@@ -433,6 +442,7 @@ fn expedition_replays_restarts_and_claims_planets_without_site_colliders() {
     for frame in 0..650 {
         let input = SurfaceSortieAction {
             interact_held: frame == 60,
+            claim_held: frame >= 62,
             ..SurfaceSortieAction::default()
         };
         tick(&mut a, input);

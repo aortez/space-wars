@@ -51,13 +51,13 @@ pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration
     id: "spacewars",
     launcher_category: crate::client_scenarios::LauncherCategory::Main(1),
     controls_help: concat!(
-        "Pad   Left/right, A thrust/jump, Down brake/grip, B board/exit.\n",
+        "Pad   Left/right, A thrust/jump, Down brake/grip, B board/exit, Up flag.\n",
         "Hold A in air for jetpack. RB cruise, RT/LB laser/mine, X missile, Y cut size.\n",
-        "P1    A/D move, Space thrust/jump, S brake/grip, X board/exit.\n",
+        "P1    A/D move, Space thrust/jump, S brake/grip, X board/exit, F flag.\n",
         "J cruise, E laser/mine, K missile, T cut size. Aim with right stick or P1 arrows.\n",
-        "P2    Num 4/6 move, 8 thrust/jump, 5 brake/grip, 2 board/exit.\n",
+        "P2    Num 4/6 move, 8 thrust/jump, 5 brake/grip, 2 board/exit, Insert flag.\n",
         "PageDown cruise/size, End laser/mine, Home missile. Release after transfers.\n",
-        "Land on both feet. Stand 3s to claim or 8s to rebuild on owned ground.\n",
+        "Land on both feet. Hold Up / F (P2 Insert) 3s to claim or stand 8s to rebuild on owned ground.\n",
         "Enemy ground forces block claims. Bases take 30s. Walk in to heal (1 energy/HP).\n",
         "After healing, a base builds one tank for 50 minerals and 25 energy (20s).\n",
         "Board your finished tank. Left reverses, right drives forward. Release to coast.\n",
@@ -108,6 +108,7 @@ pub(super) fn strip_seat_actions(actions: &mut Vec<Action>, seat: usize) {
 
 fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
     match stage {
+        FoundryStage::ClaimHomeworld => "Claim Homeworld",
         FoundryStage::AnchorFoundry => "Anchor Foundry",
         FoundryStage::AnchorLeftSill => "Anchor Left Sill",
         FoundryStage::SalvageWreck(_) => "Salvage Wreck",

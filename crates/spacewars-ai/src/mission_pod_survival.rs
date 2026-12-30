@@ -86,6 +86,7 @@ fn pod_emergency_burn(
                 primary_held,
                 brake_held,
                 interact_held: false,
+                claim_held: false,
             },
             ..Default::default()
         },
@@ -789,6 +790,7 @@ impl MaterialMissionPilot {
                     primary_held,
                     brake_held: false,
                     interact_held: false,
+                    claim_held: false,
                 },
                 ..Default::default()
             },

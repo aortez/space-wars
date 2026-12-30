@@ -354,6 +354,7 @@ impl RulePilotV4 {
                             primary_held: solution.intent.thrust > 0.0 && !brake,
                             brake_held: brake,
                             interact_held: false,
+                            claim_held: false,
                         },
                         wings: SurfaceWingAction {
                             closed: solution.intent.wings_closed && !brake && altitude > 90.0,
@@ -457,6 +458,7 @@ impl RulePilotV4 {
                     primary_held: thrust,
                     brake_held: true,
                     interact_held: false,
+                    claim_held: false,
                 },
                 ..Default::default()
             },

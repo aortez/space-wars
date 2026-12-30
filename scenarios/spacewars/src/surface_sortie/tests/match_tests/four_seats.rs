@@ -78,6 +78,7 @@ fn compact_action_codecs_round_trip_for_all_four_seats_without_changing_two_seat
             primary_held: true,
             interact_held: false,
             brake_held: true,
+            claim_held: true,
         };
         let encoded = sortie.encode(player);
         assert_eq!(
@@ -190,6 +191,7 @@ fn two_seat_roster_matches_legacy_two_seat_match_tick_for_tick() {
                 primary_held: true,
                 interact_held: false,
                 brake_held: false,
+                claim_held: false,
             }
             .encode(PlayerId::PLAYER_1),
             SurfaceSortieAction {
@@ -197,6 +199,7 @@ fn two_seat_roster_matches_legacy_two_seat_match_tick_for_tick() {
                 primary_held: false,
                 interact_held: false,
                 brake_held: true,
+                claim_held: false,
             }
             .encode(PlayerId::PLAYER_2),
         ];
@@ -278,6 +281,7 @@ fn team_match_continues_after_first_death_and_awards_side_winner() {
                 primary_held: true,
                 interact_held: false,
                 brake_held: false,
+                claim_held: false,
             }
             .encode(PlayerId::PLAYER_1),
             SurfaceWeaponAction {
@@ -585,9 +589,18 @@ fn teammates_share_planet_claims_tanks_and_non_hostile_observations() {
     // for the other, and P1 raises Side 1's flag cleanly while P2 sees Secured.
     park_and_disembark_near(&mut state, 0, 0, 0.0);
     park_and_disembark_near(&mut state, 1, 0, 0.06);
-    for _ in 0..240 {
-        step(&mut state, &[]);
+    let claim_p1 = [SurfaceSortieAction {
+        claim_held: true,
+        ..Default::default()
     }
+    .encode(PlayerId::PLAYER_1)];
+    for _ in 0..240 {
+        step(&mut state, &claim_p1);
+    }
+    step(
+        &mut state,
+        &[SurfaceSortieAction::default().encode(PlayerId::PLAYER_1)],
+    );
     assert_eq!(state.world.planets[0].owner_id, Some(0));
     let p1_claim = state.claim_observation(0, 0).unwrap();
     let p2_claim = state.claim_observation(0, 1).unwrap();
@@ -807,6 +820,7 @@ fn headless_three_and_four_seat_matches_complete_cleanly_across_modes_and_seeds(
                             primary_held: active && (steps / 20 + seat) % 2 == 0,
                             interact_held: false,
                             brake_held: false,
+                            claim_held: false,
                         }
                         .encode(player),
                     );
@@ -885,7 +899,15 @@ fn teammates_can_enter_and_heal_at_allied_operational_base_while_enemies_are_blo
     // Seat 0 captures planet 0 and waits until its base becomes operational and charged.
     park_and_disembark_near(&mut state, 0, 0, 0.0);
     for _ in 0..500 {
-        step(&mut state, &[]);
+        let claim_held = state.world.planets[0].owner_id != Some(0);
+        step(
+            &mut state,
+            &[SurfaceSortieAction {
+                claim_held,
+                ..Default::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+        );
         if state
             .base_project(0)
             .is_some_and(|p| p.phase == BasePhase::Operational)
@@ -987,6 +1009,7 @@ fn measure_step_time_for_two_three_and_four_seats() {
                             primary_held: (tick / 20 + seat).is_multiple_of(2),
                             interact_held: false,
                             brake_held: false,
+                            claim_held: false,
                         }
                         .encode(player),
                     );

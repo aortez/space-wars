@@ -66,6 +66,7 @@ pub(crate) fn keyboard() -> impl FnMut(&mut dyn ClientScenario, usize, &[GameKey
 pub(crate) fn visit(mut picture: impl FnMut(&str, &dyn ClientScenario)) {
     use GameKey::{
         P1Laser as Jump, P1Reverse as Transfer, P1TurnLeft as Left, P1TurnRight as Right,
+        SurfaceClaim as Claim,
     };
     // The recorded jetpack flight and walk to the healing bay were timed
     // in vacuum. Replay that world for these outpost HUD snapshots.
@@ -96,14 +97,16 @@ pub(crate) fn visit(mut picture: impl FnMut(&str, &dyn ClientScenario)) {
         LandingPhase::Landed
     );
     hold(game, 1, &[Transfer]);
-    hold(game, 90, &[]);
+    hold(game, 1, &[]);
+    hold(game, 89, &[Claim]);
     assert_eq!(state(game).location(0), PilotLocation::OnFoot);
     assert_eq!(
         state(game).observation(0).planet_claim.unwrap().phase,
         PlanetClaimPhase::Raising
     );
     assert!(base(game).id.is_none());
-    hold(game, 810, &[]);
+    hold(game, 150, &[Claim]);
+    hold(game, 660, &[]);
     let scaffold = base(game);
     assert_eq!(scaffold.phase, BasePhase::Building);
     assert_eq!(scaffold.owner, Some(PlayerId::PLAYER_1));

@@ -366,6 +366,7 @@ impl RulePilotV2 {
                 primary_held: thrust,
                 brake_held: true,
                 interact_held: false,
+                claim_held: false,
             },
         }
     }

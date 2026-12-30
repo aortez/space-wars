@@ -325,7 +325,8 @@ impl SurfaceSortieState {
         } && input.horizontal == 0.0
             && !input.primary_held
             && !input.interact_held
-            && !input.brake_held;
+            && !input.brake_held
+            && !input.claim_held;
         if idle {
             let position = match (after, tank) {
                 (Some(snapshot), _) => snapshot.motion.position,

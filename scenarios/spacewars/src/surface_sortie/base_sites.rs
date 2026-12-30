@@ -125,9 +125,22 @@ impl SurfaceSortieState {
             }
             let frame = SurfaceFrame::read(&self.world.physics, home);
             let radius = self.world.planets[home].radius;
-            let start = flag
-                .map_or(Vec2::X, |p| p.normalized())
-                .rotate_radians(frame.angle);
+            // On Planetary Start homeworlds, start the Base site search on the
+            // opposite hemisphere from the heavy launch complex so the Base
+            // and its Guard Tank never crowd the rocket pad, ORE quarry, or
+            // field-repair landing apron.
+            let start = self
+                .world
+                .terrain
+                .heavy_launches
+                .iter()
+                .find(|h| h.planet == home)
+                .and_then(|h| self.heavy_pad_pose_for(h.owner))
+                .map(|(_, pad_up, _)| -pad_up)
+                .unwrap_or_else(|| {
+                    flag.map_or(Vec2::X, |p| p.normalized())
+                        .rotate_radians(frame.angle)
+                });
             for _ in 0..BATCH {
                 // Visit either side of the flag first, then fan out around the planet.
                 let i = search.cursor;
@@ -206,7 +219,7 @@ impl SurfaceSortieState {
                     .heavy_pad_pose_for(h.owner)
                     .is_some_and(|(origin, up, right)| {
                         let d = center - origin;
-                        (-19.0..=10.0).contains(&d.dot(right)) && d.dot(up) > -8.0
+                        (-25.0..=14.0).contains(&d.dot(right)) && d.dot(up) > -8.0
                     })
         }) || self.world.terrain.forward_outposts.iter().any(|o| {
             o.planet == home

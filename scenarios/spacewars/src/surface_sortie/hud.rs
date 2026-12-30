@@ -770,6 +770,12 @@ impl SurfaceSortieState {
                 return Some(prompt);
             }
         }
+        if o.location == PilotLocation::OnFoot
+            && let Some(claim) = &o.planet_claim
+            && let Some(prompt) = active_claim_prompt(player, claim, pilot.input.claim_held, true)
+        {
+            return Some(prompt);
+        }
         if let Some(prompt) = self.hand_prompt(player, o) {
             return Some(prompt);
         }
@@ -853,7 +859,9 @@ impl SurfaceSortieState {
                 return Some(HudPrompt::new(title, detail).progress(cut.progress));
             }
             if let Some(claim) = &o.planet_claim {
-                if let Some(prompt) = claim_prompt(claim) {
+                if let Some(prompt) =
+                    active_claim_prompt(player, claim, pilot.input.claim_held, false)
+                {
                     if let Some(salvage) = self.salvage_observation(player)
                         && salvage.ready_to_cut
                     {
@@ -938,6 +946,21 @@ impl SurfaceSortieState {
                     ));
                 }
                 (None, TransferResult::Ready) => {
+                    if let Some(claim) = o
+                        .planet_claim
+                        .as_ref()
+                        .filter(|c| c.status == PlanetClaimStatus::Ready)
+                    {
+                        let title = if claim.flag.is_some() {
+                            "Lower enemy flag"
+                        } else {
+                            "Claim this planet"
+                        };
+                        return Some(HudPrompt::new(
+                            title,
+                            format!("Hold {} · {transfer_key} to board", claim_button(player)),
+                        ));
+                    }
                     return Some(HudPrompt::new(
                         "At your hatch",
                         format!("{transfer_key} to board"),
@@ -999,6 +1022,11 @@ impl SurfaceSortieState {
                     "Mining",
                     format!("Removed {} cells", mining.removed_cells),
                 ));
+            }
+            if let Some(claim) = &o.planet_claim
+                && let Some(prompt) = passive_claim_prompt(player, claim)
+            {
+                return Some(prompt);
             }
             return None;
         }
@@ -2240,26 +2268,67 @@ fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> 
     }
 }
 
-fn claim_prompt(claim: &PlanetClaimObservation) -> Option<HudPrompt> {
-    use PlanetClaimStatus::*;
-    let title = match claim.status {
-        Lowering => "Lowering enemy flag",
-        Raising => "Raising your flag",
-        Contested => "Planet contested",
-        OpposingSurfaceForces => "Opposing surface forces",
-        ApproachFlag => "Lower the enemy flag",
-        NeedSupport | NeedBalance | NeedSettle | Ready => "Claim this planet",
-        Aboard | Elsewhere | Secured => return None,
-    };
-    let mut prompt = HudPrompt::new(title, claim.status.label());
-    prompt.warning = matches!(claim.status, Contested | OpposingSurfaceForces);
-    if matches!(
-        claim.status,
-        Lowering | Raising | Contested | OpposingSurfaceForces
-    ) {
-        prompt = prompt.progress(claim.progress);
+fn claim_button(player: usize) -> &'static str {
+    if player == 0 {
+        "F / D-pad Up"
+    } else {
+        "Insert / D-pad Up"
     }
-    Some(prompt)
+}
+
+fn active_claim_prompt(
+    player: usize,
+    claim: &PlanetClaimObservation,
+    claim_held: bool,
+    pre_hand: bool,
+) -> Option<HudPrompt> {
+    use PlanetClaimStatus::*;
+    let btn = claim_button(player);
+    match claim.status {
+        Lowering => Some(
+            HudPrompt::new("Lowering enemy flag", format!("Keep holding {btn}"))
+                .progress(claim.progress),
+        ),
+        Raising => Some(
+            HudPrompt::new("Raising your flag", format!("Keep holding {btn}"))
+                .progress(claim.progress),
+        ),
+        Contested => Some(
+            HudPrompt::warning("Planet contested", claim.status.label()).progress(claim.progress),
+        ),
+        OpposingSurfaceForces if !pre_hand || claim_held || claim.progress > 0.0 => Some(
+            HudPrompt::warning("Opposing surface forces", claim.status.label())
+                .progress(claim.progress),
+        ),
+        ApproachFlag if claim_held => Some(HudPrompt::new(
+            "Lower the enemy flag",
+            format!("Walk to the flag · Hold {btn}"),
+        )),
+        NeedSupport | NeedBalance | NeedSettle if claim_held => {
+            Some(HudPrompt::new("Claim this planet", claim.status.label()))
+        }
+        _ => None,
+    }
+}
+
+fn passive_claim_prompt(player: usize, claim: &PlanetClaimObservation) -> Option<HudPrompt> {
+    use PlanetClaimStatus::*;
+    let btn = claim_button(player);
+    match claim.status {
+        Ready => {
+            let title = if claim.flag.is_some() {
+                "Lower enemy flag"
+            } else {
+                "Claim this planet"
+            };
+            Some(HudPrompt::new(title, format!("Hold {btn}")))
+        }
+        ApproachFlag => Some(HudPrompt::new(
+            "Lower the enemy flag",
+            format!("Walk to the flag · Hold {btn}"),
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -2420,5 +2489,106 @@ mod tests {
         assert_eq!(ffa_view.player, 3);
         assert_eq!(ffa_view.side, None);
         assert_eq!(ffa_view.spectating_for, Some(0));
+    }
+
+    #[test]
+    fn triggered_claim_prompts_show_hold_hint_and_prioritize_active_progress() {
+        let mut state = SurfaceSortieScenario::init_expedition(42, 2);
+        let dt = Duration::from_nanos(16_666_667);
+        for _ in 0..240 {
+            SurfaceSortieScenario::step(&mut state, &[], dt);
+        }
+        SurfaceSortieScenario::step(
+            &mut state,
+            &[
+                SurfaceSortieAction {
+                    interact_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_1),
+                SurfaceSortieAction {
+                    interact_held: true,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_2),
+            ],
+            dt,
+        );
+        // Release controls and settle on foot without holding claim: standing
+        // at the ship hatch on unclaimed ground shows the combined claim + board hint.
+        let neutral = [
+            SurfaceSortieAction::default().encode(PlayerId::PLAYER_1),
+            SurfaceSortieAction::default().encode(PlayerId::PLAYER_2),
+        ];
+        for _ in 0..45 {
+            SurfaceSortieScenario::step(&mut state, &neutral, dt);
+        }
+        let hatch_prompt = state.player_hud(0).prompt.unwrap();
+        assert_eq!(hatch_prompt.title, "Claim this planet");
+        assert!(hatch_prompt.detail.contains("Hold F / D-pad Up"));
+        assert!(hatch_prompt.detail.contains("to board"));
+
+        // Away from the ship hatch: passive Ready shows Hold F / Insert, while
+        // NeedSettle without claim_held stays quiet so walking/pausing is clean.
+        state.world.ships[0].dead = true;
+        state.world.ships[1].dead = true;
+        let mut o = state.observation(0);
+        o.recovery.as_mut().unwrap().status = SurfaceRecoveryStatus::NeedOwnedPlanet;
+        let flag_pos = o.position;
+        {
+            let claim = o.planet_claim.as_mut().unwrap();
+            claim.status = PlanetClaimStatus::Ready;
+            claim.flag = None;
+        }
+        state.pilots[0].input.claim_held = false;
+        let ready = state.hud_prompt(0, &o).unwrap();
+        assert_eq!(ready.title, "Claim this planet");
+        assert_eq!(ready.detail, "Hold F / D-pad Up");
+
+        o.planet_claim.as_mut().unwrap().flag = Some(PlanetFlagObservation {
+            player: PlayerId::PLAYER_2,
+            position: flag_pos,
+            normal: Vec2::Y,
+            raised_fraction: 1.0,
+        });
+        let lower = state.hud_prompt(0, &o).unwrap();
+        assert_eq!(lower.title, "Lower enemy flag");
+        assert_eq!(lower.detail, "Hold F / D-pad Up");
+
+        o.planet_claim.as_mut().unwrap().status = PlanetClaimStatus::NeedSettle;
+        assert_eq!(state.hud_prompt(0, &o), None);
+        state.pilots[0].input.claim_held = true;
+        let held_settle = state.hud_prompt(0, &o).unwrap();
+        assert_eq!(held_settle.title, "Claim this planet");
+        assert_eq!(held_settle.detail, "stand still to claim");
+
+        {
+            let claim = o.planet_claim.as_mut().unwrap();
+            claim.status = PlanetClaimStatus::Lowering;
+            claim.progress = 0.35;
+        }
+        let lowering = state.hud_prompt(0, &o).unwrap();
+        assert_eq!(lowering.title, "Lowering enemy flag");
+        assert_eq!(lowering.detail, "Keep holding F / D-pad Up");
+        assert_eq!(lowering.progress, Some(0.35));
+
+        {
+            let claim = o.planet_claim.as_mut().unwrap();
+            claim.status = PlanetClaimStatus::Raising;
+            claim.progress = 0.60;
+        }
+        let raising = state.hud_prompt(0, &o).unwrap();
+        assert_eq!(raising.title, "Raising your flag");
+        assert_eq!(raising.detail, "Keep holding F / D-pad Up");
+        assert_eq!(raising.progress, Some(0.60));
+
+        // P2 shows Insert / D-pad Up instead of F.
+        let mut o2 = state.observation(1);
+        o2.recovery.as_mut().unwrap().status = SurfaceRecoveryStatus::NeedOwnedPlanet;
+        let c2 = o2.planet_claim.as_mut().unwrap();
+        c2.status = PlanetClaimStatus::Ready;
+        c2.flag = None;
+        let p2_ready = state.hud_prompt(1, &o2).unwrap();
+        assert_eq!(p2_ready.detail, "Hold Insert / D-pad Up");
     }
 }
