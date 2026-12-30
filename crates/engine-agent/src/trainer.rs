@@ -221,7 +221,7 @@ impl TrainerConfig {
             case_mix: vec![CoursePattern::SpacewarsShip(
                 SpacewarsShipCoursePattern::ShipFlight,
             )],
-            cases_per_generation: 4,
+            cases_per_generation: 6,
             islands: 4,
             auto_curriculum: true,
             ..Self::default()

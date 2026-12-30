@@ -1,4 +1,4 @@
-//! Unified C3 ship observation (`ship_polar_v1`), control encoding
+//! Unified C3 ship observation (`ship_polar_v2`), control encoding
 //! (`ship_controls_v1`), and lightweight headless training episode
 //! (`ShipEpisode`) sharing ordinary Spacewars physics (`FlightControlMode::Learned`).
 use super::*;
@@ -25,6 +25,11 @@ use serde::{Deserialize, Serialize};
 /// Fine-scale window (`3` ship body lengths = `24 m`) for `goal_near_x/y`,
 /// matching the near-target approach precision channel used on Clock Crow.
 pub const SHIP_GOAL_NEAR_METERS: f32 = 3.0 * FLIGHT_BODY_LENGTH;
+/// Fine-scale velocity window (`1` ship body length/s = `8 m/s`) for
+/// `goal_vel_near_x/y`, measured relative to the ship's body origin velocity
+/// (`nav_goal_velocity - flight.ship.velocity`) to match arrival dwell and
+/// physical braking even while spinning.
+pub const SHIP_GOAL_VEL_NEAR_MPS: f32 = FLIGHT_BODY_LENGTH;
 
 /// Approximate open-wing ship hull width in meters (`body_width / body_length`).
 const SHIP_HULL_WIDTH_METERS: f32 = 5.0;
@@ -225,7 +230,7 @@ impl SurfaceSortieState {
         Some(ShipOrders::default())
     }
 
-    /// Emits a `ship_polar_v1` observation for `player`'s live Spacewars ship
+    /// Emits a `ship_polar_v2` observation for `player`'s live Spacewars ship
     /// using [`Self::ship_live_orders`] and [`Self::observe_ship_into`].
     pub fn ship_creature_observation_into(
         &self,
@@ -248,7 +253,7 @@ impl SurfaceSortieState {
         )
     }
 
-    /// Emits a `ship_polar_v1` observation for `player`'s live Spacewars ship
+    /// Emits a `ship_polar_v2` observation for `player`'s live Spacewars ship
     /// with caller-supplied executive [`ShipOrders`] (e.g. a leased
     /// `DirectorGoal`).
     pub fn ship_creature_observation_with_orders_into(
@@ -277,7 +282,7 @@ impl SurfaceSortieState {
         self.observe_ship_into(player, sensor, context, out)
     }
 
-    /// Fills `out` with a `ship_polar_v1` [`CreatureObservation`] in the ship's
+    /// Fills `out` with a `ship_polar_v2` [`CreatureObservation`] in the ship's
     /// body-relative frame (nose = `+y`, starboard = `+x`), reusing the shared
     /// `PolarSensor::shared_for_body_length(8.0)` geometry and local scale.
     pub fn observe_ship_into(
@@ -402,6 +407,13 @@ impl SurfaceSortieState {
         } else {
             Vec2::ZERO
         };
+        let goal_vel_near = if orders.has_nav_goal {
+            let local = observer.local(orders.nav_goal_velocity - flight.ship.velocity)
+                / SHIP_GOAL_VEL_NEAR_MPS;
+            Vec2::new(local.x.clamp(-1.0, 1.0), local.y.clamp(-1.0, 1.0))
+        } else {
+            Vec2::ZERO
+        };
         let supported_feet_fraction = (flight.landing.supported_feet.min(2) as f32) * 0.5;
         let solar_exposure = self
             .solar_exposure(player)
@@ -455,6 +467,8 @@ impl SurfaceSortieState {
             fire_rel_vel.x,
             fire_rel_vel.y,
             fire_health,
+            goal_vel_near.x,
+            goal_vel_near.y,
         ];
 
         encode_ship_objects(
@@ -857,7 +871,7 @@ impl ShipEpisode {
         Ok(prof)
     }
 
-    /// Fills `out` with the `ship_polar_v1` observation for `seat` (`0` = primary,
+    /// Fills `out` with the `ship_polar_v2` observation for `seat` (`0` = primary,
     /// `1` = opponent in duel/arena modes).
     pub fn observe_into(
         &self,
@@ -1247,5 +1261,106 @@ mod tests {
             !p1_sees_own_shell_as_hazard,
             "firing ship must not mark its own shell as an incoming hazard"
         );
+    }
+
+    #[test]
+    fn goal_vel_near_uses_origin_velocity_matches_arrival_frame_and_zeroes_without_nav_goal() {
+        let sensor = PolarSensor::shared_for_body_length(FLIGHT_BODY_LENGTH).unwrap();
+        let goal_vel = Vec2::new(2.4, -1.6);
+        let config = ShipEpisodeConfig {
+            seed: 23,
+            arena: ShipArenaKind::OpenFlight,
+            start: start_at(0.0, 90.0),
+            opponent_start: None,
+            orders: ShipOrders {
+                has_nav_goal: true,
+                nav_goal: Vec2::new(0.0, 120.0),
+                nav_goal_velocity: goal_vel,
+                want_land: false,
+                weapons_free: false,
+                fire_target: None,
+            },
+            max_ticks: 120,
+            fail_on_damage: false,
+        };
+        let mut ep = ShipEpisode::new(config).unwrap();
+        // Induce spin so ship origin velocity differs meaningfully from COM velocity.
+        let spin_ctrl = ShipControls {
+            turn_milli: -1000,
+            wings: true,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            ep.step(spin_ctrl, None);
+        }
+        let mut obs = CreatureObservation::default();
+        ep.observe_into(0, &sensor, &mut obs).unwrap();
+        let flight = ep.state.free_flight_observation(0).unwrap();
+        let body = ep.state.world.physics.ship_body(flight.vehicle.0);
+        let com_vel = ep
+            .state
+            .world
+            .physics
+            .world
+            .motion(body)
+            .unwrap()
+            .linear_velocity;
+        assert!(
+            (flight.ship.velocity - com_vel).length() > 0.05,
+            "spinning ship must exercise distinct origin vs COM velocity"
+        );
+        let expected_local = (goal_vel - flight.ship.velocity).rotate_radians(-flight.ship.angle)
+            / SHIP_GOAL_VEL_NEAR_MPS;
+        assert!(
+            (obs.ship_extras[20] - expected_local.x.clamp(-1.0, 1.0)).abs() < 1e-4
+                && (obs.ship_extras[21] - expected_local.y.clamp(-1.0, 1.0)).abs() < 1e-4,
+            "goal_vel_near must match origin-frame relative velocity: got ({}, {}) expected ({}, {})",
+            obs.ship_extras[20],
+            obs.ship_extras[21],
+            expected_local.x,
+            expected_local.y
+        );
+
+        // Large relative speeds clamp cleanly to [-1, 1], and !has_nav_goal zeroes both slots.
+        let mut clamped_obs = CreatureObservation::default();
+        ep.state
+            .ship_creature_observation_with_orders_into(
+                0,
+                &sensor,
+                ShipOrders {
+                    has_nav_goal: true,
+                    nav_goal: Vec2::new(0.0, 120.0),
+                    nav_goal_velocity: Vec2::new(50.0, -50.0),
+                    ..Default::default()
+                },
+                ShipControls::default(),
+                0.0,
+                &mut clamped_obs,
+            )
+            .unwrap();
+        assert!(
+            clamped_obs.ship_extras[20].abs() <= 1.0
+                && clamped_obs.ship_extras[21].abs() <= 1.0
+                && (clamped_obs.ship_extras[20].abs() > 0.99
+                    || clamped_obs.ship_extras[21].abs() > 0.99)
+        );
+        let mut combat_obs = CreatureObservation::default();
+        ep.state
+            .ship_creature_observation_with_orders_into(
+                0,
+                &sensor,
+                ShipOrders {
+                    has_nav_goal: false,
+                    nav_goal_velocity: goal_vel,
+                    weapons_free: true,
+                    ..Default::default()
+                },
+                ShipControls::default(),
+                0.0,
+                &mut combat_obs,
+            )
+            .unwrap();
+        assert_eq!(combat_obs.ship_extras[20], 0.0);
+        assert_eq!(combat_obs.ship_extras[21], 0.0);
     }
 }

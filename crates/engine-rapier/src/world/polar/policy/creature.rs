@@ -94,8 +94,8 @@ pub const SPACELING_EXTRA_FEATURES: [&str; 10] = [
 
 /// Extra Spacewars ship flight, landing, armament, and independent nav/combat
 /// order features appended after `CREATURE_SELF_FEATURES` under the
-/// `ship_polar_v1` schema (`31 + 20 = 51`).
-pub const SHIP_EXTRA_FEATURES: [&str; 20] = [
+/// `ship_polar_v2` schema (`31 + 22 = 53`).
+pub const SHIP_EXTRA_FEATURES: [&str; 22] = [
     "goal_near_x",
     "goal_near_y",
     "wing_sweep",
@@ -116,6 +116,8 @@ pub const SHIP_EXTRA_FEATURES: [&str; 20] = [
     "fire_target_rel_vx",
     "fire_target_rel_vy",
     "fire_target_health",
+    "goal_vel_near_x",
+    "goal_vel_near_y",
 ];
 
 /// Extra Contra-specific body, weapon, and stage-mode features appended after
@@ -291,10 +293,10 @@ pub struct CreatureObservation {
     /// `dwell_progress`, `hand_reachable`, `hand_holding`, `hand_stalled`,
     /// `goal_is_grip_target`). Ignored by non-spaceling encoders.
     pub spaceling_extras: [f32; SPACELING_EXTRA_FEATURES.len()],
-    /// Populated for `ship_polar_v1` (fine goal vector, wing sweep, landing
-    /// support, settle progress, solar heat, rocket/laser supply, damage
-    /// recency, and independent nav/land/weapons orders). Ignored by
-    /// non-ship encoders.
+    /// Populated for `ship_polar_v2` (fine goal position & origin-frame relative
+    /// velocity, wing sweep, landing support, settle progress, solar heat,
+    /// rocket/laser supply, damage recency, and independent nav/land/weapons
+    /// orders). Ignored by non-ship encoders.
     pub ship_extras: [f32; SHIP_EXTRA_FEATURES.len()],
     /// Populated for `contra_polar_v1` (aim unit vector, prone/water/invincible
     /// state, weapon mode flags, and outdoor/vertical/indoor/boss mode flags).

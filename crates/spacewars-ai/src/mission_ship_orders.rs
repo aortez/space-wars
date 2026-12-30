@@ -1,5 +1,5 @@
 //! Strategic order bridge from [`MaterialMissionPilot`] to the unified C3 ship
-//! brain (`ship_polar_v1` / `ship_controls_v1`).
+//! brain (`ship_polar_v2` / `ship_controls_v1`).
 //!
 //! `MissionBot` continues to own every high-level strategic choice (planet
 //! selection, sun/tank/turret keep-out, cover-aware landing site choice,

@@ -108,7 +108,7 @@ versioned profile (`tank_controls_v2`) appending optional slots after `0..4`.
 
 ### Ship controls v1
 
-A Spacewars Ship brain records `ship_controls_v1` (`ship_polar_v1` senses) and
+A Spacewars Ship brain records `ship_controls_v1` (`ship_polar_v2` senses) and
 six post-activation values in [−1, 1] (see
 [Spacewars Ship brain design](spacewars-ship-brain.md)). Zero is strictly
 neutral (idle/off) for every slot. The decoder releases every slot and records

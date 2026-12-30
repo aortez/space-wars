@@ -1351,9 +1351,12 @@ fn ship_six_action_genome_round_trips_infers_inspects_mutates_and_lesions() {
     let mut obs = observation();
     obs.self_goal[0] = 0.4;
     obs.ship_extras[0] = 0.8; // goal_near_x
+    obs.ship_extras[4] = 0.5; // settle_progress
     obs.ship_extras[9] = 1.0; // previous_cannon
     obs.ship_extras[14] = 1.0; // weapons_free
     obs.ship_extras[15] = 0.25; // fire_target_x
+    obs.ship_extras[20] = 0.45; // goal_vel_near_x
+    obs.ship_extras[21] = -0.35; // goal_vel_near_y
     obs.geometry.cells[10] = [0.5, 0.25];
     obs.objects[0][0] = 1.0;
     assert!(ship.infer(&obs, &mut C3State::default()).is_err());
@@ -1390,13 +1393,20 @@ fn ship_six_action_genome_round_trips_infers_inspects_mutates_and_lesions() {
     obs_alt.ship_extras[15] = -0.9;
     let out_alt = ship.infer_ship(&obs_alt, &mut C3State::default()).unwrap();
     assert_ne!(out, out_alt);
+    let mut obs_vel = obs.clone();
+    obs_vel.ship_extras[20] = -0.8;
+    let out_vel = ship.infer_ship(&obs_vel, &mut C3State::default()).unwrap();
+    assert_ne!(out, out_vel);
 
     // NoGoal and NoPrevCtrl lesions mask ship_extras channels properly.
     let mut obs_nogoal = obs.clone();
     C3Lesion::NoGoal.apply_observation(&mut obs_nogoal);
     assert_eq!(obs_nogoal.ship_extras[0], 0.0);
+    assert_eq!(obs_nogoal.ship_extras[4], 0.0);
     assert_eq!(obs_nogoal.ship_extras[14], 0.0);
     assert_eq!(obs_nogoal.ship_extras[15], 0.0);
+    assert_eq!(obs_nogoal.ship_extras[20], 0.0);
+    assert_eq!(obs_nogoal.ship_extras[21], 0.0);
     let mut obs_noprev = obs.clone();
     C3Lesion::NoPrevCtrl.apply_observation(&mut obs_noprev);
     assert_eq!(obs_noprev.ship_extras[9], 0.0);

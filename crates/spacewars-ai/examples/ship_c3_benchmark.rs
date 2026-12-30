@@ -1,6 +1,6 @@
 //! Release throughput benchmark for the unified C3 Spacewars Ship training loop:
 //! real 60 Hz Spacewars physics (`FlightControlMode::Learned`) + shared 8 m
-//! `PolarSensor` (`ship_polar_v1`) + 6-action `C3Genome::infer_ship` across
+//! `PolarSensor` (`ship_polar_v2`) + 6-action `C3Genome::infer_ship` across
 //! `OpenFlight`, `PlanetTerrain`, `DuelCombat`, and `ArenaTransfer` worlds.
 use engine_common::brain_controls::{BodyProfile, BrainBinding, ShipControls};
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
@@ -109,15 +109,16 @@ fn bench_arena(
     let ticks_per_sec = stepped as f64 / total_s;
     let realtime = ticks_per_sec / 60.0;
     let us = |ns: u128| ns as f64 / (stepped.max(1) as f64 * 1000.0);
-    // Projected seconds/gen on 24 workers for pop=100 × 8 visits/genome × 20 s (1200 ticks):
-    let visits_per_gen = 800.0;
+    // Projected seconds/gen on 24 workers for pop=100 × 20 s (1200 ticks):
+    // 800 visits/gen (historical 4-pair baseline) and 1200 visits/gen (default 6-pair preset).
     let ticks_per_visit = 1200.0;
-    let sec_per_gen_24w = (visits_per_gen * ticks_per_visit) / (ticks_per_sec * 24.0);
+    let sec_per_gen_8v = (800.0 * ticks_per_visit) / (ticks_per_sec * 24.0);
+    let sec_per_gen_12v = (1200.0 * ticks_per_visit) / (ticks_per_sec * 24.0);
 
     println!(
         "{label:<18} | {ticks_per_sec:7.0} ticks/s ({realtime:5.1}x RT) | \
          step {:5.1} us | obs {:5.1} us | infer {:5.1} us | \
-         ~{sec_per_gen_24w:4.1} s/gen (100 pop × 8×20s on 24w)",
+         ~{sec_per_gen_8v:4.1}s (8v) / ~{sec_per_gen_12v:4.1}s (12v) per gen on 24w",
         us(step_ns),
         us(obs_ns),
         us(infer_ns),

@@ -2057,6 +2057,19 @@ fn spacewars_ship_curriculum_runs_resumes_and_analyzes_six_action_genomes() {
 }
 
 #[test]
+fn spacewars_ship_preset_uses_six_pairs_and_v5_v2_contract() {
+    let preset = TrainerConfig::spacewars_ship();
+    assert_eq!(preset.cases_per_generation, 6);
+    assert_eq!(preset.task, CreatureTask::SpacewarsShip);
+    let contract = store::Contract::for_task(preset.task);
+    let json = serde_json::to_string(&contract).unwrap();
+    assert!(
+        json.contains("\"spacewars_ship_v5\"") && json.contains("\"ship_polar_v2\""),
+        "ship preset contract must carry literal v5 recipe and v2 senses: {json}"
+    );
+}
+
+#[test]
 fn spacewars_ship_t4_dogfight_runs_self_play_league_and_validates_dual_seat_replays() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_path_buf();

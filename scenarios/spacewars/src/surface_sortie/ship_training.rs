@@ -941,19 +941,15 @@ impl ShipTrainingEpisode {
                     0.0
                 }
             } else {
-                const NAV_NEAR_RADIUS: f32 = 12.0;
-                if dist <= NAV_NEAR_RADIUS {
-                    let prox =
-                        (1.0 - (dist - arr_r).max(0.0) / (NAV_NEAR_RADIUS - arr_r)).clamp(0.0, 1.0);
-                    let speed_match = (1.0 - (rel_speed - arr_v).max(0.0) / 14.0).clamp(0.0, 1.0);
-                    let spin_match =
-                        (1.0 - (flight.ship.spin.abs() - arr_s).max(0.0) / 1.5).clamp(0.0, 1.0);
-                    prox * (0.40 * speed_match
-                        + 0.40 * spin_match
-                        + 0.20 * speed_match * spin_match)
-                } else {
-                    0.0
-                }
+                nav_stabilize_score(
+                    self.case.pattern,
+                    dist,
+                    arr_r,
+                    rel_speed,
+                    arr_v,
+                    flight.ship.spin.abs(),
+                    arr_s,
+                )
             };
             self.stabilize_ema += STABILIZE_EMA_ALPHA * (inst_stabilize - self.stabilize_ema);
 
@@ -1802,6 +1798,35 @@ fn scripted_combat_controller(
     }
 }
 
+/// Instantaneous in-zone stabilization shaping for non-landing nav goals.
+/// T0 (`ShipFlight`) uses a sharper relative-speed denominator (`5.0 m/s`) and
+/// higher joint weight (`0.50`) so sitting stationary beside a moving waypoint
+/// earns meaningfully less shaping credit than actually matching its velocity;
+/// T1 (`ShipTerrain`) and T2 ascent keep the wider `14.0 m/s` schedule.
+fn nav_stabilize_score(
+    pattern: SpacewarsShipCoursePattern,
+    dist: f32,
+    arr_r: f32,
+    rel_speed: f32,
+    arr_v: f32,
+    spin_abs: f32,
+    arr_s: f32,
+) -> f32 {
+    const NAV_NEAR_RADIUS: f32 = 12.0;
+    if dist > NAV_NEAR_RADIUS {
+        return 0.0;
+    }
+    let prox = (1.0 - (dist - arr_r).max(0.0) / (NAV_NEAR_RADIUS - arr_r)).clamp(0.0, 1.0);
+    let spin_match = (1.0 - (spin_abs - arr_s).max(0.0) / 1.5).clamp(0.0, 1.0);
+    if pattern == SpacewarsShipCoursePattern::ShipFlight {
+        let speed_match = (1.0 - (rel_speed - arr_v).max(0.0) / 5.0).clamp(0.0, 1.0);
+        prox * (0.25 * speed_match + 0.25 * spin_match + 0.50 * speed_match * spin_match)
+    } else {
+        let speed_match = (1.0 - (rel_speed - arr_v).max(0.0) / 14.0).clamp(0.0, 1.0);
+        prox * (0.40 * speed_match + 0.40 * spin_match + 0.20 * speed_match * spin_match)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2156,6 +2181,81 @@ mod tests {
         assert!(
             cleared >= 7,
             "scripted pilot must clear at least 7/8 grounded pad takeoffs (got {cleared}/8)"
+        );
+    }
+
+    #[test]
+    fn t0_stabilize_shaping_penalizes_unmatched_moving_target_while_leaving_t1_unchanged() {
+        // Half-match on both speed and spin uniquely pins the 0.25/0.25/0.50 (T0)
+        // vs 0.40/0.40/0.20 (T1/T2) coefficients AND the 5 m/s vs 14 m/s denominators.
+        let t0_half = nav_stabilize_score(
+            SpacewarsShipCoursePattern::ShipFlight,
+            2.0,
+            DEFAULT_ARRIVAL_RADIUS,
+            DEFAULT_ARRIVAL_SPEED + 2.5,
+            DEFAULT_ARRIVAL_SPEED,
+            DEFAULT_ARRIVAL_SPIN + 0.75,
+            DEFAULT_ARRIVAL_SPIN,
+        );
+        assert!(
+            (t0_half - 0.375).abs() < 1e-6,
+            "T0 half speed & half spin must equal 0.375 (0.25*0.5 + 0.25*0.5 + 0.50*0.25), got {t0_half}"
+        );
+        for pattern in [
+            SpacewarsShipCoursePattern::ShipTerrain,
+            SpacewarsShipCoursePattern::ShipLanding,
+        ] {
+            let half = nav_stabilize_score(
+                pattern,
+                2.0,
+                TERRAIN_ARRIVAL_RADIUS,
+                TERRAIN_ARRIVAL_SPEED + 7.0,
+                TERRAIN_ARRIVAL_SPEED,
+                TERRAIN_ARRIVAL_SPIN + 0.75,
+                TERRAIN_ARRIVAL_SPIN,
+            );
+            assert!(
+                (half - 0.45).abs() < 1e-6,
+                "{pattern:?} half speed (14 m/s denom) & half spin must equal 0.45, got {half}"
+            );
+        }
+
+        // Stationary ship beside a 3.6 m/s moving waypoint earns 0.685 on T0 vs ~0.923 on T1/T2.
+        let t0_unmatched = nav_stabilize_score(
+            SpacewarsShipCoursePattern::ShipFlight,
+            2.0,
+            DEFAULT_ARRIVAL_RADIUS,
+            3.6,
+            DEFAULT_ARRIVAL_SPEED,
+            0.25,
+            DEFAULT_ARRIVAL_SPIN,
+        );
+        let t0_matched = nav_stabilize_score(
+            SpacewarsShipCoursePattern::ShipFlight,
+            2.0,
+            DEFAULT_ARRIVAL_RADIUS,
+            1.0,
+            DEFAULT_ARRIVAL_SPEED,
+            0.25,
+            DEFAULT_ARRIVAL_SPIN,
+        );
+        let t1_unmatched = nav_stabilize_score(
+            SpacewarsShipCoursePattern::ShipTerrain,
+            2.0,
+            TERRAIN_ARRIVAL_RADIUS,
+            3.6,
+            TERRAIN_ARRIVAL_SPEED,
+            0.25,
+            TERRAIN_ARRIVAL_SPIN,
+        );
+        assert!(
+            (t0_unmatched - 0.685).abs() < 1e-3,
+            "expected T0 stationary-vs-3.6m/s stabilization ~0.685, got {t0_unmatched}"
+        );
+        assert!((t0_matched - 1.0).abs() < 1e-6);
+        assert!(
+            (t1_unmatched - (1.0 - 0.6 * (3.6 - TERRAIN_ARRIVAL_SPEED) / 14.0)).abs() < 1e-5,
+            "T1 ShipTerrain shaping must remain on the exact 14 m/s schedule (got {t1_unmatched})"
         );
     }
 }
