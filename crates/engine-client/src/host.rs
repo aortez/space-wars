@@ -3930,6 +3930,7 @@ mod tests {
                     | ClockEventKind::Coins
                     | ClockEventKind::NewYear
                     | ClockEventKind::NightSky
+                    | ClockEventKind::Tanks
             );
             assert_eq!(controls.request_clock_event(event), expected, "{event:?}");
             if expected {
