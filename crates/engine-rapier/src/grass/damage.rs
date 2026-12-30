@@ -29,7 +29,7 @@ const TABLE: TissueTable = TissueTable {
 };
 // Above Spacewars' body namespaces. Never recycle a key while a shell flies.
 pub const TISSUE: u64 = 1 << 63;
-const CONTACT_BUDGET: usize = 512;
+pub const CONTACT_BUDGET: usize = 512;
 pub const VISIBILITY_BUDGET: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
@@ -69,6 +69,7 @@ pub struct Footprint {
 #[derive(Debug, Clone)]
 pub struct Damage {
     groups: CollisionGroups,
+    contact_budget: usize,
     pub stats: GrassDamage,
     material: TissueIntegrity,
     footprints: Vec<Footprint>,
@@ -90,10 +91,18 @@ impl Damage {
     pub fn new(plants: &Plants, groups: CollisionGroups) -> Self {
         Self {
             groups,
+            contact_budget: CONTACT_BUDGET,
             stats: GrassDamage::default(),
             material: TissueIntegrity::new(TABLE, plants).expect("grass material table"),
             footprints: Vec::with_capacity(plants.observe().config.max_tissues),
         }
+    }
+
+    /// Limit the search for loaded supports, including contacts rejected by the
+    /// host's traffic filter. A partial search never applies partial pressure.
+    pub fn with_contact_budget(mut self, visits: usize) -> Self {
+        self.contact_budget = visits;
+        self
     }
 
     /// Rebuild only the query geometry. Partial damage follows tissue identity
@@ -241,9 +250,9 @@ impl Damage {
                 b.position = p;
             }
         }
-        let budget = Cell::new(CONTACT_BUDGET);
+        let budget = Cell::new(self.contact_budget);
         let contacts = self.contacts(world, loads, &budget, dt, traffic);
-        self.stats.contact_visits = CONTACT_BUDGET - budget.get();
+        self.stats.contact_visits = self.contact_budget - budget.get();
         let Some(contacts) = contacts else {
             self.stats.rejected_contacts += 1;
             return;

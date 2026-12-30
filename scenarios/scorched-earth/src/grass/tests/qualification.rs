@@ -193,6 +193,14 @@ fn ten_minutes_with_seeds_and_optional_moss() {
     }
 }
 
+#[test]
+#[ignore = "two ten-minute pine duels including the living aftermath"]
+fn ten_minutes_with_pines() {
+    for shape in SHAPES {
+        qualify(19, Preset::Pines, shape, Some(1));
+    }
+}
+
 fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) {
     let mut s = client_with(seed, preset);
     s.config.shape = shape;
@@ -201,7 +209,12 @@ fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) 
     let fresh = s.observation_hash();
     let mut profile = Profile::default();
     let mut balance = Balance::new(&s);
-    let mut peak = [0; 7];
+    let mut peak = [0; 10];
+    let contact_budget = if preset == Preset::Pines {
+        evergreen::CONTACT_BUDGET
+    } else {
+        engine_rapier::grass::damage::CONTACT_BUDGET
+    };
     let mut moss_peak = 0;
     let mut neighbor_peak = 0;
     let mut step_time = Duration::ZERO;
@@ -223,6 +236,9 @@ fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) 
                 d.contact_visits,
                 d.footprint_tests,
                 d.visibility_visits,
+                s.physics.joint_count(),
+                s.last_physics.contact_pairs,
+                s.last_physics.contacts,
             ];
             for (max, n) in peak.iter_mut().zip(work) {
                 *max = (*max).max(n);
@@ -233,7 +249,7 @@ fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) 
             );
             assert!(s.shells.len() <= MAX_SHELLS && s.shot_observations().len() <= 64);
             assert!(
-                d.contact_visits <= 512
+                d.contact_visits <= contact_budget
                     && d.visibility_visits <= engine_rapier::grass::damage::VISIBILITY_BUDGET
             );
             if !s.fighting() {
@@ -268,8 +284,26 @@ fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) 
         assert!(g.carriers.attached.len() <= count && g.carriers.poses.len() <= count);
         assert!(g.carriers.moves.0.len() <= count && g.carriers.clips.len() <= count);
         let sample = g.inspection();
+        let mut canopy_rays = 0;
+        if preset == Preset::Pines {
+            let grove = &sample["evergreen"];
+            let limits = &grove["limits_per_tree"];
+            let trees = grove["trees"].as_array().unwrap();
+            assert_eq!(trees.len(), 2);
+            for tree in trees {
+                canopy_rays += tree["queries"].as_u64().unwrap();
+                assert_eq!(tree["tick"], second);
+                for key in ["wood", "roots", "foliage", "queries"] {
+                    assert!(tree[key].as_u64().unwrap() <= limits[key].as_u64().unwrap());
+                }
+            }
+            if second >= 40 {
+                assert_eq!(grove["wood_hits"], 2);
+                assert!(trees.iter().all(|t| t["breaks"].as_u64().unwrap() > 0));
+            }
+        }
         let n = sample["rays"].as_u64().unwrap();
-        assert!(n <= CAPACITY as u64);
+        assert!((canopy_rays..=canopy_rays + CAPACITY as u64).contains(&n));
         rays += n;
     }
     let samples = profile.samples();
@@ -277,8 +311,20 @@ fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) 
     assert_eq!(samples["grass_light"].calls, 600);
     assert_eq!(samples["grass_biology"].calls, 600);
     assert_eq!(s.winner(), winner);
-    assert!(quiet.is_some() && full > 500);
+    assert!(quiet.is_some());
     let g = s.grass().unwrap();
+    if preset == Preset::Pines {
+        // Under canopy the bed need never fill. All imported wood still
+        // consumes its slots, including the pieces broken off during play.
+        for pine in &g.grove.as_ref().unwrap().trees {
+            assert_eq!(pine.wood.len(), 54);
+            assert!(pine.wood.values().any(|b| b.alive));
+            assert!(pine.wood.values().any(|b| !b.alive));
+            assert!(pine.wood.values().all(|b| s.physics.contains_body(b.body)));
+        }
+    } else {
+        assert!(full > 500);
+    }
     let d = g.damage_stats().unwrap();
     assert_eq!((g.refused, d.rejected_contacts, d.rejected_rays), (0, 0, 0));
     assert!(g.carriers.clips.is_empty() && g.retired > 0);
@@ -289,7 +335,8 @@ fn qualify(seed: u64, preset: Preset, shape: GrainShape, winner: Option<usize>) 
         "moss_peak":moss_peak, "neighbor_peak":neighbor_peak,
         "seed":seed, "seconds": end.tick, "first_end_and_shots":quiet,
         "seconds_at_cap":full, "rays":rays, "retired":g.retired,
-        "peak":{"bodies":peak[0],"grains":peak[1],"fragments":peak[2],"clippings":peak[3],
+        "evergreen":g.inspection()["evergreen"],
+        "peak":{"joints":peak[7],"pairs":peak[8],"contacts":peak[9],"bodies":peak[0],"grains":peak[1],"fragments":peak[2],"clippings":peak[3],
             "contact_visits":peak[4], "footprint_tests":peak[5], "visibility_visits":peak[6]},
         "transfer":g.inspection()["transfer"], "damage":d,"resources":balance,
         "end":{"stores":total(&end),"bodies":s.body_count(),"loose":s.loose_cells(),

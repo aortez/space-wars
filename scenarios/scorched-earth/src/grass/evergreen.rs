@@ -25,6 +25,10 @@ pub(crate) const SITES: usize = 2;
 const MAX_WOOD: usize = 96;
 const MAX_ROOTS: usize = 35;
 const MAX_FOLIAGE: usize = 64;
+// A blast can put hundreds of wood contacts ahead of the wheel supports
+// in the shared solver batches. Reserve eight extra visits per wood slot.
+pub(super) const CONTACT_BUDGET: usize =
+    engine_rapier::grass::damage::CONTACT_BUDGET + 8 * SITES * MAX_WOOD;
 const STREAM: u64 = 0x5343_5049_4e45_5301;
 // Standalone only, far above the duel's sequential round and grain IDs.
 const FIRST_PLATE: u64 = 1 << 40;
@@ -41,6 +45,7 @@ pub(crate) struct Grove {
     combat: combat::Combat,
     pub(crate) last_hit: Option<(&'static str, u64)>,
     pub(crate) cuts: u8,
+    pub(crate) wood_hits: u64,
 }
 
 #[derive(Clone)]
@@ -206,7 +211,7 @@ impl Grove {
                 "shaded":p.shaded,"queries":p.queries,"deferred":p.deferred,
             })
         }).collect();
-        json!({"cuts":self.cuts, "last_hit":self.last_hit, "weapon_work":self.combat.weapon_work,
+        json!({"cuts":self.cuts,"wood_hits":self.wood_hits, "last_hit":self.last_hit, "weapon_work":self.combat.weapon_work,
             "push_energy":self.combat.push_energy, "crown_work":self.combat.crown_work,
             "contact_work":self.combat.contact_work, "foliage_lost":self.foliage_lost(), "target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
             "limits_per_tree":{"wood":MAX_WOOD,"roots":MAX_ROOTS,"foliage":MAX_FOLIAGE,

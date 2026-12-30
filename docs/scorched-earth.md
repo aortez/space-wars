@@ -14,6 +14,9 @@ tank reaches zero health, the guns fall silent. A shell already in flight
 can still destroy the winner and turn the result into a draw. **Reset**
 starts again on the same hills.
 
+Try the [pine duel](#the-pine-duel-323) to put breakable cover between
+the tanks. The usual hills start with grass and moss.
+
 ![Angular dirt after repeated shell impacts on the Picade](screenshots/scorched-earth/picade-angular-impact.png)
 
 The [terrain trial](scorched-terrain-trial.md) is a separate local experiment.
@@ -153,6 +156,33 @@ The walkthrough uses `SPACEWARS_SCORCHED_TRIAL=rooting` to isolate
 clipping recovery from seed dispersal. To disable both, set
 `SPACEWARS_SCORCHED_TRIAL=established` before launching the duel.
 
+## The pine duel (#323)
+
+```sh
+SPACEWARS_SCORCHED_TRIAL=pines cargo run --locked -p engine-client -- \
+  --scenario scorched-earth --seed 19 --config-dir "$(mktemp -d)"
+```
+
+Drive, aim and fire immediately. A trunk can stop the tank. Back up for
+a higher arc, or fire into the lower branches to open a lane.
+Wood stops the shell, but its burst can still reach a nearby tank.
+
+For a repeatable duel, turn on **Demo** with **V** and press **R** to
+restart both crews together. Watch the second and third shells. Each hits
+the pine nearest its own gun. The broken crowns come down and the next
+rounds clear them. **Wood hits** counts rounds stopped by wood. **Breaks**
+counts snapped joints, including breaks as the pieces land. **Root grips**
+counts live connections to dirt, including grips on moving pieces.
+
+Select a tank or switch Demo on or off to take over mid-fight. Pause
+freezes the scene. After the result the trees keep growing or dying and
+the fallen wood stays on the field. **Reset** and **Dirt shape** rebuild
+the hill with the selected preset. **J** still opens the barrage.
+
+Omit `SPACEWARS_SCORCHED_TRIAL` and repeat with the same seed to play
+without pines. Read the [paired playtest and device results](design/scorched-pine-duel.md)
+for the decision to keep trees optional.
+
 ## Two pines on the hills (#320)
 
 ```sh
@@ -172,7 +202,7 @@ Drive either tank with the guns parked. **Reset** restores the original
 trees and hill. **Dirt shape** switches between Angular and Round.
 Use `SPACEWARS_SCORCHED_TRIAL=evergreen-round` to start on Round dirt.
 **J** arms the tanks. Press it again to leave for the barrage scene.
-Ordinary duels still grow grass and moss alone.
+The separate `pines` preset above uses these same trees in a regular duel.
 
 ### Cut the ground away (#321)
 

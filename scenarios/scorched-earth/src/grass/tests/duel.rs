@@ -134,7 +134,7 @@ fn a_late_shell_turns_a_win_into_a_draw_and_wreckage_crushes_grass_before_regrow
     s.audit().unwrap();
 }
 
-fn assert_fresh(s: &ScorchedState) {
+pub(in crate::grass) fn assert_fresh(s: &ScorchedState) {
     let mut fresh = ScorchedState::new(s.config, s.seed);
     fresh.set_seat_labels(s.seat_labels.clone());
     assert_eq!(

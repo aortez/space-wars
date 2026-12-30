@@ -11,6 +11,12 @@ fn rgb(value: u32) -> RenderColor {
     RenderColor::rgb(component(16), component(8), component(0))
 }
 
+pub(super) fn trees(frame: &mut RenderFrame, world: &PhysicsWorld, grove: &Grove) {
+    for tree in &grove.trees {
+        pine(frame, world, tree);
+    }
+}
+
 fn pine(frame: &mut RenderFrame, world: &PhysicsWorld, tree: &Pine) {
     let roots: BTreeMap<_, _> = tree
         .roots
@@ -18,31 +24,37 @@ fn pine(frame: &mut RenderFrame, world: &PhysicsWorld, tree: &Pine) {
         .map(|t| (t.id, tree.root_position(world, t)))
         .collect();
     for &(parent, id) in &tree.root_links {
-        line(
-            frame,
-            roots[&parent],
-            roots[&id],
-            RenderColor::rgb(0.82, 0.55, 0.3),
-            2.,
+        // Even a loose root plate stays behind the tanks and flying shells.
+        frame.push_primitive(
+            0,
+            RenderPrimitive::Line(RenderLine::new(
+                point(roots[&parent]),
+                point(roots[&id]),
+                Stroke::new(RenderColor::rgb(0.82, 0.55, 0.3), 2.),
+            )),
         );
     }
     for (id, at) in roots {
-        circle(
-            frame,
-            at,
-            0.16,
-            if let Some(&j) = tree.anchors.get(&id) {
-                if world
-                    .connection(j)
-                    .is_some_and(|c| c.root_body.entity != GROUND)
-                {
-                    MINT
-                } else {
-                    AMBER
-                }
+        let color = if let Some(&j) = tree.anchors.get(&id) {
+            if world
+                .connection(j)
+                .is_some_and(|c| c.root_body.entity != GROUND)
+            {
+                MINT
             } else {
-                TERRAIN_COLOR
-            },
+                AMBER
+            }
+        } else {
+            TERRAIN_COLOR
+        };
+        frame.push_primitive(
+            0,
+            RenderPrimitive::Circle(RenderCircle {
+                center: point(at),
+                radius: 0.16,
+                fill: Some(Fill::new(color)),
+                stroke: None,
+            }),
         );
     }
     for b in tree.wood.values() {
@@ -143,9 +155,6 @@ pub(super) fn draw(
     bed: &Bed,
     shape: &str,
 ) {
-    for tree in &grove.trees {
-        pine(frame, &state.physics, tree);
-    }
     let n = grove.trees.len();
     text(
         frame,

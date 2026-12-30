@@ -14,7 +14,12 @@ pub(super) struct Hits {
 
 impl Trial {
     pub(super) fn enable_damage(&mut self) {
-        self.damage = Some(Damage::new(&self.plants, host::SHELL_QUERY));
+        let damage = Damage::new(&self.plants, host::SHELL_QUERY);
+        self.damage = Some(if self.grove.is_some() {
+            damage.with_contact_budget(evergreen::CONTACT_BUDGET)
+        } else {
+            damage
+        });
     }
 
     pub fn weapon_losses(&self) -> (u64, u64) {

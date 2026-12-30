@@ -1006,6 +1006,7 @@ impl Duel {
                         intercepted: summary.intercepted,
                     });
                     if let Some(grove) = self.grass.as_mut().and_then(|g| g.grove.as_mut()) {
+                        grove.wood_hits += u64::from(kind == "wood");
                         grove.last_hit = Some((kind, shell.source));
                     }
                     self.record_outcome(shell, native_point, kind, damage, cpu_interception);
@@ -1158,6 +1159,9 @@ impl Duel {
             "deposited": state.deposited_cells(), "fields": fields, "grains": grains,
             "tanks": tanks, "shells": state.shells,
         });
+        if state.config.grass == grass::Preset::Pines {
+            payload["pine_duel"] = true.into();
+        }
         if let Some(grass) = grass {
             payload["grass"] = grass.inspection();
         }

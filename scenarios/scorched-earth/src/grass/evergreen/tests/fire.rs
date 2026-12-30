@@ -18,7 +18,7 @@ fn range(config: ScorchedConfig) -> ScorchedState {
     s
 }
 
-fn land(s: &mut ScorchedState) -> host::Impact {
+pub(super) fn land(s: &mut ScorchedState) -> host::Impact {
     for _ in 0..300 {
         steps(s, 1);
         if let Some(hit) = s.impact_events().first() {
