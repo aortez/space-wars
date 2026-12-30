@@ -127,7 +127,7 @@ const HOP_LEAD: f32 = 0.6;
 const HOP_LEAD_SECONDS: f32 = 0.2;
 /// How near the winner's side a stowaway climbs on from, in the duel's
 /// units.
-const REACH: f32 = 0.5;
+pub(super) const REACH: f32 = 0.5;
 /// Within this of the winner's side, in the duel's units, a stowaway slows
 /// to climb on.
 const SLOWING: f32 = 3.0;

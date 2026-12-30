@@ -36,9 +36,9 @@ mod tests;
 /// Ordinary play and the inspection trial share the same sparse habitat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    /// Ordinary hills. Grass can flower and re-root alongside moss.
+    /// Grass and moss without pines. The headless comparison keeps this bed.
     Living,
-    /// Opt-in ordinary duel with two established pine sites on the mixed hills.
+    /// Playable duel with up to two established pines on the mixed hills.
     Pines,
     /// The same duel and grass lifecycle without the three starter mats.
     GrassOnly,

@@ -395,7 +395,7 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
 }
 
 #[test]
-fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
+fn a_steep_grade_only_permits_downhill_drive() {
     for slope in [-50.0_f32, 50.0] {
         let mut state = wheeled_fixture(GrainShape::Round, BankStrength::Off, |x| {
             -5.0 + (x + 20.0).clamp(-6.0, 6.0) * libm::tanf(slope.to_radians())
@@ -440,21 +440,52 @@ fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
             "steep fixture must have real wheel contacts"
         );
         let mut neutral = state.clone();
+        let mut descent = state.clone();
+        let uphill = slope.signum();
+        // A reversal on the first steep tick must cancel any uphill throttle.
+        descent.driving[0].diagnostics.track_speed = uphill * 2.;
+        // The descent can bounce clear of the slope. Check power against
+        // the contacts at the start of each step, including the first.
+        let mut drove = false;
         for _ in 0..30 {
+            let support = descent.duel.drive_support(&descent.physics, 0);
             step(
                 &mut state,
                 Controls {
-                    drive: 1.0,
+                    drive: uphill,
+                    ..Default::default()
+                },
+            );
+            step(
+                &mut descent,
+                Controls {
+                    drive: -uphill,
                     ..Default::default()
                 },
             );
             step(&mut neutral, Controls::default());
+            let speed = descent.driving[0].diagnostics.track_speed;
+            if support == crate::driving::DriveSupport::None {
+                assert_eq!(speed, 0.);
+            } else {
+                assert!(speed * uphill < 0.);
+                drove = true;
+            }
             assert_eq!(
                 state.physics.snapshot_bytes().unwrap(),
                 neutral.physics.snapshot_bytes().unwrap()
             );
         }
+        assert!(drove);
+        assert_ne!(
+            descent.physics.snapshot_bytes().unwrap(),
+            neutral.physics.snapshot_bytes().unwrap()
+        );
     }
+}
+
+#[test]
+fn inverted_wheels_cannot_drive() {
     let mut inverted = wheeled_fixture(GrainShape::Round, BankStrength::Off, |_| -5.0);
     let gear = inverted.running_gear[0].clone();
     let center = inverted

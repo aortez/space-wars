@@ -235,8 +235,19 @@ pub(super) fn button_at(at: Vec2) -> Option<Command> {
         })
 }
 
-pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
-    let mut frame = RenderFrame::new(state.camera());
+impl ScorchedState {
+    /// Fit both tanks and the controls, keeping label backgrounds in step
+    /// with the client's fixed-size text even in a narrow window.
+    pub fn render_view(&self, width: f32, height: f32) -> RenderFrame {
+        let mut camera = self.camera();
+        let field_width = if self.response.is_some() { 51. } else { 100. };
+        camera.height = camera.height.max(field_width * height / width.max(1.));
+        frame(self, camera, camera.height / height.max(1.))
+    }
+}
+
+fn frame(state: &ScorchedState, camera: Camera2, pixel: f32) -> RenderFrame {
+    let mut frame = RenderFrame::new(camera);
     rect(
         &mut frame,
         -30,
@@ -422,18 +433,26 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         } else {
             "YOU"
         };
-        text(
-            &mut frame,
-            m.position
-                + if state.config.roof && m.position.y > 10.0 {
-                    Vec2::new(-5.0, 1.0)
-                } else {
-                    Vec2::Y * 4.5
-                },
-            format!("{label} · {:.0}", tank.health),
-            12.0,
-            color,
-        );
+        let at = m.position
+            + if state.config.roof && m.position.y > 10.0 {
+                Vec2::new(-5.0, 1.0)
+            } else {
+                Vec2::Y * 4.5
+            };
+        let health = format!("{label} · {:.0}", tank.health);
+        if grove.is_some_and(|g| !g.trees.is_empty()) {
+            // Keep the team color legible over needles and broken wood.
+            // Shells and their trails still draw above the backing.
+            let half = Vec2::new(health.chars().count() as f32 * 3.6 + 4., 8.) * pixel;
+            rect(
+                &mut frame,
+                4,
+                at - half,
+                at + half,
+                RenderColor::rgba(0.03, 0.06, 0.09, 0.88),
+            );
+        }
+        text(&mut frame, at, health, 12.0, color);
         if state.fighting() && state.calibrated_cpu(i) && state.is_cpu_controlled(i) {
             text(
                 &mut frame,

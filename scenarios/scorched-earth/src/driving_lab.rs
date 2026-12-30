@@ -26,17 +26,17 @@ pub enum SupportCheck {
 impl SupportCheck {
     pub fn supported(self, state: &ScorchedState, player: usize) -> bool {
         assert!(player < 2);
-        self.function()(state, &state.physics, player)
+        self.supported_in(state, &state.physics, player)
     }
 
     pub(crate) fn supported_in(self, state: &Duel, physics: &PhysicsWorld, player: usize) -> bool {
-        self.function()(state, physics, player)
+        self.function()(state, physics, player) == driving::DriveSupport::Normal
     }
 
     fn function(self) -> driving::SupportCheckFn {
         match self {
-            Self::Current => Duel::has_track_support,
-            Self::Reference => Duel::has_reference_track_support,
+            Self::Current => Duel::drive_support,
+            Self::Reference => Duel::reference_drive_support,
         }
     }
 }
@@ -62,7 +62,11 @@ pub struct DriveSnapshot {
     pub velocity: [f32; 2],
     pub pitch_degrees: f32,
     pub health: f32,
+    /// Ordinary footing for travel in either direction and for aiming.
     pub supported: bool,
+    /// The only permitted motor direction when pitched beyond ordinary footing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downhill_only: Option<f32>,
     pub driving: DrivingDiagnostics,
     pub ground: GroundCheck,
     pub suspension_lengths: Option<[f32; 2]>,
@@ -78,7 +82,7 @@ pub struct WheelContact {
     pub point: [f32; 2],
     pub normal: [f32; 2],
     pub separation: f32,
-    /// Whether this contact currently permits the tank's drive motor to run.
+    /// Whether this contact provides ordinary footing in both directions.
     pub accepted_support: bool,
     pub reference_accepted_support: bool,
 }
@@ -134,13 +138,18 @@ pub fn snapshot(state: &ScorchedState, player: usize, direction: f32) -> DriveSn
     let tank = state.tanks[player];
     let motion = state.physics.motion(tank.body).unwrap();
     let gear = state.running_gear[player].snapshot(&state.physics).unwrap();
+    let support = state.duel.drive_support(&state.physics, player);
     DriveSnapshot {
         tick: state.tick,
         position: [motion.position.x, motion.position.y],
         velocity: [motion.linear_velocity.x, motion.linear_velocity.y],
         pitch_degrees: motion.angle.to_degrees(),
         health: tank.health,
-        supported: state.has_track_support(player),
+        supported: support == driving::DriveSupport::Normal,
+        downhill_only: match support {
+            driving::DriveSupport::Downhill(direction) => Some(direction),
+            _ => None,
+        },
         driving: state.driving[player].diagnostics,
         ground: state.check_drive_direction(player, direction),
         suspension_lengths: Some(gear.suspension_lengths),
@@ -204,7 +213,7 @@ pub fn step_reference_support_trial(
         0.0,
         axis.map(|v| (player, v)),
         checks,
-        [Duel::has_reference_track_support; 2],
+        [Duel::reference_drive_support; 2],
     );
 }
 
@@ -217,7 +226,7 @@ pub fn step_support_trial(
     support: SupportCheck,
 ) {
     assert!(player < 2 && axis.is_none_or(|v| v.is_finite() && v.abs() <= 1.0));
-    let mut checks: [driving::SupportCheckFn; 2] = [Duel::has_reference_track_support; 2];
+    let mut checks: [driving::SupportCheckFn; 2] = [Duel::reference_drive_support; 2];
     checks[player] = support.function();
     state.advance_with_drive_override(
         0.0,

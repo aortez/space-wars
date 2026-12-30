@@ -840,6 +840,6 @@ impl Scenario for ScorchedScenario {
             .observe_with_grass(&state.physics, state.grass.as_deref())
     }
     fn render_frame(state: &Self::State) -> RenderFrame {
-        render::frame(state)
+        state.render_view(800., 480.)
     }
 }

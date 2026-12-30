@@ -3527,22 +3527,16 @@ fn returning_rebuild_survivors_preserve_air_steering_and_wait_through_landing_im
 
 #[test]
 fn a_slow_return_inside_reach_still_has_to_wait_for_an_upright_pilot() {
-    use survivor::{Ending, Phase};
+    use survivor::Phase;
 
-    // Here the pilot lands close enough and slows down while still
-    // tilted. The speed and ground checks alone would start work early.
-    let mut state = ready(0.6, 340, ClockTimeFormat::TwentyFourHour);
-    start_fighting(&mut state);
-    to_the_result(&mut state);
-    let slot = tanks(&state)
-        .survivors
-        .out
-        .iter()
-        .find(|s| s.drawn == Ending::Rebuild)
-        .unwrap()
-        .slot;
+    // In this fight the pilot is still tilted on the second grounded
+    // tick, even though every other condition for starting work holds.
+    let (mut state, slot) = rebuilding(0.6, 471, false);
+    let scale = tanks(&state).duel.placement().scale;
+    let walker = survivor::spec(scale);
     until_phase(&mut state, slot, Phase::Returning, 8 * 60);
     let mut tilted = false;
+    let mut was_grounded = false;
     for _ in 0..5 * 60 {
         tick(&mut state);
         let pilot = survivor(&state, slot);
@@ -3557,7 +3551,16 @@ fn a_slow_return_inside_reach_still_has_to_wait_for_an_upright_pilot() {
             assert!(suit.grounded() && !suit.needs_get_up());
             return;
         }
-        tilted |= pilot.phase == Phase::Returning && suit.grounded() && suit.needs_get_up();
+        tilted |= pilot.phase == Phase::Returning
+            && was_grounded
+            && suit.grounded()
+            && suit.needs_get_up()
+            && (pilot.pile.unwrap().stand - suit.motion.position.x).abs()
+                <= survivor::REACH * scale
+            && suit.relative_speed.abs() <= walker.walk_speed
+            && suit.motion.linear_velocity.x.abs() <= walker.walk_speed
+            && suit.motion.angular_velocity.abs() < walker.balance.settle_angular_speed;
+        was_grounded = suit.grounded();
     }
     panic!("the pilot never started rebuilding");
 }

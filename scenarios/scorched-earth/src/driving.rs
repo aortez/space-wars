@@ -5,6 +5,7 @@ use engine_rapier::world::SurfaceDrive;
 mod footing;
 mod support;
 pub use footing::FootingTarget;
+pub(crate) use support::DriveSupport;
 mod goal;
 pub use goal::{GoalDecision, TravelGoal};
 
@@ -20,9 +21,9 @@ const MAX_STEP: f32 = CELL_SIZE + 0.08;
 const PROFILE_TOLERANCE: f32 = 0.10;
 
 pub(super) type GroundCheckFn = fn(&Duel, &PhysicsWorld, usize, f32) -> bool;
-pub(super) type SupportCheckFn = fn(&Duel, &PhysicsWorld, usize) -> bool;
+pub(super) type SupportCheckFn = fn(&Duel, &PhysicsWorld, usize) -> DriveSupport;
 pub(super) const CURRENT_GROUND_CHECKS: [GroundCheckFn; 2] = [Duel::safe_drive_direction; 2];
-pub(super) const CURRENT_SUPPORT_CHECKS: [SupportCheckFn; 2] = [Duel::has_track_support; 2];
+pub(super) const CURRENT_SUPPORT_CHECKS: [SupportCheckFn; 2] = [Duel::drive_support; 2];
 
 /// How much closer than its range a CPU that moves after a hit may stop.
 const CLOSER: f32 = 6.0;
@@ -257,11 +258,11 @@ impl Duel {
         physics: &mut PhysicsWorld,
         player: usize,
         ground_check: GroundCheckFn,
-        support_check: SupportCheckFn,
+        support: DriveSupport,
     ) -> f32 {
         let tank = self.tanks[player];
         let motion = self.motion(physics, tank.body).unwrap();
-        if !support_check(self, physics, player) {
+        if support != DriveSupport::Normal {
             self.driving[player].diagnostics.mode = "no support";
             self.driving[player].cpu_direction = 0.0;
             return 0.0;
@@ -363,7 +364,7 @@ impl Duel {
         player: usize,
         support_check: SupportCheckFn,
     ) -> bool {
-        support_check(self, physics, player)
+        support_check(self, physics, player) == DriveSupport::Normal
             && self.hull_settled(physics, player)
             && self.driving[player].diagnostics.track_speed.abs() < 0.2
     }
@@ -388,18 +389,29 @@ impl Duel {
             let cpu_enabled =
                 playable && self.config.cpu_driving && !self.config.hillside && !self.config.roof;
             let is_cpu = self.is_cpu_controlled(player);
+            let support = support_checks[player](self, physics, player);
             let axis = if self.config.course.is_some() && player == 1 {
                 self.driving[player].diagnostics.mode = "parked";
                 0.0
             } else if let Some((_, axis)) = override_axis.filter(|(i, _)| *i == player) {
                 axis
             } else if is_cpu && cpu_enabled {
-                if let Some(axis) = self.bot_drive(physics, player) {
+                if let DriveSupport::Downhill(direction) = support
+                    && self.config.course.is_none()
+                {
+                    self.driving[player].suspend_cpu_plan();
+                    if ground_check(self, physics, player, direction) {
+                        self.driving[player].diagnostics.mode = "back downhill";
+                        direction
+                    } else {
+                        self.driving[player].diagnostics.mode = "blocked ground";
+                        0.
+                    }
+                } else if let Some(axis) = self.bot_drive(physics, player) {
                     self.driving[player].suspend_cpu_plan();
                     axis
                 } else {
-                    let axis =
-                        self.cpu_drive(physics, player, ground_check, support_checks[player]);
+                    let axis = self.cpu_drive(physics, player, ground_check, support);
                     if self.config.cpu_footing[player] && self.config.course.is_none() {
                         self.seek_firing_footing(physics, player, axis)
                     } else {
@@ -416,7 +428,7 @@ impl Duel {
             } else {
                 0.0
             };
-            let supported = support_checks[player](self, physics, player);
+            let supported = support.permits(axis);
             let motion = self.motion(physics, self.tanks[player].body).unwrap();
             let drive = &mut self.driving[player];
             if drive.diagnostics.track_speed != 0.0 {
@@ -427,6 +439,10 @@ impl Duel {
             if !playable || !supported {
                 drive.diagnostics.track_speed = 0.0;
             } else {
+                // Never ramp through a leftover uphill command on steep ground.
+                if !support.permits(drive.diagnostics.track_speed) {
+                    drive.diagnostics.track_speed = 0.;
+                }
                 let target = axis * DRIVE_SPEED;
                 drive.diagnostics.track_speed += (target - drive.diagnostics.track_speed)
                     .clamp(-DRIVE_ACCELERATION * DT, DRIVE_ACCELERATION * DT);

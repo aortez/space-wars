@@ -27,7 +27,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Scorched Earth: A/D drives; Left/Right adjusts elevation; Up/Down or W/S adjusts power. Hold Space to fire. Tap/release Tab to select the other tank, or hold Tab+Left/Right to drive. V toggles Demo; the CPU drives into range, stops and shoots. When stopped on tilted terrain, it can seek nearby flatter footing and hold it for a shot. CPU drive ON/stationary provides a stationary comparison. The bottom-right bot button cycles Sweep, Learning, Learning + move and Plotting + move, restarting the same hills. Learning corrects aim from real shots; Learning + move can briefly relocate after a hit while its aim is uncertain. Plotting + move traces a trial shell for each angle before every shot, so it can fire through an opening, and moves after hits as Learning + move does. Labels above CPU tanks show ranging, watching a shot, acquired aim, plotting, or relocation. Hold the on-screen Drive buttons to move. Wheels have limited motor torque and real spring/damper travel. T switches Round/Angular dirt and resets. K toggles collapse; Drive course cycles flat, step, slope, trench and rubble, then returns to the duel. Courses disable firing and park the far tank; V switches CPU/manual and Reset repeats the obstacle. The course driver button cycles Goal driver, stationary and Range driver. Goal driver travels to the flag, stops there, and can retreat for a bounded retry; changing drivers preserves its retry history until Reset. The HUD shows progress, support, route refusal and spring lengths. J cycles duel, barrage, bank, low drop, high drop, hillside, roof and the driving courses. Hillside Demo fires three shots; Roof fires one shot under a bridge. Turn Demo off to drive/aim/fire manually in those encounters. Bank/Drop/Barrage retain their stationary fixtures. In hillside/roof, K cycles combined physics; in bank/drop it cycles strength. Hold Tab+T for the bank test or Tab+K for physics. R restarts with the same seed. Gamepad: left stick drives; right stick aims/power. D-pad aims/power; hold left face (Tank) with horizontal d-pad to drive on a Picade. Tap/release left face selects a tank; bottom face/right trigger fires, top face switches dirt, right shoulder toggles Demo; left shoulder cycles scenes. Right face toggles collapse/strength; Tank+top face opens Bank, Tank+right face changes physics. Start/Esc pauses. Unsupported or overturned wheels cannot propel the tank; no automatic righting. Destroy the opponent or its footing. Material capacity rejections preserve dirt; combat damage still applies.",
+    controls_help: "Scorched Earth: A/D drives; Left/Right adjusts elevation; Up/Down or W/S adjusts power. Hold Space to fire. Tap/release Tab to select the other tank, or hold Tab+Left/Right to drive. V toggles Demo; the CPU drives into range, stops and shoots. When stopped on tilted terrain, it can seek nearby flatter footing and hold it for a shot. CPU drive ON/stationary provides a stationary comparison. The bottom-right bot button cycles Sweep, Learning, Learning + move and Plotting + move, restarting the same hills. Learning corrects aim from real shots; Learning + move can briefly relocate after a hit while its aim is uncertain. Plotting + move traces a trial shell for each angle before every shot, so it can fire through an opening, and moves after hits as Learning + move does. Labels above CPU tanks show ranging, watching a shot, acquired aim, plotting, or relocation. Hold the on-screen Drive buttons to move. Pines can block a shot or catch a wheel. If the tank tips up, drive back downhill. Wheels have limited motor torque and real spring/damper travel. T switches Round/Angular dirt and resets. K toggles collapse; Drive course cycles flat, step, slope, trench and rubble, then returns to the duel. Courses disable firing and park the far tank; V switches CPU/manual and Reset repeats the obstacle. The course driver button cycles Goal driver, stationary and Range driver. Goal driver travels to the flag, stops there, and can retreat for a bounded retry; changing drivers preserves its retry history until Reset. The HUD shows progress, support, route refusal and spring lengths. J cycles duel, barrage, bank, low drop, high drop, hillside, roof and the driving courses. Hillside Demo fires three shots; Roof fires one shot under a bridge. Turn Demo off to drive/aim/fire manually in those encounters. Bank/Drop/Barrage retain their stationary fixtures. In hillside/roof, K cycles combined physics; in bank/drop it cycles strength. Hold Tab+T for the bank test or Tab+K for physics. R restarts with the same seed. Gamepad: left stick drives; right stick aims/power. D-pad aims/power; hold left face (Tank) with horizontal d-pad to drive on a Picade. Tap/release left face selects a tank; bottom face/right trigger fires, top face switches dirt, right shoulder toggles Demo; left shoulder cycles scenes. Right face toggles collapse/strength; Tank+top face opens Bank, Tank+right face changes physics. Start/Esc pauses. Unsupported or overturned wheels cannot propel the tank; no automatic righting. Destroy the opponent or its footing. Material capacity rejections preserve dirt; combat damage still applies.",
     create,
 };
 
@@ -44,21 +44,29 @@ fn create(
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
     let profile =
         (std::env::var("SPACEWARS_SCORCHED_PROFILE").as_deref() == Ok("1")).then(Profile::default);
+    let trial = std::env::var("SPACEWARS_SCORCHED_TRIAL").ok();
+    let state = launch_state(seed, trial.as_deref());
+    Ok(Box::new(ScorchedClient { state, profile }))
+}
+
+fn launch_state(seed: u64, trial: Option<&str>) -> ScorchedState {
     let mut config = ScorchedConfig {
+        grass: Preset::Pines,
         cpu_footing: [true; 2],
         cpu_policy: [CpuPolicy::Reactive; 2],
         course_goal_driving: true,
         ..Default::default()
     };
-    if let Ok(choice) = std::env::var("SPACEWARS_SCORCHED_TRIAL") {
+    if let Some(choice) = trial {
         use engine_rapier::terrain::GrainShape;
         let trial = match choice.to_ascii_lowercase().as_str() {
             "bare" => {
                 config.grass = Preset::Bare;
                 None
             }
-            "pines" => {
-                config.grass = Preset::Pines;
+            "pines" => None,
+            "mixed" => {
+                config.grass = Preset::Living;
                 None
             }
             "grass-only" => {
@@ -85,17 +93,14 @@ fn create(
             }
             _ => Landscape::ALL
                 .into_iter()
-                .find(|s| s.label().eq_ignore_ascii_case(&choice))
+                .find(|s| s.label().eq_ignore_ascii_case(choice))
                 .map(|scene| ScorchedState::terrain_trial(scene, seed)),
         };
         if let Some(state) = trial {
-            return Ok(Box::new(ScorchedClient { state, profile }));
+            return state;
         }
     }
-    Ok(Box::new(ScorchedClient {
-        state: ScorchedScenario::init(config, seed),
-        profile,
-    }))
+    ScorchedScenario::init(config, seed)
 }
 impl ClientScenario for ScorchedClient {
     fn registration(&self) -> &'static ScenarioRegistration {
@@ -144,18 +149,7 @@ impl ClientScenario for ScorchedClient {
         actions
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frame = ScorchedScenario::render_frame(&self.state);
-        // Keep both tanks and every world-space button visible in narrow windows.
-        let width = if self.state.response_report().is_some() {
-            51.
-        } else {
-            100.
-        };
-        frame.camera.height = frame
-            .camera
-            .height
-            .max(width * viewport.height / viewport.width.max(1.0));
-        vec![frame]
+        vec![self.state.render_view(viewport.width, viewport.height)]
     }
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::EqualHorizontal
@@ -305,6 +299,27 @@ mod tests {
     use super::*;
     use crate::input::{GamepadInput, GamepadSeatInput};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn playable_hills_start_with_pines_and_keep_the_chosen_bed_on_restart() {
+        use scenario_scorched_earth::Command;
+        let mut game = launch_state(19, None);
+        let pine = launch_state(19, Some("pines"));
+        let mut mixed = launch_state(19, Some("mixed"));
+        assert_eq!(game.observation_hash(), pine.observation_hash());
+        assert_eq!(game.config.grass, Preset::Pines);
+        assert_eq!(mixed.config.grass, Preset::Living);
+        for command in [Command::Shape, Command::Reset] {
+            game.command(command);
+            mixed.command(command);
+            let bed = game.grass().unwrap();
+            let plain = mixed.grass().unwrap();
+            assert!(bed.armed() && plain.armed());
+            assert_eq!(bed.observe(), plain.observe());
+            assert!(bed.inspection()["evergreen"].is_object());
+            assert!(plain.inspection()["evergreen"].is_null());
+        }
+    }
 
     #[test]
     fn profiling_counts_the_actual_solves_and_light_batches_without_advancing_on_pause() {

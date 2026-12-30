@@ -134,6 +134,46 @@ fn pad(s: &mut ScorchedState, controls: Controls) {
 }
 
 #[test]
+fn health_labels_keep_their_contrast_over_the_crown_at_different_view_sizes() {
+    use engine_common::RenderPrimitive;
+
+    let s = client_with(6, Preset::Pines);
+    let mut sizes = Vec::new();
+    for (width, height) in [(800., 480.), (1440., 900.), (800., 1280.)] {
+        let frame = s.render_view(width, height);
+        let primitives = || frame.layers.iter().flat_map(|l| &l.primitives);
+        let label = primitives()
+            .find_map(|p| match p {
+                RenderPrimitive::Text(t) if t.text == "YOU · 100" => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        let backing = primitives()
+            .find_map(|p| {
+                let RenderPrimitive::Polygon(p) = p else {
+                    return None;
+                };
+                let [lo, _, hi, _] = p.points.as_slice() else {
+                    return None;
+                };
+                let c = p.fill?.color;
+                (c.g < 0.1
+                    && c.a >= 0.8
+                    && c.a < 1.
+                    && lo.x < label.position.x
+                    && hi.x > label.position.x
+                    && lo.y < label.position.y
+                    && hi.y > label.position.y)
+                    .then_some(Vec2::new(hi.x - lo.x, hi.y - lo.y))
+            })
+            .unwrap();
+        sizes.push(backing * (height / frame.camera.height));
+    }
+    assert!(sizes[0].x > 50. && sizes[0].y >= 14.);
+    assert!(sizes.iter().all(|size| size.distance_to(sizes[0]) < 0.01));
+}
+
+#[test]
 fn manual_fire_can_pick_a_branch_or_trunk_without_arming_the_range() {
     for shape in [GrainShape::Hexagon, GrainShape::Round] {
         for wheel_tuning in [WheelTuning::default(), WheelTuning::REFERENCE] {
@@ -263,6 +303,78 @@ fn a_trunk_can_stop_a_tank_that_can_back_away_at_full_health() {
         assert!(x(&s) < stop - 8.);
         assert_eq!(s.tanks[0].health, 100.);
     }
+}
+
+#[test]
+fn the_right_tank_can_back_down_from_a_pine_without_shooting() {
+    let drive = |s: &mut ScorchedState, axis: f32, ticks| {
+        let action = ScorchedAction::SeatControls {
+            player: 1,
+            controls: SeatControls {
+                drive: axis,
+                ..Default::default()
+            },
+        }
+        .encode();
+        for _ in 0..ticks {
+            ScorchedScenario::step(
+                s,
+                std::slice::from_ref(&action),
+                Duration::from_secs_f32(DT),
+            );
+        }
+    };
+    for shape in [GrainShape::Hexagon, GrainShape::Round] {
+        let mut s = demo(7, Preset::Pines, shape);
+        s.set_two_player(true);
+        steps(&mut s, 3);
+        drive(&mut s, -1., 10 * FIXED_HZ);
+        let body = s.tanks[1].body;
+        let stop = s.physics.motion(body).unwrap();
+        assert!(stop.angle.to_degrees() < -40.);
+        assert!(!s.has_track_support(1));
+        assert_eq!(
+            crate::driving_lab::snapshot(&s, 1, 1.).downhill_only,
+            Some(1.)
+        );
+        assert_eq!(s.driving[1].diagnostics.track_speed, 0.);
+        drive(&mut s, 1., 6 * FIXED_HZ);
+        assert!(s.physics.motion(body).unwrap().position.x > stop.position.x + 8.);
+        assert!(s.has_track_support(1));
+        assert_eq!(s.tanks[1].health, 100.);
+        assert_eq!(s.shots, 0);
+        s.audit().unwrap();
+    }
+}
+
+#[test]
+fn a_cpu_backs_down_only_when_the_route_is_clear() {
+    // Craters on the left hill leave both a clear retreat and a drop.
+    let mut s = demo(430, Preset::Pines, GrainShape::Round);
+    let mut backed = false;
+    let mut refused = false;
+    for _ in 0..60 * FIXED_HZ {
+        let crate::driving::DriveSupport::Downhill(direction) = s.duel.drive_support(&s.physics, 0)
+        else {
+            steps(&mut s, 1);
+            continue;
+        };
+        assert!(!s.ready_to_shoot(0, Duel::drive_support));
+        let clear = s.safe_drive_direction(0, direction);
+        steps(&mut s, 1);
+        let speed = s.driving[0].diagnostics.track_speed;
+        if clear {
+            assert!(speed * direction > 0.);
+            backed = true;
+        } else {
+            assert_eq!(speed, 0.);
+            refused = true;
+        }
+        if backed && refused {
+            return;
+        }
+    }
+    panic!("expected both a safe retreat and a refusal, got {backed} and {refused}");
 }
 
 #[test]

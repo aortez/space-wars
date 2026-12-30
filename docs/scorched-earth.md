@@ -14,8 +14,9 @@ tank reaches zero health, the guns fall silent. A shell already in flight
 can still destroy the winner and turn the result into a draw. **Reset**
 starts again on the same hills.
 
-Try the [pine duel](#the-pine-duel-323) to put breakable cover between
-the tanks. The usual hills start with grass and moss.
+The playable hills start with grass, moss and [breakable pines](#the-pine-duel-323)
+where the soil can support them. Set `SPACEWARS_SCORCHED_TRIAL=mixed` to
+play the same hills without trees.
 
 ![Angular dirt after repeated shell impacts on the Picade](screenshots/scorched-earth/picade-angular-impact.png)
 
@@ -63,11 +64,12 @@ including rooting clippings and germinating seeds. Moss has one chance
 to spread every four seconds. Both species share space, light and a limit
 of 64 plant tissues.
 
-To see a damaged patch recover, start with Angular dirt and the default
-controls. Press **V** for **Demo**, then **R** to start both CPUs together.
+For the moss and seed examples below, start with Angular dirt and the
+treeless mixed bed. Press **V** for **Demo**, then **R** to start both
+CPUs together.
 
 ```sh
-cargo run --locked -p engine-client -- \
+SPACEWARS_SCORCHED_TRIAL=mixed cargo run --locked -p engine-client -- \
   --scenario scorched-earth --seed 19 --config-dir "$(mktemp -d)"
 ```
 
@@ -101,8 +103,8 @@ use the earlier preset without clipping recovery, seeds or moss.
 
 ### Grass seeds under fire
 
-On seed **12**, press **V** for **Demo**, then **R**. Watch the far right
-patch. With Angular dirt, a grass seed starts soaking at second 8. At
+On seed **12** with `mixed`, press **V** for **Demo**, then **R**. Watch
+the far right patch. With Angular dirt, a seed starts soaking at second 8. At
 second 9 moss grows across the opening the new blade needs. Soaking
 stops. Try the same shot sequence without moss to see that seed sprout.
 The comparison works on both Round and Angular dirt.
@@ -159,13 +161,18 @@ clipping recovery from seed dispersal. To disable both, set
 ## The pine duel (#323)
 
 ```sh
-SPACEWARS_SCORCHED_TRIAL=pines cargo run --locked -p engine-client -- \
+cargo run --locked -p engine-client -- \
   --scenario scorched-earth --seed 19 --config-dir "$(mktemp -d)"
 ```
 
 Drive, aim and fire immediately. A trunk can stop the tank. Back up for
 a higher arc, or fire into the lower branches to open a lane.
 Wood stops the shell, but its burst can still reach a nearby tank.
+
+If the front wheel climbs a trunk, drive away while the rear wheel
+still grips the ground. A loose branch can catch between the wheels.
+Try nudging forward and then reversing again. A tank that rolls onto
+its roof needs outside help.
 
 For a repeatable duel, turn on **Demo** with **V** and press **R** to
 restart both crews together. Watch the second and third shells. Each hits
@@ -179,9 +186,11 @@ freezes the scene. After the result the trees keep growing or dying and
 the fallen wood stays on the field. **Reset** and **Dirt shape** rebuild
 the hill with the selected preset. **J** still opens the barrage.
 
-Omit `SPACEWARS_SCORCHED_TRIAL` and repeat with the same seed to play
-without pines. Read the [paired playtest and device results](design/scorched-pine-duel.md)
-for the decision to keep trees optional.
+Repeat with `SPACEWARS_SCORCHED_TRIAL=mixed` for grass and moss alone.
+`SPACEWARS_SCORCHED_TRIAL=pines` explicitly selects the default client duel.
+The headless scenario keeps the treeless bed for comparisons. Clock uses
+the same driving rules on its temporary bare hills.
+See the [driving comparison and original device results](design/scorched-pine-duel.md).
 
 ## Two pines on the hills (#320)
 
@@ -202,7 +211,7 @@ Drive either tank with the guns parked. **Reset** restores the original
 trees and hill. **Dirt shape** switches between Angular and Round.
 Use `SPACEWARS_SCORCHED_TRIAL=evergreen-round` to start on Round dirt.
 **J** arms the tanks. Press it again to leave for the barrage scene.
-The separate `pines` preset above uses these same trees in a regular duel.
+The playable duel uses these same trees on its ordinary hills.
 
 ### Cut the ground away (#321)
 
@@ -1345,26 +1354,29 @@ its first kill, which came within 120 s in every duel.
 ## Tank driving
 
 The first pass for [#195](https://github.com/aortez/space-wars/issues/195) includes
-manual and CPU driving. The drive command ramps toward 2.5 world units/s at
-5 world units/s². Drive force comes from the sprung wheels' torque-limited
-motors through ordinary tire-ground friction in the shared native physics world;
-the solver determines chassis movement and transfers the opposite reaction to
-loose ground and falling clumps. There are no pose corrections, velocity
-overrides, added normal forces, or automatic righting. Releasing drive ramps
-the command down and applies the wheel brakes; native friction then holds or
-slides the tank according to its contacts.
+manual and CPU driving. The drive command ramps toward 2.5 m/s at 5 m/s².
+Each wheel has its own suspension and torque-limited motor. Both motors
+receive the same command. With one tire on dirt the other can grip a trunk
+and climb it. The solver moves the chassis and transfers the opposite
+reaction to loose ground and falling clumps. There are no pose corrections,
+velocity overrides, added normal forces or automatic righting. On ordinary
+ground, releasing drive ramps the command down and applies the wheel brakes.
+Friction determines whether the tank holds or slides.
 
-Propulsion requires live native contacts beneath the hull. The wheels apply a
-40° limit to the wheelbase grade and chassis pitch, admitting short 45° cell
-faces on a shallower hill, and still require an upward-facing contact aligned
-beneath the chassis; terrain probes alone cannot enable the motors. (Earlier
-historical captures in this document also compared a now-retired rigid-track
-hull that drove via moving contact surfaces with a 40° contact-normal limit.)
-Airborne, inverted, and inadequately supported hulls receive no drive. This is a
-support threshold, not a guarantee of climbing every 40° slope: available
-friction, hull geometry, rubble and changing footing still matter. Pausing,
-switching tanks, and toggling Demo clear drive input. A held axis must return to
-neutral before driving a newly selected tank.
+At least one wheel needs a live, upward-facing contact beneath the chassis.
+The motors work in either direction while both the chassis pitch and the
+grade across the wheel centers stay within 40°. A short 45° cell face on
+a gentler hill can still give traction.
+
+If either angle exceeds 40°, the motors can only drive downhill. Both
+angles must stay within 60° and agree on which way is down. Releasing the
+control or pushing uphill on that slope cuts power. Airborne and overturned
+tanks cannot drive. A CPU checks the route before backing down and still
+needs ordinary footing to aim and fire. The driving lab reports the allowed
+direction as `downhill_only` when `supported` is false but retreat is possible.
+
+Pausing, switching tanks and toggling Demo clear drive input. A held axis
+must return to neutral before driving a newly selected tank.
 
 The CPU makes a local decision every half second: approach while farther than
 its firing range, back away while closer, and try to clear a blocked barrel
