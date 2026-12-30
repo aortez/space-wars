@@ -366,11 +366,15 @@ breeding pool. This prevents high mutation from drifting the entire gene pool
 below its own champion benchmark.
 
 By default (`--adaptive-mutation true`, configurable at launch or mid-run via
-`engine-agent edit`), the trainer runs a **7-arm adaptive mutation
+`engine-agent edit`), the trainer runs an **8-arm adaptive mutation
 portfolio** derived relative to the configured baseline `(perturbations, resets,
 sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
 `--adaptive-mutation false` falling back to flat baseline mutation):
 
+- **`micro`** (`clamp(baseline / 25, 1..=8)` weights, `0` resets, `0.2× σ`,
+  e.g. `8, 0, 0.01`, focused into one uniformly chosen logical layer, skipping
+  soft weight decay): surgical single-layer edits for brittle deterministic or
+  multi-tier policies without disturbing working skills elsewhere.
 - **`fine`** (`0.25×` weights, `0` resets, `0.4× σ`, e.g. `50, 0, 0.02`):
   local refinement for edge-takeoff timing and narrow skill ridges.
 - **`base`** (`1×` baseline, e.g. `200, 1, 0.05`): DirtSim's balanced step.
@@ -406,9 +410,12 @@ survival rate**, and training-leader bonus (`mutation_stats.leader_arm`; while
 `engine-agent analyze` separately reports robust champion promotions per arm),
 records them in `generations.jsonl` (`mutation_stats`), and updates per-arm EMA credit
 (`α = 0.15`) mapped via softmax with a **6% minimum share floor per arm**. When
-stagnated (`Phase::Plateau` / `Phase::Stuck`), `fine` is capped (`30%` / `12%`)
-and `Stuck` enforces exploration floors (`layer ≥ 20%`, `nes ≥ 18%`,
-`unit ≥ 14%`, `head ≥ 10%`). Every adaptive child (when mutation is non-zero)
+stagnated (`Phase::Plateau` / `Phase::Stuck`), `fine` is capped (`30%` / `12%`),
+`micro` is capped during `Plateau` (`25%`), and `Stuck` enforces floors
+(`layer ≥ 21%`, `nes ≥ 20%`, `unit ≥ 14%`, `micro / head / explore ≥ 8%`,
+`fine / base ≥ 6%`, leaving ~9% adaptive slack so `micro` can climb up to ~17%
+when larger arms stop surviving; the wild island redirects `fine` and `micro`
+to escape arms during `Stuck`). Every non-`micro` adaptive child (when mutation is non-zero)
 also receives a gentle **soft excess-RMS weight decay** (`0.001` baseline on
 `actor.*`/`query.*`, plus `0.004 × excess` above `2.5×` Xavier init RMS on any
 overgrown weight tensor; `*.leak` logits and `latch_gate.bias` are never

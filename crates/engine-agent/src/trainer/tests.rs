@@ -1878,10 +1878,10 @@ fn nes_and_unit_arms_breed_persist_prune_and_resume_deterministically() {
     };
     let dir_continuous = tempfile::tempdir().unwrap();
     let dir_resumed = tempfile::tempdir().unwrap();
-    // 56 genomes across 2 islands allocates 4 NES slots per island at uniform shares:
+    // 64 genomes across 2 islands allocates 4 NES slots per island at uniform 8-arm shares:
     // gen 2 breeds 2 mirrored pairs per island -> populated gradients & paths,
     // gen 3..4 exercise BOTH consensus + evolution-path proposals AND fresh pairs.
-    let mut cfg = small(56, 4);
+    let mut cfg = small(64, 4);
     cfg.adaptive_mutation = true;
     cfg.islands = 2;
     cfg.workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
@@ -1962,7 +1962,7 @@ fn nes_and_unit_arms_breed_persist_prune_and_resume_deterministically() {
 
 #[test]
 fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
-    // 1. All-zero mutation budget must preserve every parent unchanged across all 7 arms (incl. Head/Unit/NES).
+    // 1. All-zero mutation budget must preserve every parent unchanged across all 8 arms (incl. Micro/Head/Unit/NES).
     let dir_zero = tempfile::tempdir().unwrap();
     let mut zcfg = small(14, 2);
     zcfg.adaptive_mutation = true;
@@ -1994,6 +1994,30 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
             );
         }
     }
+    // Reset-only mutation (`perturbations = 0, resets = 1, sigma = 0.05`) must
+    // mutate every arm's offspring (including decay-exempt `Micro`) rather than
+    // cloning parents unchanged.
+    {
+        let mut reset_cfg = zcfg.clone();
+        reset_cfg.perturbations = 0;
+        reset_cfg.resets = 1;
+        reset_cfg.sigma = 0.05;
+        let plan = ztrainer.breed(&reset_cfg, 2, &empty_nes).unwrap();
+        let mut saw_micro = false;
+        for (c_idx, meta) in plan.children.iter().enumerate() {
+            if meta.arm == MutationArm::Micro {
+                saw_micro = true;
+            }
+            let parent_id = plan.population[meta.parent_slot].id();
+            let child_id = plan.population[plan.first_child + c_idx].id();
+            assert_ne!(
+                child_id, parent_id,
+                "reset-only budget (0,1,0.05) arm {:?} cloned parent unchanged on child {c_idx}",
+                meta.arm
+            );
+        }
+        assert!(saw_micro, "expected at least one Micro child in breed plan");
+    }
     ztrainer.run_generation().unwrap();
     for g in &ztrainer.population {
         assert!(gen1_ids.contains(g.id()));
@@ -2003,7 +2027,7 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
     // must NOT apply stale NES state from the old partition/course during breeding,
     // while still accumulating fresh gradients from the new generation's mirrored pairs.
     let dir_edit = tempfile::tempdir().unwrap();
-    let mut cfg = small(56, 5);
+    let mut cfg = small(64, 5);
     cfg.adaptive_mutation = true;
     cfg.islands = 2;
     cfg.workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));

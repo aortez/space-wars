@@ -2681,7 +2681,7 @@ impl Trainer {
                 && wild_island(num_islands) == Some(island_idx);
             for child_idx in c_range.clone() {
                 let mut arm = arm_plan[child_idx];
-                if is_wild_stuck && arm == MutationArm::Fine {
+                if is_wild_stuck && matches!(arm, MutationArm::Fine | MutationArm::Micro) {
                     const WILD_ESCAPE_ARMS: [MutationArm; 4] = [
                         MutationArm::Explore,
                         MutationArm::Layer,
@@ -2716,7 +2716,7 @@ impl Trainer {
                         scope: selection::MutationScope::AllLayers,
                     }
                 };
-                let parent_genome = if apply_decay {
+                let parent_genome = if apply_decay && arm != MutationArm::Micro {
                     self.population[parent_slot].with_soft_weight_decay()
                 } else {
                     (*self.population[parent_slot]).clone()

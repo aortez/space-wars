@@ -20,6 +20,9 @@ const PORTFOLIO_TEMPERATURE: f64 = 0.12;
 /// Minimum share reserved for every arm so neither fine tuning nor structured
 /// escape arms are ever starved on any landscape shift.
 pub const MIN_ARM_SHARE: f64 = 0.06;
+/// Maximum share allowed for [`MutationArm::Micro`] during `Phase::Plateau`
+/// so neutral surgical ties cannot crowd out basin escapes.
+const PLATEAU_MICRO_CAP: f64 = 0.25;
 /// Maximum share allowed for [`MutationArm::Fine`] during `Phase::Plateau`
 /// so local-optimum noise cannot starve basin escapes.
 const PLATEAU_FINE_CAP: f64 = 0.30;
@@ -216,6 +219,10 @@ pub struct Mutation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MutationArm {
+    /// Surgical single-layer step (~8 weights, small sigma, no weight decay) for
+    /// incremental timing/retention edits on brittle multi-tier or deterministic
+    /// policies without disturbing the rest of the network.
+    Micro,
     /// Small whole-network step for local motor/timing refinement.
     Fine,
     /// User-configured baseline whole-network step.
@@ -237,7 +244,8 @@ pub enum MutationArm {
 }
 
 impl MutationArm {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
+        Self::Micro,
         Self::Fine,
         Self::Base,
         Self::Explore,
@@ -251,18 +259,20 @@ impl MutationArm {
 
     pub const fn index(self) -> usize {
         match self {
-            Self::Fine => 0,
-            Self::Base => 1,
-            Self::Explore => 2,
-            Self::Layer => 3,
-            Self::Head => 4,
-            Self::Unit => 5,
-            Self::Nes => 6,
+            Self::Micro => 0,
+            Self::Fine => 1,
+            Self::Base => 2,
+            Self::Explore => 3,
+            Self::Layer => 4,
+            Self::Head => 5,
+            Self::Unit => 6,
+            Self::Nes => 7,
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Micro => "micro",
             Self::Fine => "fine",
             Self::Base => "base",
             Self::Explore => "explore",
@@ -274,15 +284,16 @@ impl MutationArm {
     }
 
     /// Minimum guaranteed share for `self` during `Phase::Stuck`.
-    /// Concentrates escape budget on structured arms (`Nes`, `Layer`, `Unit`,
-    /// `Head`) rather than destructive whole-network explosions.
+    /// Concentrates escape budget on structured arms (`Layer`, `Nes`, `Unit`,
+    /// `Head`) while preserving a surgical `Micro` slice for brittle policies
+    /// (and leaving ~9% adaptive slack for whichever arm starts surviving).
     pub const fn stuck_floor(self) -> f64 {
         match self {
-            Self::Layer => 0.20,
-            Self::Nes => 0.18,
+            Self::Layer => 0.21,
+            Self::Nes => 0.20,
             Self::Unit => 0.14,
-            Self::Head => 0.10,
-            Self::Explore | Self::Fine | Self::Base => MIN_ARM_SHARE,
+            Self::Micro | Self::Head | Self::Explore => 0.08,
+            Self::Fine | Self::Base => MIN_ARM_SHARE,
         }
     }
 }
@@ -328,7 +339,7 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
                 sigma: 0.0,
             },
             scope: match arm {
-                MutationArm::Layer => MutationScope::SingleLayer,
+                MutationArm::Micro | MutationArm::Layer => MutationScope::SingleLayer,
                 MutationArm::Head => MutationScope::ActorRow,
                 MutationArm::Unit => MutationScope::RecurrentUnit,
                 MutationArm::Nes => MutationScope::RankNes,
@@ -356,6 +367,19 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
         }
     };
     match arm {
+        MutationArm::Micro => MutationSpec {
+            arm,
+            mutation: Mutation {
+                perturbations: if baseline.perturbations == 0 {
+                    0
+                } else {
+                    (baseline.perturbations / 25).clamp(1, 8)
+                },
+                resets: usize::from(baseline.perturbations == 0 && baseline.resets > 0),
+                sigma: (baseline.sigma * 0.2).min(PARAMETER_LIMIT),
+            },
+            scope: MutationScope::SingleLayer,
+        },
         MutationArm::Fine => MutationSpec {
             arm,
             mutation: Mutation {
@@ -364,7 +388,7 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
                 } else {
                     (baseline.perturbations / 4).max(1)
                 },
-                resets: 0,
+                resets: usize::from(baseline.perturbations == 0 && baseline.resets > 0),
                 sigma: (baseline.sigma * 0.4).min(PARAMETER_LIMIT),
             },
             scope: MutationScope::AllLayers,
@@ -535,37 +559,62 @@ impl MutationPortfolio {
         })
     }
 
-    /// Phase-adjusted target shares. During `Phase::Plateau` and `Phase::Stuck`,
+    /// Phase-adjusted target shares. During `Phase::Plateau`, caps `Fine` and
+    /// `Micro` so local noise cannot crowd out escapes; during `Phase::Stuck`,
     /// caps `Fine` and enforces per-arm stuck floors so structured escape arms
-    /// (`Nes`, `Layer`, `Unit`, `Head`) cannot be starved by local-optimum noise.
+    /// (`Layer`, `Nes`, `Unit`, `Head`) and surgical `Micro` edits stay active.
     pub fn shares_for_phase(&self, phase: Phase) -> [f64; MutationArm::COUNT] {
         let mut s = self.shares();
-        let fine_idx = MutationArm::Fine.index();
-        let cap = match phase {
-            Phase::Plateau => Some(PLATEAU_FINE_CAP),
-            Phase::Stuck => Some(STUCK_FINE_CAP),
-            Phase::Normal | Phase::Recovery => None,
+        let caps: &[(usize, f64)] = match phase {
+            Phase::Plateau => &[
+                (MutationArm::Micro.index(), PLATEAU_MICRO_CAP),
+                (MutationArm::Fine.index(), PLATEAU_FINE_CAP),
+            ],
+            Phase::Stuck => &[(MutationArm::Fine.index(), STUCK_FINE_CAP)],
+            Phase::Normal | Phase::Recovery => &[],
         };
-        if let Some(cap) = cap
-            && s[fine_idx] > cap
-        {
-            let excess = s[fine_idx] - cap;
-            s[fine_idx] = cap;
-            let other_sum: f64 = s
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != fine_idx)
-                .map(|(_, &v)| v)
-                .sum();
-            let fallback = 1.0 / (MutationArm::COUNT - 1) as f64;
-            for (i, v) in s.iter_mut().enumerate() {
-                if i != fine_idx {
-                    *v += excess
-                        * if other_sum > 0.0 {
-                            *v / other_sum
-                        } else {
-                            fallback
-                        };
+        if !caps.is_empty() {
+            let mut capped = [false; MutationArm::COUNT];
+            let mut excess = 0.0;
+            for &(idx, cap) in caps {
+                if s[idx] > cap {
+                    excess += s[idx] - cap;
+                    s[idx] = cap;
+                    capped[idx] = true;
+                }
+            }
+            // Redistribute excess across uncapped arms without pushing another
+            // capped arm past its cap.
+            while excess > 1e-12 {
+                let mut free_sum = 0.0;
+                let mut free_count = 0usize;
+                for (i, &v) in s.iter().enumerate() {
+                    if !capped[i] {
+                        free_sum += v;
+                        free_count += 1;
+                    }
+                }
+                if free_count == 0 {
+                    break;
+                }
+                let fallback = 1.0 / free_count as f64;
+                for (i, v) in s.iter_mut().enumerate() {
+                    if !capped[i] {
+                        *v += excess
+                            * if free_sum > 0.0 {
+                                *v / free_sum
+                            } else {
+                                fallback
+                            };
+                    }
+                }
+                excess = 0.0;
+                for &(idx, cap) in caps {
+                    if !capped[idx] && s[idx] > cap {
+                        excess += s[idx] - cap;
+                        s[idx] = cap;
+                        capped[idx] = true;
+                    }
                 }
             }
         }
@@ -1069,53 +1118,60 @@ mod tests {
         for _ in 0..20 {
             let stats = [
                 ArmStats {
+                    arm: MutationArm::Micro,
+                    children: 10,
+                    beat_parent: 1,
+                    survived: 2,
+                    share: 0.125,
+                },
+                ArmStats {
                     arm: MutationArm::Fine,
                     children: 10,
                     beat_parent: 6,
                     survived: 9,
-                    share: 0.14,
+                    share: 0.125,
                 },
                 ArmStats {
                     arm: MutationArm::Base,
                     children: 10,
                     beat_parent: 2,
                     survived: 5,
-                    share: 0.14,
+                    share: 0.125,
                 },
                 ArmStats {
                     arm: MutationArm::Explore,
                     children: 10,
                     beat_parent: 0,
                     survived: 1,
-                    share: 0.14,
+                    share: 0.125,
                 },
                 ArmStats {
                     arm: MutationArm::Layer,
                     children: 10,
                     beat_parent: 2,
                     survived: 4,
-                    share: 0.14,
+                    share: 0.125,
                 },
                 ArmStats {
                     arm: MutationArm::Head,
                     children: 10,
                     beat_parent: 0,
                     survived: 1,
-                    share: 0.14,
+                    share: 0.125,
                 },
                 ArmStats {
                     arm: MutationArm::Unit,
                     children: 10,
                     beat_parent: 1,
                     survived: 2,
-                    share: 0.14,
+                    share: 0.125,
                 },
                 ArmStats {
                     arm: MutationArm::Nes,
                     children: 10,
                     beat_parent: 1,
                     survived: 2,
-                    share: 0.16,
+                    share: 0.125,
                 },
             ];
             portfolio.observe(&stats, Some(MutationArm::Fine));
@@ -1146,12 +1202,96 @@ mod tests {
         let plan = portfolio.assign_children(50, Phase::Stuck);
         assert_eq!(plan.len(), 50);
         for island in plan.as_chunks::<25>().0 {
+            assert!(island.contains(&MutationArm::Micro));
             assert!(island.contains(&MutationArm::Fine));
             assert!(island.contains(&MutationArm::Nes));
             assert!(island.contains(&MutationArm::Unit));
             assert!(island.contains(&MutationArm::Layer));
             assert!(island.contains(&MutationArm::Head));
         }
+    }
+
+    #[test]
+    fn micro_arm_uses_surgical_single_layer_spec_and_scales_when_only_survivor_in_stuck() {
+        let baseline = Mutation {
+            perturbations: 200,
+            resets: 1,
+            sigma: 0.05,
+        };
+        let spec = arm_spec(MutationArm::Micro, baseline, Phase::Stuck);
+        assert_eq!(spec.scope, MutationScope::SingleLayer);
+        assert_eq!(spec.mutation.perturbations, 8);
+        assert_eq!(spec.mutation.resets, 0);
+        assert!((spec.mutation.sigma - 0.01).abs() < 1e-6);
+
+        // When only `Micro` survives on a brittle landscape, Plateau keeps it
+        // within PLATEAU_MICRO_CAP while Stuck lets it capture the adaptive slack
+        // above its stuck floor without violating any escape arm's floor.
+        let mut portfolio = MutationPortfolio::default();
+        for _ in 0..25 {
+            let stats = MutationArm::ALL.map(|arm| ArmStats {
+                arm,
+                children: 10,
+                beat_parent: u32::from(arm == MutationArm::Micro),
+                survived: if arm == MutationArm::Micro { 4 } else { 0 },
+                share: 1.0 / MutationArm::COUNT as f32,
+            });
+            portfolio.observe(&stats, Some(MutationArm::Micro));
+        }
+        let plateau = portfolio.shares_for_phase(Phase::Plateau);
+        assert!(
+            plateau[MutationArm::Micro.index()] <= PLATEAU_MICRO_CAP + 1e-9,
+            "{plateau:?}"
+        );
+        assert!((plateau.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+
+        let stuck = portfolio.shares_for_phase(Phase::Stuck);
+        assert!(
+            stuck[MutationArm::Micro.index()] > MutationArm::Micro.stuck_floor() + 0.05,
+            "Micro should absorb stuck adaptive slack when it is the lone surviving arm: {stuck:?}"
+        );
+        for arm in MutationArm::ALL {
+            assert!(
+                stuck[arm.index()] >= arm.stuck_floor() - 1e-9,
+                "{arm:?}: {stuck:?}"
+            );
+        }
+        assert!((stuck.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+
+        // Reset-only baseline (`perturbations = 0, resets > 0`) must still yield
+        // a surgical single-weight reset so `Micro` never breeds exact clones.
+        let reset_only = Mutation {
+            perturbations: 0,
+            resets: 1,
+            sigma: 0.05,
+        };
+        let micro_reset = arm_spec(MutationArm::Micro, reset_only, Phase::Normal);
+        assert_eq!(micro_reset.mutation.perturbations, 0);
+        assert_eq!(micro_reset.mutation.resets, 1);
+        assert!((micro_reset.mutation.sigma - 0.01).abs() < 1e-6);
+
+        // Cascading cap redistribution: capping `Micro` at 0.25 pushes `Fine`
+        // above 0.30, so the second pass must cap `Fine` too and distribute the
+        // remaining mass evenly across the six uncapped arms.
+        let cascading = MutationPortfolio {
+            ema: [0.60, 0.54, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let cascaded = cascading.shares_for_phase(Phase::Plateau);
+        assert!(
+            (cascaded[MutationArm::Micro.index()] - PLATEAU_MICRO_CAP).abs() < 1e-9,
+            "{cascaded:?}"
+        );
+        assert!(
+            (cascaded[MutationArm::Fine.index()] - PLATEAU_FINE_CAP).abs() < 1e-9,
+            "{cascaded:?}"
+        );
+        for arm in &MutationArm::ALL[2..] {
+            assert!(
+                (cascaded[arm.index()] - 0.075).abs() < 1e-9,
+                "{arm:?}: {cascaded:?}"
+            );
+        }
+        assert!((cascaded.iter().sum::<f64>() - 1.0).abs() < 1e-9);
     }
 
     #[test]

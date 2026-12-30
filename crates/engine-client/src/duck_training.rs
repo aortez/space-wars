@@ -239,7 +239,7 @@ struct Trend {
     /// A robust check made the generation's leader champion.
     promoted: bool,
     behavior: Option<GenerationBehavior>,
-    /// Share of [`MutationArm::ALL`] (`[Fine, Base, Explore, Layer, Head, Unit, Nes]`) from
+    /// Share of [`MutationArm::ALL`] (`[Micro, Fine, Base, Explore, Layer, Head, Unit, Nes]`) from
     /// `mutation_stats` when available.
     mutation_arms: Option<[f32; MutationArm::ALL.len()]>,
     migrated: bool,
@@ -4756,10 +4756,11 @@ mod tests {
         });
         let trend = Trend::new(&summary);
         let shares = trend.mutation_arms.expect("all arm shares captured");
-        assert!((shares[MutationArm::Fine.index()] - 0.05).abs() < 1e-6);
-        assert!((shares[MutationArm::Head.index()] - 0.25).abs() < 1e-6);
-        assert!((shares[MutationArm::Unit.index()] - 0.30).abs() < 1e-6);
-        assert!((shares[MutationArm::Nes.index()] - 0.35).abs() < 1e-6);
+        assert!((shares[MutationArm::Micro.index()] - 0.05).abs() < 1e-6);
+        assert!((shares[MutationArm::Fine.index()] - 0.10).abs() < 1e-6);
+        assert!((shares[MutationArm::Head.index()] - 0.30).abs() < 1e-6);
+        assert!((shares[MutationArm::Unit.index()] - 0.35).abs() < 1e-6);
+        assert!((shares[MutationArm::Nes.index()] - 0.40).abs() < 1e-6);
         assert!(trend.migrated);
         assert!(trend.champion_pinned);
     }
