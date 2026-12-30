@@ -101,6 +101,7 @@ impl ActiveStageSession {
         resp.audio_drain_seconds = Some(self.world.audio_drain_tick() as f64 / SIM_HZ as f64);
         resp.history_len = Some(self.history.len());
         resp.leases = self.world.lease_summaries(&scene);
+        resp.camera = self.world.camera_summary();
         resp.bookmarks = self.history.bookmarks().to_vec();
         resp.resolved_brains = self.world.resolved_brains().to_vec();
         if include_history {
@@ -120,7 +121,8 @@ impl ActiveStageSession {
         let write_res = (|| -> Result<(), String> {
             let c = ensure_canvas(canvas, width, height)?;
             let caption = self.world.active_subtitle();
-            c.write_stage_png_to_file(self.world.scenario(), caption, file, &path)
+            let camera = self.world.camera_transform();
+            c.write_stage_png_to_file(self.world.scenario(), caption, camera.as_ref(), file, &path)
         })();
         if let Err(error) = write_res {
             let _ = fs::remove_file(&path);
@@ -1971,5 +1973,335 @@ mod tests {
         let (close_resp, should_exit) =
             host.handle_request(StageSessionRequest::Close { request_id: None });
         assert!(close_resp.ok && should_exit);
+    }
+
+    #[test]
+    fn interactive_camera_focus_follow_and_rewind_are_deterministic() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Camera Test","scenario":"clock","seed":42,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        assert!(start.camera.is_none(), "resting wide camera omits summary");
+
+        // Trigger duck + step until duck appears.
+        let (trig, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"trigger","event":"duck","flat_stage":true,"entry_side":"left"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig.ok, "{:?}", trig.error);
+        let (arr, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor_present":"clock.duck"},"timeout_seconds":6.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(arr.ok && arr.condition_matched == Some(true));
+
+        // Bookmark before camera cue.
+        let (bm, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"pre_cam"}"#).unwrap(),
+        );
+        assert!(bm.ok);
+
+        // Apply camera follow on duck with smooth ease, then step 1.0s.
+        let (cam_cue, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"follow","target":"actor(clock.duck)","zoom":2.2,"ease_seconds":0.5}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cam_cue.ok, "{:?}", cam_cue.error);
+        assert!(cam_cue.camera.as_ref().unwrap().easing);
+
+        let (stepped, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":1.0}"#).unwrap(),
+        );
+        assert!(stepped.ok);
+        let cam_after = stepped.camera.clone().expect("camera summary present");
+        assert!(!cam_after.easing);
+        assert!((cam_after.zoom - 2.2).abs() < 0.05);
+        assert_eq!(cam_after.target_found, Some(true));
+
+        // Rewind to pre_cam restores resting wide camera (summary = None).
+        let (rw, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"rewind","to_bookmark":"pre_cam"}"#)
+                .unwrap(),
+        );
+        assert!(rw.ok, "{:?}", rw.error);
+        assert!(
+            rw.camera.is_none(),
+            "rewind must restore resting wide camera"
+        );
+
+        // Re-applying the exact same camera beat + step reproduces identical camera summary.
+        let (cam_cue2, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"follow","target":"actor(clock.duck)","zoom":2.2,"ease_seconds":0.5}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cam_cue2.ok);
+        let (stepped2, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":1.0}"#).unwrap(),
+        );
+        assert!(stepped2.ok);
+        assert_eq!(stepped2.camera, Some(cam_after));
+
+        // Ease back to wide returns camera summary to None cleanly.
+        let (wide_cue, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"wide","ease_seconds":0.25}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(wide_cue.ok);
+        let (wide_done, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":0.5}"#).unwrap(),
+        );
+        assert!(wide_done.ok);
+        assert!(wide_done.camera.is_none());
+
+        // Atomic rollback: invalid camera focus on nonexistent actor leaves prior state untouched.
+        let (bad_focus, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(clock.crow:3)","zoom":2.0}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(!bad_focus.ok);
+        let (state_after, _) =
+            host.handle_request(StageSessionRequest::from_json_line(r#"{"op":"state"}"#).unwrap());
+        assert!(state_after.ok && state_after.camera.is_none());
+
+        // Pixel-level snapshot check: wide vs 2.2x hard cut on speaking duck renders distinct PNGs.
+        let (say_wide, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"say","actor":"clock.duck","text":"Close-up time!"},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(say_wide.ok, "{:?}", say_wide.error);
+        let wide_png = fs::read(say_wide.snapshot_path.as_deref().unwrap()).unwrap();
+
+        let (cut_zoom, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(clock.duck)","zoom":2.2,"ease_seconds":0.0},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cut_zoom.ok, "{:?}", cut_zoom.error);
+        let zoom_png = fs::read(cut_zoom.snapshot_path.as_deref().unwrap()).unwrap();
+        assert!(wide_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(zoom_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_ne!(
+            wide_png, zoom_png,
+            "2.2x camera zoom snapshot must visually differ from wide framing"
+        );
+    }
+
+    #[test]
+    fn spacewars_camera_culls_around_override_and_transitions_both_panes_smoothly() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Spacewars Cam","scenario":"spacewars","seed":42,"width":640,"height":360,"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        let base_png = fs::read(start.snapshot_path.as_deref().unwrap()).unwrap();
+
+        // B2: `wide` while already resting wide must be an exact pixel no-op on both panes.
+        let (wide_noop, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"wide","ease_seconds":0.5},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(wide_noop.ok, "{:?}", wide_noop.error);
+        assert!(wide_noop.camera.is_none());
+        let wide_noop_png = fs::read(wide_noop.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            base_png, wide_noop_png,
+            "wide beat while already resting wide must not alter either pane"
+        );
+
+        // B2: Starting an eased Focus on distant ship 1 must NOT jump either pane on tick 0.
+        let (ease_start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:1)","zoom":2.0,"ease_seconds":0.5},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(ease_start.ok, "{:?}", ease_start.error);
+        let ease_start_png = fs::read(ease_start.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            base_png, ease_start_png,
+            "starting an eased Focus must keep both Spacewars panes identical on the cue tick"
+        );
+
+        // B1: Hard cut to distant ship 1 must render terrain/world geometry in pane 0
+        // (not culled away around ship 0!) AND update pane 0's minimap footprint.
+        let (cut_ship1, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:1)","zoom":1.0,"ease_seconds":0.0}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cut_ship1.ok, "{:?}", cut_ship1.error);
+        {
+            let active = host.active.as_ref().unwrap();
+            let vp = crate::render::Viewport::new(640.0, 360.0);
+            let native_frames = active.world.scenario().render_frames(vp);
+            let transform = active.world.camera_transform().expect("active transform");
+            let apply =
+                |pane_idx: usize, base: engine_common::Camera2, pane: crate::render::Viewport| {
+                    transform.apply(pane_idx, base, pane)
+                };
+            let focused_frames = active
+                .world
+                .scenario()
+                .render_frames_with_camera(vp, Some(&apply));
+
+            // Ship 1 starts far away from ship 0; pane 0 now frames ship 1 and must
+            // contain rich world geometry (planet/terrain layers), matching pane 1's
+            // framing of ship 1 closely in primitive count rather than an empty void!
+            let pane0_prims: usize = focused_frames[0]
+                .layers
+                .iter()
+                .map(|layer| layer.primitives.len())
+                .sum();
+            let pane1_prims: usize = focused_frames[1]
+                .layers
+                .iter()
+                .map(|layer| layer.primitives.len())
+                .sum();
+            assert!(
+                pane0_prims >= pane1_prims / 2 && pane0_prims > 20,
+                "pane 0 framed on distant ship 1 lost culled geometry (pane0={pane0_prims}, pane1={pane1_prims})"
+            );
+            // Pane 0's minimap (frame index 2) must reflect the moved camera footprint.
+            assert_ne!(
+                native_frames[2].layers, focused_frames[2].layers,
+                "pane 0 minimap viewport rectangle must track the overridden camera"
+            );
+        }
+
+        // B2: Interrupting a half-completed `wide` ease with a new eased `focus` must keep
+        // BOTH panes pixel-identical on the interruption tick.
+        let (ease_wide, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"wide","ease_seconds":0.5}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(ease_wide.ok);
+        let (half_step, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":15,"snapshot":true}"#)
+                .unwrap(),
+        );
+        assert!(half_step.ok);
+        let mid_wide_png = fs::read(half_step.snapshot_path.as_deref().unwrap()).unwrap();
+
+        let (interrupt, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:0)","zoom":1.6,"ease_seconds":0.5},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(interrupt.ok, "{:?}", interrupt.error);
+        let interrupt_png = fs::read(interrupt.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            mid_wide_png, interrupt_png,
+            "interrupting a mid-way wide ease must not jump either Spacewars pane on the cue tick"
+        );
+    }
+
+    #[test]
+    fn spacewars_classic_camera_updates_minimap_and_rewinds_pixel_deterministically() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Classic Cam","scenario":"spacewars-classic","seed":7,"width":640,"height":360,"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        let base_png = fs::read(start.snapshot_path.as_deref().unwrap()).unwrap();
+
+        let (bm, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"t0"}"#).unwrap(),
+        );
+        assert!(bm.ok);
+
+        // Hard cut on ship 1 updates pane 0's minimap view rectangle AND produces valid JSON
+        // even for extreme finite coordinates.
+        let (cut, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"actor(spacewars.ship:1)","zoom":2.0,"ease_seconds":0.0},"snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(cut.ok, "{:?}", cut.error);
+        let cut_png = fs::read(cut.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_ne!(base_png, cut_png);
+        {
+            let active = host.active.as_ref().unwrap();
+            let vp = crate::render::Viewport::new(640.0, 360.0);
+            let native_frames = active.world.scenario().render_frames(vp);
+            let transform = active.world.camera_transform().expect("active transform");
+            let apply =
+                |pane_idx: usize, base: engine_common::Camera2, pane: crate::render::Viewport| {
+                    transform.apply(pane_idx, base, pane)
+                };
+            let focused_frames = active
+                .world
+                .scenario()
+                .render_frames_with_camera(vp, Some(&apply));
+            // Classic overview frames live at indices 2 and 3.
+            assert_ne!(
+                native_frames[2].layers, focused_frames[2].layers,
+                "spacewars-classic pane 0 overview rectangle must track overridden camera"
+            );
+        }
+
+        // Step a few ticks, rewind to t0, and verify exact pixel equality (overview_cache_period=1).
+        let (stepped, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":3,"snapshot":true}"#)
+                .unwrap(),
+        );
+        assert!(stepped.ok);
+        let (rw, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"rewind","to_bookmark":"t0","snapshot":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(rw.ok, "{:?}", rw.error);
+        let rw_png = fs::read(rw.snapshot_path.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            base_png, rw_png,
+            "spacewars-classic snapshot after rewind must match initial frame pixel-for-pixel"
+        );
+
+        // N5: Extreme finite point target serializes without JSON null and round-trips cleanly.
+        let (extreme, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beat":{"type":"camera","mode":"focus","target":"point(2e38, 0)","zoom":2.0,"ease_seconds":0.0}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(extreme.ok, "{:?}", extreme.error);
+        let line = extreme.to_json_line().unwrap();
+        let decoded: StageSessionResponse = serde_json::from_str(&line).unwrap();
+        assert_eq!(decoded.camera, extreme.camera);
+        let cam = decoded.camera.unwrap();
+        assert!(cam.center[0].is_finite() && cam.center[1].is_finite());
     }
 }

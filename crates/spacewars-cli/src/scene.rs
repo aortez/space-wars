@@ -688,6 +688,26 @@ fn execute_live_beat(
                 .map_err(|e| control_error(e, json))?;
             Ok(())
         }
+        StageBeat::Camera {
+            mode,
+            target,
+            zoom,
+            ease_seconds,
+            ..
+        } => {
+            if !json {
+                let mode_str = mode.map_or("auto", |m| m.as_str());
+                let target_str = target
+                    .as_ref()
+                    .map(|t| format!(" {}", t.format_compact()))
+                    .unwrap_or_default();
+                let zoom_str = zoom.map(|z| format!(" zoom={z:.2}x")).unwrap_or_default();
+                eprintln!(
+                    "[camera] {mode_str}{target_str}{zoom_str} (ease {ease_seconds:.2}s; applied in --film/--stage-session)"
+                );
+            }
+            Ok(())
+        }
         StageBeat::Caption {
             text,
             wait,

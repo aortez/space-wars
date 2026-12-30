@@ -56,6 +56,13 @@ pub const STAGE_NARRATION_DEFAULT_WPM: u16 = 175;
 pub const STAGE_NARRATION_MAX_PAD_SECONDS: f32 = 5.0;
 pub const STAGE_NARRATION_DEFAULT_PAD_SECONDS: f32 = 0.35;
 
+pub const STAGE_CAMERA_MIN_ZOOM: f32 = 1.0;
+pub const STAGE_CAMERA_MAX_ZOOM: f32 = 4.0;
+pub const STAGE_CAMERA_DEFAULT_FOCUS_ZOOM: f32 = 1.8;
+pub const STAGE_CAMERA_MAX_EASE_SECONDS: f32 = 10.0;
+pub const STAGE_CAMERA_DEFAULT_EASE_SECONDS: f32 = 0.6;
+pub const STAGE_CAMERA_MAX_OFFSET: f32 = 500.0;
+
 const STAGE_MAX_TITLE_CHARS: usize = 120;
 const STAGE_MAX_SUBTITLE_CHARS: usize = 180;
 const STAGE_MAX_ALIAS_CHARS: usize = 64;
@@ -112,6 +119,49 @@ fn default_narration_voice() -> String {
 
 fn default_narration_rate_wpm() -> u16 {
     STAGE_NARRATION_DEFAULT_WPM
+}
+
+fn default_stage_camera_ease_seconds() -> f32 {
+    STAGE_CAMERA_DEFAULT_EASE_SECONDS
+}
+
+/// Framing mode for a purely visual headless stage-film camera beat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageCameraMode {
+    /// Return smoothly to the scenario's natural wide stage framing (`zoom = 1.0`).
+    Wide,
+    /// Pan and zoom to a static framing resolved at the tick the beat runs.
+    Focus,
+    /// Pan and zoom while continuously tracking `target` on every 60 Hz tick.
+    Follow,
+}
+
+impl StageCameraMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wide => "wide",
+            Self::Focus => "focus",
+            Self::Follow => "follow",
+        }
+    }
+
+    /// Resolves an optional camera `mode` consistently across schema validation,
+    /// timeline history summaries, and runtime execution: omitting `mode`
+    /// selects `Focus` when any framing parameter (`target`, `zoom`, or
+    /// `offset`) is provided, and `Wide` otherwise.
+    pub const fn resolve(
+        mode: Option<Self>,
+        has_target: bool,
+        has_zoom: bool,
+        has_offset: bool,
+    ) -> Self {
+        match mode {
+            Some(mode) => mode,
+            None if has_target || has_zoom || has_offset => Self::Focus,
+            None => Self::Wide,
+        }
+    }
 }
 
 fn default_narration_pad_seconds() -> f32 {
@@ -1222,6 +1272,21 @@ pub enum StageBeat {
     },
     /// Hot-swap a live actor's brain (`scripted`, `mix`, `neural`, or trained slug).
     Brain { actor: String, brain: String },
+    /// Purely visual headless stage camera cut, pan, zoom, or actor follow beat
+    /// (never alters gameplay physics or world scale). Allowed standalone or
+    /// once inside `parallel`.
+    Camera {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<StageCameraMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<DirectorTarget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zoom: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<[f32; 2]>,
+        #[serde(default = "default_stage_camera_ease_seconds")]
+        ease_seconds: f32,
+    },
     /// Step the simulation until `condition` matches or `timeout_seconds` elapses.
     Wait {
         condition: Box<StageWaitCondition>,
@@ -1246,6 +1311,7 @@ impl StageBeat {
             Self::Say { .. } => "say",
             Self::Clear { .. } => "clear",
             Self::Brain { .. } => "brain",
+            Self::Camera { .. } => "camera",
             Self::Wait { .. } => "wait",
             Self::Hold { .. } => "hold",
             Self::Parallel { .. } => "parallel",
@@ -1740,6 +1806,90 @@ impl StagePlayScript {
                     )));
                 }
             }
+            StageBeat::Camera {
+                mode,
+                target,
+                zoom,
+                offset,
+                ease_seconds,
+            } => {
+                let resolved_mode = StageCameraMode::resolve(
+                    *mode,
+                    target.is_some(),
+                    zoom.is_some(),
+                    offset.is_some(),
+                );
+                if !ease_seconds.is_finite()
+                    || !(0.0..=STAGE_CAMERA_MAX_EASE_SECONDS).contains(ease_seconds)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: camera ease_seconds {ease_seconds} out of range (0.0..={STAGE_CAMERA_MAX_EASE_SECONDS})"
+                    )));
+                }
+                if let Some(z) = zoom
+                    && (!z.is_finite()
+                        || !(STAGE_CAMERA_MIN_ZOOM..=STAGE_CAMERA_MAX_ZOOM).contains(z))
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: camera zoom {z} out of range ({STAGE_CAMERA_MIN_ZOOM}..={STAGE_CAMERA_MAX_ZOOM})"
+                    )));
+                }
+                if let Some([dx, dy]) = offset
+                    && (!dx.is_finite()
+                        || !dy.is_finite()
+                        || dx.abs() > STAGE_CAMERA_MAX_OFFSET
+                        || dy.abs() > STAGE_CAMERA_MAX_OFFSET)
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: camera offset [{dx}, {dy}] must be finite within -{STAGE_CAMERA_MAX_OFFSET}..={STAGE_CAMERA_MAX_OFFSET}"
+                    )));
+                }
+                if let Some(t) = target {
+                    t.validate()?;
+                    if matches!(t, DirectorTarget::SelfPos | DirectorTarget::Exit { .. }) {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "beat {index}: camera target {} is not a valid framing target (use actor, floor, digit, point, or planet)",
+                            t.format_compact()
+                        )));
+                    }
+                    validate_target_capabilities(
+                        t,
+                        "camera.target",
+                        capabilities,
+                        &self.scenario,
+                        index,
+                    )?;
+                }
+                match resolved_mode {
+                    StageCameraMode::Wide => {
+                        if target.is_some() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"wide\" does not accept `target`"
+                            )));
+                        }
+                        if offset.is_some() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"wide\" does not accept `offset`"
+                            )));
+                        }
+                        if let Some(z) = zoom
+                            && (z - STAGE_CAMERA_MIN_ZOOM).abs() > 1e-4
+                        {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"wide\" requires zoom=1.0 or omitted (got {z})"
+                            )));
+                        }
+                    }
+                    StageCameraMode::Follow => {
+                        if target.is_none() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"follow\" requires `target`"
+                            )));
+                        }
+                    }
+                    StageCameraMode::Focus => {}
+                }
+            }
             StageBeat::Wait {
                 condition,
                 timeout_seconds,
@@ -1791,6 +1941,7 @@ impl StagePlayScript {
                 let mut voiced_say_count = 0usize;
                 let mut brain_actors: Vec<&str> = Vec::new();
                 let mut trigger_events: BTreeSet<&'static str> = BTreeSet::new();
+                let mut camera_count = 0usize;
 
                 for sub in beats {
                     self.validate_beat(
@@ -1876,6 +2027,14 @@ impl StagePlayScript {
                                 return Err(ProtocolError::InvalidInput(format!(
                                     "beat {index}: duplicate trigger for {} inside parallel",
                                     event.as_str()
+                                )));
+                            }
+                        }
+                        StageBeat::Camera { .. } => {
+                            camera_count += 1;
+                            if camera_count > 1 {
+                                return Err(ProtocolError::InvalidInput(format!(
+                                    "beat {index}: at most one camera beat is allowed inside parallel"
                                 )));
                             }
                         }
@@ -2183,9 +2342,10 @@ impl StagePlayScript {
                 "say: { type, actor, text, ttl_ms?=4000, style?=\"speech\"|\"thought\"|\"shout\", voice?, rate_wpm?, wait?=false, hold_seconds? }",
                 "clear: { type, actor? }",
                 "brain: { type, actor, brain }",
+                "camera: { type, mode?:'wide'|'focus'|'follow', target?, zoom?(1..=4), offset?:[dx,dy], ease_seconds?(0..=10,0=cut) }",
                 "wait: { type, condition: { all?, any?, actor?, actor_present?:'<id>', actor_absent?:'<id>', lease_ref?, lease_status?, posture?, controller?, brain?, event_kind?, event_idle?:bool, clock_lifecycle?, clock_phase?, planet_id?, planet_owner?, match_over?:bool }, timeout_seconds?=20.0, label? }",
                 "hold: { type, seconds }",
-                "parallel: { type, beats: [trigger|direct|say|clear|brain] }"
+                "parallel: { type, beats: [trigger|direct|say|clear|brain|camera] }"
             ],
             "pacing_rules": [
                 "Pace dialogue: set wait=true on standalone say beats (holds & clears bubble), or add hold (2-3.5s) after parallel {direct+say}.",
@@ -3306,6 +3466,147 @@ mod tests {
         ] {
             let mut bad = play.clone();
             bad.beats = vec![invalid_say];
+            assert!(bad.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn camera_beat_validation_covers_modes_targets_bounds_and_parallel_conflicts() {
+        let mut play = StagePlayScript::example_clock_play();
+
+        play.beats = vec![
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Wide),
+                target: None,
+                zoom: None,
+                offset: None,
+                ease_seconds: 0.0,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: Some(DirectorTarget::Floor { x: -10.0 }),
+                zoom: Some(2.0),
+                offset: Some([0.0, 2.0]),
+                ease_seconds: 0.8,
+            },
+            StageBeat::Parallel {
+                beats: vec![
+                    StageBeat::Direct {
+                        actor: "clock.duck".into(),
+                        goal: DirectorGoal::new(
+                            DirectorDirective::Emote,
+                            DirectorTarget::SelfPos,
+                            3000,
+                        ),
+                        save_lease_as: None,
+                    },
+                    StageBeat::Camera {
+                        mode: Some(StageCameraMode::Follow),
+                        target: Some(DirectorTarget::Actor {
+                            id: "clock.duck".into(),
+                        }),
+                        zoom: Some(2.2),
+                        offset: None,
+                        ease_seconds: 0.5,
+                    },
+                ],
+            },
+        ];
+        play.validate().unwrap();
+
+        let parsed: StageBeat = serde_json::from_str(
+            r#"{"type":"camera","mode":"follow","target":"actor(clock.duck)","zoom":2.4,"ease_seconds":0.75}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.kind_name(), "camera");
+
+        for bad_beat in [
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Wide),
+                target: Some(DirectorTarget::Floor { x: 0.0 }),
+                zoom: None,
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Wide),
+                target: None,
+                zoom: Some(1.5),
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Wide),
+                target: None,
+                zoom: None,
+                offset: Some([1.0, 0.0]),
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Follow),
+                target: None,
+                zoom: Some(2.0),
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: None,
+                zoom: Some(5.0),
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: None,
+                zoom: Some(1.5),
+                offset: None,
+                ease_seconds: -0.1,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: Some(DirectorTarget::SelfPos),
+                zoom: Some(1.5),
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: Some(DirectorTarget::Exit {
+                    side: DirectorExitSide::Left,
+                }),
+                zoom: Some(1.5),
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: Some(DirectorTarget::Planet { id: 0 }),
+                zoom: Some(1.5),
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Parallel {
+                beats: vec![
+                    StageBeat::Camera {
+                        mode: Some(StageCameraMode::Wide),
+                        target: None,
+                        zoom: None,
+                        offset: None,
+                        ease_seconds: 0.5,
+                    },
+                    StageBeat::Camera {
+                        mode: Some(StageCameraMode::Focus),
+                        target: Some(DirectorTarget::Floor { x: 0.0 }),
+                        zoom: Some(2.0),
+                        offset: None,
+                        ease_seconds: 0.5,
+                    },
+                ],
+            },
+        ] {
+            let mut bad = play.clone();
+            bad.beats = vec![bad_beat];
             assert!(bad.validate().is_err());
         }
     }

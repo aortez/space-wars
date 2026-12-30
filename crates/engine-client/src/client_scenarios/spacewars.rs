@@ -161,6 +161,31 @@ impl ClientScenario for SpacewarsClientScenario {
         SpacewarsScenario::render_raster_local_play_frames(&self.state, player_view_aspect_ratio)
     }
 
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let Some(transform) = camera_override else {
+            return self.render_frames(viewport);
+        };
+        if self.state.is_terrain_fixture() {
+            let mut frame = SpacewarsScenario::render_terrain_fixture(&self.state);
+            frame.camera = transform(0, frame.camera, viewport);
+            return vec![frame];
+        }
+        let panes = render::frame_viewports(viewport, 4, FrameLayout::SpacewarsLocalPlay);
+        let player_view_aspect_ratio = panes[0].aspect_ratio();
+        SpacewarsScenario::render_raster_local_play_frames_with_cameras(
+            &self.state,
+            player_view_aspect_ratio,
+            |pane_idx, base| {
+                let pane = panes.get(pane_idx).copied().unwrap_or(panes[0]);
+                transform(pane_idx, base, pane)
+            },
+        )
+    }
+
     fn frame_layout(&self) -> FrameLayout {
         if self.state.is_terrain_fixture() {
             FrameLayout::EqualHorizontal

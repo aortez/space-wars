@@ -20,9 +20,10 @@ use spacewars_control::{
     FilmResult, SCENE_STATE_SCHEMA_VERSION, STAGE_PLAY_SCHEMA_VERSION, SceneBrainRequest,
     SceneClearRequest, SceneDirectRequest, SceneSayRequest, SceneState, StageBeat,
     StageClockConfig, StageClockDate, StageClockTime, StageLeaseBinding, StagePlayScript,
-    StageSessionLeaseSummary, StageWaitCondition,
+    StageSessionCameraSummary, StageSessionLeaseSummary, StageWaitCondition,
 };
 
+use super::camera::{StageCameraController, StageCameraTransform};
 use crate::MainWindow;
 use crate::client_scenarios::{ClockTimeSource, ScenarioStartMode};
 use crate::host::{self, HostedScenario};
@@ -82,6 +83,7 @@ pub(crate) trait StageFrameSink {
         &mut self,
         scenario: &HostedScenario,
         caption: Option<&str>,
+        camera: Option<&StageCameraTransform>,
     ) -> Result<(), String>;
 }
 
@@ -187,15 +189,27 @@ impl SlintOffscreenCanvas {
         &mut self,
         scenario: &HostedScenario,
         caption: Option<&str>,
+        camera: Option<&StageCameraTransform>,
     ) -> &[u8] {
         self.ui.set_film_title_card_visible(false);
-        let frames = scenario.render_frames(self.viewport);
+        let frames = if let Some(transform) = camera {
+            let apply = |pane_idx: usize, base: engine_common::Camera2, pane: Viewport| {
+                transform.apply(pane_idx, base, pane)
+            };
+            scenario.render_frames_with_camera(self.viewport, Some(&apply))
+        } else {
+            scenario.render_frames(self.viewport)
+        };
         let layout = scenario.frame_layout();
+        // Disable multi-frame minimap overview caching so headless snapshots
+        // and rewind renders are strictly deterministic pixel-for-pixel.
+        let mut raster_options = RasterOptions::default();
+        raster_options.overview_cache_period = 1;
         let image: Image = self.raster.image_from_frames_with_layout(
             &frames,
             self.viewport,
             layout,
-            RasterOptions::default(),
+            raster_options,
         );
         self.ui
             .set_compact_hud_visible(layout == render::FrameLayout::PlayerViewsWithMinimaps);
@@ -222,12 +236,13 @@ impl SlintOffscreenCanvas {
         &mut self,
         scenario: &HostedScenario,
         caption: Option<&str>,
+        camera: Option<&StageCameraTransform>,
         file: File,
         path: &Path,
     ) -> Result<(), String> {
         let width = self.pixels.width();
         let height = self.pixels.height();
-        let rgb = self.render_stage_frame(scenario, caption);
+        let rgb = self.render_stage_frame(scenario, caption, camera);
         let mut buf = BufWriter::new(file);
         {
             let mut encoder = png::Encoder::new(&mut buf, width, height);
@@ -283,8 +298,9 @@ impl StageFrameSink for SlintFilmSink {
         &mut self,
         scenario: &HostedScenario,
         caption: Option<&str>,
+        camera: Option<&StageCameraTransform>,
     ) -> Result<(), String> {
-        let bytes = self.canvas.render_stage_frame(scenario, caption);
+        let bytes = self.canvas.render_stage_frame(scenario, caption, camera);
         let Some(encoder) = self.encoder.as_mut() else {
             return Err("video encoder missing".into());
         };
@@ -327,8 +343,9 @@ impl StageFrameSink for CanvasFilmSink<'_> {
         &mut self,
         scenario: &HostedScenario,
         caption: Option<&str>,
+        camera: Option<&StageCameraTransform>,
     ) -> Result<(), String> {
-        let bytes = self.canvas.render_stage_frame(scenario, caption);
+        let bytes = self.canvas.render_stage_frame(scenario, caption, camera);
         let Some(encoder) = self.encoder.as_mut() else {
             return Err("video encoder missing".into());
         };
@@ -473,6 +490,8 @@ pub(crate) struct StageWorld {
     leases: BTreeMap<String, StageLeaseBinding>,
     timeline: CaptionTimeline,
     bubbles: BubbleScheduler,
+    viewport: Viewport,
+    camera: StageCameraController,
     dirty_since_last_emit: bool,
 }
 
@@ -569,6 +588,15 @@ impl StageWorld {
             }
         }
 
+        let initial_panes = live_player_panes(&scenario, viewport);
+        let (initial_base_camera, initial_pane_vp) = initial_panes.first().copied().unwrap_or((
+            engine_common::Camera2::new(engine_common::RenderPoint::ZERO, 100.0),
+            viewport,
+        ));
+        let clamp_to_stage = template.scenario == "clock";
+        let camera =
+            StageCameraController::new(initial_base_camera, initial_pane_vp, clamp_to_stage);
+
         Ok(Self {
             script: template.clone(),
             scenario,
@@ -588,6 +616,8 @@ impl StageWorld {
             leases: BTreeMap::new(),
             timeline: CaptionTimeline::default(),
             bubbles: BubbleScheduler::default(),
+            viewport,
+            camera,
             dirty_since_last_emit: false,
         })
     }
@@ -618,6 +648,23 @@ impl StageWorld {
 
     pub(crate) fn leases(&self) -> &BTreeMap<String, StageLeaseBinding> {
         &self.leases
+    }
+
+    pub(crate) fn camera_transform(&self) -> Option<StageCameraTransform> {
+        self.camera.active_transform()
+    }
+
+    pub(crate) fn camera_summary(&self) -> Option<StageSessionCameraSummary> {
+        if self.camera.is_resting_wide() {
+            return None;
+        }
+        let live_panes = live_player_panes(&self.scenario, self.viewport);
+        let (primary_base, primary_pane) = live_panes.first().copied().unwrap_or((
+            engine_common::Camera2::new(engine_common::RenderPoint::ZERO, 100.0),
+            self.viewport,
+        ));
+        self.camera
+            .summary(self.sim_tick, primary_base, primary_pane)
     }
 
     pub(crate) fn active_subtitle(&self) -> Option<&str> {
@@ -696,6 +743,10 @@ impl StageWorld {
             sim_tick: self.sim_tick,
         };
         self.bubbles.sync(self.video_tick, &mut bubble_host)?;
+        if !self.camera.is_resting_wide() {
+            let scene = self.scenario.scene_state_snapshot(1, false);
+            self.camera.step_tick(self.sim_tick, &scene);
+        }
 
         if self.sim_tick.is_multiple_of(self.frame_stride)
             && let Some(sink_ref) = sink
@@ -705,7 +756,8 @@ impl StageWorld {
             } else {
                 None
             };
-            sink_ref.emit_stage_frame(&self.scenario, caption)?;
+            let transform = self.camera.active_transform();
+            sink_ref.emit_stage_frame(&self.scenario, caption, transform.as_ref())?;
             self.total_frames += 1;
             self.stage_frames += 1;
             self.dirty_since_last_emit = false;
@@ -764,6 +816,8 @@ impl StageWorld {
                         self.sim_tick,
                         &mut self.leases,
                         &mut self.resolved_brains,
+                        self.viewport,
+                        &mut self.camera,
                     )?;
                 }
                 self.dirty_since_last_emit = true;
@@ -772,7 +826,8 @@ impl StageWorld {
             StageBeat::Trigger { .. }
             | StageBeat::Direct { .. }
             | StageBeat::Clear { .. }
-            | StageBeat::Brain { .. } => {
+            | StageBeat::Brain { .. }
+            | StageBeat::Camera { .. } => {
                 execute_instant_beat(
                     beat,
                     &self.script,
@@ -786,6 +841,8 @@ impl StageWorld {
                     self.sim_tick,
                     &mut self.leases,
                     &mut self.resolved_brains,
+                    self.viewport,
+                    &mut self.camera,
                 )?;
                 self.dirty_since_last_emit = true;
                 Ok(())
@@ -1022,7 +1079,8 @@ impl StageWorld {
             } else {
                 None
             };
-            sink.emit_stage_frame(&self.scenario, caption)?;
+            let transform = self.camera.active_transform();
+            sink.emit_stage_frame(&self.scenario, caption, transform.as_ref())?;
             self.total_frames += 1;
             self.stage_frames += 1;
             self.dirty_since_last_emit = false;
@@ -1144,6 +1202,8 @@ fn execute_instant_beat(
     sim_tick: u64,
     leases: &mut BTreeMap<String, StageLeaseBinding>,
     resolved_brains: &mut Vec<FilmResolvedBrain>,
+    viewport: Viewport,
+    camera: &mut StageCameraController,
 ) -> Result<(), String> {
     if let Some(driver) = clock_driver.as_mut() {
         driver.sync_for_sim_tick(sim_tick)?;
@@ -1288,11 +1348,49 @@ fn execute_instant_beat(
             );
             Ok(())
         }
+        StageBeat::Camera {
+            mode,
+            target,
+            zoom,
+            offset,
+            ease_seconds,
+        } => {
+            let scene = scenario.scene_state_snapshot(1, false);
+            let live_panes = live_player_panes(scenario, viewport);
+            camera.apply_beat(
+                *mode,
+                target.as_ref(),
+                *zoom,
+                *offset,
+                *ease_seconds,
+                sim_tick,
+                &scene,
+                &live_panes,
+            )
+        }
         other => Err(format!(
             "unexpected non-instant beat {:?} in instant executor",
             other.kind_name()
         )),
     }
+}
+
+fn live_player_panes(
+    scenario: &HostedScenario,
+    viewport: Viewport,
+) -> Vec<(engine_common::Camera2, Viewport)> {
+    let frames = scenario.render_frames(viewport);
+    let frame_count = frames.len();
+    let layout = scenario.frame_layout();
+    let panes = render::frame_viewports(viewport, frame_count, layout);
+    let limit = crate::client_scenarios::player_pane_limit(layout, frame_count);
+    frames
+        .into_iter()
+        .zip(panes)
+        .enumerate()
+        .filter(|(idx, _)| *idx < limit && !layout.is_minimap(frame_count, *idx))
+        .map(|(_, (frame, pane))| (frame.camera, pane))
+        .collect()
 }
 
 fn record_resolved_brain(list: &mut Vec<FilmResolvedBrain>, item: FilmResolvedBrain) {
@@ -1366,6 +1464,7 @@ mod tests {
             &mut self,
             scenario: &HostedScenario,
             caption: Option<&str>,
+            _camera: Option<&StageCameraTransform>,
         ) -> Result<(), String> {
             self.stage_frames += 1;
             self.captions_seen.push(caption.map(str::to_owned));

@@ -704,7 +704,16 @@ impl ClientScenario for MaterialJetpackClientScenario {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(viewport);
+        self.render_frames_with_camera(viewport, None)
+    }
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .render_frames_with_camera(viewport, camera_override);
         pilot_hud(&mut frames, self.brain.label());
         frames
     }
@@ -890,7 +899,16 @@ impl ClientScenario for LearnedFlightClientScenario {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(viewport);
+        self.render_frames_with_camera(viewport, None)
+    }
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .render_frames_with_camera(viewport, camera_override);
         pilot_hud(&mut frames, &self.status.label);
         frames
     }
@@ -1077,7 +1095,16 @@ impl ClientScenario for MaterialPilotClientScenario {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(viewport);
+        self.render_frames_with_camera(viewport, None)
+    }
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .render_frames_with_camera(viewport, camera_override);
         pilot_hud(&mut frames, self.brain.label());
         frames
     }
@@ -1161,7 +1188,16 @@ impl ClientScenario for MaterialCombatClientScenario {
         human_seat_actions(&self.sortie.map_input(input, benchmark), &self.bot_enabled)
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(viewport);
+        self.render_frames_with_camera(viewport, None)
+    }
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .render_frames_with_camera(viewport, camera_override);
         if let Some(tactical) = &self.tactical {
             let seat = if self.p1_brain.is_some() { 0 } else { 1 };
             pilot_hud_for(&mut frames, seat, tactical.label());
@@ -1335,7 +1371,16 @@ impl ClientScenario for MaterialRecoveryClientScenario {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(viewport);
+        self.render_frames_with_camera(viewport, None)
+    }
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .render_frames_with_camera(viewport, camera_override);
         pilot_hud(&mut frames, self.brain.label());
         frames
     }
@@ -1548,6 +1593,21 @@ impl ClientScenario for SurfaceSortieClientScenario {
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames_for_view(viewport, true)
+    }
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let all: Vec<usize> = (0..self.state.player_count()).collect();
+        self.frames_for_seats_with_storage_and_camera(
+            viewport,
+            &all,
+            true,
+            None,
+            false,
+            camera_override,
+        )
     }
     fn render_frames_reference(&self, viewport: Viewport) -> Option<Vec<RenderFrame>> {
         Some(self.frames_for_view(viewport, false))
@@ -3513,8 +3573,27 @@ impl SurfaceSortieClientScenario {
         viewport: Viewport,
         seats: &[usize],
         cull: bool,
+        points: Option<&mut engine_common::RenderPointPool>,
+        defer_retained: bool,
+    ) -> Vec<RenderFrame> {
+        self.frames_for_seats_with_storage_and_camera(
+            viewport,
+            seats,
+            cull,
+            points,
+            defer_retained,
+            None,
+        )
+    }
+
+    fn frames_for_seats_with_storage_and_camera(
+        &self,
+        viewport: Viewport,
+        seats: &[usize],
+        cull: bool,
         mut points: Option<&mut engine_common::RenderPointPool>,
         defer_retained: bool,
+        camera_override: Option<&super::CameraOverrideFn<'_>>,
     ) -> Vec<RenderFrame> {
         let visible: Vec<usize> = if seats.is_empty() {
             (0..self.state.player_count().min(2)).collect()
@@ -3529,8 +3608,9 @@ impl SurfaceSortieClientScenario {
         let count = visible.len().max(1);
         let aspect = viewport.aspect_ratio() / count as f32;
         let pane = engine_common::RenderPoint::new(viewport.width / count as f32, viewport.height);
+        let panes = crate::render::frame_viewports(viewport, count * 2 + 1, self.frame_layout());
         let mut frames = Vec::with_capacity(count * 2 + 1);
-        for &viewer in &visible {
+        for (pane_idx, &viewer) in visible.iter().enumerate() {
             let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);
             let player_camera = &self.cameras[viewer];
             let mut camera = player_camera.displayed(aspect);
@@ -3539,7 +3619,14 @@ impl SurfaceSortieClientScenario {
                 // from the hatch, even on a narrow portrait display.
                 camera.height = camera.height.max(8. / aspect);
             }
-            let camera = crate::camera_probe::camera(camera, viewed, self.state.tick());
+            let mut camera = crate::camera_probe::camera(camera, viewed, self.state.tick());
+            if let Some(transform) = camera_override {
+                let pane_vp = panes
+                    .get(pane_idx)
+                    .copied()
+                    .unwrap_or_else(|| Viewport::new(pane.x, pane.y));
+                camera = transform(pane_idx, camera, pane_vp);
+            }
             let mut frame = match points.as_deref_mut() {
                 Some(points) if defer_retained => SurfaceSortieScenario::player_frame_deferred(
                     &self.state,
