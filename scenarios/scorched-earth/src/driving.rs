@@ -1,10 +1,12 @@
 use super::*;
+use crate::driving_lab::{DriveOverride, SupportCheck};
 use engine_rapier::rover::RoverControl;
 use engine_rapier::tank::DRIVE_SPEED;
 use engine_rapier::world::SurfaceDrive;
 mod footing;
 mod support;
 pub use footing::FootingTarget;
+pub(crate) use support::DriveSupport;
 mod goal;
 pub use goal::{GoalDecision, TravelGoal};
 
@@ -20,9 +22,8 @@ const MAX_STEP: f32 = CELL_SIZE + 0.08;
 const PROFILE_TOLERANCE: f32 = 0.10;
 
 pub(super) type GroundCheckFn = fn(&Duel, &PhysicsWorld, usize, f32) -> bool;
-pub(super) type SupportCheckFn = fn(&Duel, &PhysicsWorld, usize) -> bool;
 pub(super) const CURRENT_GROUND_CHECKS: [GroundCheckFn; 2] = [Duel::safe_drive_direction; 2];
-pub(super) const CURRENT_SUPPORT_CHECKS: [SupportCheckFn; 2] = [Duel::has_track_support; 2];
+pub(super) const CURRENT_SUPPORT_CHECKS: [SupportCheck; 2] = [SupportCheck::Current; 2];
 
 /// How much closer than its range a CPU that moves after a hit may stop.
 const CLOSER: f32 = 6.0;
@@ -118,6 +119,16 @@ impl TankDrive {
 
     pub fn has_history(&self) -> bool {
         self.diagnostics.powered_ticks > 0 || self.diagnostics.planning_checks > 0
+    }
+
+    /// Keep the wheel velocities and accumulated measurements. A new
+    /// driver starts with a neutral command and plans from the current pose.
+    pub(super) fn handoff(&mut self) {
+        self.diagnostics.track_speed = 0.;
+        self.diagnostics.mode = "idle";
+        self.footing = None;
+        self.retry_at = 0;
+        self.suspend_cpu_plan();
     }
 
     pub(super) fn suspend_cpu_plan(&mut self) {
@@ -257,11 +268,11 @@ impl Duel {
         physics: &mut PhysicsWorld,
         player: usize,
         ground_check: GroundCheckFn,
-        support_check: SupportCheckFn,
+        support: DriveSupport,
     ) -> f32 {
         let tank = self.tanks[player];
         let motion = self.motion(physics, tank.body).unwrap();
-        if !support_check(self, physics, player) {
+        if support != DriveSupport::Normal {
             self.driving[player].diagnostics.mode = "no support";
             self.driving[player].cpu_direction = 0.0;
             return 0.0;
@@ -361,9 +372,9 @@ impl Duel {
         &self,
         physics: &PhysicsWorld,
         player: usize,
-        support_check: SupportCheckFn,
+        support_check: SupportCheck,
     ) -> bool {
-        support_check(self, physics, player)
+        support_check.supported_in(self, physics, player)
             && self.hull_settled(physics, player)
             && self.driving[player].diagnostics.track_speed.abs() < 0.2
     }
@@ -372,9 +383,9 @@ impl Duel {
         &mut self,
         physics: &mut PhysicsWorld,
         manual: [f32; 2],
-        override_axis: Option<(usize, f32)>,
+        override_axis: Option<(usize, DriveOverride)>,
         ground_checks: [GroundCheckFn; 2],
-        support_checks: [SupportCheckFn; 2],
+        support_checks: [SupportCheck; 2],
     ) -> Vec<SurfaceDrive> {
         let driving_enabled = !self.config.undercut
             && self.config.drop_height.is_none()
@@ -388,18 +399,33 @@ impl Duel {
             let cpu_enabled =
                 playable && self.config.cpu_driving && !self.config.hillside && !self.config.roof;
             let is_cpu = self.is_cpu_controlled(player);
+            let check = support_checks[player];
+            let support = check.assess(self, physics, player);
+            let command = override_axis
+                .filter(|(i, _)| *i == player)
+                .map(|(_, cmd)| cmd);
             let axis = if self.config.course.is_some() && player == 1 {
                 self.driving[player].diagnostics.mode = "parked";
                 0.0
-            } else if let Some((_, axis)) = override_axis.filter(|(i, _)| *i == player) {
-                axis
+            } else if let Some(cmd) = command {
+                cmd.axis()
             } else if is_cpu && cpu_enabled {
-                if let Some(axis) = self.bot_drive(physics, player) {
+                if let DriveSupport::Downhill(direction) = support
+                    && self.config.course.is_none()
+                {
+                    self.driving[player].suspend_cpu_plan();
+                    if ground_check(self, physics, player, direction) {
+                        self.driving[player].diagnostics.mode = "back downhill";
+                        direction
+                    } else {
+                        self.driving[player].diagnostics.mode = "blocked ground";
+                        0.
+                    }
+                } else if let Some(axis) = self.bot_drive(physics, player) {
                     self.driving[player].suspend_cpu_plan();
                     axis
                 } else {
-                    let axis =
-                        self.cpu_drive(physics, player, ground_check, support_checks[player]);
+                    let axis = self.cpu_drive(physics, player, ground_check, support);
                     if self.config.cpu_footing[player] && self.config.course.is_none() {
                         self.seek_firing_footing(physics, player, axis)
                     } else {
@@ -414,9 +440,18 @@ impl Duel {
                     manual[0]
                 }
             } else {
+                self.driving[player].diagnostics.mode = "idle";
                 0.0
             };
-            let supported = support_checks[player](self, physics, player);
+            // A human and an external brain own the same throttle, even in
+            // midair. Only scripted drivers and historical lab runs back off
+            // when their footing check rejects a command.
+            let cautious = check == SupportCheck::Reference
+                || match command {
+                    Some(DriveOverride::Held(_)) => false,
+                    Some(DriveOverride::Goal(_)) => true,
+                    None => is_cpu,
+                };
             let motion = self.motion(physics, self.tanks[player].body).unwrap();
             let drive = &mut self.driving[player];
             if drive.diagnostics.track_speed != 0.0 {
@@ -424,9 +459,13 @@ impl Duel {
                     motion.position.distance_to(drive.last_position);
             }
             drive.last_position = motion.position;
-            if !playable || !supported {
+            if !playable || (cautious && !support.permits(axis)) {
                 drive.diagnostics.track_speed = 0.0;
             } else {
+                // The CPU abandons its old climb before reversing.
+                if cautious && !support.permits(drive.diagnostics.track_speed) {
+                    drive.diagnostics.track_speed = 0.;
+                }
                 let target = axis * DRIVE_SPEED;
                 drive.diagnostics.track_speed += (target - drive.diagnostics.track_speed)
                     .clamp(-DRIVE_ACCELERATION * DT, DRIVE_ACCELERATION * DT);
@@ -436,13 +475,19 @@ impl Duel {
             if moving {
                 drive.diagnostics.powered_ticks += 1;
             }
-            gear.set_control(
-                physics,
-                RoverControl {
-                    throttle: drive.diagnostics.track_speed / DRIVE_SPEED,
-                    brake: playable && supported && !moving,
-                },
-            );
+            let throttle = drive.diagnostics.track_speed / DRIVE_SPEED;
+            // A pilot can park on a steep bank. Only a physical tire
+            // contact engages the brake, independent of the CPU's policy.
+            let brake = playable
+                && !moving
+                && if cautious {
+                    support == DriveSupport::Normal
+                } else {
+                    self.wheel_contacts(physics, player)
+                        .iter()
+                        .any(Option::is_some)
+                };
+            gear.set_control(physics, RoverControl { throttle, brake });
         }
         drives
     }
@@ -465,7 +510,7 @@ impl ScorchedState {
             .check_drive_direction(&self.physics, player, direction)
     }
 
-    pub(super) fn ready_to_shoot(&self, player: usize, support_check: SupportCheckFn) -> bool {
+    pub(super) fn ready_to_shoot(&self, player: usize, support_check: SupportCheck) -> bool {
         self.duel
             .ready_to_shoot(&self.physics, player, support_check)
     }

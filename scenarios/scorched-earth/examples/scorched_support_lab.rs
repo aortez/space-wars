@@ -6,7 +6,8 @@ use engine_rapier::terrain::GrainShape;
 use scenario_scorched_earth::{
     DrivingCourse, FIXED_HZ, ScorchedConfig, ScorchedScenario, ScorchedState, WheelTuning,
     driving_lab::{
-        SupportCheck, TravelGoal, physics_snapshot, snapshot, step_support_trial, wheel_contacts,
+        DriveOverride, SupportCheck, TravelGoal, physics_snapshot, snapshot, step_support_trial,
+        wheel_contacts,
     },
 };
 use serde_json::{Value, json};
@@ -61,7 +62,12 @@ fn capture(args: &Args) -> Result<(ScorchedState, TravelGoal), String> {
         args.seed,
     );
     for _ in 0..120 {
-        step_support_trial(&mut state, 0, Some(0.0), SupportCheck::Reference);
+        step_support_trial(
+            &mut state,
+            0,
+            Some(DriveOverride::Held(0.0)),
+            SupportCheck::Reference,
+        );
     }
     let mut goal = TravelGoal::new(course.finish_x(), engine_rapier::tank::DRIVE_SPEED);
     for _ in 0..30 * FIXED_HZ {
@@ -82,7 +88,12 @@ fn capture(args: &Args) -> Result<(ScorchedState, TravelGoal), String> {
             state.audit().map_err(|e| e.to_string())?;
             return Ok((state, goal));
         }
-        step_support_trial(&mut state, 0, Some(decision.axis), support);
+        step_support_trial(
+            &mut state,
+            0,
+            Some(DriveOverride::Goal(decision.axis)),
+            support,
+        );
     }
     Err("requested failure was not reached within 30 seconds".into())
 }
@@ -132,7 +143,8 @@ fn trial(
         step_support_trial(
             &mut state,
             0,
-            Some(axis.unwrap_or_else(|| decision.as_ref().unwrap().axis)),
+            axis.map(DriveOverride::Held)
+                .or_else(|| decision.as_ref().map(|d| DriveOverride::Goal(d.axis))),
             support,
         );
         let drive = snapshot(&state, 0, 1.0);

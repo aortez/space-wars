@@ -39,8 +39,8 @@
 # scorched-recover and scorched-recover-round follow a real release on seed
 # 455. scorched-established repeats the same Angular duel without rooting.
 # Seed 19 also compares today's flowering grass alone (scorched-grass-only)
-# with the ordinary duel (scorched-mixed, or scorched-mixed-round).
-# scorched-pines and scorched-pines-round add trees to that same duel.
+# with grass and moss (scorched-mixed, or scorched-mixed-round).
+# scorched-pines and scorched-pines-round use the playable pine hills.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -178,6 +178,7 @@ install -d -m 0755 "$dropin_dir"
     case "$preset" in
       scorched-bare) echo "Environment=SPACEWARS_SCORCHED_TRIAL=bare" ;;
       scorched-grass-only) echo "Environment=SPACEWARS_SCORCHED_TRIAL=grass-only" ;;
+      scorched-mixed|scorched-mixed-round) echo "Environment=SPACEWARS_SCORCHED_TRIAL=mixed" ;;
       scorched-pines|scorched-pines-round) echo "Environment=SPACEWARS_SCORCHED_TRIAL=pines" ;;
       scorched-recover|scorched-recover-round)
         echo "Environment=SPACEWARS_SCORCHED_TRIAL=rooting" ;;

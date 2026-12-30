@@ -8,9 +8,9 @@ use scenario_scorched_earth::{
     BankStrength, DrivingCourse, FIXED_HZ, ScorchedConfig, ScorchedScenario, ScorchedState,
     WheelTuning,
     driving_lab::{
-        SupportCheck, TravelGoal, physics_snapshot, reference_ground_check, snapshot,
-        step_reference_support_trial, step_reference_trial, step_support_trial, step_trial,
-        wheel_contacts,
+        DriveOverride, SupportCheck, TravelGoal, physics_snapshot, reference_ground_check,
+        snapshot, snapshot_with_support, step_reference_support_trial, step_reference_trial,
+        step_support_trial, step_trial, wheel_contacts,
     },
 };
 use serde_json::{Value, json};
@@ -74,6 +74,16 @@ struct Args {
     /// Save the native starting snapshot, observation and report for this case.
     #[arg(long)]
     capture_dir: Option<PathBuf>,
+}
+
+impl Args {
+    fn support(&self) -> SupportCheck {
+        if self.reference_support {
+            SupportCheck::Reference
+        } else {
+            SupportCheck::Current
+        }
+    }
 }
 
 fn parse_course(s: &str) -> Result<DrivingCourse, String> {
@@ -142,9 +152,14 @@ fn capture(args: &Args) -> Result<ScorchedState, String> {
         // Settle the native assembly and rubble identically before all trials.
         for _ in 0..120 {
             if args.reference_support {
-                step_support_trial(&mut state, player, Some(0.0), SupportCheck::Reference);
+                step_support_trial(
+                    &mut state,
+                    player,
+                    Some(DriveOverride::Held(0.0)),
+                    SupportCheck::Reference,
+                );
             } else {
-                step_trial(&mut state, player, Some(0.0));
+                step_trial(&mut state, player, Some(DriveOverride::Held(0.0)));
             }
         }
         state.audit().map_err(|e| e.to_string())?;
@@ -162,16 +177,11 @@ fn trial(
     mut goal: Option<TravelGoal>,
 ) -> Value {
     let ticks = args.seconds * FIXED_HZ;
-    let support = if args.reference_support {
-        SupportCheck::Reference
-    } else {
-        SupportCheck::Current
-    };
+    let support = args.support();
     let mut state = start.clone();
     assert_eq!(state.observation_hash(), start.observation_hash());
     assert_eq!(physics_snapshot(&state), physics_snapshot(start));
-    let mut first = snapshot(&state, player, direction);
-    first.supported = support.supported(&state, player);
+    let first = snapshot_with_support(&state, player, direction, support);
     let mut samples = vec![first.clone()];
     let mut modes = BTreeMap::<&str, u32>::new();
     let mut reasons = BTreeMap::<&str, u32>::new();
@@ -218,11 +228,13 @@ fn trial(
         step(
             &mut state,
             player,
-            decision.as_ref().map(|d| d.axis).or(axis),
+            decision
+                .as_ref()
+                .map(|d| DriveOverride::Goal(d.axis))
+                .or_else(|| axis.map(DriveOverride::Held)),
             candidate,
         );
-        let mut s = snapshot(&state, player, direction);
-        s.supported = support.supported(&state, player);
+        let s = snapshot_with_support(&state, player, direction, support);
         if goal.is_some()
             && !s.supported
             && let Some(contacts) = wheel_contacts(&state, player)
@@ -380,10 +392,7 @@ fn main() -> Result<(), String> {
     });
     let observation: Value =
         serde_json::from_slice(&ScorchedScenario::observe(&start).payload).unwrap();
-    let mut initial_drive = snapshot(&start, player, direction);
-    if args.reference_support {
-        initial_drive.supported = SupportCheck::Reference.supported(&start, player);
-    }
+    let initial_drive = snapshot_with_support(&start, player, direction, args.support());
     let mut report = json!({
         "workload": "scorched-driving-course-v2", "seed": args.seed, "course": args.course,
         "shape": match args.shape { Shape::Round => "round", Shape::Angular => "angular" },
@@ -401,7 +410,7 @@ fn main() -> Result<(), String> {
             "The candidate changes only the selected tank's ground check. The other tank retains the reference ground check in all continuations.",
             "Ground samples show the candidate height profile; reference_route_reason_ticks records the retained two-probe check on the same world.",
             "The reference_support flag selects the old per-contact support gate for every trial, including its support diagnostics. Omit it for current wheelbase support.",
-            "Held drive changes only the selected drive axis. Support gates and motor limits remain active.",
+            "Held drive uses the pilot throttle and motor limits. Only reference_support cuts motor power on lost footing.",
             "Overridden trials retain the stored CPU mode/history; controller_mode_ticks is not a fresh CPU decision there.",
             "Ordinary-duel aim, shot schedules and the other tank remain active. Neutral measures uncommanded motion.",
             "Course firing is disabled and tank 2 is parked; the shared dirt lifecycle remains active.",

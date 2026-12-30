@@ -1,9 +1,46 @@
 # Pine cover in Scorched Earth (#323)
 
-**Keep the pines optional.** The trunks give a driver a reason to back
-up, lob a shot or break a branch. A shell can also burst on your own
-cover. We found a repeatable trap on seed 6 and a crew that never
-landed a damaging shot on seed 1. Keep grass and moss as the default.
+**Start the playable duel with pines.** The trunks give a driver a reason
+to back up, lob a shot or break a branch. A shell can also burst on your
+own cover. Use `SPACEWARS_SCORCHED_TRIAL=mixed` for the same grass and
+moss without pines.
+
+## Backing down from a trunk
+
+On seed 7 the right tank’s front tire climbed a trunk. Its rear tire
+still gripped the dirt, but at 49° the old controller cut both motors.
+Now [the driver decides](../scorched-earth.md#tank-driving). Reverse as
+the nose rises and the tank backs out over eight metres at full health.
+Keep driving into the trunk and it rolls onto its roof. Torque, grip,
+springs and tree placement stayed the same. A dark strip behind each
+health label keeps the numbers visible against foliage.
+
+We drove each tank separately toward the middle for up to ten seconds,
+then reversed for six. The table counts retreats of less than one metre
+from the point of reversal. We replayed the same seeds, shapes and seats
+for each driver. The first two held full throttle for all ten seconds.
+The third reversed early if the nose rose past 40°. The CPU’s new
+retreat policy can change the hill during the nine seconds of Demo.
+
+| Short retreats | Former 40° cutoff | Free throttle, held | Free throttle, early reverse |
+| --- | ---: | ---: | ---: |
+| Fresh hills | 10 | 66 | 2 |
+| Nine seconds into Demo | 16 | 105 | 5 |
+
+The early driver turned back sooner in 96 fresh and 118 damaged starts,
+so it covered less ground on those approaches. This was a scripted
+experiment. Players and neural pilots choose when to reverse. The regular
+CPU checks the slope and escape route before backing down.
+
+The desktop follow-up used both dirt shapes, the original 11 seeds below,
+every nineteenth seed from 12 through 981, and 42, 309, 995 and 999.
+All 134 pine CPU duels ended within 114 seconds, with a median of 40.8 s.
+One of the earlier runs had gone past five minutes. Nine new duels ended
+with one crew never damaging the other. Cover can still decide the fight.
+The measurements below, including the Pi results, describe the original
+playtest before the drive change.
+
+## Original playtest
 
 [Play the same hill twice](../scorched-earth.md#the-pine-duel-323).
 On seed 19 the first shell clears both crowns. The next two hit the
@@ -58,7 +95,6 @@ spot. Both the undamaged pine hill and the played treeless hill let it
 back out. In a [desktop repeat](../screenshots/scorched-earth/pines-seed-6.png)
 the front wheel sat beside the trunk and the rear wheel rode up the
 slope. The green health label was hard to read against the needles.
-Check the gap between debris, slope and chassis before wider use.
 
 On seed 320 the two-player controls hit a branch at 26° and the trunk
 at 44° with the same 36 m/s launch. The shots broke 24 and 16 joints

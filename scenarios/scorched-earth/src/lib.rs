@@ -332,6 +332,13 @@ impl ScorchedState {
         &self.physics
     }
     pub fn set_two_player(&mut self, enabled: bool) {
+        if enabled != self.config.two_player {
+            self.driving[1].handoff();
+            if enabled && (self.selected != 0 || self.config.demo) {
+                self.driving[0].handoff();
+                self.clear_driving_input();
+            }
+        }
         self.config.two_player = enabled;
         if enabled {
             self.config.demo = false;
@@ -382,9 +389,9 @@ impl ScorchedState {
     fn advance_with_drive_override(
         &mut self,
         drive: f32,
-        axis: Option<(usize, f32)>,
+        axis: Option<(usize, driving_lab::DriveOverride)>,
         ground: [driving::GroundCheckFn; 2],
-        support: [driving::SupportCheckFn; 2],
+        support: [driving_lab::SupportCheck; 2],
     ) {
         let drives = self.duel.prepare_with_drive_override(
             &mut self.physics,
@@ -766,6 +773,15 @@ impl Scenario for ScorchedScenario {
             }
         }
         state.select_used = controls.select && select_used;
+        // A second player pressing their controller in an ordinary duel
+        // smoothly promotes the duel to two-player mode.
+        if !state.config.two_player
+            && !state.config.demo
+            && state.config.course.is_none()
+            && seat_controls[1].is_some_and(SeatControls::is_active)
+        {
+            state.set_two_player(true);
+        }
         if controls.drive == 0.0 {
             state.manual_drive_armed = true;
         }
@@ -782,15 +798,6 @@ impl Scenario for ScorchedScenario {
         } else {
             0.0
         };
-        // A second player pressing their controller in an ordinary duel
-        // smoothly promotes the duel to two-player mode.
-        if !state.config.two_player
-            && !state.config.demo
-            && state.config.course.is_none()
-            && seat_controls[1].is_some_and(SeatControls::is_active)
-        {
-            state.set_two_player(true);
-        }
         if !state.config.demo {
             if state.config.two_player {
                 let p1 = seat_controls[0].unwrap_or(SeatControls {
@@ -840,6 +847,6 @@ impl Scenario for ScorchedScenario {
             .observe_with_grass(&state.physics, state.grass.as_deref())
     }
     fn render_frame(state: &Self::State) -> RenderFrame {
-        render::frame(state)
+        state.render_view(800., 480.)
     }
 }

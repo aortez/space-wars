@@ -132,10 +132,12 @@ fn reset_and_material_selection_clear_traffic_and_wear() {
 #[test]
 fn the_same_split_can_leave_a_driver_on_the_bank_or_in_the_pit() {
     let mut early = bridge(Lower);
-    drive(&mut early, 1, 650, 1060, false);
+    // With the wheels still turning as the slab tips, tick 661 is the
+    // last chance to reverse onto the bank. Wait one tick and fall in.
+    drive(&mut early, 1, 660, 1060, false);
     let mut late = early.clone();
-    drive(&mut early, 651, 1100, 651, true);
-    drive(&mut late, 651, 1100, 652, true);
+    drive(&mut early, 661, 1100, 661, true);
+    drive(&mut late, 661, 1100, 662, true);
     let a = early.crossing_report().unwrap();
     let b = late.crossing_report().unwrap();
     assert!(a.split > 0 && a.split == b.split);

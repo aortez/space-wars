@@ -1,9 +1,9 @@
 # Clock Tanks & Scorched Earth: Learned Tank Brain Design
 
-This document specifies the shared learned-brain control profile
-(`tank_controls_v1`), observation schema (`tank_polar_v1`), multi-tier combat
-curriculum, and live neural integration for **Clock Tanks** and standalone
-**Scorched Earth** (both backed by `scenario-scorched-earth::HostedDuel`).
+Clock Tanks hosts a Scorched Earth duel. The neural pilot uses
+`tank_controls_v1` and `tank_polar_v3`. The standalone game uses the
+same wheel controls and physics. Selecting a saved brain in its client
+is still on the roadmap.
 
 All controls and physics follow the repository rules:
 
@@ -15,13 +15,8 @@ All controls and physics follow the repository rules:
   and Scorched Earth already operate at Spacewars' metric scale (`scale = 1.0`,
   `SURFACE_GRAVITY = 18.0 m/s²`, 60 Hz fixed tick `DT = 1/60 s`, meters and
   tonnes).
-- **Shared across Clock and Spacewars:** Because Clock Tanks hosts
-  `scenario-scorched-earth::HostedDuel` directly, one brain contract (`tank_controls_v1`
-  + `tank_polar_v1`) drives tanks in both Clock Tanks visits and standalone
-  Scorched Earth duels.
-- **Existing CPUs preserved:** `CpuPolicy::Sweep`, `Reactive`, and `Plotted`
-  remain untouched as training opponents, live baselines, and `Mix` rotation
-  partners.
+- The scripted CPUs check their footing and the escape route on a steep
+  slope. Human and neural pilots decide when to reverse.
 
 ---
 
@@ -50,13 +45,13 @@ standard shell and the crisp 4-channel core that fits `C3Genome`'s existing
   append optional slots (such as `ammo_cycle` / `tool_use`) after the four core
   slots without rearranging slots `0..4`, allowing `BrainBinding` capability
   checks to keep `v1` and `v2` cleanly separated.
-- **Observation evolution (`tank_polar_v2`):** Active munition ID and tool
+- **Future observations** — Active munition ID and tool
   readiness flags will append to the end of `TANK_EXTRA_FEATURES` so base
   chassis, turret, and polar geometry channels keep stable semantics.
 
 ---
 
-## 2. Senses: `tank_polar_v1`
+## 2. Senses: `tank_polar_v3`
 
 A tank hull is `~4.0 m` wide (`BEAM_HALF_WIDTH = 2.1 m`). Reusing
 `PolarSensor::shared_for_body_length(4.0)` yields a **`150.0 m` 360° polar
@@ -64,13 +59,13 @@ field** (`37.5 × 4.0 m`, `1.0 m` inner ring) — covering the entire Clock Tank
 battlefield (`~132 m` wide, `72–88 m` duel range) including every hill crest,
 crater, standing Clock digit, and falling digit block in one canonical sensor.
 
-### Self & ballistic features (`31 + 10 = 41` features)
+### Self and ballistic features (`31 + 16 = 47` features)
 
-On top of the 31 shared `CREATURE_SELF_FEATURES` (goal vector pointing to the
-enemy tank, hull velocity/angle/spin, gravity, remaining time, grounded/support
-contact, health fraction, body dimensions, and previous 4-channel controls in
-`[drive, aim, power, fire]` order), `TANK_EXTRA_FEATURES` supplies 10
-ballistic & combat readiness channels (zero ballistic solver shortcuts):
+The 31 shared `CREATURE_SELF_FEATURES` include a direction to the move
+goal or target, velocity and spin, gravity, time remaining, ground contact,
+health, body dimensions and previous controls in `[drive, aim, power, fire]`
+order. `TANK_EXTRA_FEATURES` supplies 16 channels for the cannon, orders
+and running gear.
 
 | Index | Feature | Range / Meaning |
 | --- | --- | --- |
@@ -79,11 +74,24 @@ ballistic & combat readiness channels (zero ballistic solver shortcuts):
 | `2` | `power_fraction` | `(speed - min_power) / (max_power - min_power)` in `[0, 1]` |
 | `3` | `reload_ready` | `1.0` when `cannon::may_fire` is `Ok`, else `0.0` |
 | `4` | `reload_progress` | `1.0` when ready, else elapsed reload fraction in `[0, 1]` |
-| `5` | `enemy_health_fraction` | Opponent remaining health in `[0, 1]` |
+| `5` | `target_health_fraction` | Primary target remaining health in `[0, 1]` |
 | `6` | `own_shells_fraction` | Own active shells in flight / `MAX_ROUNDS_PER_CANNON` |
 | `7` | `enemy_shells_fraction` | Enemy active shells in flight / `MAX_ROUNDS_PER_CANNON` |
-| `8` | `last_shot_age` | Exponentially decaying recency of own last shot (`0` before firing) |
-| `9` | `took_hit_recently` | Exponentially decaying indicator after taking blast/contact damage |
+| `8` | `last_shot_age` | Ticks since firing divided by 300, capped at 1 |
+| `9` | `took_hit_recently` | Falls linearly from 1 to 0 over 180 ticks after a hit |
+| `10` | `has_move_goal` | A movement waypoint is set |
+| `11` | `has_fire_target` | A live target or fire point is set |
+| `12` | `hull_pitch_sin` | Sine of hull angle from world horizontal |
+| `13` | `hull_pitch_cos` | Cosine of hull angle, negative when inverted |
+| `14` | `left_wheel_contact` | The left wheel touches a surface |
+| `15` | `right_wheel_contact` | The right wheel touches a surface |
+
+Human and neural pilots can turn the wheels at any pitch. Each tire
+reports physical contact, even against a wall. The grounded flag requires
+a contact normal with an upward component above 0.001 to ignore rounding
+noise on vertical faces. The CPU separately checks whether it can settle to
+fire. The four inputs added in `tank_polar_v3` change the network width.
+Earlier tank brains need retraining.
 
 ### Dynamic object stream (`objects[0..32]`)
 
@@ -122,14 +130,11 @@ worse-side-first across mirrored spawns). Different islands can naturally
 specialize into distinct combat styles — long-range high-arc snipers,
 aggressive close-range brawlers, or mobile dodging skirmishers.
 
-In live **Clock Tanks** and standalone **Scorched Earth**:
-- `ClockTankBrainMode` (`Mix` default, `Neural`, `Scripted`) blends installed
-  `ClockTank` brains with native `Reactive`/`Plotted` CPUs (falling back
-  cleanly to CPUs when no tank brains are saved).
-- Both seats support independent external drivers (`HostedDuel::set_external_seat`),
-  enabling **Neural Island A vs. Neural Island B** live Clock duels, **Neural
-  vs. CPU** fights, and **Human vs. Neural** matches in standalone Scorched
-  Earth (and optional human takeover in Clock Tanks).
+`ClockTankBrainMode` (`Mix`, `Neural`, `Scripted`) selects the pilots
+for live Clock duels. Each seat accepts its own commands through
+`HostedDuel::set_external_seat`. A saved brain can fight another brain
+or a scripted CPU. Clock falls back to scripted pilots when no compatible
+tank brain is available.
 
 ---
 
@@ -171,6 +176,6 @@ In live **Clock Tanks** and standalone **Scorched Earth**:
 1. Add `ClockTankBrainMode` (`Mix`, `Neural`, `Scripted`),
    `ClockTankBrainHost`, and `SPACEWARS_CLOCK_TANK_BRAIN` for live Clock Tanks
    (including Neural-vs-Neural island matchups and Neural-vs-CPU fights).
-2. Wire the exact same `LiveBrainRoster` / `tank_polar_v1` driver into
+2. Wire the exact same `LiveBrainRoster` / `tank_polar_v3` driver into
    standalone `scenario-scorched-earth` so players can fight their own trained
    tank brains or watch two island champions duel on Scorched Earth hills.

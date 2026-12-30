@@ -995,6 +995,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.crow_extras[..4].fill(0.0);
                     scratch.tank_extras[..5].fill(0.0);
                     scratch.tank_extras[6..10].fill(0.0);
+                    scratch.tank_extras[12..].fill(0.0);
                     scratch.spaceling_extras[..4].fill(0.0);
                     scratch.spaceling_extras[6..9].fill(0.0);
                     scratch.ship_extras[2..9].fill(0.0);
@@ -1599,6 +1600,34 @@ mod tests {
             saw_hazard_pixels,
             "active NES hazards must be plotted as red markers on the Polar senses view"
         );
+    }
+
+    #[test]
+    fn tank_pitch_and_each_tire_contribute_to_body_attribution_only() {
+        use engine_common::brain_controls::BrainBinding;
+        use engine_rapier::world::polar::policy::POLAR_CELL_COUNT;
+        let genome = C3Genome::random_for_binding(77, 0, BrainBinding::tank());
+        let state = C3State::default();
+        let mut obs = CreatureObservation::default();
+        obs.geometry.cells = vec![[0.; 2]; POLAR_CELL_COUNT];
+        obs.geometry.rays = vec![[0.; 4]; 128];
+        // Neutral value used by the Body mask.
+        obs.self_goal[19] = 1.;
+        for channel in 12..16 {
+            obs.tank_extras.fill(0.);
+            obs.tank_extras[channel] = 1.;
+            let (raw, count) = genome
+                .infer_actions_with_lesioned_state(&obs, &state, C3Lesion::None)
+                .unwrap();
+            let attr =
+                compute_single_tick_attribution(&genome, &obs, &state, C3Lesion::None, raw, count)
+                    .unwrap();
+            assert!(
+                attr[1][..count].iter().any(|d| d.abs() > 1e-6),
+                "unused body input {channel}"
+            );
+            assert!(attr[3][..count].iter().all(|d| *d == 0.));
+        }
     }
 
     #[test]

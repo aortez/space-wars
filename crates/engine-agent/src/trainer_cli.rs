@@ -2141,7 +2141,7 @@ fn brain_contract_for_task(task: CreatureTask) -> BrainContractSummary {
             "crow_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + crow flight/perch/energy extras"
         }
         CreatureTask::ClockTank => {
-            "tank_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + turret/barrel/aim/ammo/target extras"
+            "tank_polar_v3: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + turret, combat, orders, hull pitch and wheel contacts"
         }
         CreatureTask::Spaceling => {
             "spaceling_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + jetpack/water/carry/task extras"

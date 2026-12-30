@@ -1,5 +1,6 @@
 use super::*;
 use crate::driving::tests::{fixture, step};
+use crate::driving_lab::DriveOverride;
 mod hills;
 
 #[test]
@@ -132,7 +133,7 @@ fn sprung_wheels_drive_brake_reverse_and_replay_in_both_dirt_shapes() {
 }
 
 #[test]
-fn suspension_moves_over_a_step_and_wheels_cannot_drive_in_air() {
+fn suspension_moves_over_a_step_and_free_spinning_wheels_do_not_propel_the_tank_in_air() {
     let mut state = wheeled_fixture(GrainShape::Round, BankStrength::Off, |x| {
         if (-16.0..-12.0).contains(&x) {
             -4.5
@@ -176,32 +177,41 @@ fn suspension_moves_over_a_step_and_wheels_cannot_drive_in_air() {
     }
     // Refresh the old contact manifolds at the new airborne pose.
     step(&mut state, Controls::default());
-    let x = state
-        .physics
-        .motion(state.tanks[0].body)
-        .unwrap()
-        .position
-        .x;
-    for _ in 0..30 {
+    // Wheel motors can exchange angular momentum with the hull. Measure
+    // translation at the center of mass of the whole sprung assembly.
+    let center = |s: &ScorchedState| {
+        let mut sum = Vec2::ZERO;
+        let mut mass = 0.;
+        for id in gear.bodies() {
+            let m = s.physics.body_mass(id).unwrap();
+            sum += s.physics.center_of_mass(id).unwrap() * m;
+            mass += m;
+        }
+        sum / mass
+    };
+    let mut coast = state.clone();
+    for _ in 0..60 {
+        assert!(
+            gear.wheel_colliders().iter().all(|c| state
+                .physics
+                .surface_contacts(*c)
+                .next()
+                .is_none())
+        );
         step(
             &mut state,
             Controls {
-                drive: 1.0,
+                drive: 1.,
                 ..Default::default()
             },
         );
+        step(&mut coast, Controls::default());
     }
-    assert!(
-        (state
-            .physics
-            .motion(state.tanks[0].body)
-            .unwrap()
-            .position
-            .x
-            - x)
-            .abs()
-            < 0.02
-    );
+    let powered = gear.snapshot(&state.physics).unwrap();
+    let idle = gear.snapshot(&coast.physics).unwrap();
+    assert!(powered.wheels.iter().all(|w| w.angular_velocity < -1.));
+    assert!((powered.chassis.angle - idle.chassis.angle).abs() > 0.01);
+    assert!(center(&state).distance_to(center(&coast)) < 0.001);
     state.audit().unwrap();
 }
 
@@ -267,12 +277,12 @@ fn wheelbase_support_admits_cell_corners_and_both_drivers_clear_rough_courses() 
                     42,
                 );
                 for _ in 0..120 {
-                    step_trial(&mut state, 0, Some(0.0));
+                    step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
                 }
                 let mut crossed_corner = false;
                 let mut finished = false;
                 for _ in 0..900 {
-                    step_trial(&mut state, 0, axis);
+                    step_trial(&mut state, 0, axis.map(DriveOverride::Held));
                     let drive = snapshot(&state, 0, 1.0);
                     assert!(drive.supported, "{shape:?} {course:?} {axis:?}: {drive:?}");
                     assert!(drive.pitch_degrees.abs() < 30.0, "{drive:?}");
@@ -308,7 +318,12 @@ fn frozen_support_failure_keeps_native_state_and_goal_history() {
         42,
     );
     for _ in 0..120 {
-        step_support_trial(&mut state, 0, Some(0.0), SupportCheck::Reference);
+        step_support_trial(
+            &mut state,
+            0,
+            Some(DriveOverride::Held(0.0)),
+            SupportCheck::Reference,
+        );
     }
     let mut goal = TravelGoal::new(DrivingCourse::Slope.finish_x(), 2.5);
     for _ in 0..900 {
@@ -316,7 +331,12 @@ fn frozen_support_failure_keeps_native_state_and_goal_history() {
             break;
         }
         let decision = goal.decide_reference(&state, 0, SupportCheck::Reference);
-        step_support_trial(&mut state, 0, Some(decision.axis), SupportCheck::Reference);
+        step_support_trial(
+            &mut state,
+            0,
+            Some(DriveOverride::Goal(decision.axis)),
+            SupportCheck::Reference,
+        );
     }
     assert_eq!(
         state.tick, 568,
@@ -335,8 +355,18 @@ fn frozen_support_failure_keeps_native_state_and_goal_history() {
     assert_eq!(old.mode, "no support");
     assert!(new.axis > 0.0);
     assert_eq!(old.retries, new.retries);
-    step_support_trial(&mut state, 0, Some(old.axis), SupportCheck::Reference);
-    step_support_trial(&mut candidate, 0, Some(new.axis), SupportCheck::Current);
+    step_support_trial(
+        &mut state,
+        0,
+        Some(DriveOverride::Goal(old.axis)),
+        SupportCheck::Reference,
+    );
+    step_support_trial(
+        &mut candidate,
+        0,
+        Some(DriveOverride::Goal(new.axis)),
+        SupportCheck::Current,
+    );
     assert_eq!(state.driving[0].diagnostics.track_speed, 0.0);
     assert!(candidate.driving[0].diagnostics.track_speed > 0.0);
     // Sampling and controller inspection must not alter the captured world.
@@ -358,10 +388,10 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
             42,
         );
         for _ in 0..120 {
-            step_trial(&mut state, 0, Some(0.0));
+            step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
         }
         for _ in 0..600 {
-            step_trial(&mut state, 0, Some(1.0));
+            step_trial(&mut state, 0, Some(DriveOverride::Held(1.0)));
             if snapshot(&state, 0, 1.0).position[0] >= -16.0 {
                 break;
             }
@@ -372,7 +402,7 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
             "{moving:?}"
         );
         for _ in 0..180 {
-            step_trial(&mut state, 0, Some(0.0));
+            step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
         }
         let stopped = snapshot(&state, 0, 1.0);
         assert!(
@@ -385,8 +415,8 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
         );
         let mut replay = state.clone();
         for _ in 0..180 {
-            step_trial(&mut state, 0, Some(0.0));
-            step_trial(&mut replay, 0, Some(0.0));
+            step_trial(&mut state, 0, Some(DriveOverride::Held(0.0)));
+            step_trial(&mut replay, 0, Some(DriveOverride::Held(0.0)));
             assert_eq!(state.observation_hash(), replay.observation_hash());
         }
         assert!((snapshot(&state, 0, 1.0).position[0] - stopped.position[0]).abs() < 0.05);
@@ -395,7 +425,7 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
 }
 
 #[test]
-fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
+fn human_and_brain_can_request_either_direction_on_steep_ground() {
     for slope in [-50.0_f32, 50.0] {
         let mut state = wheeled_fixture(GrainShape::Round, BankStrength::Off, |x| {
             -5.0 + (x + 20.0).clamp(-6.0, 6.0) * libm::tanf(slope.to_radians())
@@ -439,22 +469,56 @@ fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
                 .any(|c| c.separation <= 0.03),
             "steep fixture must have real wheel contacts"
         );
-        let mut neutral = state.clone();
-        for _ in 0..30 {
-            step(
-                &mut state,
-                Controls {
-                    drive: 1.0,
-                    ..Default::default()
+        // Neutral should engage the same parking brake as on level ground.
+        // Compare with explicit brake and freewheel controls on this pose.
+        let mut parked = state.clone();
+        parked.duel.prepare_controls(&mut parked.physics, 0.);
+        let expected = |brake| {
+            let mut physics = parked.physics.clone();
+            parked.running_gear[0].set_control(
+                &mut physics,
+                engine_rapier::rover::RoverControl {
+                    throttle: 0.,
+                    brake,
                 },
             );
-            step(&mut neutral, Controls::default());
+            physics.snapshot_bytes().unwrap()
+        };
+        let actual = parked.physics.snapshot_bytes().unwrap();
+        assert!(actual == expected(true));
+        assert!(actual != expected(false));
+        for axis in [-1., 1.] {
+            let mut pilot = state.clone();
+            let mut brain = state.clone();
+            brain.duel.external_seats[0] = Some(SeatControls {
+                drive: axis,
+                ..Default::default()
+            });
+            for _ in 0..30 {
+                step(
+                    &mut pilot,
+                    Controls {
+                        drive: axis,
+                        ..Default::default()
+                    },
+                );
+                step(&mut brain, Controls::default());
+                assert!(pilot.driving[0].diagnostics.track_speed * axis > 0.);
+                assert_eq!(
+                    pilot.driving[0].diagnostics.track_speed,
+                    brain.driving[0].diagnostics.track_speed
+                );
+            }
             assert_eq!(
-                state.physics.snapshot_bytes().unwrap(),
-                neutral.physics.snapshot_bytes().unwrap()
+                pilot.physics.snapshot_bytes().unwrap(),
+                brain.physics.snapshot_bytes().unwrap()
             );
         }
     }
+}
+
+#[test]
+fn overturned_tank_can_spin_its_wheels_without_automatic_righting() {
     let mut inverted = wheeled_fixture(GrainShape::Round, BankStrength::Off, |_| -5.0);
     let gear = inverted.running_gear[0].clone();
     let center = inverted
@@ -476,19 +540,17 @@ fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
         step(&mut inverted, Controls::default());
     }
     assert!(!inverted.has_track_support(0));
-    let mut neutral = inverted.clone();
     for _ in 0..60 {
         step(
             &mut inverted,
             Controls {
-                drive: 1.0,
+                drive: 1.,
                 ..Default::default()
             },
         );
-        step(&mut neutral, Controls::default());
-        assert_eq!(
-            inverted.physics.snapshot_bytes().unwrap(),
-            neutral.physics.snapshot_bytes().unwrap()
-        );
     }
+    let pose = gear.snapshot(&inverted.physics).unwrap();
+    assert!(pose.wheels.iter().all(|w| w.angular_velocity < -1.));
+    assert!(libm::cosf(pose.chassis.angle) < -0.9);
+    assert!((pose.chassis.position.x - center.x).abs() < 0.5);
 }

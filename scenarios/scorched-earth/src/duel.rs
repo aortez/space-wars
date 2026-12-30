@@ -718,6 +718,7 @@ impl Duel {
     ) -> Vec<engine_rapier::world::SurfaceDrive> {
         let goal_axis = if self.config.course.is_some()
             && self.config.course_goal_driving
+            && self.is_cpu_controlled(0)
             && self.config.demo
             && self.config.cpu_driving
         {
@@ -727,7 +728,7 @@ impl Duel {
             self.driving[0].diagnostics.mode = decision.mode;
             self.course_decision = Some(decision);
             self.course_goal = Some(goal);
-            Some((0, axis))
+            Some((0, driving_lab::DriveOverride::Goal(axis)))
         } else {
             None
         };
@@ -746,9 +747,9 @@ impl Duel {
         &mut self,
         physics: &mut PhysicsWorld,
         drives_in: [f32; 2],
-        override_axis: Option<(usize, f32)>,
+        override_axis: Option<(usize, driving_lab::DriveOverride)>,
         ground_checks: [driving::GroundCheckFn; 2],
-        support_checks: [driving::SupportCheckFn; 2],
+        support_checks: [driving_lab::SupportCheck; 2],
     ) -> Vec<engine_rapier::world::SurfaceDrive> {
         self.orbit_step(physics);
         self.step_water(physics);

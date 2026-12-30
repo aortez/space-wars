@@ -1,5 +1,5 @@
 //! Travel toward a retained destination using ordinary drive input;
-//! the native support gate, acceleration ramp and motor limits remain in charge.
+//! the driver checks footing before requesting torque from the wheels.
 use super::*;
 use crate::driving_lab::SupportCheck;
 
