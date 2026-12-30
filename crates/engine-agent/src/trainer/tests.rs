@@ -370,6 +370,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             };
             best_replay = synthetic_replay(generation, &child);
             RobustCheck {
+                tank: None,
                 genome: child.id().to_owned(),
                 samples: vec![f; ROBUST_SAMPLES],
                 fitness: f,
@@ -1583,6 +1584,48 @@ fn clock_crow_curriculum_runs_resumes_validates_replays_and_analyzes() {
 }
 
 #[test]
+fn clock_tank_patrol_and_kill_have_distinct_counts_even_when_scores_reset() {
+    use scenario_clock::tank_training::TankVisitStats;
+    let mut t = TankTotals::default();
+    let patrol = TankVisitStats {
+        patrol: true,
+        shots: 0,
+        unauthorized_shots: 0,
+        hits: 0,
+        damage_dealt: 0.,
+        self_damage: 0.,
+        self_killed: false,
+        rolled_over: false,
+    };
+    t.record(patrol, true);
+    assert_eq!((t.completed_patrols, t.kills), (1, 0));
+    t.record(
+        TankVisitStats {
+            patrol: false,
+            hits: 3,
+            shots: 4,
+            damage_dealt: 100.,
+            ..patrol
+        },
+        true,
+    );
+    t.record(
+        TankVisitStats {
+            patrol: false,
+            shots: 2,
+            rolled_over: true,
+            self_killed: true,
+            self_damage: 50.,
+            ..patrol
+        },
+        false,
+    );
+    assert_eq!((t.patrols, t.armed_visits, t.kills), (1, 2, 1));
+    assert_eq!((t.shots, t.hits, t.damage_dealt), (6, 3, 100.));
+    assert_eq!((t.rollovers, t.self_damage, t.self_kills), (1, 50., 1));
+}
+
+#[test]
 fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_path_buf();
@@ -1599,6 +1642,13 @@ fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
     let mut job = Trainer::new(config, dir.clone()).unwrap();
     let g1 = job.run_generation().unwrap();
     assert_eq!(g1.config.task, CreatureTask::ClockTank);
+    for side in g1.behavior.unwrap().tank.unwrap() {
+        assert_eq!(side.patrols + side.armed_visits, 4);
+    }
+    for side in g1.robust.as_ref().unwrap().tank.unwrap() {
+        assert_eq!(side.patrols + side.armed_visits, 1);
+    }
+    assert!(g1.best.behavior.unwrap().tank.is_some());
     assert_eq!(g1.curriculum_tier, Some(0));
     assert_eq!(
         g1.best.case.pattern(),
@@ -1686,6 +1736,11 @@ fn clock_tank_t2_duel_runs_self_play_league_and_validates_dual_seat_replays() {
     let v1 = duck_recipe::run_model_against_tank(case, &g_a, &g_b, true).unwrap();
     let v2 = duck_recipe::run_model_against_tank(case, &g_a, &g_b, true).unwrap();
     assert!(v1.is_tank_dual_seat());
+    assert!(!v1.behavior.unwrap().tank.unwrap().patrol);
+    assert_eq!(v1.behavior, v2.behavior);
+    for side in g1.behavior.unwrap().tank.unwrap() {
+        assert_eq!((side.patrols, side.armed_visits), (0, 8));
+    }
     assert_eq!(v1.progress, v2.progress);
     assert_eq!(v1.tank_controls, v2.tank_controls);
     assert_eq!(v1.enemy_tank_controls, v2.enemy_tank_controls);

@@ -126,44 +126,7 @@ pub(crate) fn resolve_tank_roster(
     }
 }
 
-/// Recent fire and damage signals for one live seat. Each pilot starts with
-/// a clean history, even when taking over a tank in the middle of a fight.
-#[derive(Default)]
-pub(crate) struct TankHistory {
-    last_shots: u64,
-    last_shot_tick: Option<u64>,
-    last_health: Option<f32>,
-    last_hit_tick: Option<u64>,
-}
-
-impl TankHistory {
-    pub(crate) fn taking_over(shots: u64) -> Self {
-        Self {
-            last_shots: shots,
-            ..Default::default()
-        }
-    }
-
-    pub(crate) fn sample(&mut self, tick: u64, telemetry: Option<(u64, f32)>) -> (u64, u64) {
-        if let Some((shots, health)) = telemetry {
-            if shots > self.last_shots {
-                self.last_shots = shots;
-                self.last_shot_tick = Some(tick);
-            }
-            if self
-                .last_health
-                .is_some_and(|previous| health + 0.5 < previous)
-            {
-                self.last_hit_tick = Some(tick);
-            }
-            self.last_health = Some(health);
-        }
-        (
-            self.last_shot_tick.map_or(300, |t| tick.saturating_sub(t)),
-            self.last_hit_tick.map_or(180, |t| tick.saturating_sub(t)),
-        )
-    }
-}
+pub(crate) use scenario_scorched_earth::pilot::TankHistory;
 
 // The launcher can load scenarios on another thread. Bind its library to
 // the same directory as settings.toml before starting any scenario.

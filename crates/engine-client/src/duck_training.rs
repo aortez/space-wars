@@ -3085,13 +3085,35 @@ impl View {
         let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
         let scoped = self.chart_scope.slice(&self.history);
         let (width, height) = self.plot_size.get();
-        let plot = plot::build_view(scoped, self.chart_view, index, self.behavior_group, width);
+        let mut plot = plot::build_view(scoped, self.chart_view, index, self.behavior_group, width);
+        let tank = score_cfg.task == CreatureTask::ClockTank;
+        if tank && self.chart_view == plot::ChartView::Behavior {
+            let labels = match self.behavior_group {
+                plot::BehaviorGroup::Skills => ["Goal", "Ready", "Power", "Loss"],
+                plot::BehaviorGroup::Motor => ["Aim", "Fire", "Grnd", "Air"],
+            };
+            for (item, label) in plot.legend.iter_mut().zip(labels) {
+                item.label = label;
+            }
+        }
         let sub_label = match self.chart_view {
             plot::ChartView::Behavior => self.behavior_group.label(),
             plot::ChartView::Terms => names[index],
             _ => "",
         };
-        w.set_duck_chart_title(self.chart_view.title(w.get_duck_wide()).into());
+        let wide = w.get_duck_wide();
+        let title = match (tank, self.chart_view, wide) {
+            (true, plot::ChartView::Doors, true) => "Success from each side",
+            (true, plot::ChartView::Doors, false) => "Sides",
+            (true, plot::ChartView::Terms, true) => "Worse side by generation",
+            _ => self.chart_view.title(wide),
+        };
+        let label = if tank && self.chart_view == plot::ChartView::Doors {
+            "Sides"
+        } else {
+            self.chart_view.label()
+        };
+        w.set_duck_chart_title(title.into());
         w.set_duck_chart_status(
             scoped
                 .last()
@@ -3099,7 +3121,7 @@ impl View {
                 .and_then(plot::progress_status)
                 .unwrap_or_default(),
         );
-        w.set_duck_chart_view_label(self.chart_view.label().into());
+        w.set_duck_chart_view_label(label.into());
         w.set_duck_chart_sub_label(sub_label.into());
         w.set_duck_chart_terms_active(self.chart_view == plot::ChartView::Terms);
         w.set_duck_chart_scope_label(self.chart_scope.label().into());
@@ -3630,6 +3652,25 @@ fn behavior_summary_and_alert(
             b.dive_fraction * 100.0,
             b.goal_push_fraction * 100.0,
         ),
+        CreatureTask::ClockTank if let Some([l, r]) = b.tank => {
+            let patrols = l.patrols + r.patrols;
+            let armed = l.armed_visits + r.armed_visits;
+            let mut text = "Pop".to_owned();
+            if patrols > 0 {
+                text += &format!(
+                    " · Patrols {}/{patrols}",
+                    l.completed_patrols + r.completed_patrols
+                );
+            }
+            if armed > 0 {
+                text += &format!(" · Kills {}/{armed}", l.kills + r.kills);
+            }
+            format!(
+                "{text} · Self {:.1} HP/visit · Rolls {}",
+                (l.self_damage + r.self_damage) / f64::from((patrols + armed).max(1)),
+                l.rollovers + r.rollovers
+            )
+        }
         CreatureTask::ClockTank => format!(
             "Pop · Fire {:.1}/s · Aim {:.0}% · Pwr {:.0}% · Ready {:.0}% · KO {:.0}%",
             b.jump_press_hz,
@@ -3718,6 +3759,8 @@ fn behavior_summary_and_alert(
     };
     let (alert, tone) = if task == CreatureTask::ClockDuck && b.dive_fraction >= 0.95 {
         (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
+    } else if task == CreatureTask::ClockTank && b.jump_fraction >= 0.90 {
+        (format!("Fire {:.0}% held", b.jump_fraction * 100.0), 1)
     } else if !matches!(
         task,
         CreatureTask::SpacewarsShip | CreatureTask::NesLifeForce
@@ -3725,7 +3768,7 @@ fn behavior_summary_and_alert(
     {
         (format!("Jump {:.0}% held", b.jump_fraction * 100.0), 1)
     } else if b.fall_fraction >= 0.50 {
-        let label = if task == CreatureTask::SpacewarsShip {
+        let label = if matches!(task, CreatureTask::SpacewarsShip | CreatureTask::ClockTank) {
             "Losses"
         } else {
             "Falls"
@@ -3917,7 +3960,18 @@ fn door_caption(record: &GenerationSummary) -> String {
         && worse.progress == 0;
     let (cross_word, gap_word) = match record.config.task {
         CreatureTask::ClockCrow => ("stops", "milestones"),
-        CreatureTask::ClockTank => ("damage", "hits"),
+        CreatureTask::ClockTank => {
+            return format!(
+                "Success L {}/{} · R {}/{} · Champ G{} · Success {} · Milestones {}",
+                left[0],
+                left[1],
+                right[0],
+                right[1],
+                record.champion.generation,
+                worse.exits,
+                worse.crossings
+            );
+        }
         CreatureTask::Spaceling => ("legs", "obstacles"),
         CreatureTask::SpacewarsShip => ("goals", "legs"),
         CreatureTask::NesFalling => ("stages", "coins"),
@@ -4745,6 +4799,53 @@ mod tests {
     }
 
     #[test]
+    fn tank_summary_distinguishes_patrols_and_kills_and_names_the_fire_control() {
+        use engine_agent::trainer::TankTotals;
+        let left = TankTotals {
+            patrols: 4,
+            completed_patrols: 2,
+            armed_visits: 2,
+            self_damage: 6.,
+            rollovers: 1,
+            ..Default::default()
+        };
+        let right = TankTotals {
+            patrols: 1,
+            completed_patrols: 1,
+            armed_visits: 3,
+            kills: 1,
+            self_damage: 9.,
+            rollovers: 2,
+            ..Default::default()
+        };
+        let b = GenerationBehavior {
+            tank: Some([left, right]),
+            jump_fraction: 1.,
+            ..Default::default()
+        };
+        let (summary, alert, _) = behavior_summary_and_alert(CreatureTask::ClockTank, Some(b));
+        assert_eq!(
+            summary,
+            "Pop · Patrols 3/5 · Kills 1/5 · Self 1.5 HP/visit · Rolls 3"
+        );
+        assert_eq!(alert, "Fire 100% held");
+        let duel = TankTotals {
+            armed_visits: 2,
+            kills: 1,
+            ..Default::default()
+        };
+        let combat = GenerationBehavior {
+            tank: Some([duel; 2]),
+            ..b
+        };
+        let (summary, _, _) = behavior_summary_and_alert(CreatureTask::ClockTank, Some(combat));
+        assert!(summary.starts_with("Pop · Kills 2/4"));
+        let mut record = summary_with_worse(Score::default(), [[1, 2], [0, 2]]);
+        record.config = TrainerConfig::clock_tank();
+        assert!(door_caption(&record).starts_with("Success L 1/2 · R 0/2"));
+    }
+
+    #[test]
     fn door_caption_formats_gaps_crossings_and_tick_score_for_complete_and_mixed_batches() {
         let early = summary_with_worse(
             Score {
@@ -4899,6 +5000,7 @@ mod tests {
         let (summary, alert, tone) = behavior_summary_and_alert(
             CreatureTask::ClockDuck,
             Some(GenerationBehavior {
+                tank: None,
                 run_fraction: 0.99,
                 jump_fraction: 0.25,
                 jump_press_hz: 0.8,
@@ -4925,6 +5027,7 @@ mod tests {
         let (wall_summary, wall_alert, wall_tone) = behavior_summary_and_alert(
             CreatureTask::ClockDuck,
             Some(GenerationBehavior {
+                tank: None,
                 run_fraction: 0.35,
                 jump_fraction: 0.20,
                 jump_press_hz: 0.9,

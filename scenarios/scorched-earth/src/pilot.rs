@@ -22,6 +22,58 @@ use crate::{
     host::{HostedDuel, TankControlState},
 };
 
+/// Recent fire and damage signals for one live seat. Each pilot starts with
+/// a clean history, even when taking over a tank in the middle of a fight.
+#[derive(Default)]
+pub struct TankHistory {
+    last_shots: u64,
+    last_shot_tick: Option<u64>,
+    last_health: Option<f32>,
+    last_hit_tick: Option<u64>,
+}
+
+impl TankHistory {
+    pub fn taking_over(shots: u64) -> Self {
+        Self {
+            last_shots: shots,
+            ..Default::default()
+        }
+    }
+
+    pub fn observe_duel(
+        &mut self,
+        state: &ScorchedState,
+        slot: usize,
+        previous: TankControls,
+        sensor: &PolarSensor,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        let (health, _, _, shots) = state.tank_summary(slot);
+        let (shot_age, hit_age) = self.sample(state.tick, Some((shots, health)));
+        state.tank_observation_into(slot, previous, shot_age, hit_age, sensor, out)
+    }
+
+    pub fn sample(&mut self, tick: u64, telemetry: Option<(u64, f32)>) -> (u64, u64) {
+        if let Some((shots, health)) = telemetry {
+            if shots > self.last_shots {
+                self.last_shots = shots;
+                self.last_shot_tick = Some(tick);
+            }
+            if self
+                .last_health
+                .is_some_and(|previous| health + 0.5 < previous)
+            {
+                self.last_hit_tick = Some(tick);
+            }
+            self.last_health = Some(health);
+        }
+        (
+            self.last_shot_tick.map_or(300, |t| tick.saturating_sub(t)),
+            self.last_hit_tick.map_or(180, |t| tick.saturating_sub(t)),
+        )
+    }
+}
+
 pub const TANK_BODY_LENGTH: f32 = 4.0;
 const TANK_WIDTH: f32 = 4.0;
 const TANK_HEIGHT: f32 = 2.2;

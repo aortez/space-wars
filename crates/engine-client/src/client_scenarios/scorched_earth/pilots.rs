@@ -86,7 +86,6 @@ impl TankPilots {
             if !state.fighting() {
                 return self.seats[slot].as_ref().map(|_| TankControls::default());
             }
-            let (health, _, _, shots) = state.tank_summary(slot);
             let seat = self.seats[slot].get_or_insert_with(|| {
                 let driver = self.roster.drivers()[pick].clone_fresh();
                 // Keep the end of a long slug so island numbers remain visible.
@@ -105,17 +104,15 @@ impl TankPilots {
                     driver,
                     caption,
                     previous: TankControls::default(),
-                    history: TankHistory::taking_over(shots),
+                    history: TankHistory::taking_over(state.tank_summary(slot).3),
                     decisions: 0,
                 }
             });
-            let (shot_age, hit_age) = seat.history.sample(state.tick, Some((shots, health)));
-            state
-                .tank_observation_into(
+            seat.history
+                .observe_duel(
+                    state,
                     slot,
                     seat.previous,
-                    shot_age,
-                    hit_age,
                     &self.sensor,
                     &mut self.observation,
                 )

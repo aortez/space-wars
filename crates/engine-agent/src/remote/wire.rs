@@ -800,6 +800,7 @@ mod tests {
                     fitness: Fitness::default(),
                 },
                 robust: promoted.then(|| RobustCheck {
+                    tank: None,
                     genome: "b".repeat(64),
                     samples: vec![Fitness::default(); 3],
                     fitness: Fitness::default(),

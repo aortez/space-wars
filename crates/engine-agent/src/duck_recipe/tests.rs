@@ -284,7 +284,7 @@ fn malformed_outputs_release_controls_and_count_the_invalid_decisions() {
     let case = CreatureCase::ClockDuck(DuckCase::seeded(3));
     let episode = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
     let mut decisions = 0;
-    let visit = run(episode, case, None, true, |_| {
+    let visit = run(episode, case, None, true, |_, _| {
         decisions += 1;
         Ok(CreatureAction::decode(
             &[1., 1., f32::NAN, 1.],

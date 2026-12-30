@@ -2062,6 +2062,7 @@ mod tests {
                     champion: champion(if g > 20 { 2 } else { 0 }),
                     promoted: g == 1 || g == 21,
                     behavior: Some(GenerationBehavior {
+                        tank: None,
                         run_fraction: 0.7,
                         jump_fraction: 0.4,
                         jump_press_hz: 1.5,
