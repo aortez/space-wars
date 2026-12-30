@@ -2619,6 +2619,15 @@ impl NesGameAdapter for Smb2Adapter {
                             ram[ADDR_CURRENT_CHARACTER], target_char
                         ));
                     }
+                    // SMB2 resets/aligns its in-game frame counter (`$0010`) during
+                    // character select and stage load, so title-screen wait parity
+                    // alone leaves paired episodes on identical gameplay phases.
+                    // Advancing one neutral frame on odd `title_wait` preserves the
+                    // `(level, char, title_wait)` cache key while guaranteeing
+                    // opposite `$0010` gameplay parity across paired draws.
+                    if (title_wait & 1) != 0 {
+                        step_frames(machine, &mut seq, ControllerButtons::NONE, 1)?;
+                    }
                     return Ok(());
                 }
             } else {

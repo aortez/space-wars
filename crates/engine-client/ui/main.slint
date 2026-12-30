@@ -4258,7 +4258,8 @@ export component MainWindow inherits Window {
         if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-inspect < 0: Rectangle {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
             chart-card := Rectangle {
-                property <bool> two-row-legend: (self.width < 410px && root.duck-chart-legend.length > 5)
+                property <bool> two-row-legend: (self.width < 490px && root.duck-chart-legend.length >= 8)
+                    || (self.width < 410px && root.duck-chart-legend.length > 5)
                     || (self.width < 330px && root.duck-chart-legend.length == 5);
                 property <bool> has-status: root.duck-chart-status.status != "";
                 property <bool> compact-status: self.has-status && self.width < 640px;

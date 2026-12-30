@@ -375,7 +375,7 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
                 } else {
                     (baseline.perturbations / 25).clamp(1, 8)
                 },
-                resets: 0,
+                resets: usize::from(baseline.perturbations == 0 && baseline.resets > 0),
                 sigma: (baseline.sigma * 0.2).min(PARAMETER_LIMIT),
             },
             scope: MutationScope::SingleLayer,
@@ -388,7 +388,7 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
                 } else {
                     (baseline.perturbations / 4).max(1)
                 },
-                resets: 0,
+                resets: usize::from(baseline.perturbations == 0 && baseline.resets > 0),
                 sigma: (baseline.sigma * 0.4).min(PARAMETER_LIMIT),
             },
             scope: MutationScope::AllLayers,
@@ -1257,6 +1257,41 @@ mod tests {
             );
         }
         assert!((stuck.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+
+        // Reset-only baseline (`perturbations = 0, resets > 0`) must still yield
+        // a surgical single-weight reset so `Micro` never breeds exact clones.
+        let reset_only = Mutation {
+            perturbations: 0,
+            resets: 1,
+            sigma: 0.05,
+        };
+        let micro_reset = arm_spec(MutationArm::Micro, reset_only, Phase::Normal);
+        assert_eq!(micro_reset.mutation.perturbations, 0);
+        assert_eq!(micro_reset.mutation.resets, 1);
+        assert!((micro_reset.mutation.sigma - 0.01).abs() < 1e-6);
+
+        // Cascading cap redistribution: capping `Micro` at 0.25 pushes `Fine`
+        // above 0.30, so the second pass must cap `Fine` too and distribute the
+        // remaining mass evenly across the six uncapped arms.
+        let cascading = MutationPortfolio {
+            ema: [0.60, 0.54, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let cascaded = cascading.shares_for_phase(Phase::Plateau);
+        assert!(
+            (cascaded[MutationArm::Micro.index()] - PLATEAU_MICRO_CAP).abs() < 1e-9,
+            "{cascaded:?}"
+        );
+        assert!(
+            (cascaded[MutationArm::Fine.index()] - PLATEAU_FINE_CAP).abs() < 1e-9,
+            "{cascaded:?}"
+        );
+        for arm in &MutationArm::ALL[2..] {
+            assert!(
+                (cascaded[arm.index()] - 0.075).abs() < 1e-9,
+                "{arm:?}: {cascaded:?}"
+            );
+        }
+        assert!((cascaded.iter().sum::<f64>() - 1.0).abs() < 1e-9);
     }
 
     #[test]
