@@ -97,14 +97,16 @@ impl crate::ClockState {
             velocity: Vec2::ZERO,
             radius: 0.0,
         };
-        let mut landmarks = [empty; 2];
+        let mut landmarks = [empty; 3];
         let mut landmark_count = 0usize;
         if let Some(course) = &duck.terrain.course
             && let Some(portals) = course.portals
         {
             let (ent_open, _) = duck.door_openness();
-            if ent_open > 0.0 {
-                let top = duck.layout.floor_y + course.surfaces[portals.entrance.surface].height;
+            if ent_open > 0.0
+                && let Some(surface) = course.surfaces.get(portals.entrance.surface)
+            {
+                let top = duck.layout.floor_y + surface.height;
                 landmarks[landmark_count] = CreatureLandmark {
                     kind: ObjectKind::ClockEntrance,
                     position: duck
@@ -114,8 +116,22 @@ impl crate::ClockState {
                 };
                 landmark_count += 1;
             }
-            if duck.exit_visible() {
-                let top = duck.layout.floor_y + course.surfaces[portals.exit.surface].height;
+            if let Some(&wp) = course.waypoints.get(duck.active_waypoint())
+                && let Some(surface) = course.surfaces.get(wp.surface)
+            {
+                let top = duck.layout.floor_y + surface.height;
+                landmarks[landmark_count] = CreatureLandmark {
+                    kind: ObjectKind::Planet,
+                    position: duck.render_position(Vec2::new(wp.x, top + duck.radius * 1.5)),
+                    velocity: Vec2::ZERO,
+                    radius: duck.radius * 1.5,
+                };
+                landmark_count += 1;
+            }
+            if duck.exit_visible()
+                && let Some(surface) = course.surfaces.get(portals.exit.surface)
+            {
+                let top = duck.layout.floor_y + surface.height;
                 landmarks[landmark_count] = CreatureLandmark {
                     kind: ObjectKind::ClockExit,
                     position: duck

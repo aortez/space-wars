@@ -281,20 +281,45 @@ fn magic_portals_appear_as_landmarks_without_blocking_polar_rays() {
             },
         )
         .unwrap();
-    let has_kind = |kind: ObjectKind| {
+    let has_kind = |obs: &engine_rapier::world::polar::policy::CreatureObservation,
+                    kind: ObjectKind| {
         obs.objects
             .iter()
             .any(|row| row[0] > 0.5 && row[kind as usize] > 0.5)
     };
     assert!(
-        has_kind(ObjectKind::ClockEntrance),
+        has_kind(&obs, ObjectKind::ClockEntrance),
         "open entrance portal should be visible as ClockEntrance landmark"
     );
     assert!(
-        !has_kind(ObjectKind::ClockExit),
+        has_kind(&obs, ObjectKind::Planet),
+        "active 2D waypoint beacon should be visible as Planet (Item) landmark"
+    );
+    let wp_row = obs
+        .objects
+        .iter()
+        .find(|row| row[0] > 0.5 && row[ObjectKind::Planet as usize] > 0.5)
+        .unwrap();
+    let motion_start = 1 + ObjectKind::ClockExit as usize;
+    let expected_goal_x = obs.self_goal[0] + obs.self_goal[8];
+    let expected_goal_y = obs.self_goal[1] + obs.self_goal[9];
+    assert!(
+        (wp_row[motion_start] - expected_goal_x).abs() < 1e-4
+            && (wp_row[motion_start + 1] - expected_goal_y).abs() < 1e-4,
+        "active waypoint landmark position should match the goal target"
+    );
+    let expected_radius = 1.5 / (2.0 * engine_rapier::world::polar::policy::DISTANCE_SCALE);
+    assert!(
+        (wp_row[motion_start + 7] - expected_radius).abs() < 1e-4,
+        "active waypoint landmark radius should encode 1.5 duck radii: got {} expected {}",
+        wp_row[motion_start + 7],
+        expected_radius
+    );
+    assert!(
+        !has_kind(&obs, ObjectKind::ClockExit),
         "locked exit portal must not appear before waypoints are claimed"
     );
-    // Advance waypoint so exit portal opens and check ClockExit landmark appears.
+    // Advance waypoint so exit portal opens and check Planet disappears while ClockExit appears.
     let wp_count = state
         .duck_visit
         .as_ref()
@@ -306,11 +331,17 @@ fn magic_portals_appear_as_landmarks_without_blocking_polar_rays() {
         .waypoints
         .len();
     state.duck_visit.as_mut().unwrap().active_waypoint = wp_count;
+    let exit_goal = state
+        .duck_visit
+        .as_ref()
+        .unwrap()
+        .portal_goal_world()
+        .unwrap();
     let obs2 = state
         .duck_polar_observation(
             &sensor,
             engine_rapier::world::polar::policy::CreatureContext {
-                goal: engine_rapier::navigation::NavigationGoal::target(0, goal, Vec2::ZERO),
+                goal: engine_rapier::navigation::NavigationGoal::target(0, exit_goal, Vec2::ZERO),
                 remaining_seconds: 60.0,
                 previous_move: 0.0,
                 previous_jump: false,
@@ -320,14 +351,124 @@ fn magic_portals_appear_as_landmarks_without_blocking_polar_rays() {
         )
         .unwrap();
     assert!(
-        obs2.objects
-            .iter()
-            .any(|row| row[0] > 0.5 && row[ObjectKind::ClockExit as usize] > 0.5),
+        !has_kind(&obs2, ObjectKind::Planet),
+        "waypoint landmark must disappear once all waypoints are claimed"
+    );
+    assert!(
+        has_kind(&obs2, ObjectKind::ClockExit),
         "open exit portal must appear as ClockExit landmark"
     );
     assert_eq!(
         obs.geometry, obs2.geometry,
         "enabling exit portal landmark must not alter polar geometry rays"
+    );
+}
+
+#[test]
+fn multi_waypoint_landmarks_advance_and_mirror_across_both_entrances() {
+    use crate::duck_training::{DuckCase, DuckDriver, DuckEpisode};
+    let motion_start = 1 + ObjectKind::ClockExit as usize;
+    let mut initial_world_wp0 = [Vec2::ZERO; 2];
+
+    for (side_idx, entrance_right) in [false, true].into_iter().enumerate() {
+        let mut episode = DuckEpisode::new(
+            DuckCase {
+                pattern: ClockDuckCoursePattern::Overhangs,
+                entrance_right,
+                ..DuckCase::seeded(7)
+            },
+            DuckDriver::Scripted,
+        )
+        .unwrap();
+        let sensor = episode.shared_sensor().unwrap();
+        let mut seen_wp_goals: Vec<Vec2> = Vec::new();
+        let mut saw_exit_handoff = false;
+
+        for _ in 0..4000 {
+            if episode.controls_active() {
+                let obs = episode.observation(&sensor).unwrap();
+                let planets: Vec<_> = obs
+                    .objects
+                    .iter()
+                    .filter(|r| r[0] > 0.5 && r[ObjectKind::Planet as usize] > 0.5)
+                    .collect();
+                let exits: Vec<_> = obs
+                    .objects
+                    .iter()
+                    .filter(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5)
+                    .collect();
+                let expected_goal = Vec2::new(
+                    obs.self_goal[0] + obs.self_goal[8],
+                    obs.self_goal[1] + obs.self_goal[9],
+                );
+                let live_goal_world = episode.state.duck_live_goal().unwrap().position;
+                let waypoints_claimed = episode.progress().crossings as usize;
+                if waypoints_claimed < 2 {
+                    assert_eq!(
+                        planets.len(),
+                        1,
+                        "expected exactly 1 active Planet waypoint before exit (entrance_right={entrance_right}, leg={waypoints_claimed})"
+                    );
+                    assert!(
+                        exits.is_empty(),
+                        "locked exit must remain absent before all waypoints are claimed"
+                    );
+                    let row = planets[0];
+                    assert!(
+                        (row[motion_start] - expected_goal.x).abs() < 1e-4
+                            && (row[motion_start + 1] - expected_goal.y).abs() < 1e-4,
+                        "active Planet landmark must track current navigation goal on leg {waypoints_claimed}"
+                    );
+                    if seen_wp_goals.len() == waypoints_claimed {
+                        seen_wp_goals.push(live_goal_world);
+                        if waypoints_claimed == 0 {
+                            initial_world_wp0[side_idx] = live_goal_world;
+                        }
+                    }
+                } else {
+                    assert!(
+                        planets.is_empty(),
+                        "Planet waypoint landmark must disappear after final waypoint is claimed"
+                    );
+                    assert_eq!(
+                        exits.len(),
+                        1,
+                        "unlocked ClockExit landmark must appear once waypoints are claimed"
+                    );
+                    saw_exit_handoff = true;
+                    break;
+                }
+            }
+            if episode.step(Default::default()).outcome.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            seen_wp_goals.len(),
+            2,
+            "Overhangs scripted duck should progress through both distinct waypoints (entrance_right={entrance_right})"
+        );
+        assert!(
+            (seen_wp_goals[0] - seen_wp_goals[1]).length() > 1.0,
+            "second waypoint landmark must move to a distinct world position: {:?}",
+            seen_wp_goals
+        );
+        assert!(
+            saw_exit_handoff,
+            "scripted duck should reach the unlocked ClockExit handoff (entrance_right={entrance_right})"
+        );
+    }
+
+    // Left vs right entrance mirrors world X across x = 0 while preserving world Y.
+    assert!(
+        (initial_world_wp0[0].x + initial_world_wp0[1].x).abs() < 1e-3,
+        "wp0 X must mirror across entrances: {:?}",
+        initial_world_wp0
+    );
+    assert!(
+        (initial_world_wp0[0].y - initial_world_wp0[1].y).abs() < 1e-3,
+        "wp0 Y must remain identical across entrances: {:?}",
+        initial_world_wp0
     );
 }
 

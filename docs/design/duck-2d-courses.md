@@ -127,13 +127,16 @@ generation, the scripted duck, and evolutionary scoring:
 On 2D portal courses, each visit runs:
 
 1. Spawn from the entrance portal.
-2. Point `CreatureContext.goal` at each `Waypoint { surface, x }` in sequence.
-   Claiming a waypoint requires `|duck.x - wp.x| <= 2.2r` and top-side presence
-   above that slab (`slab_top - 0.1r <= duck.y <= slab_top + 3.5r`, or support
-   on `wp.surface`), preventing ceiling-underside tagging.
-3. After the final waypoint, open the exit portal and point `goal` at it.
+2. Point `CreatureContext.goal` at each `Waypoint { surface, x }` in sequence
+   and emit the active waypoint beacon in `observation.objects` as an
+   `ObjectKind::Planet` (`Item`) landmark (`radius = 1.5r`) sitting on top of
+   its slab. Claiming a waypoint requires `|duck.x - wp.x| <= 2.2r` and top-side
+   presence above that slab (`slab_top - 0.1r <= duck.y <= slab_top + 3.5r`, or
+   support on `wp.surface`), preventing ceiling-underside tagging.
+3. After the final waypoint, remove the waypoint landmark, open the exit portal
+   (`ObjectKind::ClockExit`), and point `goal` at it.
 
-Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v18`)
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v19`)
 so the existing UI plot, score table, and both-doors fitness ranking work across
 both legacy 1D and new 2D courses:
 
