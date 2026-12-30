@@ -8,7 +8,7 @@ fn pine(s: &ScorchedState) -> &Pine {
     &grove(s).trees[0]
 }
 
-fn audit(s: &ScorchedState) {
+pub(super) fn audit(s: &ScorchedState) {
     s.audit().unwrap();
     let land = Land::new(&s.duel, s.world());
     for p in &grove(s).trees {

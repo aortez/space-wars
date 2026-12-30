@@ -2,6 +2,7 @@ use super::*;
 use crate::grass::tests::{steps, total};
 
 mod cuts;
+mod duel;
 mod fire;
 
 fn fixture() -> ScorchedState {

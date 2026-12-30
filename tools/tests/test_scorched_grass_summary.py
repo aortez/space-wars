@@ -144,3 +144,33 @@ class ScorchedSummary(unittest.TestCase):
         rows[10][1]["seeds"]["sprouted"] = 0
         with self.assertRaises(ValueError):
             check(mode, rows)
+
+    def test_pine_pair_checks_played_trees_and_the_later_aftermath(self):
+        mode = {"preset": "scorched-pines", "backend": "linuxkms-femtovg"}
+        rows = [sample(t) for t in range(55)]
+        for second, (p, g, s) in enumerate(rows):
+            p.update(rejected_batches=0, joints=125, contact_pairs=48, contacts=85)
+            p["spans"]["grass_rooting"] = {"calls": p["tick"], "total_ms": second}
+            if second >= 38:
+                p.update(impacts=13, loose=26, deposited=280)
+                s.update(scorched_t1_hp="0", scorched_t2_hp="57")
+            s["scorched_pine_duel"] = "true"
+            g.update(moss={}, seeds={}, recovery={}, tissues=[None] * 58)
+            g["hits"]["blast"] = g["damage"]["failures"] = 2
+            g["evergreen"] = {"wood_hits": 2, "trees": [
+                {"tick": second, "origin": [-16, -10], "wood": 54, "breaks": 20, "anchors": 28},
+                {"tick": second, "origin": [13, -3], "wood": 54, "breaks": 23, "anchors": 24},
+            ]}
+
+        check = summary["check_capture"]
+        check(mode, rows, pine_pair=True)
+        result = window(rows, "aftermath", True, pine_pair=True)
+        self.assertEqual(result["ticks"], [38 * 60, 50 * 60])
+        self.assertEqual(result["peak"]["contacts"], 85)
+        with self.assertRaises(ValueError):
+            check({"preset": "scorched-mixed"}, rows, pine_pair=True)
+        with self.assertRaises(ValueError):
+            check(mode, rows)
+        rows[47][1]["evergreen"]["trees"][1]["wood"] -= 1
+        with self.assertRaises(ValueError):
+            check(mode, rows, pine_pair=True)

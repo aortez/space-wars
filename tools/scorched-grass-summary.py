@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Summarize Angular Scorched captures from match-live-capture.sh.
 
-Seed 19 compares bare and planted hills, or flowering grass with and without
-moss. Seed 455 compares the same plants
+Seed 19 compares bare and planted hills, flowering grass with and without
+moss, or mixed hills with and without pines. Seed 455 compares the same plants
 with and without re-rooting. Give a directory per run. Use a separate folder
 outside the repository for status logs and reports. All spans are inclusive.
 """
@@ -44,8 +44,12 @@ def spans_between(first, last):
     return result
 
 
-def summarize_window(rows, phase, planted, seed=19):
+def summarize_window(rows, phase, planted, seed=19, *, pine_pair=False):
     start, end = WINDOWS[seed][phase]
+    # The last incoming shell on the pine field lands at 33 s. Wait for
+    # loose soil to settle and use the same interval for the control.
+    if pine_pair and phase == "aftermath":
+        start = 38
     samples = [(p, g, s) for p, g, s in rows if start * HZ <= p["tick"] <= end * HZ]
     if len(samples) < 5 or samples[-1][0]["tick"] - samples[0][0]["tick"] < (end - start - 4) * HZ:
         raise ValueError(f"incomplete {phase} capture")
@@ -69,16 +73,23 @@ def summarize_window(rows, phase, planted, seed=19):
             19: (("55", "0", 9), (28, 213, 0, 0), (7, 12), "crush_work"),
             455: (("0", "0", 17), (20, 446, 0, 0), (26, 27), "projectile_work"),
         }[seed]
-        if "moss" in fields[0]:
+        if "evergreen" in fields[0]:
+            result, dirt, damage = ("0", "57", 13), (26, 280, 0, 0), (2, 2)
+        elif "moss" in fields[0]:
             damage = (9, 17)
         for p, g, s in samples:
             if (s["scorched_t1_hp"], s["scorched_t2_hp"], p["impacts"]) != result:
                 raise ValueError("wrong seed, shape, controls or outcome")
             if (p["loose"], p["deposited"], p["rejected"], p["fragments"]) != dirt:
                 raise ValueError("different terrain in the aftermath")
-            if planted and (len(g["tissues"]) != 64 or not g["damage"][work]
-                            or (g["hits"]["blast"], g["damage"]["failures"]) != damage):
-                raise ValueError("missing damaged capped aftermath")
+            if planted:
+                if "evergreen" in g:
+                    if g["evergreen"]["wood_hits"] != 2:
+                        raise ValueError("missing pine interceptions")
+                elif len(g["tissues"]) != 64 or not g["damage"][work]:
+                    raise ValueError("missing damaged capped aftermath")
+                if (g["hits"]["blast"], g["damage"]["failures"]) != damage:
+                    raise ValueError("different plant damage")
 
     def measurements(key):
         return quantiles(float(s[key]) for s in status if key in s and s[key] != "--")
@@ -95,7 +106,8 @@ def summarize_window(rows, phase, planted, seed=19):
         "samples": len(samples), "ticks": [ticks[0], ticks[-1]], "timings": times,
         "windows": rates, "tissues": [min(counts), max(counts)],
         "peak": {k: max(p[k] for p in profiles) for k in
-                 ("bodies", "colliders", "fragments", "loose", "deposited", "rejected")},
+                 ("bodies", "colliders", "fragments", "loose", "deposited", "rejected",
+                  "joints", "contacts", "contact_pairs", "unpriced") if k in profiles[0]},
     }
 
 
@@ -151,18 +163,39 @@ def check_flowering(rows, mixed):
         raise ValueError("missed the moss purchase")
 
 
-def check_capture(mode, rows, seed=19):
+def check_pines(rows):
+    for p, g, s in rows:
+        trees = g["evergreen"]["trees"]
+        if (s.get("scorched_pine_duel") != "true" or p["rejected_batches"]
+                or [t["origin"] for t in trees] != [[-16, -10], [13, -3]]
+                or any(t["tick"] != p["tick"] // HZ for t in trees)):
+            raise ValueError("wrong pine sites or missing pine work")
+        if p["tick"] >= 38 * HZ:
+            if [(t["wood"], t["breaks"], t["anchors"]) for t in trees] != [
+                    (54, 20, 28), (54, 23, 24)]:
+                raise ValueError("wrong retained wood, breaks or grips")
+
+
+def check_capture(mode, rows, seed=19, *, pine_pair=False):
     """The Pi preset is independent of the scenario's actual diagnostics."""
     if not rows or len({bool(g) for _, g, _ in rows}) != 1:
         raise ValueError("missing or inconsistent grass reports")
     if (len({s["scenario_revision"] for _, _, s in rows}) != 1
             or any(a[0]["tick"] > b[0]["tick"] for a, b in zip(rows, rows[1:]))):
         raise ValueError("round restarted inside the capture")
-    modes = {("recovery" in g, "seeds" in g, "moss" in g) for _, g, _ in rows}
+    modes = {("recovery" in g, "seeds" in g, "moss" in g, "evergreen" in g)
+             for _, g, _ in rows}
     if len(modes) != 1:
         raise ValueError("plant modes changed during capture")
-    recovering, flowering, mixed = modes.pop()
-    if flowering or mixed:
+    recovering, flowering, mixed, pines = modes.pop()
+    if pine_pair and not (seed == 19 and recovering and flowering and mixed):
+        raise ValueError("expected mixed hills on seed 19")
+    if pines:
+        if not pine_pair:
+            raise ValueError("use --pine-pair on both the pine and mixed captures")
+        check_pines(rows)
+        expected = "scorched-pines"
+    elif flowering or mixed:
         if seed != 19 or not (recovering and flowering):
             raise ValueError("expected full grass lifecycle on seed 19")
         check_flowering(rows, mixed)
@@ -185,7 +218,7 @@ def check_capture(mode, rows, seed=19):
             raise ValueError("display completion read error")
 
 
-def summarize(path, seed=19):
+def summarize(path, seed=19, *, pine_pair=False):
     if (path / "errors.txt").exists():
         raise ValueError(f"{path} contains capture errors")
     files = sorted((int(p.stem[7:]), p) for p in path.glob("status-*.txt")
@@ -202,14 +235,17 @@ def summarize(path, seed=19):
             raise ValueError(f"missing plant work in {file}")
         rows.append((p, g, s))
     mode = path / "capture-mode.txt"
-    check_capture(read_status(mode) if mode.exists() else None, rows, seed)
+    check_capture(read_status(mode) if mode.exists() else None, rows, seed, pine_pair=pine_pair)
     _, field, status = rows[-1]
     result = {
         "path": path.name, "planted": bool(field),
         "viewport": [int(status[f"host_viewport_{key}"]) for key in ("width", "height")],
         "backend": status.get("kms_renderer"), "end_tick": rows[-1][0]["tick"],
-        **{name: summarize_window(rows, name, bool(field), seed) for name in WINDOWS[seed]},
+        **{name: summarize_window(rows, name, bool(field), seed, pine_pair=pine_pair)
+           for name in WINDOWS[seed]},
     }
+    if pine_pair:
+        result["pines"] = "evergreen" in field
     if "seeds" in field:
         result["moss"] = "moss" in field
     if seed == 455:
@@ -235,12 +271,14 @@ def summarize(path, seed=19):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, choices=WINDOWS, default=19)
+    parser.add_argument("--pine-pair", action="store_true",
+                        help="compare mixed and pine duels on seed 19 at 4–20 and 38–50 s")
     parser.add_argument("runs", nargs="+", type=Path)
     args = parser.parse_args()
     results = []
     for path in args.runs:
         try:
-            results.append(summarize(path, args.seed))
+            results.append(summarize(path, args.seed, pine_pair=args.pine_pair))
         except (ValueError, KeyError, OSError) as error:
             parser.error(f"{path}: {error}")
     print(json.dumps(results, indent=2))

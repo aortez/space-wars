@@ -6,7 +6,7 @@ fn client(seed: u64) -> ScorchedState {
     client_with(seed, ScorchedConfig::default().grass)
 }
 
-fn client_with(seed: u64, grass: Preset) -> ScorchedState {
+pub(super) fn client_with(seed: u64, grass: Preset) -> ScorchedState {
     ScorchedScenario::init(
         ScorchedConfig {
             grass,
@@ -435,7 +435,7 @@ fn hill_light_refuses_an_extra_batch_and_a_repeated_step() {
 }
 
 mod combat;
-mod duel;
+pub(super) mod duel;
 mod moss;
 mod qualification;
 mod recovery;
