@@ -80,8 +80,7 @@ pub struct TrainerConfig {
     /// Soft machine CPU target (%) when `workers == 0` (`WorkerConfig::Auto`).
     #[serde(default = "default_target_cpu_percent")]
     pub target_cpu_percent: u8,
-    /// Advance automatically through the 2D course curriculum (Tiers 0–4) when
-    /// the champion's robust median reaches >= 75% worse-door exits.
+    /// Advance through the task's curriculum after validation and a fresh exam.
     #[serde(default)]
     pub auto_curriculum: bool,
     /// Number of semi-isolated island demes that split the population for
@@ -178,15 +177,15 @@ impl TrainerConfig {
     }
 
     /// Preset starting a Clock Tanks & Scorched Earth artillery curriculum run
-    /// at Tier 0 (`TankRange`), advancing automatically through Tier 2
+    /// at Tier 0 (`TankPatrol`), advancing automatically through Tier 5
     /// (`TankDuel`) with 100 genomes across 4 islands for style diversity and
     /// cross-island self-play sparring.
     pub fn clock_tank() -> Self {
         Self {
             task: CreatureTask::ClockTank,
             population: 100,
-            case_mix: vec![CoursePattern::ClockTank(ClockTankCoursePattern::TankRange)],
-            cases_per_generation: 4,
+            case_mix: vec![CoursePattern::ClockTank(ClockTankCoursePattern::TankPatrol)],
+            cases_per_generation: 6,
             islands: 4,
             auto_curriculum: true,
             ..Self::default()
@@ -2212,7 +2211,7 @@ impl Trainer {
         Ok(Some(record))
     }
 
-    /// Builds a frozen per-generation sparring league for T2 `TankDuel`
+    /// Builds a frozen per-generation sparring league for T5 `TankDuel`
     /// head-to-head self-play (cross-island leaders + evenly sampled
     /// Hall-of-Fame archived champions), keeping the last `TankDuel` slot as a
     /// stationary CPU anchor so fitness never cycles passively.
@@ -2792,7 +2791,7 @@ struct BreedPlan {
     arm_shares: [f64; MutationArm::COUNT],
 }
 
-/// Frozen per-generation opponent pool for T2 `TankDuel` neural-vs-neural
+/// Frozen per-generation opponent pool for T5 `TankDuel` neural-vs-neural
 /// self-play. Within each island, every candidate fights the exact same frozen
 /// opponents from both mirrored hills, while the final `TankDuel` slot stays a
 /// stationary CPU anchor.

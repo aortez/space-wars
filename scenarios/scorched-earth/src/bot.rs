@@ -349,6 +349,13 @@ impl Duel {
         &self.shot_observations
     }
 
+    /// Include launches whose rounds are still flying when a trial ends.
+    pub fn pending_launches(&self) -> impl Iterator<Item = Launch> + '_ {
+        self.shells
+            .iter()
+            .filter_map(|s| s.flight.map(|f| f.launch))
+    }
+
     pub fn cpu_diagnostics(&self) -> serde_json::Value {
         serde_json::to_value(&self.bots).expect("finite bot state")
     }

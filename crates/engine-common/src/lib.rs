@@ -3352,7 +3352,7 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps),
             Self::ClockCrow => CoursePattern::ClockCrow(ClockCrowCoursePattern::CrowFlight),
-            Self::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankRange),
+            Self::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankPatrol),
             Self::Spaceling => CoursePattern::Spaceling(SpacelingCoursePattern::SpacelingFooting),
             Self::SpacewarsShip => {
                 CoursePattern::SpacewarsShip(SpacewarsShipCoursePattern::ShipFlight)
@@ -3446,45 +3446,60 @@ impl ClockCrowCoursePattern {
 }
 
 /// Curriculum tiers for Clock Tanks / Scorched Earth (`tank_controls_v1` +
-/// `tank_polar_v3`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
+/// `tank_polar_v4`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
 /// patterns for untagged [`CoursePattern`] roundtrips.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockTankCoursePattern {
-    /// Tier 0: clean seeded hills, stationary target (no return fire); learn aiming, power, bracketing, and slope stability.
+    /// T0. Follow a move order, stop and hold fire.
     #[default]
+    TankPatrol,
+    /// T1. Shoot stationary targets at varying distances on level ground.
     TankRange,
-    /// Tier 1: destructible Clock digits overhead + `Sweep`/`Reactive` opponent firing back.
+    /// T2. Fire across an open valley, once from each end.
+    TankHills,
+    /// T3. Negotiate standing Clock digits or a standalone Scorched pine grove.
+    TankCover,
+    /// T4. Return fire against Sweep and Reactive pilots in Clock.
     TankDigits,
-    /// Tier 2: full Clock Tanks destructible hills + digits vs. `Reactive` (with dodge) and `Plotted` CPUs.
+    /// T5. Dodging Reactive and Plotted pilots, plus league opponents.
     TankDuel,
 }
 
 impl ClockTankCoursePattern {
-    pub const CURRICULUM: [Self; 3] = [Self::TankRange, Self::TankDigits, Self::TankDuel];
+    pub const CURRICULUM: [Self; 6] = [
+        Self::TankPatrol,
+        Self::TankRange,
+        Self::TankHills,
+        Self::TankCover,
+        Self::TankDigits,
+        Self::TankDuel,
+    ];
 
-    pub const ALL: [Self; 3] = Self::CURRICULUM;
+    pub const ALL: [Self; 6] = Self::CURRICULUM;
 
     pub const fn tier(self) -> u8 {
-        match self {
-            Self::TankRange => 0,
-            Self::TankDigits => 1,
-            Self::TankDuel => 2,
-        }
+        self as u8
     }
 
     pub const fn from_tier(tier: u8) -> Option<Self> {
-        match tier {
-            0 => Some(Self::TankRange),
-            1 => Some(Self::TankDigits),
-            2 => Some(Self::TankDuel),
-            _ => None,
+        if (tier as usize) < Self::CURRICULUM.len() {
+            Some(Self::CURRICULUM[tier as usize])
+        } else {
+            None
         }
+    }
+
+    pub const fn live_opponent(self) -> bool {
+        matches!(self, Self::TankDigits | Self::TankDuel)
     }
 
     pub const fn slug(self) -> &'static str {
         match self {
+            Self::TankPatrol => "tank-patrol",
             Self::TankRange => "tank-range",
+            Self::TankHills => "tank-hills",
+            Self::TankCover => "tank-cover",
             Self::TankDigits => "tank-digits",
             Self::TankDuel => "tank-duel",
         }
@@ -3492,7 +3507,10 @@ impl ClockTankCoursePattern {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::TankPatrol => "Patrol",
             Self::TankRange => "Range",
+            Self::TankHills => "Hills",
+            Self::TankCover => "Cover",
             Self::TankDigits => "Digits",
             Self::TankDuel => "Duel",
         }
@@ -3500,7 +3518,10 @@ impl ClockTankCoursePattern {
 
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "tank-patrol" | "tank_patrol" => Some(Self::TankPatrol),
             "tank-range" | "tank_range" | "range" => Some(Self::TankRange),
+            "tank-hills" | "tank_hills" => Some(Self::TankHills),
+            "tank-cover" | "tank_cover" => Some(Self::TankCover),
             "tank-digits" | "tank_digits" => Some(Self::TankDigits),
             "tank-duel" | "tank_duel" | "duel" => Some(Self::TankDuel),
             _ => None,
@@ -5367,6 +5388,9 @@ impl CoursePattern {
                 _ => ClockCrowCoursePattern::parse_slug(&lower).map(Self::ClockCrow),
             },
             CreatureTask::ClockTank => match lower.as_str() {
+                "patrol" => Some(Self::ClockTank(ClockTankCoursePattern::TankPatrol)),
+                "hills" => Some(Self::ClockTank(ClockTankCoursePattern::TankHills)),
+                "cover" => Some(Self::ClockTank(ClockTankCoursePattern::TankCover)),
                 "digits" => Some(Self::ClockTank(ClockTankCoursePattern::TankDigits)),
                 _ => ClockTankCoursePattern::parse_slug(&lower).map(Self::ClockTank),
             },

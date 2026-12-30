@@ -266,7 +266,7 @@ fn crow_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
 #[test]
 fn tank_binding_rejects_the_previous_sensor_schema() {
     let mut model = C3Genome::random_for_binding(23, 0, BrainBinding::tank());
-    model.file.binding.senses = "tank_polar_v2".into();
+    model.file.binding.senses = "tank_polar_v3".into();
     assert!(C3Genome::from_json(&model.to_json().unwrap()).is_err());
 }
 
@@ -300,7 +300,8 @@ fn tank_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
     let mut obs = observation();
     obs.self_goal[0] = 0.55;
     obs.tank_extras = [
-        0.707, 0.707, 0.6, 1.0, 1.0, 0.8, 0.25, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0,
+        0.707, 0.707, 0.6, 1.0, 1.0, 0.8, 0.25, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.25,
+        -0.2, 0.9, 0.4,
     ];
     let mut state = C3State::default();
     let intact = loaded.infer(&obs, &mut state).unwrap();
@@ -310,7 +311,7 @@ fn tank_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
         .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoGoal)
         .unwrap();
     assert_ne!(intact, no_goal, "NoGoal lesion should alter tank output");
-    for input in 12..16 {
+    for input in 12..20 {
         let mut changed = obs.clone();
         changed.tank_extras[input] = 1.0 - changed.tank_extras[input];
         let output = loaded.infer(&changed, &mut C3State::default()).unwrap();

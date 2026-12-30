@@ -3535,11 +3535,8 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             2 => "Digits",
             _ => "Forage",
         },
-        CreatureTask::ClockTank => match tier {
-            0 => "Range",
-            1 => "Digits",
-            _ => "Duel",
-        },
+        CreatureTask::ClockTank => engine_common::ClockTankCoursePattern::from_tier(tier)
+            .map_or("Tank", |pattern| pattern.label()),
         CreatureTask::Spaceling => match tier {
             0 => "Footing",
             1 => "Gaps",
@@ -4010,7 +4007,7 @@ fn mix_label(config: &TrainerConfig) -> String {
         let fallback = match config.task {
             CreatureTask::ClockDuck => "Steps (2D T0)",
             CreatureTask::ClockCrow => "Flight (T0)",
-            CreatureTask::ClockTank => "Range (T0)",
+            CreatureTask::ClockTank => "Patrol (T0)",
             CreatureTask::Spaceling => "Footing (T0)",
             CreatureTask::SpacewarsShip => "Flight (T0)",
             CreatureTask::NesFalling => "Falling 30s (T0)",
@@ -4287,7 +4284,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                 if new == auto_index {
                     config.auto_curriculum = true;
                     config.case_mix = vec![CoursePattern::ClockTank(
-                        engine_common::ClockTankCoursePattern::TankRange,
+                        engine_common::ClockTankCoursePattern::TankPatrol,
                     )];
                 } else {
                     config.auto_curriculum = false;

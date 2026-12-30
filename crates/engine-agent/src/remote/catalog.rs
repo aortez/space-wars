@@ -320,7 +320,22 @@ pub fn expected_legs_per_visit(
     match task {
         CreatureTask::Spaceling => 2.0,
         CreatureTask::ClockCrow => 3.0,
-        CreatureTask::ClockTank => 4.0,
+        CreatureTask::ClockTank => {
+            // Patrols count approach thirds. Live-fire visits count damage quarters.
+            if auto_curriculum {
+                return if tier.unwrap_or(0) == 0 { 3.0 } else { 4.0 };
+            }
+            let patrols = case_mix
+                .iter()
+                .filter(|p| {
+                    matches!(
+                        p,
+                        CoursePattern::ClockTank(engine_common::ClockTankCoursePattern::TankPatrol)
+                    )
+                })
+                .count();
+            4.0 - patrols as f64 / case_mix.len().max(1) as f64
+        }
         CreatureTask::SpacewarsShip => 3.0,
         CreatureTask::NesFalling => {
             let pattern = tier

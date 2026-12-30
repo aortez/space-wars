@@ -1031,7 +1031,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.crow_extras[..4].fill(0.0);
                     scratch.tank_extras[..5].fill(0.0);
                     scratch.tank_extras[6..10].fill(0.0);
-                    scratch.tank_extras[12..].fill(0.0);
+                    scratch.tank_extras[12..19].fill(0.0);
                     scratch.spaceling_extras[..4].fill(0.0);
                     scratch.spaceling_extras[6..9].fill(0.0);
                     scratch.ship_extras[2..4].fill(0.0);
@@ -1058,6 +1058,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.self_goal[..2].fill(0.0);
                     scratch.crow_extras[4..10].fill(0.0);
                     scratch.tank_extras[5] = 0.0;
+                    scratch.tank_extras[19] = 0.;
                     scratch.tank_extras[10..12].fill(0.0);
                     scratch.spaceling_extras[4..6].fill(0.0);
                     scratch.spaceling_extras[9] = 0.0;

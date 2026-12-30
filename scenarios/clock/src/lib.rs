@@ -2858,18 +2858,16 @@ impl ClockState {
 
     pub(crate) fn start_training_tanks(
         &mut self,
-        seed: u64,
+        case: tank_training::TankCase,
         config: scenario_scorched_earth::ScorchedConfig,
-        with_digits: bool,
     ) -> Result<(), Unavailable> {
         let layout = Layout::new(self.aspect_ratio());
         let event = events::tanks::TanksEvent::new_training(
             &mut self.arena,
             layout,
             self.display,
-            seed,
+            case,
             config,
-            with_digits,
         )?;
         self.floor.acquire(ClockEventKind::Tanks);
         self.active_event = Some(ActiveEvent::Tanks(Box::new(event)));

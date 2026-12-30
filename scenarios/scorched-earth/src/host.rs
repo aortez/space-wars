@@ -141,6 +141,8 @@ pub struct Placement {
     pub terrain_width: u32,
     /// Native horizontal landing positions on the generated hill.
     pub spawn_x: [f32; 2],
+    /// Level dirt for the introductory artillery range. Seeded hills everywhere else.
+    pub level_range: bool,
     /// Shell retirement bounds, relative to `origin`, enclosing the hill field.
     pub bounds: Bounds,
     pub available: Budget,
@@ -156,6 +158,7 @@ impl Placement {
             scale: 1.0,
             terrain_width: FIELD_WIDTH,
             spawn_x: [-27.0, 27.0],
+            level_range: false,
             bounds: Bounds {
                 min: Vec2::new(-100.0, -50.0),
                 max: Vec2::new(100.0, f32::MAX),
@@ -216,7 +219,11 @@ impl Placement {
     }
 
     pub(crate) fn hill(&self, x: f32, seed: u64) -> f32 {
-        hill(x * (FIELD_WIDTH as f32 / self.terrain_width as f32), seed)
+        if self.level_range {
+            -5.0
+        } else {
+            hill(x * (FIELD_WIDTH as f32 / self.terrain_width as f32), seed)
+        }
     }
 
     pub fn landing_positions(&self, seed: u64) -> [Vec2; 2] {
@@ -402,6 +409,60 @@ pub struct HostedDuel {
     retired: bool,
 }
 
+// Read the same physical state in standalone and hosted training visits.
+impl Duel {
+    pub fn placement(&self) -> &Placement {
+        &self.placement
+    }
+
+    pub fn pilot_control(&self, slot: usize) -> TankControlState {
+        self.tank_control_state(slot, self.tanks[slot].next_shot)
+    }
+
+    pub fn shell_states(&self) -> impl Iterator<Item = ShellState> + '_ {
+        self.shells.iter().map(|shell| ShellState {
+            body: shell.body,
+            source: ShotSource {
+                owner: self.tanks[shell.owner].body.entity,
+                id: shell.source,
+            },
+            position: self.placement.point_to_world(shell.position),
+            velocity: shell.velocity * self.placement.scale,
+            age: shell.age,
+        })
+    }
+
+    pub fn tank_states(&self, world: &PhysicsWorld) -> [TankState; 2] {
+        std::array::from_fn(|slot| {
+            let tank = self.tanks[slot];
+            let motion = world
+                .motion(tank.body)
+                .or(self.retired[slot])
+                .expect("owned tank");
+            let bounds = self
+                .tank_bodies(slot)
+                .filter_map(|id| world.body_solid_bounds(id))
+                .map(|(min, max)| Bounds { min, max })
+                .reduce(|a, b| Bounds {
+                    min: Vec2::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+                    max: Vec2::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+                });
+            let Barrel { pivot, muzzle } = self.barrel(world, slot);
+            TankState {
+                body: tank.body,
+                motion,
+                bounds,
+                barrel: [pivot, muzzle].map(|point| self.placement.point_to_world(point)),
+                health: tank.health,
+                frame_integrity: tank.frame.integrity(),
+                present: self.retired[slot].is_none(),
+                supported: self.retired[slot].is_none() && self.has_track_support(world, slot),
+                shots: tank.shots,
+            }
+        })
+    }
+}
+
 impl HostedDuel {
     pub fn placement(&self) -> &Placement {
         &self.duel.placement
@@ -534,13 +595,12 @@ impl HostedDuel {
     }
 
     /// Reads turret, power, reload, and shell-count telemetry for tank `slot`,
-    /// used to construct `tank_polar_v3` observations without ballistic solvers.
+    /// used to construct `tank_polar_v4` observations without ballistic solvers.
     pub fn tank_control_state(&self, slot: usize) -> TankControlState {
-        self.duel
-            .tank_control_state(slot, self.duel.tanks[slot].next_shot)
+        self.duel.pilot_control(slot)
     }
 
-    pub(super) fn active_duel(&self) -> Option<&Duel> {
+    pub fn active_duel(&self) -> Option<&Duel> {
         (!self.retired).then_some(&self.duel)
     }
 
@@ -734,16 +794,7 @@ impl HostedDuel {
     }
 
     pub fn shells(&self) -> impl Iterator<Item = ShellState> + '_ {
-        self.duel.shells.iter().map(|shell| ShellState {
-            body: shell.body,
-            source: ShotSource {
-                owner: self.duel.tanks[shell.owner].body.entity,
-                id: shell.source,
-            },
-            position: self.duel.placement.point_to_world(shell.position),
-            velocity: shell.velocity * self.duel.placement.scale,
-            age: shell.age,
-        })
+        self.duel.shell_states()
     }
 
     /// Most upward live contact of each tire, in chassis order (left, right).
@@ -773,36 +824,14 @@ impl HostedDuel {
     }
 
     pub fn tanks(&self, world: &PhysicsWorld) -> [TankState; 2] {
-        std::array::from_fn(|slot| {
-            let tank = self.duel.tanks[slot];
-            let motion = world
-                .motion(tank.body)
-                .or(self.duel.retired[slot])
-                .expect("owned tank");
-            let bounds = self
-                .duel
-                .tank_bodies(slot)
-                .filter_map(|id| world.body_solid_bounds(id))
-                .map(|(min, max)| Bounds { min, max })
-                .reduce(|a, b| Bounds {
-                    min: Vec2::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
-                    max: Vec2::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
-                });
-            let Barrel { pivot, muzzle } = self.duel.barrel(world, slot);
-            TankState {
-                body: tank.body,
-                motion,
-                bounds,
-                barrel: [pivot, muzzle].map(|point| self.duel.placement.point_to_world(point)),
-                health: tank.health,
-                frame_integrity: tank.frame.integrity(),
-                present: !self.retired && self.duel.retired[slot].is_none(),
-                supported: !self.retired
-                    && self.duel.retired[slot].is_none()
-                    && self.duel.has_track_support(world, slot),
-                shots: tank.shots,
+        let mut tanks = self.duel.tank_states(world);
+        if self.retired {
+            for tank in &mut tanks {
+                tank.present = false;
+                tank.supported = false;
             }
-        })
+        }
+        tanks
     }
 
     pub fn body_ids(&self) -> impl Iterator<Item = BodyId> + '_ {

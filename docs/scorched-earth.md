@@ -576,7 +576,7 @@ brain or environment override enables them. With `--config-dir DIR`,
 both games read saved brains from `DIR/training/creature-brains`. To pick
 a specific saved brain for both games, set `SPACEWARS_CLOCK_TANK_BRAIN` to its slug.
 Use `neural` for the full roster or `scripted` to disable saved pilots.
-With no compatible `tank_polar_v3` brains, the original six CPU choices
+With no compatible `tank_polar_v4` brains, the original six CPU choices
 remain available. Courses, terrain trials and plant experiments keep
 their usual controls.
 

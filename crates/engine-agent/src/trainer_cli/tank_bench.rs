@@ -1,4 +1,5 @@
 //! Paired, read-only trials of one frozen champion. Each seat gets fresh memory.
+mod shots;
 use super::{OutputFormat, remote_champion, resolve_brain_library};
 use clap::Args;
 use engine_agent::creature_brains::{LiveCreatureDriver, load_spec};
@@ -14,6 +15,7 @@ use scenario_scorched_earth::{
     pilot::{TANK_BODY_LENGTH, TankHistory},
 };
 use serde::Serialize;
+use shots::Gunnery;
 use std::{collections::BTreeMap, fmt::Write, fs::File, path::PathBuf, time::Duration};
 
 #[derive(Debug, Args)]
@@ -38,6 +40,11 @@ pub(crate) struct Options {
     /// Play Clock's 25-second digits and duel trials, using their own seeded opponents.
     #[arg(long, conflicts_with_all=["seconds", "both_ready"])]
     clock: bool,
+    /// Play 25-second trials on level ground, on hills and behind digits or pines.
+    #[arg(long, conflicts_with_all=["seconds", "both_ready", "clock"])]
+    range: bool,
+    #[command(flatten)]
+    sensors: SensorTest,
     #[arg(long, default_value_t=2, value_parser=clap::value_parser!(u32).range(1..=64))]
     workers: u32,
     #[arg(long, value_enum, default_value_t=OutputFormat::Table)]
@@ -45,6 +52,27 @@ pub(crate) struct Options {
     /// Save every paired result and the exact genome ID for later comparison.
     #[arg(long)]
     json_out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args, Default, Clone, Copy, PartialEq, Serialize)]
+struct SensorTest {
+    /// Mask only the fine vertical channel for this benchmark.
+    #[arg(long)]
+    without_height: bool,
+    /// Mask only recent own impact coordinates and age for this benchmark.
+    #[arg(long)]
+    without_impact: bool,
+}
+
+impl SensorTest {
+    fn apply(self, obs: &mut CreatureObservation) {
+        if self.without_height {
+            obs.tank_extras[19] = 0.;
+        }
+        if self.without_impact {
+            obs.tank_extras[16..19].fill(0.);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -97,11 +125,13 @@ struct Battle {
     ticks: u64,
     outcome: Outcome,
     shots: u64,
+    unauthorized_shots: u32,
     hits: u64,
     damage: f32,
     self_damage: f32,
     rolled_over: bool,
     actions: Actions,
+    gunnery: Gunnery,
 }
 
 const SIDES: [&str; 2] = ["left", "right"];
@@ -127,6 +157,9 @@ fn hills(
     let mut game = ScorchedState::new(config, seed);
     game.enable_pilots(ClockTankBrainMode::Mix);
     let sensor = PolarSensor::shared_for_body_length(TANK_BODY_LENGTH)?;
+    let tanks = game.tank_states(game.world());
+    let mut gunnery =
+        Gunnery::start(tanks[seat].motion.position.y - tanks[enemy].motion.position.y);
     let mut history = TankHistory::default();
     let mut obs = CreatureObservation::default();
     let mut actions = Actions::default();
@@ -134,25 +167,19 @@ fn hills(
     let mut rolled_over = false;
     let dt = Duration::from_secs_f64(1. / f64::from(FIXED_HZ));
     while game.fighting() && game.tick < u64::from(opts.seconds) * u64::from(FIXED_HZ) {
-        let tick = game.tick;
         history.observe_duel(&game, seat, driver.last_tank_controls(), &sensor, &mut obs)?;
+        opts.sensors.apply(&mut obs);
         let mut controls = [None; 2];
         controls[seat] = Some(actions.decide(driver, &obs));
         ScorchedScenario::step_with_pilots(&mut game, &[], dt, |_| controls);
         rolled_over |= game.tank_overturned(seat);
-        // Consume just-ended rounds before the bounded shot history rotates.
-        for shot in game
-            .shot_observations()
-            .iter()
-            .rev()
-            .take_while(|s| s.tick == tick)
-        {
-            if shot.launch.owner == seat {
-                hits += u64::from(shot.damage[enemy] > 0.);
-                damage += shot.damage[enemy];
-                self_damage += shot.damage[seat];
-            }
-        }
+        gunnery.observe(&game, seat, 0, |_| false);
+    }
+    let gunnery = gunnery.finish(&game, seat, 0)?;
+    for end in gunnery.rounds.iter().filter_map(|s| s.end) {
+        hits += u64::from(end.damage > 0.);
+        damage += end.damage;
+        self_damage += end.self_damage;
     }
     let outcome = match game.winner() {
         Some(w) if w == seat => Outcome::Win,
@@ -167,11 +194,13 @@ fn hills(
         ticks: game.tick,
         outcome,
         shots: game.tank_summary(seat).3,
+        unauthorized_shots: 0,
         hits,
         damage,
         self_damage,
         rolled_over,
         actions,
+        gunnery,
     })
 }
 
@@ -180,6 +209,7 @@ fn clock(
     seed: u64,
     seat: usize,
     pattern: ClockTankCoursePattern,
+    sensors: SensorTest,
 ) -> Result<Battle, String> {
     let case = TankCase::seeded(seed, pattern, seat == 1);
     let (policy, dodge) = case.tier_cpu();
@@ -189,13 +219,25 @@ fn clock(
         ..Default::default()
     }
     .cpu_label(1 - seat);
+    let opponent = match pattern {
+        ClockTankCoursePattern::TankCover if case.pines() => "Cover (pines)",
+        ClockTankCoursePattern::TankCover => "Cover (digits)",
+        p if !p.live_opponent() => p.label(),
+        _ => opponent,
+    };
     let mut episode = TankEpisode::new(case, TankDriver::External)?;
+    let initial = episode.tick_sample().ok_or("No starting positions")?;
+    let start = episode.duel().ok_or("No starting duel")?.tick;
+    let mut gunnery = Gunnery::start(initial.position.y - initial.enemy_position.y);
     let sensor = episode.shared_sensor()?;
     let mut obs = CreatureObservation::default();
     let mut actions = Actions::default();
     loop {
         episode.observation_into(&sensor, &mut obs)?;
+        sensors.apply(&mut obs);
         let progress = episode.step(actions.decide(driver, &obs));
+        let duel = episode.duel().ok_or("Missing combat record")?;
+        gunnery.observe(duel, seat, start, |id| episode.struck_digit(id));
         if let Some(end) = progress.outcome {
             let stats = episode.stats();
             let outcome = match end {
@@ -218,11 +260,13 @@ fn clock(
                 ticks: progress.tick,
                 outcome,
                 shots: stats.shots,
+                unauthorized_shots: stats.unauthorized_shots,
                 hits: u64::from(stats.hits),
                 damage: stats.damage_dealt,
                 self_damage: stats.self_damage,
                 rolled_over: stats.rolled_over,
                 actions,
+                gunnery: gunnery.finish(duel, seat, start)?,
             });
         }
     }
@@ -235,6 +279,7 @@ struct Report {
     arena: &'static str,
     seconds: u32,
     both_ready: bool,
+    sensors: SensorTest,
     battles: Vec<Battle>,
 }
 
@@ -247,7 +292,7 @@ fn play(
     if seeds.is_empty() {
         // The hill profile changes slowly with seed % 1000. Clock uses low
         // bits to choose the opponent and grain shape.
-        seeds = if opts.clock {
+        seeds = if opts.clock || opts.range {
             (0..40).map(|i| 42 + 101 * i).collect()
         } else {
             (0..20).map(|i| 42 + 50 * i).collect()
@@ -257,7 +302,13 @@ fn play(
     if seeds.windows(2).any(|p| p[0] == p[1]) {
         return Err("Duplicate tank seeds would overweight a battlefield".into());
     }
-    let fights: Vec<_> = if opts.clock {
+    let fights: Vec<_> = if opts.range {
+        vec![
+            Fight::Clock(ClockTankCoursePattern::TankRange),
+            Fight::Clock(ClockTankCoursePattern::TankHills),
+            Fight::Clock(ClockTankCoursePattern::TankCover),
+        ]
+    } else if opts.clock {
         vec![
             Fight::Clock(ClockTankCoursePattern::TankDigits),
             Fight::Clock(ClockTankCoursePattern::TankDuel),
@@ -286,7 +337,7 @@ fn play(
                 let mut driver = pilot.clone_fresh();
                 let battle = match fight {
                     Fight::Hills(p, d) => hills(&mut driver, seed, seat, p, d, opts),
-                    Fight::Clock(pattern) => clock(&mut driver, seed, seat, pattern),
+                    Fight::Clock(pattern) => clock(&mut driver, seed, seat, pattern, opts.sensors),
                 }?;
                 if driver.invalid_decisions() != 0 {
                     return Err(format!(
@@ -301,12 +352,15 @@ fn play(
     Ok(Report {
         genome_id: pilot.genome_id().to_owned(),
         generation,
-        arena: if opts.clock {
+        sensors: opts.sensors,
+        arena: if opts.range {
+            "range"
+        } else if opts.clock {
             "clock"
         } else {
             "scorched-earth"
         },
-        seconds: if opts.clock {
+        seconds: if opts.clock || opts.range {
             VISIT_TICKS as u32 / FIXED_HZ
         } else {
             opts.seconds
@@ -331,14 +385,20 @@ fn table(report: &Report) -> String {
             ""
         }
     );
+    if report.sensors.without_height {
+        out.push_str("Fine goal height masked\n");
+    }
+    if report.sensors.without_impact {
+        out.push_str("Own impact memory masked\n");
+    }
     let mut groups = BTreeMap::<&str, Vec<&Battle>>::new();
     for b in &report.battles {
-        for key in [b.opponent, b.side, "total"] {
+        for key in [b.opponent, b.side, b.gunnery.ground(), "total"] {
             groups.entry(key).or_default().push(b);
         }
     }
     out.push_str("Opponent / side     Win Loss Time Both  N/C  Shots NoFire Hits   HP out   HP self  Rolls    Fire%\n");
-    for (key, battles) in groups {
+    for (key, battles) in &groups {
         let count = |res| battles.iter().filter(|b| b.outcome == res).count();
         let ready: u64 = battles.iter().map(|b| b.actions.ready_ticks).sum();
         let ready_fire: u64 = battles.iter().map(|b| b.actions.ready_fire_ticks).sum();
@@ -366,7 +426,100 @@ fn table(report: &Report) -> String {
         .unwrap();
     }
     out.push_str("Time = both alive at limit. Both = mutual destruction. N/C = Clock gave no kill credit.\nNoFire counts battles without a shot. Fire% shows trigger use while ready.\n");
+    if report.arena == "range" {
+        let early: Vec<_> = report
+            .battles
+            .iter()
+            .filter(|b| b.unauthorized_shots > 0)
+            .collect();
+        writeln!(
+            out,
+            "{} shots broke the ceasefire across {} battles.",
+            early.iter().map(|b| b.unauthorized_shots).sum::<u32>(),
+            early.len(),
+        )
+        .unwrap();
+    }
+    let pairs = report.battles.chunks_exact(2);
+    let n = pairs.len();
+    let both = pairs
+        .filter(|pair| pair.iter().all(|b| b.outcome == Outcome::Win))
+        .count();
+    writeln!(
+        out,
+        "Won from both seats on {both}/{n} pairs. Level starts differ by less than 0.5 m."
+    )
+    .unwrap();
+    out.push_str("Launches              At 5°    Angle p10/50/90    Power % p10/50/90\n");
+    for (key, battles) in groups {
+        let rounds: Vec<_> = battles.iter().flat_map(|b| &b.gunnery.rounds).collect();
+        if rounds.is_empty() {
+            continue;
+        }
+        let floor = rounds
+            .iter()
+            .filter(|s| {
+                (s.elevation_deg - engine_rapier::cannon::MIN_ELEVATION.to_degrees()).abs() < 0.0001
+            })
+            .count();
+        writeln!(
+            out,
+            "{key:<19} {:>6.1}% {:>18} {:>19}",
+            100. * floor as f32 / rounds.len() as f32,
+            quantiles(rounds.iter().map(|s| s.elevation_deg)),
+            quantiles(rounds.iter().map(|s| s.power_pct))
+        )
+        .unwrap();
+    }
+    let hurt = report
+        .battles
+        .iter()
+        .filter(|b| {
+            b.gunnery
+                .rounds
+                .iter()
+                .any(|r| r.end.is_some_and(|e| e.self_damage > 0.))
+        })
+        .count();
+    if hurt == 0 {
+        out.push_str("No self-damaging impacts.\n");
+        return out;
+    }
+    let replies: Vec<_> = report
+        .battles
+        .iter()
+        .filter_map(|b| b.gunnery.after_self_hit.as_ref())
+        .collect();
+    let ended = replies.iter().filter(|r| r.hurt_again.is_some()).count();
+    let repeat = replies
+        .iter()
+        .filter(|r| r.hurt_again == Some(true))
+        .count();
+    let hits = replies.iter().filter(|r| r.hit_enemy == Some(true)).count();
+    writeln!(
+        out,
+        "After a first self-hit, {}/{hurt} fired again. Of {ended} resolved follow-ups, {repeat} hurt self and {hits} hit the enemy.",
+        replies.len(),
+    )
+    .unwrap();
+    if !replies.is_empty() {
+        writeln!(
+            out,
+            "Follow-up changes (p10/50/90)   Angle {}°   Power {} m/s",
+            quantiles(replies.iter().map(|r| r.elevation_change_deg)),
+            quantiles(replies.iter().map(|r| r.power_change_mps))
+        )
+        .unwrap();
+    }
     out
+}
+
+fn quantiles(values: impl Iterator<Item = f32>) -> String {
+    let mut v: Vec<_> = values.collect();
+    v.sort_by(f32::total_cmp);
+    [10, 50, 90]
+        .map(|p| format!("{:.1}", v[((v.len() - 1) * p + 50) / 100]))
+        .join("/")
 }
 
 pub(super) fn run(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
@@ -469,6 +622,46 @@ mod tests {
     }
 
     #[test]
+    fn range_pairs_stationary_targets_with_both_kinds_of_cover() {
+        let mut args = opts(&["--range", "--without-impact"]);
+        args.seeds.push(42 + 1024);
+        let report = play(&args, &pilot(), None).unwrap();
+        assert_eq!(report.battles.len(), 12);
+        assert!(report.sensors.without_impact);
+        assert!(table(&report).contains("Cover (pines)"));
+        assert!(table(&report).contains("Cover (digits)"));
+        assert!(table(&report).contains("ceasefire"));
+        assert!(
+            report
+                .battles
+                .iter()
+                .all(|b| b.unauthorized_shots == 0 || b.opponent.starts_with("Cover"))
+        );
+        for pair in report.battles.chunks_exact(2) {
+            assert_eq!(
+                pair[0].gunnery.start_height_m,
+                -pair[1].gunnery.start_height_m
+            );
+            assert!(
+                pair.iter()
+                    .all(|b| b.shots == b.gunnery.rounds.len() as u64)
+            );
+        }
+    }
+
+    #[test]
+    fn weapon_history_and_height_are_independently_removable() {
+        for (flag, height, impact) in [("--without-height", 0., 1.), ("--without-impact", 1., 0.)] {
+            let mut obs = CreatureObservation::default();
+            obs.tank_extras.fill(1.);
+            opts(&[flag]).sensors.apply(&mut obs);
+            assert_eq!(obs.tank_extras[..16], [1.; 16]);
+            assert_eq!(obs.tank_extras[16..19], [impact; 3]);
+            assert_eq!(obs.tank_extras[19], height);
+        }
+    }
+
+    #[test]
     fn incompatible_battle_options_fail_before_contacting_a_trainer() {
         for extra in [
             &["--seconds", "0"][..],
@@ -476,6 +669,8 @@ mod tests {
             &["--clock", "--seconds", "1"],
             &["--remote", "test", "--library", "tmp"],
             &["--clock", "--both-ready"],
+            &["--clock", "--range"],
+            &["--range", "--seconds", "10"],
         ] {
             assert!(
                 crate::Args::try_parse_from(
