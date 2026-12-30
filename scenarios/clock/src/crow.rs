@@ -255,6 +255,15 @@ pub(crate) fn digit_perches(
         .collect()
 }
 
+/// Minimum post-step velocity jump and resulting speed (in pitches/s) that
+/// latches a brief startled tumble after a hard physical knock (such as a tank
+/// shell direct hit, close blast gust, or flying debris strike).
+const KNOCK_DELTA_PITCH: f32 = 1.8;
+const KNOCK_SPEED_PITCH: f32 = 2.2;
+/// How many 60 Hz ticks a knocked crow tumbles before its wings catch air and
+/// steer cleanly back to a perch or off-stage.
+const KNOCK_TICKS: u8 = 22;
+
 /// One crow of a visit: where it is, what it is doing, and its own random
 /// stream, temperament and wetness.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -325,6 +334,11 @@ pub(crate) struct Crow {
     directed_flap_ticks: u32,
     /// Remaining ticks of an expressive perched forward look-lean display.
     directed_look_ticks: u32,
+    /// Velocity driven into the previous physics step, used to detect external
+    /// physical knocks (e.g. tank shells or blast shockwaves).
+    last_driven_velocity: Option<Vec2>,
+    /// Remaining ticks of a startled tumble after a hard physical knock.
+    knocked_ticks: u8,
 }
 
 impl Crow {
@@ -386,6 +400,8 @@ impl Crow {
             directed_emote: None,
             directed_flap_ticks: 0,
             directed_look_ticks: 0,
+            last_driven_velocity: None,
+            knocked_ticks: 0,
         };
         let target = visit.choose(candidates, false, environment);
         if let Some(target) = target {
@@ -565,6 +581,9 @@ impl Crow {
             || point.y > self.position.y + self.layout.pitch * 1.5;
         self.target = Some(Target::Ground(point));
         self.to = point;
+        if self.knocked_ticks > 0 {
+            return;
+        }
         if need_retarget {
             self.from = self.position;
             self.phase = Phase::Flying;
@@ -863,7 +882,8 @@ impl Crow {
 
     /// The crow's part of the tick before the arena's step: its body takes
     /// the velocity the crow chose.
-    pub fn drive(&self, world: &mut PhysicsWorld) {
+    pub fn drive(&mut self, world: &mut PhysicsWorld) {
+        self.last_driven_velocity = Some(self.flight.velocity);
         self.body.drive(world, self.flight.velocity);
     }
 
@@ -889,9 +909,22 @@ impl Crow {
         environment: Environment<'_>,
         world: &PhysicsWorld,
     ) -> CrowStepOutcome {
+        let prev_driven = self.last_driven_velocity.take();
         if let Some((position, velocity)) = self.body.motion(world) {
             self.position = position;
             self.flight.velocity = velocity;
+        }
+        let knock_delta = prev_driven
+            .map(|driven| (self.flight.velocity - driven).length())
+            .unwrap_or(0.0);
+        let knock_speed = self.flight.velocity.length();
+        if knock_delta >= self.layout.pitch * KNOCK_DELTA_PITCH
+            && knock_speed >= self.layout.pitch * KNOCK_SPEED_PITCH
+        {
+            self.handle_knock(&perches(self.layout, segments, event), environment);
+        }
+        if self.knocked_ticks > 0 {
+            return self.step_knocked();
         }
         let footing = self.body.footing(world, self.flight.gravity(self.layout));
         // A perch stays on its digit. Let the snow carry the crow above it
@@ -940,11 +973,15 @@ impl Crow {
             self.leave();
         }
         self.phase_tick += 1;
-        // A landing on a bare cell while falling bodies share the air (snow
-        // flakes or Night Sky meteorites) needs actual contact at the perch:
-        // a passing flake or meteorite is not a perch, and being bumped off
-        // the perch makes the crow startle and escape.
-        let falling_bodies = storm || event == Some(ClockEventKind::NightSky);
+        // A landing on a bare cell while falling bodies or projectiles share
+        // the air (snow flakes, Night Sky meteorites, or Tanks shells/debris)
+        // needs actual contact at the perch: a passing projectile or block is
+        // not a perch, and being bumped off makes the crow startle and escape.
+        let falling_bodies = storm
+            || matches!(
+                event,
+                Some(ClockEventKind::NightSky | ClockEventKind::Tanks)
+            );
         let supported = if let Some(top) = self.treetop() {
             self.body.on_wood(world, top.body)
         } else {
@@ -1150,6 +1187,118 @@ impl Crow {
         !footing
             && ((self.position.x - self.to.x).abs() > self.layout.pitch * KNOCKED_OFF
                 || self.position.y < self.to.y - self.layout.pitch * SPOT_DEPTH)
+    }
+
+    /// Transitions a crow struck by a strong external impulse (shell hit,
+    /// blast shockwave, or flying debris) into a brief startled tumble without
+    /// wiping out its knocked momentum.
+    fn handle_knock(
+        &mut self,
+        candidates: &[Option<Perch>; PERCH_COLUMNS],
+        environment: Environment<'_>,
+    ) {
+        if self.knocked_ticks == 0 {
+            self.escapes += 1;
+        }
+        self.knocked_ticks = KNOCK_TICKS;
+        self.directed_emote = None;
+        self.directed_flap_ticks = 0;
+        self.directed_look_ticks = 0;
+        let was_landed = matches!(self.phase, Phase::Perched | Phase::Pecking | Phase::Hopping);
+        if self.directed_mode.is_some() {
+            if was_landed {
+                self.from = self.position;
+                self.phase = Phase::Flying;
+                self.phase_tick = 0;
+                self.duration = self.hard_deadline.saturating_sub(self.age).max(180);
+                self.flight.retarget(self.position, false, self.layout);
+            }
+            return;
+        }
+        if self.phase == Phase::Leaving {
+            return;
+        }
+        if self.phase == Phase::Pecking || self.treetop().is_some() {
+            self.target = None;
+            self.from = self.position;
+            self.to = Vec2::new(
+                if self.facing_right {
+                    self.layout.bounds_max.x + self.layout.pitch * 2.0
+                } else {
+                    self.layout.bounds_min.x - self.layout.pitch * 2.0
+                },
+                Self::cruise_height(self.layout),
+            );
+            self.phase = Phase::Leaving;
+            self.phase_tick = 0;
+            self.duration = EXIT_TICKS;
+            self.flight.retarget(self.position, false, self.layout);
+            return;
+        }
+        if was_landed {
+            if let Some(target) = self.choose(candidates, false, environment) {
+                self.target = Some(Target::Digit(target));
+                self.from = self.position;
+                self.to = target.feet;
+                self.phase = Phase::Flying;
+                self.phase_tick = 0;
+                self.duration = MAX_FLIGHT_TICKS;
+                self.flight.retarget(self.position, false, self.layout);
+            } else {
+                self.target = None;
+                self.from = self.position;
+                self.to = Vec2::new(
+                    if self.facing_right {
+                        self.layout.bounds_max.x + self.layout.pitch * 2.0
+                    } else {
+                        self.layout.bounds_min.x - self.layout.pitch * 2.0
+                    },
+                    Self::cruise_height(self.layout),
+                );
+                self.phase = Phase::Leaving;
+                self.phase_tick = 0;
+                self.duration = EXIT_TICKS;
+                self.flight.retarget(self.position, false, self.layout);
+            }
+        }
+    }
+
+    /// Advances one tick of startled tumble while `knocked_ticks > 0`, letting
+    /// the crow carry its knockback momentum under gravity and light air drag
+    /// with frantic wing flails before normal flight recovery resumes.
+    fn step_knocked(&mut self) -> CrowStepOutcome {
+        self.knocked_ticks = self.knocked_ticks.saturating_sub(1);
+        let held_on_stage = matches!(
+            self.directed_mode,
+            Some(DirectedCrowMode::Perch | DirectedCrowMode::Peck)
+        );
+        self.age += 1;
+        if !held_on_stage && self.age >= self.hard_deadline {
+            return CrowStepOutcome::TimedOut;
+        }
+        self.phase_tick += 1;
+        let gravity = self.flight.gravity(self.layout);
+        self.flight.velocity.y -= gravity * flight::DT;
+        let drag = (1.0 - 1.2 * flight::DT).max(0.0);
+        self.flight.velocity *= drag;
+        let headroom = (self.layout.bounds_max.y
+            - self.layout.frame_width
+            - self.layout.pitch * 1.6
+            - self.position.y)
+            .max(0.0);
+        let safe_speed = (2.0 * gravity * 0.45 * headroom).sqrt();
+        self.flight.velocity.y = self.flight.velocity.y.min(safe_speed);
+        self.flight.wing = libm::sinf(f32::from(self.knocked_ticks) * 0.9);
+        if self.flight.velocity.x.abs() > self.layout.pitch * TURNING {
+            self.facing_right = self.flight.velocity.x > 0.0;
+        }
+        if self.phase == Phase::Leaving
+            && (self.position.x < self.layout.bounds_min.x - self.layout.pitch * 1.5
+                || self.position.x > self.layout.bounds_max.x + self.layout.pitch * 1.5)
+        {
+            return CrowStepOutcome::DepartedPhysically;
+        }
+        CrowStepOutcome::Active
     }
 
     /// Standing keeps the crow's weight on its feet, and whatever holds them
@@ -1649,7 +1798,7 @@ impl CrowVisit {
                     &feet,
                     self.layout,
                 );
-                for crow in crows.iter().flatten() {
+                for crow in crows.iter_mut().flatten() {
                     crow.drive(world);
                 }
             }

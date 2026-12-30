@@ -2861,7 +2861,6 @@ impl ClockState {
         (matches!(
             kind,
             ClockEventKind::Crow
-                | ClockEventKind::Tanks
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Santa
@@ -2879,7 +2878,6 @@ impl ClockState {
         matches!(
             kind,
             ClockEventKind::Duck
-                | ClockEventKind::Crow
                 | ClockEventKind::Spider
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
@@ -4660,6 +4658,7 @@ impl ClockState {
 
     pub(crate) fn crow_ground_available(&self) -> bool {
         self.duck_visit.is_none()
+            && !matches!(self.active_event, Some(ActiveEvent::Tanks(_)))
             && (self.floor.mode() == engine_common::ClockFloorMode::Closed
                 || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
                     && self

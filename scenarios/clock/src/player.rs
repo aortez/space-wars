@@ -531,10 +531,6 @@ impl ClockState {
         if !self.heard_the_time() || self.life_active() {
             return;
         }
-        if self.event_kind() == Some(ClockEventKind::Tanks) {
-            self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
-            return;
-        }
         if self.chess_visit.is_some() {
             self.pack_chess_visit(chess::Ending::Player);
             self.event_notice = self

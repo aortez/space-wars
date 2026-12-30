@@ -1112,24 +1112,39 @@ fn arena_contract_the_crow_comes_and_goes_in_room_of_its_own() {
     assert_eq!(crow(&state), 0, "the crow took its bodies with it");
     keep(&mut state, 30, "Meltdown after the crow");
 
-    // The duel takes the arena whole.
+    // Crows share the arena with Tanks (perching on the digits above the
+    // hills), while a Duck visit still waits for Tanks.
     let mut state = plain();
     state.preview_event(ClockEventKind::Crow);
     keep(&mut state, 1, "the crow alone");
-    assert_eq!(
-        state.event_blocked_by_arena(ClockEventKind::Tanks),
-        Some(Unavailable::Capacity)
-    );
-    state.finish_crow_visit();
-    assert!(state.arena.owners().is_empty());
+    assert_eq!(state.event_blocked_by_arena(ClockEventKind::Tanks), None);
     state.preview_event(ClockEventKind::Tanks);
     assert_eq!(state.event_kind(), Some(ClockEventKind::Tanks));
-    assert_eq!(
-        state.event_blocked_by_arena(ClockEventKind::Crow),
-        Some(Unavailable::Capacity)
-    );
+    assert!(state.arena.holds(Owner::Crow));
+    assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
+    keep(&mut state, 10, "crow beside Tanks");
+    state.finish_crow_visit();
+    assert!(!state.arena.holds(Owner::Crow));
+    assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
+
+    // Starting Crow while Tanks is already under way is also admitted.
+    assert_eq!(state.event_blocked_by_arena(ClockEventKind::Crow), None);
     state.preview_event(ClockEventKind::Crow);
-    assert!(state.crow_state().is_none());
+    assert!(state.crow_state().is_some());
+    assert!(state.arena.holds(Owner::Crow));
+    assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
+    keep(&mut state, 10, "crow joined Tanks");
+
+    // Duck visits still cannot share Tanks' arena.
+    assert!(state.event_blocked_by_tanks(ClockEventKind::Duck));
+    assert_eq!(
+        state
+            .arena
+            .admissible(&[Owner::Event(ClockEventKind::Tanks), Owner::Visit]),
+        Err(Unavailable::Capacity)
+    );
+    state.preview_event(ClockEventKind::Duck);
+    assert!(state.duck_state().is_none());
     assert_eq!(
         state.event_notice.map(|(notice, _)| notice),
         Some("Tanks is using the arena")

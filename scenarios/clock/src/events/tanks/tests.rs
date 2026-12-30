@@ -16,6 +16,7 @@ use scenario_scorched_earth::host::{Contact, ContactDiagnostics, Impact, SCENERY
 use std::time::Duration;
 
 mod blocks;
+mod crow;
 
 fn ready(aspect: f32, seed: u64, format: ClockTimeFormat) -> ClockState {
     let mut state = ClockScenario::init(

@@ -807,8 +807,20 @@ impl PlayerCrow {
         } else {
             let max_air = AIR_MAX_SPEED_PITCHES * self.layout.pitch;
             if move_x.abs() > 1e-4 {
-                self.velocity.x += move_x * AIR_ACCEL_PITCHES * self.layout.pitch * DT;
-                self.velocity.x = self.velocity.x.clamp(-max_air, max_air);
+                let delta_x = move_x * AIR_ACCEL_PITCHES * self.layout.pitch * DT;
+                let next_x = self.velocity.x + delta_x;
+                // Preserve high external knockback momentum (e.g. a tank shell
+                // hit) instead of clamping it down to `max_air` in a single
+                // tick, while still capping self-propelled air speed.
+                if self.velocity.x.abs() > max_air {
+                    if delta_x * self.velocity.x < 0.0 {
+                        self.velocity.x = next_x;
+                    } else {
+                        self.velocity.x *= (1.0 - AIR_COAST_DRAG * DT).max(0.0);
+                    }
+                } else {
+                    self.velocity.x = next_x.clamp(-max_air, max_air);
+                }
             } else {
                 self.velocity.x *= (1.0 - AIR_COAST_DRAG * DT).max(0.0);
             }

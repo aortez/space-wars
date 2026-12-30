@@ -187,6 +187,11 @@ impl Solids {
                 collider.local_position = cell.center;
                 collider.friction = 1.0;
                 collider.restitution = 0.0;
+                // Collide with every Tanks actor (tanks, shells, loose blocks,
+                // dirt, wreck pieces, spacelings) and Joust crows (which carry
+                // bit 0), while letting scripted crows fly cleanly past digit
+                // faces and perch strictly on `CROW_PERCHES`.
+                collider.collision_groups = crate::arena::FRAME;
                 collider
             })
             .collect();

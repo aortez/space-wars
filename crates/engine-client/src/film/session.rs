@@ -3370,4 +3370,61 @@ mod tests {
             cut_strip.snapshot_strip_seconds
         );
     }
+
+    #[test]
+    fn stage_session_co_stages_tanks_and_crows_together() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Crows & Tanks","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"00:00:00"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+
+        // Trigger both Tanks and 2 Crows in the same session!
+        let (trig, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"trigger","event":"tanks"},
+                    {"type":"trigger","event":"crow","crow_count":2}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig.ok, "{:?}", trig.error);
+
+        // Wait until tanks beam down and crows are present together.
+        let (ready, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor_present":"clock.tank:0"},"timeout_seconds":6.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(
+            ready.ok && ready.condition_matched == Some(true),
+            "{ready:?}"
+        );
+        let actors = &ready.scene.as_ref().unwrap().actors;
+        assert!(actors.iter().any(|a| a.id == "clock.tank:0"));
+        assert!(actors.iter().any(|a| a.id == "clock.tank:1"));
+        assert!(actors.iter().any(|a| a.id == "clock.crow:0"));
+
+        // Direct and give dialogue to both a tank and a crow simultaneously.
+        let (act, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.tank:0","goal":{"directive":"hold","ttl_ms":15000},"save_lease_as":"tank0_hold"},
+                    {"type":"direct","actor":"clock.crow:0","goal":{"directive":"perch","target":"digit(1)","ttl_ms":15000},"save_lease_as":"crow0_perch"},
+                    {"type":"say","actor":"clock.tank:0","text":"Watch the skylight, bird!","ttl_ms":2000,"wait":false},
+                    {"type":"say","actor":"clock.crow:0","text":"My perch first!","ttl_ms":2000,"wait":false},
+                    {"type":"hold","seconds":0.25}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(act.ok, "{:?}", act.error);
+        assert!(act.leases.contains_key("tank0_hold"));
+        assert!(act.leases.contains_key("crow0_perch"));
+    }
 }

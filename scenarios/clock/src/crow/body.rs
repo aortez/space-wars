@@ -235,6 +235,7 @@ impl Perches {
         layout: Layout,
     ) {
         let present = crows_where(crows, |_| true);
+        let solid_tanks_face = world.contains_entity(PhysicsId::new(canonical::TANKS_DIGITS.start));
         for (column, ((placed, groups), wanted)) in self
             .placed
             .iter_mut()
@@ -277,7 +278,9 @@ impl Perches {
                 let held = crows_where(crows, |feet| {
                     feet.y >= perch.feet.y - layout.pitch * HELD_BELOW_TOP
                 });
-                let meets = if held == present {
+                let meets = if solid_tanks_face {
+                    crate::arena::holding_only_crows(held)
+                } else if held == present {
                     CollisionGroups::ALL
                 } else {
                     crate::arena::holding(held)
