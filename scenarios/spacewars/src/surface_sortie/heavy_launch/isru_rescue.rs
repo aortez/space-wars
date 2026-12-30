@@ -620,7 +620,7 @@ impl IsruRescueLauncher {
                         return Some(release_wrong_grip(self));
                     }
                     let windy = state.planet_winds().get(planet).copied().unwrap_or(0) != 0;
-                    let tank_target_x = if obs.foundry.is_some() {
+                    let mut tank_target_x = if obs.foundry.is_some() {
                         if state.combat_enabled() && (windy || surface_radius < 45.0) {
                             // Leave 0.52 m margin from the -0.28 m right cliff
                             // against live wind, storms, and small-planet
@@ -635,6 +635,32 @@ impl IsruRescueLauncher {
                     } else {
                         TANK_STAGING_X
                     };
+                    // If SalvageTank re-runs after ore boulders are already
+                    // staged on GANTRY_DECK, keep the tank to the right of any
+                    // staged boulder when deck room allows so SeatTank never
+                    // pushes the tank into a boulder pinned on the booster.
+                    if obs.foundry.is_some() && state.combat_enabled() && obs.ore_on_gantry > 0 {
+                        let timber_fuel = state.world.terrain.evergreens.fuel_offcuts(
+                            &state.world.physics.world,
+                            super::super::evergreen::EVERGREEN_FUEL_MIN_MASS,
+                        );
+                        if let Some(max_ore_x) = heavy
+                            .feedstock
+                            .iter()
+                            .chain(timber_fuel.iter())
+                            .filter_map(|p| {
+                                let m = state.world.physics.world.motion(p.body)?;
+                                let d = m.position - pad_origin;
+                                let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+                                (loc.y >= gantry_top + 0.10 && (-3.42..=-0.30).contains(&loc.x))
+                                    .then_some(loc.x)
+                            })
+                            .reduce(f32::max)
+                            && max_ore_x > tank_target_x - 0.58
+                        {
+                            tank_target_x = tank_target_x.max((max_ore_x + 0.62).min(-0.62));
+                        }
+                    }
                     return Some(self.airlift_to_gantry(
                         state,
                         &suit,
