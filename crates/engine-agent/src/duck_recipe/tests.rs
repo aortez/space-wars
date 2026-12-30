@@ -632,3 +632,72 @@ fn tanks_course_runs_c3_model_and_scripted_reference_cleanly() {
         assert!(scripted.progress.outcome.is_some());
     }
 }
+
+#[test]
+fn even_sized_custom_mixes_sample_both_tanks_layouts_and_catalog_averages_mixed_legs() {
+    use scenario_clock::duck_training::DuckEpisode;
+
+    // Regression for Codex B1: even-sized custom mixes must sample BOTH
+    // Tanks-first hills and Duck-first platforms regardless of pattern order.
+    let mixes: &[&[ClockDuckCoursePattern]] = &[
+        &[ClockDuckCoursePattern::Tanks, ClockDuckCoursePattern::Steps],
+        &[ClockDuckCoursePattern::Steps, ClockDuckCoursePattern::Tanks],
+        &ClockDuckCoursePattern::CURRICULUM,
+        &[ClockDuckCoursePattern::Tanks],
+    ];
+    for &mix in mixes {
+        let train = training_cases(7, 1, mix, 64).unwrap();
+        let (mut hills, mut plats) = (0usize, 0usize);
+        for [c, _] in train
+            .iter()
+            .filter(|[c, _]| c.pattern == ClockDuckCoursePattern::Tanks)
+        {
+            if DuckEpisode::tanks_uses_platforms(c.seed) {
+                plats += 1;
+            } else {
+                hills += 1;
+            }
+        }
+        assert!(
+            hills > 0 && plats > 0,
+            "training_cases mix {mix:?} excluded a Tanks layout (hills={hills}, plats={plats})"
+        );
+
+        let qual = qualification_cases(7, 64, mix);
+        let (mut q_hills, mut q_plats) = (0usize, 0usize);
+        for [c, _] in qual
+            .iter()
+            .filter(|[c, _]| c.pattern == ClockDuckCoursePattern::Tanks)
+        {
+            if DuckEpisode::tanks_uses_platforms(c.seed) {
+                q_plats += 1;
+            } else {
+                q_hills += 1;
+            }
+        }
+        assert!(
+            q_hills > 0 && q_plats > 0,
+            "qualification_cases mix {mix:?} excluded a Tanks layout (hills={q_hills}, plats={q_plats})"
+        );
+    }
+
+    // Regression for Codex N3: catalog progress averages per-pattern leg counts
+    // on manual mixed `[Dense2d, Tanks]` (4 legs + 3 legs -> 3.5 legs/visit -> 2/7 = 28.57%).
+    let mixed = [
+        CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d),
+        CoursePattern::ClockDuck(ClockDuckCoursePattern::Tanks),
+    ];
+    let pct = crate::remote::catalog::continuous_progress_percent_from_terms(
+        CreatureTask::ClockDuck,
+        2,
+        None,
+        &mixed,
+        false,
+        [0.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+        0.95,
+    );
+    assert!(
+        (pct - (200.0 / 7.0)).abs() < 0.05,
+        "mixed [Dense2d, Tanks] with 2/7 legs should report ~28.57%, got {pct:.2}%"
+    );
+}

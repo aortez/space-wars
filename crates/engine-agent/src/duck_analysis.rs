@@ -146,6 +146,7 @@ pub struct VisitTelemetry {
     pub ledge_ticks: u64,
     pub wall_jumps: u64,
     pub wall_slide_ticks: u64,
+    pub blast_knocks: u64,
     pub speed_x_bl_sum: f64,
     pub vel_goal_aligned_ticks: u64,
     pub goal_far_ticks: u64,
@@ -276,6 +277,10 @@ pub struct BehaviorProfile {
     pub wall_jumps_per_visit: f64,
     #[serde(default)]
     pub wall_slide_fraction: f64,
+    #[serde(default)]
+    pub blast_knocks: u64,
+    #[serde(default)]
+    pub blast_knocks_per_visit: f64,
     /// Mean horizontal speed in body lengths per second.
     pub mean_speed_x_bl_s: f64,
     /// Share of distant-goal ticks moving horizontally toward `goal.x`.
@@ -572,6 +577,8 @@ pub struct PopulationSpread {
     pub wall_jumps_per_visit: ScalarSpread,
     #[serde(default)]
     pub wall_slide_fraction: ScalarSpread,
+    #[serde(default)]
+    pub blast_knocks_per_visit: ScalarSpread,
 }
 
 /// Pairwise genotypic (weight) and phenotypic (action) diversity within a population.
@@ -930,7 +937,11 @@ fn run_profiled_model_with_options(
                 .step_headless_action_pair(p1_action, p2_action)
                 .map_err(|e| EvolutionError(e.into()))?;
             if progress.outcome.is_some() {
-                roll_state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
+                roll_state.finalize_totals(
+                    episode.wall_jumps(),
+                    episode.wall_slide_ticks(),
+                    episode.blast_knocks(),
+                );
                 break progress;
             }
         };
@@ -1027,6 +1038,9 @@ fn run_profiled_model_with_options(
     behavior.wall_slide_ticks = behavior
         .wall_slide_ticks
         .max(telemetry.wall_slide_ticks.min(u64::from(u32::MAX)) as u32);
+    behavior.blast_knocks = behavior
+        .blast_knocks
+        .max(telemetry.blast_knocks.min(u64::from(u32::MAX)) as u32);
     if behavior.active_ticks > 0 {
         behavior.tank = visit.behavior.and_then(|b| b.tank);
         visit.behavior = Some(behavior);
@@ -1141,7 +1155,11 @@ fn run_profiled_reference_with_rom(
             episode.step_action(action)
         };
         if progress.outcome.is_some() {
-            state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
+            state.finalize_totals(
+                episode.wall_jumps(),
+                episode.wall_slide_ticks(),
+                episode.blast_knocks(),
+            );
             break progress;
         }
     };
@@ -1209,7 +1227,11 @@ fn run_profiled(
         }
         let progress = episode.step_action(action);
         if progress.outcome.is_some() {
-            state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
+            state.finalize_totals(
+                episode.wall_jumps(),
+                episode.wall_slide_ticks(),
+                episode.blast_knocks(),
+            );
             break progress;
         }
     };
@@ -1250,6 +1272,7 @@ struct ActiveJump {
     ceiling_bonked: bool,
     ledge_caught: bool,
     wall_kicked: bool,
+    blast_knocked: bool,
     reached_apex: bool,
 }
 
@@ -1305,18 +1328,24 @@ impl RolloutAccumulator {
         if jump.ceiling_bonked {
             t.ceiling_bonks += 1;
         }
-        if jump.reached_apex && !jump.ceiling_bonked && !jump.ledge_caught && !jump.wall_kicked {
+        if jump.reached_apex
+            && !jump.ceiling_bonked
+            && !jump.ledge_caught
+            && !jump.wall_kicked
+            && !jump.blast_knocked
+        {
             let rise_bl = ((jump.max_alt - jump.takeoff_alt).max(0.0) / jump.body_len) as f64;
             t.pure_apex_rises_bl.push(rise_bl);
         }
     }
 
-    fn finalize_wall_totals(&mut self, wall_jumps: u32, wall_slide_ticks: u32) {
+    fn finalize_totals(&mut self, wall_jumps: u32, wall_slide_ticks: u32, blast_knocks: u32) {
         self.telemetry.wall_jumps = self.telemetry.wall_jumps.max(u64::from(wall_jumps));
         self.telemetry.wall_slide_ticks = self
             .telemetry
             .wall_slide_ticks
             .max(u64::from(wall_slide_ticks));
+        self.telemetry.blast_knocks = self.telemetry.blast_knocks.max(u64::from(blast_knocks));
     }
 
     fn record(&mut self, sample: CreatureTickSample, controls: Option<DuckControls>) {
@@ -1327,15 +1356,17 @@ impl RolloutAccumulator {
         if let Some(prev) = self.prev_sample {
             let (prev_alt, prev_vy) = self.altitude_and_vy(prev);
             let wall_kicked_this_tick = sample.wall_jumps > prev.wall_jumps;
+            let blast_knocked_this_tick = sample.blast_knocks > prev.blast_knocks;
             self.telemetry.horizontal_travel_bl +=
                 f64::from((sample.position.x - prev.position.x).abs()) / body_len;
             self.telemetry.vertical_travel_bl +=
                 f64::from((sample.position.y - prev.position.y).abs()) / body_len;
 
             if let Some(jump) = self.active_jump.as_mut() {
-                if wall_kicked_this_tick {
+                if wall_kicked_this_tick || blast_knocked_this_tick {
                     if !jump.reached_apex {
-                        jump.wall_kicked = true;
+                        jump.wall_kicked |= wall_kicked_this_tick;
+                        jump.blast_knocked |= blast_knocked_this_tick;
                     }
                     self.flush_jump();
                 } else {
@@ -1374,6 +1405,7 @@ impl RolloutAccumulator {
 
             if self.active_jump.is_none()
                 && !wall_kicked_this_tick
+                && !blast_knocked_this_tick
                 && !prev.ledge_attached
                 && !sample.ledge_attached
                 && cur_vy > 2.0 * body_len_f32
@@ -1388,6 +1420,7 @@ impl RolloutAccumulator {
                     ceiling_bonked: false,
                     ledge_caught: false,
                     wall_kicked: false,
+                    blast_knocked: false,
                     reached_apex: false,
                 });
             }
@@ -1407,6 +1440,7 @@ impl RolloutAccumulator {
         }
         t.wall_jumps = t.wall_jumps.max(u64::from(sample.wall_jumps));
         t.wall_slide_ticks = t.wall_slide_ticks.max(u64::from(sample.wall_slide_ticks));
+        t.blast_knocks = t.blast_knocks.max(u64::from(sample.blast_knocks));
         t.speed_x_bl_sum += f64::from(sample.velocity.x.abs()) / body_len;
         let dx_goal = sample.goal.x - sample.position.x;
         let goal_far = dx_goal.abs() > sample.radius;
@@ -1494,6 +1528,7 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
     let mut ledge_ticks = 0_u64;
     let mut wall_jumps = 0_u64;
     let mut wall_slide_ticks = 0_u64;
+    let mut blast_knocks = 0_u64;
     let mut speed_x_bl_sum = 0.0_f64;
     let mut vel_goal_aligned = 0_u64;
     let mut goal_far_ticks = 0_u64;
@@ -1568,6 +1603,7 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
             ledge_ticks += t.ledge_ticks;
             wall_jumps += t.wall_jumps;
             wall_slide_ticks += t.wall_slide_ticks;
+            blast_knocks += t.blast_knocks;
             speed_x_bl_sum += t.speed_x_bl_sum;
             vel_goal_aligned += t.vel_goal_aligned_ticks;
             goal_far_ticks += t.goal_far_ticks;
@@ -1662,6 +1698,8 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         wall_jumps,
         wall_jumps_per_visit: ratio(wall_jumps as f64, episodes as f64),
         wall_slide_fraction: ratio(wall_slide_ticks as f64, active_ticks as f64),
+        blast_knocks,
+        blast_knocks_per_visit: ratio(blast_knocks as f64, episodes as f64),
         mean_speed_x_bl_s: ratio(speed_x_bl_sum, active_ticks as f64),
         vel_goal_aligned_fraction: ratio(vel_goal_aligned as f64, goal_far_ticks as f64),
         mean_horizontal_travel_bl: ratio(horiz_travel_sum, episodes as f64),
@@ -3115,6 +3153,7 @@ fn summarize_population_spread(
         ledge_fraction: extract(|b| b.ledge_fraction),
         wall_jumps_per_visit: extract(|b| b.wall_jumps_per_visit),
         wall_slide_fraction: extract(|b| b.wall_slide_fraction),
+        blast_knocks_per_visit: extract(|b| b.blast_knocks_per_visit),
     }
 }
 

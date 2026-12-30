@@ -4637,11 +4637,13 @@ impl ClockState {
         }
         if let Some(finished) = shared {
             let finished = self.observe_active_event(layout) || finished;
-            if let Some(ActiveEvent::Tanks(tanks)) = &mut self.active_event
-                && tanks.take_duck_knocked()
-                && let Some(duck) = &mut self.duck_visit
-            {
-                duck.on_blast_knock();
+            if let Some(ActiveEvent::Tanks(tanks)) = &mut self.active_event {
+                let knocks = tanks.take_duck_knocked();
+                if knocks > 0
+                    && let Some(duck) = &mut self.duck_visit
+                {
+                    duck.on_blast_knocks(knocks);
+                }
             }
             self.take_strand(layout);
             if finished {

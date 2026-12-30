@@ -567,7 +567,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-patrol, tank-range, tank-hills, tank-cover, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1..smb-full-game, contra-1..contra-full-game, smb2-1-1..smb2-full-game, bb-r1..bb-full-run, smb3-1-1..smb3-full-game, or lf-1..lf-full-2p."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, tanks, crow-flight, crow-perches, crow-digits, crow-forage, tank-patrol, tank-range, tank-hills, tank-cover, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1..smb-full-game, contra-1..contra-full-game, smb2-1-1..smb2-full-game, bb-r1..bb-full-run, smb3-1-1..smb3-full-game, or lf-1..lf-full-2p."
         )
     })
 }
@@ -630,7 +630,7 @@ pub(super) struct Settings {
     /// Comma-separated course patterns.
     #[arg(long, value_delimiter = ',', value_parser = pattern)]
     case_mix: Option<Vec<CoursePattern>>,
-    /// Automatically graduate through 2D tiers (steps -> dense-2d) at >= 75% exits.
+    /// Automatically graduate through curriculum tiers (steps -> dense-2d -> tanks) at >= 75% exits.
     #[arg(long)]
     auto_curriculum: Option<bool>,
     /// Soft machine CPU target (%) when running with automatic workers (`workers = 0`).
@@ -2291,12 +2291,24 @@ fn build_remote_inspect_report(
         .ok_or_else(|| format!("Run '{run_name}' has no completed generations yet"))?;
     let latest = history.last().unwrap();
     let task = latest.config.task;
-    let is_2d = latest.config.auto_curriculum
-        || latest
-            .config
-            .case_mix
-            .iter()
-            .any(|p| p.curriculum_tier().is_some());
+    let is_2d = if task != CreatureTask::ClockDuck {
+        false
+    } else if latest.config.auto_curriculum {
+        let tier = latest
+            .curriculum_tier
+            .or_else(|| {
+                latest
+                    .config
+                    .case_mix
+                    .first()
+                    .and_then(|p| p.curriculum_tier())
+            })
+            .unwrap_or(0);
+        engine_common::ClockDuckCoursePattern::from_tier(tier)
+            .is_some_and(engine_common::ClockDuckCoursePattern::is_2d)
+    } else {
+        !latest.config.case_mix.is_empty() && latest.config.case_mix.iter().all(|p| p.is_2d())
+    };
     let labels = creature_task::term_names(task, is_2d);
     let qitem = queue.and_then(|qs| {
         qs.items

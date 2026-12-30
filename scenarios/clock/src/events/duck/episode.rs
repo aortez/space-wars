@@ -233,13 +233,25 @@ impl DuckEpisode {
         })
     }
 
+    /// Deterministic, full-avalanche split choosing Duck-first `Platforms` vs
+    /// Tanks-first raised hills for `ClockDuckCoursePattern::Tanks`.
+    /// Independent of `seed % mix.len()` so even-sized custom mixes (`[Tanks,
+    /// Steps]`, `[Steps, Tanks]`, all 6 tiers) sample both layouts evenly.
+    pub fn tanks_uses_platforms(seed: u64) -> bool {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) & 1) == 1
+    }
+
     /// Initializes a live Clock Tanks + Duck coexistence episode with Tanks
     /// already fast-forwarded into `Fighting` using Scorched Earth's built-in
     /// plotted CPU bots (completely isolated from `ClockTank` C3 training).
     ///
-    /// Even seeds run Tanks-first raised hills; odd seeds run Duck-first
-    /// `Platforms` with Tanks beamed onto its wooden shelves (falling back to
-    /// raised hills if a narrow aspect declines platform placement).
+    /// Roughly half of seeds run Tanks-first raised hills and half run
+    /// Duck-first `Platforms` with Tanks beamed onto its wooden shelves
+    /// (falling back to raised hills if a narrow aspect declines platform
+    /// placement).
     fn init_tanks_state(
         aspect: f32,
         reading: ClockReading,
@@ -247,7 +259,7 @@ impl DuckEpisode {
         driver: DuckDriver,
     ) -> Result<ClockState, &'static str> {
         let step_dt = Duration::from_nanos(16_666_667);
-        if case.seed & 1 == 1 {
+        if Self::tanks_uses_platforms(case.seed) {
             let mut state = ClockScenario::init(
                 ClockConfig {
                     aspect_ratio: aspect,
@@ -1348,8 +1360,12 @@ mod tests {
 
     #[test]
     fn tanks_episode_starts_in_fighting_in_both_hills_and_platform_modes_from_both_doors() {
+        let mut saw_hills = false;
+        let mut saw_platforms = false;
         for seed in 0..8u64 {
-            let expect_platforms = seed & 1 == 1;
+            let expect_platforms = DuckEpisode::tanks_uses_platforms(seed);
+            saw_platforms |= expect_platforms;
+            saw_hills |= !expect_platforms;
             for entrance_right in [false, true] {
                 let case = DuckCase {
                     pattern: ClockDuckCoursePattern::Tanks,
@@ -1397,6 +1413,7 @@ mod tests {
                 assert_eq!(sample.position.x > 0.0, entrance_right);
             }
         }
+        assert!(saw_hills && saw_platforms, "0..8 must exercise both modes");
     }
 
     #[test]

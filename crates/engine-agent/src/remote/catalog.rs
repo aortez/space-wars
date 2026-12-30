@@ -584,18 +584,19 @@ pub fn expected_legs_per_visit(
             tier_legs(active_tier)
         }
         CreatureTask::ClockDuck => {
-            let is_tanks = (auto_curriculum && tier == Some(5))
-                || (!auto_curriculum
-                    && !case_mix.is_empty()
-                    && case_mix
-                        .iter()
-                        .all(|p| *p == CoursePattern::ClockDuck(ClockDuckCoursePattern::Tanks)));
-            if is_tanks {
-                3.0
+            if auto_curriculum {
+                let active_tier = tier
+                    .or_else(|| case_mix.iter().filter_map(|p| p.curriculum_tier()).max())
+                    .unwrap_or(0);
+                if active_tier >= 5 { 3.0 } else { 4.0 }
+            } else if !case_mix.is_empty() {
+                let sum: f64 = case_mix
+                    .iter()
+                    .map(|p| if p.is_2d() { 4.0 } else { 3.0 })
+                    .sum();
+                sum / case_mix.len() as f64
             } else {
-                let is_2d =
-                    auto_curriculum || (!case_mix.is_empty() && case_mix.iter().all(|p| p.is_2d()));
-                if is_2d { 4.0 } else { 3.0 }
+                3.0
             }
         }
     }

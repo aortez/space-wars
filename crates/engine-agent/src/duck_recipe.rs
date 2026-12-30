@@ -382,9 +382,10 @@ fn courses(
         .collect())
 }
 
-/// Curriculum training courses at 2D tier `tier` (0..=4). For `tier > 0` and
-/// `count >= 2`, mixes ~75% courses at `tier` with ~25% deterministic review
-/// courses drawn from earlier tiers `0..tier` so foundational skills stay sharp.
+/// Curriculum training courses at tier `tier` (0..=5: T0–T4 2D portal courses
+/// followed by T5 live Tanks coexistence). For `tier > 0` and `count >= 2`,
+/// mixes ~75% courses at `tier` with ~25% deterministic review courses drawn
+/// from earlier tiers `0..tier` so foundational skills stay sharp.
 pub fn curriculum_training_cases(
     seed: u64,
     generation: u64,

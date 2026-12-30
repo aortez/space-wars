@@ -558,12 +558,15 @@ impl DuckEvent {
         }
     }
 
-    /// Called when a Tanks shell hit or blast knocks the Duck so an active
-    /// ledge hang releases via the normal disrupted-release path (preserving
+    /// Accumulates `count` Tanks shell/blast impacts applied during one
+    /// simulation step and disrupts any active ledge hang once (preserving
     /// stamina, catch/release counters, cooldown, rearm requirement, and
     /// physical velocity).
-    pub(crate) fn on_blast_knock(&mut self) {
-        self.blast_knocks = self.blast_knocks.saturating_add(1);
+    pub(crate) fn on_blast_knocks(&mut self, count: u32) {
+        if count == 0 {
+            return;
+        }
+        self.blast_knocks = self.blast_knocks.saturating_add(count);
         self.disrupt_ledge();
     }
 

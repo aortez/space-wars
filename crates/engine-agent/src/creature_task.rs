@@ -657,6 +657,7 @@ pub struct CreatureTickSample {
     pub wall_jumps: u32,
     pub wall_slide_ticks: u32,
     pub wall_sliding: bool,
+    pub blast_knocks: u32,
 }
 
 pub enum CreatureEpisode {
@@ -1306,6 +1307,7 @@ impl CreatureEpisode {
                 wall_jumps: s.wall_jumps,
                 wall_slide_ticks: s.wall_slide_ticks,
                 wall_sliding: s.wall_sliding,
+                blast_knocks: s.blast_knocks,
             }),
             Self::ClockCrow(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1317,6 +1319,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::ClockTank(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1328,6 +1331,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::Spaceling(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1339,6 +1343,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::SpacewarsShip(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -1350,6 +1355,7 @@ impl CreatureEpisode {
                 wall_jumps: 0,
                 wall_slide_ticks: 0,
                 wall_sliding: false,
+                blast_knocks: 0,
             }),
             Self::NesFalling(ep)
             | Self::NesSmb(ep)

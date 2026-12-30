@@ -484,6 +484,7 @@ fn jump_precision_telemetry_distinguishes_full_jumps_short_hops_and_ceiling_bonk
         wall_jumps: 0,
         wall_slide_ticks: 0,
         wall_sliding: false,
+        blast_knocks: 0,
     };
     let hold_jump = Some(DuckControls {
         jump: true,
@@ -549,6 +550,7 @@ fn wall_kicks_do_not_corrupt_ground_jumps_or_pure_apex_and_terminal_wall_totals_
         wall_jumps: 0,
         wall_slide_ticks: 0,
         wall_sliding: false,
+        blast_knocks: 0,
     };
     let hold_jump = Some(DuckControls {
         jump: true,
@@ -670,13 +672,98 @@ fn wall_kicks_do_not_corrupt_ground_jumps_or_pure_apex_and_terminal_wall_totals_
         chained_t.pure_apex_rises_bl
     );
 
-    // 3. Finalizing terminal-tick wall counters captures a kick or slide on the last tick.
+    // 3. Finalizing terminal-tick counters captures a kick, slide, or blast on the last tick.
     let mut terminal = RolloutAccumulator::new(true, false);
     terminal.record(base, None);
-    terminal.finalize_wall_totals(2, 5);
+    terminal.finalize_totals(2, 5, 3);
     let terminal_t = terminal.finish();
     assert_eq!(terminal_t.wall_jumps, 2);
     assert_eq!(terminal_t.wall_slide_ticks, 5);
+    assert_eq!(terminal_t.blast_knocks, 3);
+
+    // 4. Regression for Codex B2: shell blast launches must NEVER register as
+    //    voluntary ground jumps, and blast-interrupted ascents must be excluded
+    //    from pure apex rises while preserving blast_knocks in VisitTelemetry.
+    let mut blast_only = RolloutAccumulator::new(true, false);
+    let no_jump = Some(DuckControls::default());
+    blast_only.record(base, no_jump);
+    blast_only.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 2.3),
+            velocity: engine_core::Vec2::new(8.0, 14.0),
+            grounded: false,
+            blast_knocks: 1,
+            ..base
+        },
+        no_jump,
+    );
+    blast_only.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(12.0, 6.0),
+            velocity: engine_core::Vec2::new(8.0, -0.5),
+            grounded: false,
+            blast_knocks: 1,
+            ..base
+        },
+        no_jump,
+    );
+    blast_only.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(15.0, 2.0),
+            velocity: engine_core::Vec2::ZERO,
+            grounded: true,
+            blast_knocks: 1,
+            ..base
+        },
+        no_jump,
+    );
+    let blast_t = blast_only.finish();
+    assert_eq!(
+        blast_t.ground_jumps, 0,
+        "blast-driven launch without jump input must not register as a ground jump"
+    );
+    assert!(blast_t.pure_apex_rises_bl.is_empty());
+    assert_eq!(blast_t.blast_knocks, 1);
+
+    let mut interrupted = RolloutAccumulator::new(true, false);
+    interrupted.record(base, hold_jump);
+    interrupted.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 2.25),
+            velocity: engine_core::Vec2::new(0.0, 14.0),
+            grounded: false,
+            ..base
+        },
+        hold_jump,
+    );
+    interrupted.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.5, 4.5),
+            velocity: engine_core::Vec2::new(12.0, 18.0),
+            grounded: false,
+            blast_knocks: 1,
+            ..base
+        },
+        hold_jump,
+    );
+    interrupted.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(14.0, 2.0),
+            velocity: engine_core::Vec2::ZERO,
+            grounded: true,
+            blast_knocks: 1,
+            ..base
+        },
+        no_jump,
+    );
+    let interrupted_t = interrupted.finish();
+    assert_eq!(interrupted_t.ground_jumps, 1);
+    assert_eq!(interrupted_t.blast_knocks, 1);
+    assert!(
+        interrupted_t.pure_apex_rises_bl.is_empty(),
+        "blast-interrupted jump must be excluded from pure apex rises: {:?}",
+        interrupted_t.pure_apex_rises_bl
+    );
 }
 
 #[test]
