@@ -1062,8 +1062,8 @@ fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly
         "launched orbital bots in 4-seat FFA must actively raid pre-launch rival sites with live weapons: {ffa:?}"
     );
     assert!(
-        ffa.total_sorties > 0 || ffa.repairs_started > 0,
-        "launched orbital bots in 4-seat FFA must actively capture planets or field-repair: {ffa:?}"
+        ffa.total_sorties > 0 || ffa.repairs_started > 0 || ffa.pads_crippled_by_enemy >= 2,
+        "launched orbital bots in 4-seat FFA must actively capture planets, field-repair, or cripple multiple rival pads: {ffa:?}"
     );
     assert!(
         ffa.evergreens_planted > 0

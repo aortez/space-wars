@@ -125,6 +125,8 @@ fn fork(source: &MaterialMissionClientScenario) -> MaterialMissionClientScenario
         sensed: None,
         local_views: Vec::new(),
         single_view: source.single_view,
+        spectate_seat: source.spectate_seat,
+        spectate_prev_next: std::cell::Cell::new((false, false)),
         seat_labels: std::array::from_fn(|_| None),
     })
 }

@@ -891,6 +891,8 @@ impl ScratchPadLauncher {
             );
             let launched = carry.launched();
             let facing = state.pilots[self.player].facing;
+            let windy = state.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
+            let strong_brace = state.combat_enabled() && (windy || heavy.surface_radius < 45.0);
             let walk = if heavy.foundry.is_some()
                 && !launched
                 && !on_left_sill
@@ -898,7 +900,11 @@ impl ScratchPadLauncher {
                 && self.stage_ticks > 200
                 && suit.relative_speed.abs() > 0.24
             {
-                (-suit.relative_speed * 0.9).clamp(-0.30, 0.30)
+                if strong_brace {
+                    (-suit.relative_speed * 1.2).clamp(-0.60, 0.60)
+                } else {
+                    (-suit.relative_speed * 0.9).clamp(-0.30, 0.30)
+                }
             } else if heavy.foundry.is_some()
                 && launched
                 && !suit.grounded()

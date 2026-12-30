@@ -568,6 +568,23 @@ impl ClientInput {
         self.pressed.borrow().contains(&key)
     }
 
+    /// Spectator camera previous/next buttons for all-bot single-view matches
+    /// (`A`/`D`, arrow keys, `Num4`/`Num6`, or gamepad `D-pad`/`LB`/`RB`).
+    pub(crate) fn spectate_switch_held(&self) -> (bool, bool) {
+        let pressed = self.pressed.borrow();
+        let pad = self.gamepads.borrow();
+        let pad0 = pad.seat(0);
+        let prev = pressed.contains(&GameKey::P1TurnLeft)
+            || pressed.contains(&GameKey::NesLeft)
+            || pressed.contains(&GameKey::P2TurnLeft)
+            || pad0.is_some_and(|p| p.dpad_left || p.left_bumper);
+        let next = pressed.contains(&GameKey::P1TurnRight)
+            || pressed.contains(&GameKey::NesRight)
+            || pressed.contains(&GameKey::P2TurnRight)
+            || pad0.is_some_and(|p| p.dpad_right || p.right_bumper);
+        (prev, next)
+    }
+
     pub(crate) fn take_reset_requested(&mut self) -> bool {
         self.pressed.borrow_mut().remove(&GameKey::Reset)
     }

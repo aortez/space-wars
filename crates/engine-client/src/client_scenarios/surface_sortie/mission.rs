@@ -215,6 +215,30 @@ pub(crate) const ARENA_DUEL_REGISTRATION: ScenarioRegistration = ScenarioRegistr
     ..ARENA_REGISTRATION
 };
 
+/// Client-local action ID for cycling the watched seat in all-bot single-view
+/// spectator matches without passing synthetic gameplay controls into physics.
+const SPECTATE_CYCLE_ACTION: u32 = 0x5355_00F0;
+
+fn encode_spectate_cycle(delta: i8) -> Action {
+    Action::scenario(SPECTATE_CYCLE_ACTION, vec![if delta >= 0 { 1 } else { 2 }])
+}
+
+fn decode_spectate_cycle(action: &Action) -> Option<i8> {
+    let Action::Scenario { kind, payload } = action else {
+        return None;
+    };
+    if *kind != SPECTATE_CYCLE_ACTION {
+        return None;
+    }
+    match payload.as_slice() {
+        [1] => Some(1),
+        [2] => Some(-1),
+        _ => None,
+    }
+}
+
+/// Show a single full-screen seat view (following `spectate_seat` and its
+/// spectate target if eliminated) when no explicit remote `local_views` are active.
 struct MaterialMissionClientScenario {
     sortie: SurfaceSortieClientScenario,
     pilots: Vec<MissionBot>,
@@ -240,9 +264,13 @@ struct MaterialMissionClientScenario {
     sensed: Option<Sensed>,
     /// Player seats displayed on the host's own screen (empty = auto up to 2).
     local_views: Vec<usize>,
-    /// Show a single full-screen seat view (seat 0, following its spectate
-    /// target if eliminated) when no explicit remote `local_views` are active.
+    /// Show a single full-screen seat view (following `spectate_seat` and its
+    /// spectate target if eliminated) when no explicit remote `local_views` are active.
     single_view: bool,
+    /// Watched seat index in single-view spectator mode (cycled via A/D, arrows, or LB/RB).
+    spectate_seat: usize,
+    /// Edge-detection latch for `(prev, next)` camera switch inputs in direct mode.
+    spectate_prev_next: std::cell::Cell<(bool, bool)>,
     /// Optional remote-station display names for each seat's HUD and scoreboard.
     seat_labels: [Option<String>; MAX_SPACEWARS_SEATS],
 }
@@ -287,6 +315,38 @@ impl MaterialMissionClientScenario {
         self.controller_name(seat).to_owned()
     }
 
+    pub(super) fn spectate_single_view(&self) -> bool {
+        let count = self.sortie.state.player_count();
+        is_material_match_registration(self.registration.id)
+            && self.local_views.is_empty()
+            && count > 0
+            && (self.single_view || (count > 2 && self.bots[..count].iter().all(|&b| b)))
+    }
+
+    pub(super) fn cycle_spectate_seat(&mut self, delta: i8) -> usize {
+        let count = self.sortie.state.player_count();
+        if count <= 1 || delta == 0 {
+            self.spectate_seat = self.spectate_seat.min(count.saturating_sub(1));
+            return self.spectate_seat;
+        }
+        let current = self.spectate_seat.min(count - 1);
+        let current = self
+            .sortie
+            .state
+            .spectate_target(current)
+            .unwrap_or(current);
+        let step = if delta > 0 { 1 } else { count - 1 };
+        for offset in 1..=count {
+            let candidate = (current + step * offset) % count;
+            if self.sortie.state.spectate_target(candidate).is_none() {
+                self.spectate_seat = candidate;
+                return candidate;
+            }
+        }
+        self.spectate_seat = (current + step) % count;
+        self.spectate_seat
+    }
+
     fn visible_seats(&self, seats: &[usize]) -> Vec<usize> {
         let count = self.sortie.state.player_count();
         if !seats.is_empty() {
@@ -297,8 +357,8 @@ impl MaterialMissionClientScenario {
                 .take(2)
                 .collect();
         }
-        if self.single_view && count > 0 {
-            return vec![0];
+        if self.spectate_single_view() && count > 0 {
+            return vec![self.spectate_seat.min(count - 1)];
         }
         if count <= 2 {
             return (0..count).collect();
@@ -327,9 +387,20 @@ impl MaterialMissionClientScenario {
         seats: &[usize],
     ) {
         let visible = self.visible_seats(seats);
+        let show_cam_hint = self.spectate_single_view() && self.sortie.state.player_count() > 1;
+        let seat_count = self.sortie.state.player_count();
         for (pane_idx, viewer) in visible.into_iter().enumerate() {
             let seat = self.sortie.state.spectate_target(viewer).unwrap_or(viewer);
-            let identity = self.controller_display(seat);
+            let identity = if show_cam_hint {
+                format!(
+                    "{} · Cam P{}/{} (A/D · LB/RB)",
+                    self.controller_display(seat),
+                    seat + 1,
+                    seat_count
+                )
+            } else {
+                self.controller_display(seat)
+            };
             super::hud::append_controller_identity(frames, viewport, pane_idx, &identity);
             if self.bots[seat] {
                 let label = match &self.sensed {
@@ -902,7 +973,11 @@ fn with_seats(
         c3_ship,
         sensed: None,
         local_views: Vec::new(),
-        single_view: is_material_match_registration(registration.id) && setup.autostart_single_view,
+        single_view: is_material_match_registration(registration.id)
+            && (setup.autostart_single_view
+                || (seat_count > 2 && bots[..seat_count].iter().all(|&b| b))),
+        spectate_seat: 0,
+        spectate_prev_next: std::cell::Cell::new((false, false)),
         seat_labels: std::array::from_fn(|_| None),
     }
 }
@@ -1061,6 +1136,9 @@ impl ClientScenario for MaterialMissionClientScenario {
         self.sortie.tick_model()
     }
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
+        for delta in actions.iter().filter_map(decode_spectate_cycle) {
+            self.cycle_spectate_seat(delta);
+        }
         if dt.is_zero() || self.is_game_over() {
             return self.sortie.step(&[], dt);
         }
@@ -1107,7 +1185,19 @@ impl ClientScenario for MaterialMissionClientScenario {
         result
     }
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
-        human_seat_actions(&self.sortie.map_input(input, benchmark), &self.bots)
+        let mut actions = human_seat_actions(&self.sortie.map_input(input, benchmark), &self.bots);
+        if self.spectate_single_view() {
+            let (prev, next) = input.spectate_switch_held();
+            let (was_prev, was_next) = self.spectate_prev_next.replace((prev, next));
+            if next && !was_next {
+                actions.push(encode_spectate_cycle(1));
+            } else if prev && !was_prev {
+                actions.push(encode_spectate_cycle(-1));
+            }
+        } else {
+            self.spectate_prev_next.set((false, false));
+        }
+        actions
     }
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames(viewport)
@@ -1595,6 +1685,11 @@ impl ClientScenario for MaterialMissionClientScenario {
             self.pilots.len(),
             self.visible_seats(&self.local_views).len()
         ));
+        if self.spectate_single_view() {
+            let viewed = self.visible_seats(&self.local_views)[0];
+            let viewed = self.sortie.state.spectate_target(viewed).unwrap_or(viewed);
+            start_line.push_str(&format!("\nmatch_spectate_seat={}", viewed + 1));
+        }
         for seat in 2..self.pilots.len() {
             start_line.push_str(&format!(
                 "\nmatch_player_{}={}",
@@ -3589,7 +3684,8 @@ fn four_seat_all_bot_planetary_start_initializes_renders_and_anchors_cleanly() {
         assert_eq!(host.sortie.state.player_count(), 4);
         assert_eq!(host.bots, [true, true, true, true]);
         assert!(host.planetary_launchers.iter().all(Option::is_some));
-        assert_eq!(host.frames(vp).len(), 5);
+        assert_eq!(host.frames(vp).len(), 3);
+        assert!(host.spectate_single_view());
         assert!(!host.render_frames(vp).is_empty());
 
         for _ in 0..120 {
@@ -3684,7 +3780,7 @@ fn autostart_single_view_four_bot_match_renders_one_pane_even_after_remote_sync(
     assert_eq!(host.bots, [true, true, true, true]);
 
     let roster = roster_from_settings(&settings.spacewars);
-    let state = SurfaceSortieScenario::init_material_match_roster(42, roster);
+    let state = SurfaceSortieScenario::init_material_match_roster(42, roster.clone());
     let owned_host = with_seats(
         state,
         42,
@@ -3699,8 +3795,112 @@ fn autostart_single_view_four_bot_match_renders_one_pane_even_after_remote_sync(
     assert_eq!(worker.render_frames(vp).len(), 3);
     worker.shutdown_realtime();
 
-    // Without autostart_single_view, a 4-bot match keeps its normal 2-pane split screen.
+    // An Options-configured 4-bot match (without autostart_single_view) also
+    // uses the full-screen single-view spectator camera and supports live seat
+    // switching via keyboard (A/D, arrows) and gamepad (LB/RB, D-pad) in both
+    // direct and simulation-worker modes.
     settings.spacewars.autostart_single_view = false;
+    let mut manual_all_bots = MATCH_REGISTRATION
+        .create(42, &settings, vp, ScenarioStartMode::Normal)
+        .unwrap();
+    assert_eq!(manual_all_bots.render_frames(vp).len(), 3);
+    assert!(
+        manual_all_bots
+            .runtime_diagnostics()
+            .contains("match_visible_views=1")
+    );
+    assert!(
+        manual_all_bots
+            .runtime_diagnostics()
+            .contains("match_spectate_seat=1")
+    );
+
+    let pads = crate::input::SharedGamepadInput::default();
+    let mut input = crate::input::ClientInput::new(pads.clone());
+    input.press(crate::input::GameKey::P1TurnRight);
+    let step_next = manual_all_bots.map_input(&mut input, false);
+    manual_all_bots.step(&step_next, Duration::ZERO);
+    assert!(
+        manual_all_bots
+            .runtime_diagnostics()
+            .contains("match_spectate_seat=2")
+    );
+    // Holding the key must not auto-repeat camera switches.
+    let held_again = manual_all_bots.map_input(&mut input, false);
+    manual_all_bots.step(&held_again, Duration::ZERO);
+    assert!(
+        manual_all_bots
+            .runtime_diagnostics()
+            .contains("match_spectate_seat=2")
+    );
+    input.release(crate::input::GameKey::P1TurnRight);
+    let _ = manual_all_bots.map_input(&mut input, false);
+
+    // Gamepad RB advances to seat 3, and LB steps back to seat 2.
+    pads.borrow_mut().replace_seats([
+        crate::input::GamepadSeatInput {
+            connected: true,
+            right_bumper: true,
+            ..Default::default()
+        },
+        Default::default(),
+    ]);
+    let pad_next = manual_all_bots.map_input(&mut input, false);
+    manual_all_bots.step(&pad_next, Duration::ZERO);
+    assert!(
+        manual_all_bots
+            .runtime_diagnostics()
+            .contains("match_spectate_seat=3")
+    );
+    pads.borrow_mut().replace_seats([
+        crate::input::GamepadSeatInput {
+            connected: true,
+            left_bumper: true,
+            ..Default::default()
+        },
+        Default::default(),
+    ]);
+    let pad_prev = manual_all_bots.map_input(&mut input, false);
+    manual_all_bots.step(&pad_prev, Duration::ZERO);
+    assert!(
+        manual_all_bots
+            .runtime_diagnostics()
+            .contains("match_spectate_seat=2")
+    );
+
+    // Worker mode switches seats even while paused.
+    let owned_all_bots = with_seats(
+        SurfaceSortieScenario::init_material_match_roster(42, roster),
+        42,
+        &settings,
+        bot_seats(&settings),
+        true,
+        &MATCH_REGISTRATION,
+    );
+    let mut spectate_worker = worker::MatchWorkerClientScenario::spawn(owned_all_bots, vp).unwrap();
+    spectate_worker.set_realtime_paused(true);
+    let worker_pads = crate::input::SharedGamepadInput::default();
+    let mut worker_input = crate::input::ClientInput::new(worker_pads.clone());
+    worker_input.press(crate::input::GameKey::P1TurnRight);
+    let _ = spectate_worker.map_input(&mut worker_input, false);
+    // Wait for worker to apply SpectateStep and publish updated diagnostics.
+    let mut switched = false;
+    for _ in 0..40 {
+        let diag = spectate_worker.runtime_diagnostics();
+        if diag.contains("match_spectate_seat=2") {
+            switched = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        switched,
+        "worker mode must switch spectator seat cleanly while paused"
+    );
+    spectate_worker.shutdown_realtime();
+
+    // Mixed human + bot 4-seat match keeps its normal 2-pane split screen.
+    settings.spacewars.player_1_controller = SpacewarsController::Human;
     let split = MATCH_REGISTRATION
         .create(42, &settings, vp, ScenarioStartMode::Normal)
         .unwrap();

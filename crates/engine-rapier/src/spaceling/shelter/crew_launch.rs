@@ -71,6 +71,8 @@ pub struct CrewLauncher {
     settle: f32,
     cooldown: f32,
     grip_wait: f32,
+    crosswind_seat_assist: bool,
+    seat_bias: f32,
     target_block: Option<PhysicsId>,
 }
 
@@ -169,6 +171,12 @@ impl HeavyPadFrame {
         }
     }
 
+    fn on_deck_feedstock(&self, loc: Vec2) -> bool {
+        loc.y >= self.deck_top_y - 0.08
+            && loc.x >= self.deck_left_x - 0.25
+            && loc.x <= self.deck_right_x + 0.15
+    }
+
     fn has_eligible_feedstock(&self, view: CrewLaunchView<'_>, world: &PhysicsWorld) -> bool {
         let room = view.tank.remaining_capacity();
         if room <= 1e-4 {
@@ -208,9 +216,12 @@ impl HeavyPadFrame {
                 let loc = self.local(pos);
                 Some((piece, loc))
             })
-            // Pick the rightmost (nearest to the tank) eligible block first.
+            // Prefer blocks already staged on the gantry deck over any stray
+            // boulder fallen onto `RIGHT_SILL`, then pick the rightmost block.
             .max_by(|(a, la), (b, lb)| {
-                la.x.total_cmp(&lb.x)
+                self.on_deck_feedstock(*la)
+                    .cmp(&self.on_deck_feedstock(*lb))
+                    .then_with(|| la.x.total_cmp(&lb.x))
                     .then_with(|| b.body.entity.cmp(&a.body.entity))
             })
     }
@@ -219,6 +230,15 @@ impl HeavyPadFrame {
 impl CrewLauncher {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Enable tilt-compensated tank seating and post-release drift adaptation
+    /// for live orbiting/windy planetary pads while keeping calm pads unchanged.
+    pub fn set_crosswind_seat_assist(&mut self, enabled: bool) {
+        self.crosswind_seat_assist = enabled;
+        if !enabled {
+            self.seat_bias = 0.0;
+        }
     }
 
     /// Inspect live pad state and resume cleanly from any partial manual setup.
@@ -610,10 +630,14 @@ impl CrewLauncher {
                     return HandAction::default();
                 }
                 // Walk up near the booster right cheek before jumping up & over
-                // the booster and dry tank onto the gantry loading deck.
+                // the booster and dry tank onto the gantry loading deck. If a
+                // loose boulder or obstacle blocks `RIGHT_SILL` ahead of us,
+                // jump over it instead of pushing into it forever.
                 if here.x > 0.55 && here.y < frame.deck_top_y {
                     let launch_x = 0.50;
-                    if here.x > launch_x + 0.15 {
+                    let blocked =
+                        suit.grounded() && suit.relative_speed.abs() < 0.25 && self.elapsed > 1.2;
+                    if here.x > launch_x + 0.15 && !blocked {
                         return HandAction {
                             walk: frame.walk_to(here.x, launch_x, 0.70),
                             ..Default::default()
@@ -731,6 +755,7 @@ impl CrewLauncher {
 
             SeatTank => {
                 if view.pad.mounted(world, view.booster, view.tank) {
+                    self.seat_bias = 0.0;
                     self.enter(if frame.has_eligible_feedstock(view, world) {
                         FetchBlock
                     } else {
@@ -756,7 +781,28 @@ impl CrewLauncher {
                 // left edge clears the gantry deck (-0.284) and it rests flush
                 // against the right alignment stop (+0.284), then let the hand
                 // spring relax before releasing so it doesn't rebound left.
-                let tank_err = frame.tank_x - frame.booster_x;
+                // When crosswind seat assist is enabled on orbiting/windy pads,
+                // project partway down from the grip-tilted tank center and
+                // adapt `seat_bias` against any post-release ClampTank drift.
+                let measured_x = if self.crosswind_seat_assist {
+                    world.motion(view.tank.body()).map_or(frame.tank_x, |tm| {
+                        let along = Vec2::from_radians(tm.angle);
+                        let sign = along.dot(frame.up).signum();
+                        if sign == 0.0 {
+                            frame.tank_x
+                        } else {
+                            frame
+                                .local(
+                                    tm.position - along * (sign * view.tank.spec().half.x * 0.60),
+                                )
+                                .x
+                        }
+                    })
+                } else {
+                    frame.tank_x
+                };
+                let goal_x = frame.booster_x + self.seat_bias;
+                let tank_err = measured_x - goal_x;
                 let min_err = if self.elapsed > 1.5 { -0.012 } else { -0.004 };
                 if (min_err..=0.014).contains(&tank_err) {
                     self.settle += dt;
@@ -787,7 +833,7 @@ impl CrewLauncher {
                         ..Default::default()
                     };
                 }
-                let err = (frame.booster_x + 0.004) - frame.tank_x;
+                let err = (goal_x + 0.004) - measured_x;
                 let speed = if err.abs() > 0.12 { 0.55 } else { 0.35 };
                 HandAction {
                     walk: err.signum() * speed * frame.side,
@@ -797,6 +843,7 @@ impl CrewLauncher {
 
             ClampTank => {
                 if view.pad.mounted(world, view.booster, view.tank) {
+                    self.seat_bias = 0.0;
                     self.enter(if frame.has_eligible_feedstock(view, world) {
                         FetchBlock
                     } else {
@@ -810,7 +857,20 @@ impl CrewLauncher {
                         ..Default::default()
                     };
                 }
-                if (frame.tank_x - frame.booster_x).abs() > 0.020 {
+                let flat_err = frame.tank_x - frame.booster_x;
+                let settle_grace = if self.crosswind_seat_assist {
+                    0.35
+                } else {
+                    0.0
+                };
+                if flat_err.abs() > 0.020 && self.elapsed >= settle_grace {
+                    if self.crosswind_seat_assist {
+                        if flat_err < -0.020 {
+                            self.seat_bias = (self.seat_bias + 0.008).min(0.022);
+                        } else {
+                            self.seat_bias = (self.seat_bias - 0.008).max(-0.015);
+                        }
+                    }
                     self.enter(GripTank);
                     return HandAction::default();
                 }
