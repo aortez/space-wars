@@ -321,11 +321,18 @@ pub fn expected_legs_per_visit(
         CreatureTask::Spaceling => 2.0,
         CreatureTask::ClockCrow => 3.0,
         CreatureTask::ClockTank => {
-            // Patrols count approach thirds. Live-fire visits count damage quarters.
+            // Each of two patrol legs counts two approach milestones and a stop.
+            // Live-fire visits count damage quarters.
+            const PATROL: f64 = 6.0;
+            const COMBAT: f64 = 4.0;
             if auto_curriculum {
                 let current =
                     tier.or_else(|| case_mix.iter().filter_map(|p| p.curriculum_tier()).max());
-                return if current.unwrap_or(0) == 0 { 3.0 } else { 4.0 };
+                return if current.unwrap_or(0) == 0 {
+                    PATROL
+                } else {
+                    COMBAT
+                };
             }
             let patrols = case_mix
                 .iter()
@@ -336,7 +343,8 @@ pub fn expected_legs_per_visit(
                     )
                 })
                 .count();
-            4.0 - patrols as f64 / case_mix.len().max(1) as f64
+            let patrol_share = patrols as f64 / case_mix.len().max(1) as f64;
+            COMBAT + (PATROL - COMBAT) * patrol_share
         }
         CreatureTask::SpacewarsShip => 3.0,
         CreatureTask::NesFalling => {

@@ -1058,7 +1058,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.self_goal[..2].fill(0.0);
                     scratch.crow_extras[4..10].fill(0.0);
                     scratch.tank_extras[5] = 0.0;
-                    scratch.tank_extras[19] = 0.;
+                    scratch.tank_extras[19..21].fill(0.);
                     scratch.tank_extras[10..12].fill(0.0);
                     scratch.spaceling_extras[4..6].fill(0.0);
                     scratch.spaceling_extras[9] = 0.0;
@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn tank_pitch_tires_and_impacts_are_body_inputs_and_fine_height_is_a_goal_input() {
+    fn tank_pitch_tires_and_impacts_are_body_inputs_and_fine_offsets_are_goal_inputs() {
         use engine_common::brain_controls::BrainBinding;
         use engine_rapier::world::polar::policy::POLAR_CELL_COUNT;
         let genome = C3Genome::random_for_binding(77, 0, BrainBinding::tank());
@@ -1661,7 +1661,7 @@ mod tests {
             let attr =
                 compute_single_tick_attribution(&genome, &obs, &state, C3Lesion::None, raw, count)
                     .unwrap();
-            let (active, inactive) = if channel == 19 { (3, 1) } else { (1, 3) };
+            let (active, inactive) = if channel >= 19 { (3, 1) } else { (1, 3) };
             assert!(
                 attr[active][..count].iter().any(|d| d.abs() > 1e-6),
                 "unused tank input {channel}"

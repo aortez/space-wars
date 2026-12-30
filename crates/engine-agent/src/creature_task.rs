@@ -45,7 +45,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v2";
-pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v3";
+pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v4";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
@@ -1608,8 +1608,10 @@ pub fn scoring_contract(
         CreatureTask::ClockTank => (
             vec!["Milestones", "Hits", "Near goal", "Progress"],
             Vec::new(),
-            "Success requires stopping at a patrol goal without firing or earning a kill. Milestones count patrol approach thirds or damage quarters. Near goal measures patrol proximity or a near miss. Shell progress starts at launch and excludes blocked or self-damaging rounds. All four residual terms reset on success. Tick score rewards faster completion.",
-            format!("Clock tanks ({mix_list}). Successes count patrol stops and credited kills."),
+            "Success requires both patrol stops without firing or a credited kill in combat. Each patrol leg earns two approach milestones and a third for stopping. Combat milestones count damage quarters. Near goal measures patrol proximity or a near miss. Shell progress starts at launch and excludes blocked or self-damaging rounds. All four residual terms reset on success. Tick score rewards faster completion.",
+            format!(
+                "Clock tanks ({mix_list}). Successes count two-stop patrols and credited kills."
+            ),
         ),
         CreatureTask::NesFalling => (
             vec!["Stage progress"],

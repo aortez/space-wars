@@ -2,7 +2,7 @@
 
 Clock Tanks hosts a Scorched Earth duel. Training, live Clock duels and
 [standalone Scorched Earth](../scorched-earth.md#saved-tank-pilots) use
-the same `tank_polar_v4` observations and `tank_controls_v1` controls.
+the same `tank_polar_v5` observations and `tank_controls_v1` controls.
 
 All controls and physics follow the repository rules:
 
@@ -50,7 +50,7 @@ standard shell and the crisp 4-channel core that fits `C3Genome`'s existing
 
 ---
 
-## 2. Senses: `tank_polar_v4`
+## 2. Senses: `tank_polar_v5`
 
 A tank hull is `~4.0 m` wide (`BEAM_HALF_WIDTH = 2.1 m`). Reusing
 `PolarSensor::shared_for_body_length(4.0)` yields a **`150.0 m` 360° polar
@@ -58,13 +58,13 @@ field** (`37.5 × 4.0 m`, `1.0 m` inner ring) — covering the entire Clock Tank
 battlefield (`~132 m` wide, `72–88 m` duel range) including every hill crest,
 crater, standing Clock digit, and falling digit block in one canonical sensor.
 
-### Self and ballistic features (`31 + 20 = 51` features)
+### Self and ballistic features (`31 + 21 = 52` features)
 
 The 31 shared `CREATURE_SELF_FEATURES` include a direction to the move
 goal or target, velocity and spin, gravity, time remaining, ground contact,
 health, body dimensions and previous controls in `[drive, aim, power, fire]`
-order. `TANK_EXTRA_FEATURES` supplies 20 channels for the cannon, orders,
-running gear, recent impacts and goal height.
+order. `TANK_EXTRA_FEATURES` supplies 21 channels for the cannon, orders,
+running gear, recent impacts and fine goal displacement.
 
 | Index | Feature | Range / Meaning |
 | --- | --- | --- |
@@ -87,9 +87,11 @@ running gear, recent impacts and goal height.
 | `16–17` | `own_impact_x`, `own_impact_y` | Last physical impact of our own round relative to our current position, divided by 150 m in world directions |
 | `18` | `own_impact_recently` | Falls from 1 to 0 over two seconds after the impact. All three channels then clear. |
 | `19` | `goal_near_y` | Height of the current waypoint or target relative to the tank’s centre of mass, divided by 12 m and clipped to ±1. Zero without an order. |
+| `20` | `goal_near_x` | Horizontal offset to the same waypoint or target, divided by 12 m and clipped to ±1. Right is positive from either seat. Zero without an order. |
 
 The ordinary goal vector still spans 150 m. A 3 m rise appears as 0.02
-in the long-range channel and 0.25 in the fine channel. The pilot sees
+in the long-range channel and 0.25 in the fine channel. A waypoint
+6 m to the left reads −0.04 and −0.5 respectively. The pilot sees
 where its round landed and must decide what to do next. Expired rounds,
 rounds leaving the field and the opponent's shots never set this marker.
 The two-second window spans a 1.25 s reload.
@@ -98,8 +100,8 @@ Human and neural pilots can turn the wheels at any pitch. Each tire
 reports physical contact, even against a wall. The grounded flag requires
 a contact normal with an upward component above 0.001 to ignore rounding
 noise on vertical faces. The CPU separately checks whether it can settle to
-fire. The four inputs added in `tank_polar_v4` change the network width.
-Earlier tank brains need retraining.
+fire. The new horizontal channel in `tank_polar_v5` changes the network
+width. Earlier tank brains need retraining.
 
 ### Dynamic object stream (`objects[0..32]`)
 
@@ -115,12 +117,25 @@ directions. Both tanks settle before the 25-second clock starts.
 
 | Tier | Pattern | Exercises | Success |
 | --- | --- | --- | --- |
-| T0 | `tank-patrol` | Drive forward or reverse on open hills. | Hold fire and stop upright on the ground within 3.5 m of the goal at ≤0.8 m/s for 12 consecutive ticks. |
+| T0 | `tank-patrol` | Drive to a waypoint ahead and return to the start. | Hold fire throughout and stop at both destinations within 25 seconds. |
 | T1 | `tank-range` | Level, destructible dirt. Targets start 30–54 m or 56–80 m away. | Kill the stationary target. Fire is authorized immediately. |
 | T2 | `tank-hills` | Open hills with the left or the right end higher. | Kill the stationary target, including from below. Fire is authorized immediately. |
 | T3 | `tank-cover` | Standing Clock digits or a standard standalone Scorched pine field. Clock can issue a staging order. | Observe a 1.5–4 s ceasefire, then kill the stationary target. |
 | T4 | `tank-digits` | Destructible digits and a Sweep or Reactive CPU with dodging off. | Win under return fire. |
 | T5 | `tank-duel` | Dodging Reactive and Plotted opponents, plus neural sparring in training. | Win full duels. |
+
+On patrol, the two variants place the first waypoint 12–15 m or 15–18 m
+ahead. The left seat starts by driving right and the right seat starts
+by driving left. A pilot that always drives in the same world direction
+therefore misses the first waypoint from one seat and cannot complete
+a round trip from either.
+
+At each stop the hull must stay upright and supported within 3.5 m of
+the marker at no more than 0.8 m/s for 12 consecutive ticks. After the
+first stop the marker moves to the tank's settled starting position.
+The timer and pilot memory continue through the turn. The second leg
+measures distance from the actual stopping point. The same rules apply
+to patrol reviews and graduation exams.
 
 The preset splits 100 pilots across four islands. Each pilot gets six
 pairs per generation. T0 uses six patrol pairs. T1 uses five range pairs
@@ -138,10 +153,13 @@ exam. T5 is the final tier.
 
 ### Scoring and live duels
 
-The trainer compares the weaker side first. Successes, approach thirds
-on patrol or damage quarters in combat, hits and near misses precede
-progress. On a successful visit the residual terms clear and faster
-completion breaks ties.
+The trainer compares the weaker side first. Successes, milestones, hits
+and proximity precede partial progress. Each patrol leg earns one milestone
+at a third of the initial distance closed, a second at two thirds and a
+third for a complete stop. Driving through the marker earns at most two.
+Firing on either leg invalidates the whole patrol and removes all milestones.
+Combat milestones count damage quarters. On a successful visit the residual
+terms clear and faster completion breaks ties.
 
 For each authorized round, measure the distance from the muzzle to the
 target at launch and the closest approach during that flight. Only score
@@ -188,11 +206,16 @@ training queue and the local roster alone. For repeat comparisons, pass
   with fresh pilot memory and a 60-second limit per game. Use
   `--seeds 42,492` for two hills, `--seconds 180` for longer games or
   `--both-ready` to remove the right-hand CPU's opening wait.
+- `--patrol` tests the usual forward-first order and an independent
+  reverse-first order from each seat on the same hills. The table separates
+  all four combinations and counts first stops, complete trips and visits
+  with unauthorized fire. JSON records `first_stop_tick` when a pilot
+  received the return order, even if it later fired.
 - `--range` plays T1 through T3 on 40 seeds from each seat. It counts
   shots fired during the ceasefire and the number of battles affected.
   For a short check use `--range --seeds 42,1066` to cover both T3 hosts.
-- Compare a frozen brain on identical seeds with `--without-height`,
-  `--without-impact` or both. These switches mask only the new channels
+- Compare a frozen brain on identical seeds with `--without-near-x`,
+  `--without-height` or `--without-impact`. These switches mask the selected channels
   at decision time. They measure reliance on those observations. To
   measure how a sensor affects learning requires a separate training run.
 - `--clock` plays the digits and duel tiers from both seats on 40 seeds,
@@ -203,7 +226,7 @@ training queue and the local roster alone. For repeat comparisons, pass
   `--json-out` writes a new file with the genome ID and each battle.
   Keep results outside the checkout. `--format json` prints the same data.
 
-The table splits starts by side and height and counts wins from both ends
+The combat table splits starts by side and height and counts wins from both ends
 of the same battlefield. Height differences under 0.5 m count as level.
 Launch statistics include rounds still in flight at the limit. JSON
 records elevation, power, positions and outcomes for each launch. A null
@@ -271,6 +294,6 @@ memory. This check cannot isolate a single cause. The game and the default bench
 
 ### Six-tier artillery training
 
-The `clock_tank_duel_v3` recipe uses `tank_polar_v4` in training,
+The `clock_tank_duel_v4` recipe uses `tank_polar_v5` in training,
 Clock and Scorched. Start with a fresh tank run. Earlier tank
 checkpoints and genomes have a different contract.
