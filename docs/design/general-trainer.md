@@ -671,9 +671,25 @@ switches between the synchronized visits.
 
 The chart panel switches between five views (**Progress**, **Doors**,
 **Behavior** [`Skills` / `Motor`], **Mutation**, and raw **Terms**) via the
-buttons above it. **Progress** summarizes the whole run on a 0–100% scale
-(champion exit rate, leader/population progress, and fall rate); **Terms**
-keeps the raw worse-door totals (exits, crossings, gaps, gap reached, progress,
+buttons above it. In **Progress**, gold **Champ** tracks the champion's
+current-tier clear rate on its weaker side. Blue **Pop** shows the population's
+mean clear rate with a one-standard-deviation band. Dashed green **Prog**
+includes partial course progress. Pink dots mark new champions.
+
+When earlier courses are sampled, dashed purple **Review** estimates how far
+the champion got on the weaker side of its review pairs. A new champion can
+get farther on review while **Champ** stays at 100%. Partial credit is capped
+at 92% per unfinished visit. When reviews mix tiers of different lengths, the
+estimate uses the expected course length for that mix.
+
+The graduation status above the plot counts clears across both sides. Hover
+over the counts to see the requirements per side. Each side must clear at least
+75% of current pairs and 50% of review pairs, rounded up. The 75% guide applies
+to current clears only. Progress on an unfinished course never counts as a
+clear. A qualifying candidate must then clear at least six of eight fresh
+current-tier pairs on each side to graduate.
+
+**Terms** keeps the raw worse-door totals (exits, crossings, gaps, gap reached, progress,
 and ticks) with DirtSim's gray **Best** line, blue **Mean** line, and pink
 champion markers. A longer run downsamples neighboring generations to fit the
 plot width, and vertical markers show course-mix changes and tier graduations.

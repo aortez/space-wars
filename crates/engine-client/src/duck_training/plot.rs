@@ -1,8 +1,9 @@
 //! Multi-view training chart renderer (`Progress`, `Doors`, `Behavior`,
 //! `Mutation`, and raw `Terms`) plus the mini system-load sparkline. Drawn into
 //! an RGBA pixel buffer because the software renderer does not draw Slint paths.
-use super::Trend;
-use engine_agent::trainer::MutationArm;
+use super::{Trend, short_tier_name};
+use crate::DuckChartStatus;
+use engine_agent::trainer::{CurriculumThresholds, MutationArm};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 pub(super) const BEST: [u8; 3] = [0xb9, 0xc3, 0xcb];
@@ -27,14 +28,16 @@ const INSET: f32 = 5.;
 /// A whole run fits in at most this many points, and in one point per two
 /// logical pixels of plot width. Longer runs merge neighboring generations.
 const POINTS: usize = 200;
+/// Reserve full progress for actual clears, even on courses with extra milestones.
+const PARTIAL_CAP: f64 = 0.92;
 
 /// Minimum share floor for adaptive mutation arms (matches trainer `MIN_ARM_SHARE`).
 const MUTATION_FLOOR_PCT: f64 = engine_agent::trainer::MIN_ARM_SHARE * 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChartView {
-    /// Continuous 0–100% overview: validated champion exit %, population mean
-    /// exit % ± 1σ, continuous sub-exit course progress %, and 75% graduation guide.
+    /// Champion clears and review progress, population clears ± 1σ, continuous
+    /// course progress, and the 75% primary-tier graduation guide.
     Progress,
     /// Population left-door vs. right-door exit % alongside validated champion.
     Doors,
@@ -206,7 +209,7 @@ fn continuous_course_progress_pct(g: &Trend) -> f64 {
         &g.mix,
         g.auto_curriculum,
         g.mean,
-        0.92,
+        PARTIAL_CAP,
     )
 }
 
@@ -217,7 +220,96 @@ pub(super) fn scored_cases(g: &Trend) -> usize {
 
 fn champ_exit_pct(g: &Trend) -> f64 {
     let denom = scored_cases(g) as f64;
-    (f64::from(g.champion_worse_exits) / denom * 100.0).clamp(0.0, 100.0)
+    (f64::from(g.champion.worse.exits) / denom * 100.0).clamp(0.0, 100.0)
+}
+
+fn review_progress_pct(g: &Trend) -> Option<f64> {
+    let tier = g.tier.filter(|_| g.auto_curriculum)?;
+    let review = g.champion.review?;
+    let gate = CurriculumThresholds::new(g.task, tier, g.cases);
+    engine_agent::remote::catalog::continuous_review_progress_percent(
+        g.task,
+        tier,
+        gate.review_slots,
+        review.worse.terms(),
+        PARTIAL_CAP,
+    )
+}
+
+/// Counts describe all visits in the champion's paired check. Only the weaker
+/// side determines eligibility, and a separate exam confirms graduation.
+pub(super) fn progress_status(g: &Trend) -> Option<DuckChartStatus> {
+    let tier = g.tier.filter(|_| g.auto_curriculum)?;
+    let gate = CurriculumThresholds::new(g.task, tier, g.cases);
+    let champ = &g.champion;
+    let final_tier = usize::from(tier) + 1 >= g.task.tier_count();
+    let name = short_tier_name(g.task, tier);
+    let status = if g.graduated_to.is_some() {
+        "Graduated".into()
+    } else if final_tier {
+        "Final tier".into()
+    } else if !gate.primary_met(champ) {
+        format!("Blocked by {name}")
+    } else if gate.review_slots > 0 && champ.review.is_none() {
+        "Review unavailable".into()
+    } else if !gate.review_met(champ) {
+        "Blocked by review".into()
+    } else {
+        "Exam required".into()
+    };
+    let stage = if final_tier {
+        format!("T{tier}")
+    } else {
+        format!("T{tier} to T{}", g.graduated_to.unwrap_or(tier + 1))
+    };
+    let primary = format!(
+        "{name} · {}/{}",
+        champ.worse.exits + champ.better.exits,
+        2 * gate.primary_slots
+    );
+    let mut review = String::new();
+    let mut progress = String::new();
+    if gate.review_slots > 0 {
+        // Only T1 identifies a unique review course in the saved aggregate.
+        if tier == 1 {
+            review = format!("{} · ", short_tier_name(g.task, 0));
+        }
+        if let Some((score, pct)) = champ.review.zip(review_progress_pct(g)) {
+            review.push_str(&format!(
+                "{}/{}",
+                score.worse.exits + score.better.exits,
+                2 * gate.review_slots
+            ));
+            progress = if score.worse.exits as usize == gate.review_slots {
+                "100%".into()
+            } else {
+                format!("~{:.0}%", pct.min(99.0))
+            };
+        } else {
+            review.push_str("unscored");
+        }
+    }
+    let tip = if final_tier {
+        "Final tier. Review estimates earlier-course progress on the champion’s weaker side.".into()
+    } else if gate.review_slots > 0 {
+        format!(
+            "Each side needs {}/{} current and {}/{} review clears, then a separate exam. Review % estimates progress on the weaker side.",
+            gate.primary_needed, gate.primary_slots, gate.review_needed, gate.review_slots
+        )
+    } else {
+        format!(
+            "Each side needs {}/{} clears, then a separate exam.",
+            gate.primary_needed, gate.primary_slots
+        )
+    };
+    Some(DuckChartStatus {
+        stage: stage.into(),
+        status: status.into(),
+        primary: primary.into(),
+        review: review.into(),
+        progress: progress.into(),
+        tip: tip.into(),
+    })
 }
 
 fn chunk_avg_opt(chunk: &[Trend], f: impl Fn(&Trend) -> Option<f64>) -> Option<f64> {
@@ -307,17 +399,23 @@ fn mix_change_markers(
         .collect()
 }
 
-fn champ_step_series(chunks: &[&[Trend]]) -> Vec<Option<f64>> {
+/// Carry the last observation across empty bins of a compacted history.
+/// An actual observation without review data interrupts the review line.
+fn step_series(chunks: &[&[Trend]], value: impl Fn(&Trend) -> Option<f64>) -> Vec<Option<f64>> {
     let mut last = None;
     chunks
         .iter()
         .map(|c| {
-            if let Some(v) = c.last().map(champ_exit_pct) {
-                last = Some(v);
+            if let Some(g) = c.last() {
+                last = value(g);
             }
             last
         })
         .collect()
+}
+
+fn champ_step_series(chunks: &[&[Trend]]) -> Vec<Option<f64>> {
+    step_series(chunks, |g| Some(champ_exit_pct(g)))
 }
 
 fn max_of_series(series: &[Series]) -> f64 {
@@ -399,7 +497,7 @@ pub(super) fn build_view(
             let summary_points: Vec<[f64; 2]> = (0..n_pts)
                 .map(|i| [champ[i].unwrap_or(0.0), pop_mean[i].unwrap_or(0.0)])
                 .collect();
-            let series = vec![
+            let mut series = vec![
                 Series {
                     values: course,
                     color: COURSE,
@@ -422,6 +520,26 @@ pub(super) fn build_view(
                     band: None,
                 },
             ];
+            let mut legend = default_legend(view, term, behavior_group);
+            let review = step_series(&chunks, review_progress_pct);
+            if review.iter().any(Option::is_some) {
+                // Dashes keep the gold champion visible when both lines coincide.
+                series.push(Series {
+                    values: review,
+                    color: VIOLET,
+                    dashed: true,
+                    step: true,
+                    band: None,
+                });
+                legend.insert(
+                    1,
+                    LegendSpec {
+                        label: "Review",
+                        color: VIOLET,
+                        dot: false,
+                    },
+                );
+            }
             let raw_max = max_of_series(&series).min(100.0);
             let show_grad_guide = has_auto_curriculum && raw_max >= 25.0;
             let maximum = if show_grad_guide { 100.0 } else { raw_max };
@@ -440,7 +558,7 @@ pub(super) fn build_view(
                 marks,
                 bottom_ticks: Vec::new(),
                 mix_changes,
-                legend: default_legend(view, term, behavior_group),
+                legend,
                 summary_points,
                 maximum,
                 as_percent: true,
@@ -1122,14 +1240,11 @@ impl MultiPlot {
         // Draw series lines in declaration order.
         for s in &self.series {
             let mut segs: Vec<[(f32, f32); 2]> = Vec::new();
+            let mut isolated = Vec::new();
             let mut prev: Option<(f32, f32)> = None;
-            let mut single: Option<(f32, f32)> = None;
-            let mut present_count = 0usize;
             for (i, val) in s.values.iter().enumerate() {
                 if let Some(v) = val {
-                    present_count += 1;
                     let pt = at(self.position(i, *v));
-                    single = Some(pt);
                     if let Some(p) = prev {
                         if s.step {
                             let corner = (pt.0, p.1);
@@ -1138,16 +1253,19 @@ impl MultiPlot {
                         } else {
                             segs.push([p, pt]);
                         }
+                    } else if s.values.len() == 1 {
+                        segs.push([(inset, pt.1), (w - inset, pt.1)]);
+                    } else if s.values.get(i + 1).is_none_or(Option::is_none) {
+                        // A first review after T0 belongs only at its generation.
+                        isolated.push(pt);
                     }
                     prev = Some(pt);
                 } else {
                     prev = None;
                 }
             }
-            if present_count == 1
-                && let Some((_, y)) = single
-            {
-                segs.push([(inset, y), (w - inset, y)]);
+            if !isolated.is_empty() {
+                canvas.discs(isolated, 2.5 * scale, s.color);
             }
             if !segs.is_empty() {
                 if s.dashed {
@@ -1619,8 +1737,21 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_agent::duck_recipe::{Fitness, Score, ScorePair};
     use engine_agent::trainer::GenerationBehavior;
     use engine_common::{ClockDuckCoursePattern as Pattern, CoursePattern};
+
+    fn champion(exits: u32) -> Fitness {
+        let score = Score {
+            exits,
+            ..Score::default()
+        };
+        Fitness {
+            worse: score,
+            better: score,
+            review: None,
+        }
+    }
 
     fn trend(generation: u32, best: f64, mean: f64, promoted: bool) -> Trend {
         Trend {
@@ -1634,13 +1765,169 @@ mod tests {
             tier: None,
             graduated_to: None,
             auto_curriculum: false,
-            champion_worse_exits: best.round().max(0.0) as u32,
+            champion: champion(best.round().max(0.0) as u32),
             promoted,
             behavior: None,
             mutation_arms: None,
             migrated: false,
             champion_pinned: false,
         }
+    }
+
+    fn smb_review(generation: u32, crossings: u32, progress: u32) -> Trend {
+        let mut g = trend(generation, 2., 1., false);
+        g.task = engine_common::CreatureTask::NesSmb;
+        g.tier = Some(1);
+        g.mix = vec![CoursePattern::from_task_tier(g.task, 1).unwrap()];
+        g.auto_curriculum = true;
+        g.cases = 6; // Single-stage cap gives two primary pairs and one review.
+        let score = Score {
+            crossings,
+            progress,
+            ..Score::default()
+        };
+        g.champion.review = Some(ScorePair {
+            worse: score,
+            better: score,
+        });
+        g
+    }
+
+    #[test]
+    fn champion_can_improve_on_review_while_current_clears_stay_flat() {
+        let mut t0 = smb_review(1, 0, 0);
+        t0.tier = Some(0);
+        t0.mix = vec![CoursePattern::from_task_tier(t0.task, 0).unwrap()];
+        t0.champion.review = None;
+        let history = [t0, smb_review(2, 2, 100), smb_review(3, 4, 742)];
+        let progress =
+            |h: &[Trend]| build_view(h, ChartView::Progress, 0, BehaviorGroup::Skills, 400.);
+        let plot = progress(&history);
+        assert_eq!(plot.summary_points, [[100., 50.]; 3]);
+        assert_eq!(plot.legend[1].label, "Review");
+        let review = plot.series.iter().find(|s| s.color == VIOLET).unwrap();
+        assert!(review.step && review.dashed);
+        assert_eq!(review.values[0], None);
+        assert!((review.values[1].unwrap() - 33.6).abs() < 0.001);
+        assert!((review.values[2].unwrap() - 75.872).abs() < 0.001);
+        let status = progress_status(&history[2]).unwrap();
+        assert_eq!(status.stage, "T1 to T2");
+        assert_eq!(status.status, "Blocked by review");
+        assert_eq!(status.primary, "1-2 · 4/4");
+        assert_eq!(status.review, "1-1 · 0/2");
+        assert_eq!(status.progress, "~76%");
+
+        // The first review must not draw a horizontal line back across T0.
+        let image = progress(&history[..2]).image(101, 51, 1.);
+        let purple = Rgba8Pixel::new(VIOLET[0], VIOLET[1], VIOLET[2], 255);
+        assert!(
+            image
+                .as_slice()
+                .iter()
+                .enumerate()
+                .any(|(i, p)| i % 101 > 90 && *p == purple)
+        );
+        assert!(
+            !image
+                .as_slice()
+                .iter()
+                .enumerate()
+                .any(|(i, p)| i % 101 < 90 && *p == purple)
+        );
+        assert!(
+            progress(&history[..1])
+                .legend
+                .iter()
+                .all(|l| l.label != "Review")
+        );
+    }
+
+    #[test]
+    fn graduation_depends_on_both_sides_then_an_exam_and_final_tiers_have_no_target() {
+        let mut g = smb_review(1, 4, 742);
+        g.champion.review.as_mut().unwrap().better = Score {
+            exits: 1,
+            ..Score::default()
+        };
+        let half = progress_status(&g).unwrap();
+        assert_eq!(half.review, "1-1 · 1/2");
+        assert_eq!(half.status, "Blocked by review");
+        assert_eq!(half.progress, "~76%");
+        g.champion.worse.exits = 1;
+        assert_eq!(progress_status(&g).unwrap().status, "Blocked by 1-2");
+        g.champion.worse.exits = 2;
+        let review = g.champion.review.as_mut().unwrap();
+        review.worse = review.better;
+        assert_eq!(review_progress_pct(&g), Some(100.));
+        assert_eq!(progress_status(&g).unwrap().status, "Exam required");
+        g.graduated_to = Some(2);
+        assert_eq!(progress_status(&g).unwrap().status, "Graduated");
+        g.graduated_to = None;
+        g.tier = Some((g.task.tier_count() - 1) as u8);
+        let status = progress_status(&g).unwrap();
+        assert_eq!(status.status, "Final tier");
+        assert_eq!(status.stage, "T9");
+        assert_eq!(status.review, "2/4");
+        g.auto_curriculum = false;
+        assert!(progress_status(&g).is_none());
+        assert!(review_progress_pct(&g).is_none());
+    }
+
+    #[test]
+    fn multi_tier_review_uses_earlier_course_lengths_and_the_review_pair_count() {
+        // Two review slots at T2 sample a 45-second and a 30-second course.
+        // Reaching 7.5 five-second stages in aggregate is halfway.
+        let mut g = smb_review(1, 7, 500);
+        g.task = engine_common::CreatureTask::NesFalling;
+        g.tier = Some(2);
+        g.mix = vec![CoursePattern::from_task_tier(g.task, 2).unwrap()];
+        assert_eq!(review_progress_pct(&g), Some(50.));
+        assert_eq!(progress_status(&g).unwrap().review, "0/4");
+        // One clear per side is enough on the two review pairs.
+        g.champion = champion(3);
+        let score = Score {
+            exits: 1,
+            crossings: 6,
+            progress: 1000,
+            ..Score::default()
+        };
+        g.champion.review = Some(ScorePair {
+            worse: score,
+            better: score,
+        });
+        assert_eq!(review_progress_pct(&g), Some(50.));
+        assert_eq!(progress_status(&g).unwrap().status, "Exam required");
+    }
+
+    #[test]
+    fn sparse_history_carries_review_across_empty_bins_but_stops_at_missing_scores() {
+        let mut missing = smb_review(5, 0, 0);
+        missing.champion.review = None;
+        assert_eq!(
+            progress_status(&missing).unwrap().status,
+            "Review unavailable"
+        );
+        let history = [smb_review(1, 0, 0), missing, smb_review(7, 2, 500)];
+        let plot = build_view(
+            &history,
+            ChartView::Progress,
+            0,
+            BehaviorGroup::Skills,
+            400.,
+        );
+        let review = plot.series.iter().find(|s| s.color == VIOLET).unwrap();
+        assert_eq!(
+            review.values,
+            [
+                Some(0.),
+                Some(0.),
+                Some(0.),
+                Some(0.),
+                None,
+                None,
+                Some(40.)
+            ]
+        );
     }
 
     #[test]
@@ -1772,7 +2059,7 @@ mod tests {
                     tier: Some(tier),
                     graduated_to: (g == 30).then_some(1),
                     auto_curriculum: true,
-                    champion_worse_exits: if g > 20 { 2 } else { 0 },
+                    champion: champion(if g > 20 { 2 } else { 0 }),
                     promoted: g == 1 || g == 21,
                     behavior: Some(GenerationBehavior {
                         run_fraction: 0.7,
@@ -1927,7 +2214,7 @@ mod tests {
                 t.mix = mix;
                 t.tier = Some(tier);
                 t.graduated_to = (g == 60).then_some(1);
-                t.champion_worse_exits = if tier == 0 { 3 } else { 1 };
+                t.champion = champion(if tier == 0 { 3 } else { 1 });
                 t
             })
             .collect();
@@ -2021,7 +2308,7 @@ mod tests {
                     tier: Some(tier),
                     graduated_to: (g == 5_000).then_some(1),
                     auto_curriculum: true,
-                    champion_worse_exits: 4,
+                    champion: champion(4),
                     promoted: g == 5_000,
                     behavior: None,
                     mutation_arms: None,
@@ -2071,7 +2358,7 @@ mod tests {
                 tier: Some(0),
                 graduated_to: None,
                 auto_curriculum: true,
-                champion_worse_exits: 2,
+                champion: champion(2),
                 promoted: true,
                 behavior: None,
                 mutation_arms: None,
@@ -2091,7 +2378,7 @@ mod tests {
                 tier: Some(1),
                 graduated_to: None,
                 auto_curriculum: true,
-                champion_worse_exits: 2,
+                champion: champion(2),
                 promoted: false,
                 behavior: None,
                 mutation_arms: None,
