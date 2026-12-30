@@ -19,6 +19,7 @@ use spacewars_control::{
 
 use engine_client::film_media::{audio, encode};
 
+mod camera;
 mod runner;
 mod session;
 

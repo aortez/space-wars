@@ -375,6 +375,30 @@ pub fn summarize_beat(beat: &StageBeat) -> String {
         }
         StageBeat::Clear { actor } => format!("clear {}", actor.as_deref().unwrap_or("all")),
         StageBeat::Brain { actor, brain } => format!("brain {actor} -> {brain}"),
+        StageBeat::Camera {
+            mode,
+            target,
+            zoom,
+            ease_seconds,
+            ..
+        } => {
+            let mode_str = mode.map_or_else(
+                || {
+                    if target.is_some() || zoom.is_some() {
+                        "focus"
+                    } else {
+                        "wide"
+                    }
+                },
+                |m| m.as_str(),
+            );
+            let target_str = target
+                .as_ref()
+                .map(|t| format!(" {}", t.format_compact()))
+                .unwrap_or_default();
+            let zoom_str = zoom.map(|z| format!(" {z:.2}x")).unwrap_or_default();
+            format!("camera {mode_str}{target_str}{zoom_str} ({ease_seconds:.2}s)")
+        }
         StageBeat::Wait {
             condition, label, ..
         } => format!(

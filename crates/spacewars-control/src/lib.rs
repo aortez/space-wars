@@ -34,7 +34,9 @@ pub use input::{
 };
 pub use play::{
     FilmBeatFailure, FilmResolvedBrain, FilmResult, STAGE_CALENDAR_MIN_HEIGHT,
-    STAGE_CALENDAR_MIN_WIDTH, STAGE_CLOCK_MAX_ASPECT, STAGE_CLOCK_MIN_ASPECT, STAGE_DEFAULT_FPS,
+    STAGE_CALENDAR_MIN_WIDTH, STAGE_CAMERA_DEFAULT_EASE_SECONDS, STAGE_CAMERA_DEFAULT_FOCUS_ZOOM,
+    STAGE_CAMERA_MAX_EASE_SECONDS, STAGE_CAMERA_MAX_OFFSET, STAGE_CAMERA_MAX_ZOOM,
+    STAGE_CAMERA_MIN_ZOOM, STAGE_CLOCK_MAX_ASPECT, STAGE_CLOCK_MIN_ASPECT, STAGE_DEFAULT_FPS,
     STAGE_DEFAULT_HEIGHT, STAGE_DEFAULT_MAX_DURATION_SECONDS, STAGE_DEFAULT_TITLE_CARD_SECONDS,
     STAGE_DEFAULT_WAIT_TIMEOUT_SECONDS, STAGE_DEFAULT_WIDTH, STAGE_MAX_BEATS,
     STAGE_MAX_CAPTION_CHARS, STAGE_MAX_DURATION_SECONDS, STAGE_MAX_HEIGHT,
@@ -43,9 +45,9 @@ pub use play::{
     STAGE_NARRATION_DEFAULT_PAD_SECONDS, STAGE_NARRATION_DEFAULT_VOICE,
     STAGE_NARRATION_DEFAULT_WPM, STAGE_NARRATION_MAX_PAD_SECONDS, STAGE_NARRATION_MAX_WPM,
     STAGE_NARRATION_MIN_WPM, STAGE_PLAY_SCHEMA_VERSION, STAGE_SUPPORTED_FPS, StageBeat,
-    StageBrainBinding, StageClockConfig, StageClockDate, StageClockTime, StageLeaseBinding,
-    StageNarrationConfig, StagePlanetOwnerFilter, StagePlayScript, StageScenarioCapabilities,
-    StageWaitCondition,
+    StageBrainBinding, StageCameraMode, StageClockConfig, StageClockDate, StageClockTime,
+    StageLeaseBinding, StageNarrationConfig, StagePlanetOwnerFilter, StagePlayScript,
+    StageScenarioCapabilities, StageWaitCondition,
 };
 pub use scene::{
     DIRECTOR_DEFAULT_TTL_MS, DIRECTOR_MAX_TTL_MS, DIRECTOR_MIN_TTL_MS, DirectorDirective,
@@ -63,8 +65,9 @@ pub use session::{
     STAGE_SESSION_DEFAULT_STEP_TIMEOUT_SECONDS, STAGE_SESSION_MAX_BOOKMARK_CHARS,
     STAGE_SESSION_MAX_BOOKMARKS, STAGE_SESSION_MAX_CUES_PER_CALL, STAGE_SESSION_MAX_ENTRIES,
     STAGE_SESSION_MAX_REQUEST_BYTES, STAGE_SESSION_MAX_STEP_TICKS, STAGE_SESSION_SCHEMA_VERSION,
-    StageSessionBookmark, StageSessionHistoryEntry, StageSessionLeaseSummary, StageSessionRequest,
-    StageSessionResponse, StageSessionStartConfig, validate_bookmark_name,
+    StageSessionBookmark, StageSessionCameraSummary, StageSessionHistoryEntry,
+    StageSessionLeaseSummary, StageSessionRequest, StageSessionResponse, StageSessionStartConfig,
+    validate_bookmark_name,
 };
 
 pub use client::{ControlClient, ControlClientError, UiStatePredicate};
