@@ -647,7 +647,7 @@ fn meadow() -> (Plants, TissueIntegrity, Vec<TissueId>) {
     };
     let table = TissueTable {
         identity: 1,
-        roles: [wood, soft, soft, soft, wood],
+        roles: [wood, soft, soft, soft, wood, soft],
     };
     let integrity = TissueIntegrity::new(table, &plants).unwrap();
     (plants, integrity, blades)

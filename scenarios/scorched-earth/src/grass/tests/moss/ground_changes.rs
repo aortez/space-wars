@@ -343,8 +343,8 @@ fn covering_shields_the_mat_from_shells_but_transmits_a_press_once() {
             DT,
         );
     }
-    s.duel.finish_grass_damage(&s.physics, &[]);
-    s.duel.finish_grass_damage(&s.physics, &[]);
+    s.duel.finish_grass_damage(&mut s.physics, &[]);
+    s.duel.finish_grass_damage(&mut s.physics, &[]);
     let stats = combat::stats(&s);
     assert_eq!(stats.failures, 1);
     assert_eq!(stats.loss, t.stores);

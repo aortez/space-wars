@@ -182,6 +182,7 @@ impl Field {
                     material: WOOD,
                     ..soft
                 },
+                soft,
             ],
         };
         let mut circles: Vec<Reachable> = tufts

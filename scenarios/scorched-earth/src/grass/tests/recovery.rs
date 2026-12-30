@@ -296,7 +296,7 @@ fn bounded_rooting_through_combat_and_aftermath() {
 pub(super) fn break_tissue(s: &mut ScorchedState, id: u64) {
     let damage = s.duel.grass.as_mut().unwrap().damage.as_mut().unwrap();
     assert!(damage.absorb(engine_rapier::grass::damage::TISSUE | id, 1.));
-    s.duel.finish_grass_damage(&s.physics, &[]);
+    s.duel.finish_grass_damage(&mut s.physics, &[]);
     assert_eq!(tissue(&observed(s), id).health, 0);
 }
 

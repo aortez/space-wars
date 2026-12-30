@@ -69,7 +69,7 @@ fn table() -> TissueTable {
     };
     TissueTable {
         identity: 7,
-        roles: [wood, soft, soft, soft, wood],
+        roles: [wood, soft, soft, soft, wood, soft],
     }
 }
 

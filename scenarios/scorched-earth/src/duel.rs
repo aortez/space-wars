@@ -51,13 +51,20 @@ pub(crate) fn shell_step_through(
     (next_velocity, movement, hit)
 }
 
-/// What a shell met: the shooter's opponent, the shooter, or anything else,
-/// which Scorched counts as terrain.
-pub(crate) fn struck(tanks: [PhysicsId; 2], owner: usize, collider: ColliderId) -> &'static str {
+/// The actual hard hit, shared with the trajectory preview.
+pub(crate) fn struck(duel: &Duel, owner: usize, collider: ColliderId) -> &'static str {
+    let tanks = duel.tanks.map(|t| t.body.entity);
     if collider.entity == tanks[1 - owner] {
         "opponent"
     } else if collider.entity == tanks[owner] {
         "self"
+    } else if duel
+        .grass
+        .as_ref()
+        .and_then(|g| g.grove.as_ref())
+        .is_some_and(|g| g.wood(collider.entity))
+    {
+        "wood"
     } else {
         "terrain"
     }
@@ -881,7 +888,7 @@ impl Duel {
                 std::array::from_fn(|slot| self.retired[slot].is_none().then_some(entities[slot]));
             let scale = self.placement.scale;
             let recipients: &mut dyn Recipients =
-                match self.grass.as_mut().and_then(|g| g.damage.as_mut()) {
+                match self.grass.as_deref_mut().filter(|g| g.armed()) {
                     Some(grass) => grass,
                     None => recipients,
                 };
@@ -966,7 +973,7 @@ impl Duel {
                     let kind = if hit_shell.is_some() {
                         "shell"
                     } else {
-                        struck(entities, shell.owner, collider)
+                        struck(self, shell.owner, collider)
                     };
                     // Break lockstep midair CPU-vs-CPU shell-on-shell stalemates
                     // by shifting the later-firing CPU half a reload cycle.
@@ -998,6 +1005,9 @@ impl Duel {
                         unmodeled: summary.unmodeled,
                         intercepted: summary.intercepted,
                     });
+                    if let Some(grove) = self.grass.as_mut().and_then(|g| g.grove.as_mut()) {
+                        grove.last_hit = Some((kind, shell.source));
+                    }
                     self.record_outcome(shell, native_point, kind, damage, cpu_interception);
                 } else if summary.retired {
                     let end = post_motions

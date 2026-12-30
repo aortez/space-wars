@@ -124,6 +124,7 @@ impl Field {
                     material: WOOD,
                     ..soft
                 },
+                soft,
             ],
         };
         let circles = ids

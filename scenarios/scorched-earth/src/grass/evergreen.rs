@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use transfer::vector as cell;
 
 mod biology;
+mod combat;
 mod physics;
 mod support;
 #[cfg(test)]
@@ -37,6 +38,8 @@ pub(crate) fn needle_radius(t: &Tissue) -> f32 {
 pub(crate) struct Grove {
     pub(crate) trees: Vec<Pine>,
     placement: Placement,
+    combat: combat::Combat,
+    pub(crate) last_hit: Option<(&'static str, u64)>,
     pub(crate) cuts: u8,
 }
 
@@ -45,6 +48,7 @@ pub(crate) struct Pine {
     pub(crate) origin: Vec2,
     plate: BodyId,
     plants: Plants,
+    crown: engine_rapier::grass::damage::Damage,
     tree: Tree,
     brain: Conifer,
     imported: Admitted,
@@ -66,6 +70,8 @@ pub(crate) struct Pine {
 pub(crate) struct Branch {
     pub(crate) body: BodyId,
     parent: u64,
+    source: Option<engine_rapier::world::loading::ContactSource>,
+    material: engine_material::Region,
     pub(crate) shape: structure::Shape,
     pub(crate) foliage: Vec<Tissue>,
     pub(crate) alive: bool,
@@ -177,6 +183,10 @@ impl Grove {
         grove
     }
 
+    pub(crate) fn foliage_lost(&self) -> usize {
+        self.combat.lost
+    }
+
     pub(super) fn inspection(&self) -> serde_json::Value {
         use serde_json::json;
         let trees: Vec<_> = self.trees.iter().map(|p| {
@@ -196,7 +206,9 @@ impl Grove {
                 "shaded":p.shaded,"queries":p.queries,"deferred":p.deferred,
             })
         }).collect();
-        json!({"cuts":self.cuts, "target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
+        json!({"cuts":self.cuts, "last_hit":self.last_hit, "weapon_work":self.combat.weapon_work,
+            "push_energy":self.combat.push_energy, "crown_work":self.combat.crown_work,
+            "contact_work":self.combat.contact_work, "foliage_lost":self.foliage_lost(), "target":SITES,"skipped":SITES-trees.len(),"placement":self.placement,"trees":trees,
             "limits_per_tree":{"wood":MAX_WOOD,"roots":MAX_ROOTS,"foliage":MAX_FOLIAGE,
                 "queries":MAX_FOLIAGE + tree::MAX_PROBES,"organisms":MAX_WOOD+1}})
     }
@@ -234,6 +246,7 @@ impl Pine {
         let mut pine = Self {
             origin: env.frame.at,
             plate: Self::plate_id(slot),
+            crown: engine_rapier::grass::damage::Damage::new(&plants, host::SHELL_QUERY),
             plants,
             tree,
             imported,

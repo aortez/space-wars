@@ -84,6 +84,8 @@ pub(crate) struct Contacts {
     parts: BTreeMap<RegionToken, Part>,
     /// How many tokens to hold before forgetting the retired ones.
     prune_at: usize,
+    #[cfg(test)]
+    pub(crate) charges: Vec<ContactCharge>,
     pub(crate) diagnostics: ContactDiagnostics,
     pub(crate) times: ContactTimes,
     pub(crate) ground_strikers: std::ops::Range<u64>,
@@ -371,15 +373,15 @@ impl ContactSurfaces for NoSurfaces {
 
 /// The surfaces behind the world's sources: the duel's own, and the host's as
 /// the duel sees them.
-struct Surfaces<'a, H> {
+struct Surfaces<'a> {
     parts: &'a BTreeMap<RegionToken, Part>,
     tanks: &'a mut [Tank; 2],
     wheel_radius: f32,
     scale: f32,
-    host: &'a mut H,
+    host: &'a mut dyn ContactSurfaces,
 }
 
-impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
+impl ContactSurfaces for Surfaces<'_> {
     fn surface(&self, source: ContactSource) -> Option<ContactSurface> {
         let scale = self.scale;
         let Some(&part) = self.parts.get(&source.region) else {
@@ -437,9 +439,9 @@ impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
 
 /// Use the same contact widths and solver impulses as the armor path.
 /// A steady load can deform vegetation, but never spends tank armor.
-struct Press<'a, H>(Surfaces<'a, H>);
+struct Press<'a>(Surfaces<'a>);
 
-impl<H> Traffic for Press<'_, H> {
+impl Traffic for Press<'_> {
     fn vehicle_radius(&self, source: ContactSource) -> Option<f32> {
         match self.0.parts.get(&source.region)? {
             Part::Hull(_) => Some(HULL_RADIUS),
@@ -452,7 +454,7 @@ impl<H> Traffic for Press<'_, H> {
     }
 }
 
-impl<H: ContactSurfaces> ContactSurfaces for Press<'_, H> {
+impl ContactSurfaces for Press<'_> {
     fn prices_support(&self, sources: [ContactSource; 2]) -> bool {
         self.vehicle_support(sources)
     }
@@ -534,6 +536,16 @@ impl Duel {
             .iter()
             .flat_map(|batch| &batch.events)
             .any(|event| event.transition == EpisodeTransition::Impact);
+        let (host, grass): (&mut dyn ContactSurfaces, _) = match self.grass.as_deref_mut() {
+            Some(g) => (
+                match &mut g.grove {
+                    Some(grove) => grove,
+                    None => host,
+                },
+                g.damage.as_mut(),
+            ),
+            None => (host, None),
+        };
         let charges = if impacts {
             // A detached piece can lose more dirt between contacts while
             // keeping the same region. Use the mass it brings to this hit.
@@ -550,7 +562,7 @@ impl Duel {
         } else {
             Vec::new()
         };
-        if let Some(grass) = self.grass.as_mut().and_then(|g| g.damage.as_mut())
+        if let Some(grass) = grass
             && grass.active()
         {
             let _span = engine_rapier::profile::span("grass_loads");
@@ -592,6 +604,8 @@ impl Duel {
                 }
             }
         }
+        #[cfg(test)]
+        contacts.charges.clone_from(&charges);
         let slot = |source: ContactSource| match contacts.parts.get(&source.region) {
             Some(&(Part::Hull(slot) | Part::Wheel(slot))) => Some(slot),
             _ => None,

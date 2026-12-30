@@ -648,3 +648,36 @@ fn removing_a_live_connection_frees_the_body_without_a_failure() {
     assert!(world.motion(body(BRANCH)).unwrap().position.y < held.y - 0.1 * scale.g * 0.25);
     assert_eq!(world.identity_fault(), None);
 }
+
+#[test]
+fn external_work_and_solver_loads_share_the_same_section() {
+    let scale = SCALES[1];
+    let mut world = world(scale, 4);
+    grow(&mut world, scale, BRANCH, 1.0);
+    weld(&mut world, scale, BRANCH, 1.0, material(1.0e6, 1.0)).unwrap();
+    let joint = weld_id(BRANCH);
+    let capacity = world
+        .connection(joint)
+        .unwrap()
+        .connection
+        .region()
+        .capacity();
+    assert!(world.absorb_connection_work(joint, -1.).is_err());
+    world
+        .absorb_connection_work(joint, capacity * 0.25)
+        .unwrap();
+    world.step(DT);
+    assert_eq!(
+        world.connection(joint).unwrap().connection.integrity(),
+        0.75
+    );
+    let before = world.motion(body(BRANCH)).unwrap();
+    world.absorb_connection_work(joint, capacity).unwrap();
+    assert!(world.absorb_connection_work(joint, capacity).is_err());
+    assert_eq!(world.severed_connections(), &[joint]);
+    assert!(!world.contains_joint(joint));
+    assert!(world.connection(joint).unwrap().connection.failed());
+    assert_eq!(world.motion(body(BRANCH)).unwrap(), before);
+    world.step(DT);
+    assert!(world.severed_connections().is_empty());
+}

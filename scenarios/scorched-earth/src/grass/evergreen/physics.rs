@@ -14,7 +14,7 @@ fn dynamic(position: Vec2) -> BodySpec {
     }
 }
 
-fn collider(body: BodyId) -> ColliderId {
+pub(super) fn collider(body: BodyId) -> ColliderId {
     ColliderId::new(body.entity, ColliderRole::PRIMARY, 0)
 }
 
@@ -60,6 +60,11 @@ impl Grove {
     }
 
     pub(crate) fn after_step(&mut self, world: &mut PhysicsWorld) {
+        for b in self.trees.iter_mut().flat_map(|p| p.wood.values_mut()) {
+            if let Some(hinge) = world.connection(b.hinge()) {
+                b.material = *hinge.connection.region();
+            }
+        }
         for joint in world.severed_connections().to_vec() {
             for tree in &mut self.trees {
                 tree.separate(world, joint);
@@ -74,7 +79,7 @@ impl Grove {
 }
 
 impl Pine {
-    fn sync(&mut self, world: &mut PhysicsWorld) {
+    pub(super) fn sync(&mut self, world: &mut PhysicsWorld) {
         let o = self.plants.observe();
         let by_id: BTreeMap<_, _> = o.tissues.iter().map(|t| (t.id, t)).collect();
         let parents: BTreeMap<_, _> = o.connections.iter().map(|&(p, c)| (c, by_id[&p])).collect();
@@ -126,17 +131,23 @@ impl Pine {
                         &[b.collider()]
                     ));
                     world.refresh_mass_properties(b.body);
+                    b.bind(world);
                     if world.contains_joint(b.hinge()) {
                         world
                             .reshape_connection(b.hinge(), b.beam())
                             .expect("existing wood thickens");
+                        b.material = *world.connection(b.hinge()).unwrap().connection.region();
                     }
                 }
                 continue;
             }
             assert!(self.wood.len() < MAX_WOOD);
             let entity = PhysicsId::new(self.plate.entity.value() + 1 + self.wood.len() as u64);
-            let b = Branch {
+            let beam = Beam::new(shape.width, shape.width, shape.length);
+            let connection = Connection::new(WOOD, beam).unwrap();
+            let mut b = Branch {
+                source: None,
+                material: *connection.region(),
                 body: BodyId::new(entity, BodyRole::PRIMARY),
                 parent: parent.id,
                 shape,
@@ -159,6 +170,7 @@ impl Pine {
                 },
                 &[b.collider()]
             ));
+            b.bind(world);
             world.join_piece(entity, self.plate.entity.value());
             if holder == self.plate {
                 // The foot starts within the top layer of the dirt.
@@ -175,7 +187,7 @@ impl Pine {
                         body: b.body,
                         root,
                         axis: frame.point(cell(t.cell)) - root,
-                        connection: Connection::new(WOOD, b.beam()).unwrap(),
+                        connection,
                         bends: true,
                     },
                 )

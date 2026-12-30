@@ -451,6 +451,31 @@ fn full_assembly_reuses_grips_and_reserves_every_fragment() {
     let id = pine(&s).roots[1].id;
     chip(&mut s, id);
     assert_eq!(s.physics.joint_count(), joints);
+    // With the dirt already split, exhaust every section in one pass.
+    // Fragmentation must keep the original bodies and material identities.
+    {
+        use engine_rapier::world::weapon::Recipients;
+        let mut fired = s.clone();
+        let trial = fired.duel.grass.as_deref_mut().unwrap();
+        let sections: Vec<_> = trial.grove.as_ref().unwrap().trees[0]
+            .wood
+            .values()
+            .map(|b| (b.body.entity.value(), b.source, b.material.remaining()))
+            .collect();
+        for &(key, _, work) in &sections {
+            trial.absorb(key, work);
+        }
+        let g = trial.grove.as_mut().unwrap();
+        g.settle(&mut fired.physics, &[]);
+        assert_eq!(g.trees[0].breaks as usize, MAX_WOOD);
+        assert_eq!(fired.physics.joint_count(), joints - MAX_WOOD);
+        for (b, &(key, source, _)) in g.trees[0].wood.values().zip(&sections) {
+            assert_eq!((b.body.entity.value(), b.source), (key, source));
+            assert!(b.material.failed());
+            assert!(fired.physics.contains_body(b.body));
+        }
+        audit(&fired);
+    }
     let p = &mut s.duel.grass.as_mut().unwrap().grove.as_mut().unwrap().trees[0];
     let before = total(&p.plants.observe());
     let bodies = s.physics.body_count();

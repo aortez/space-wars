@@ -25,7 +25,7 @@ const TABLE: TissueTable = TissueTable {
     roles: [TissueMaterial {
         material: SOFT_TISSUE,
         volume_per_size: 0.0005,
-    }; 5],
+    }; 6],
 };
 // Above Spacewars' body namespaces. Never recycle a key while a shell flies.
 pub const TISSUE: u64 = 1 << 63;
