@@ -208,6 +208,8 @@ fn ordinary_navigator_crosses_claims_and_boards_opposite_entrance_without_return
                         task = GroundNavigationTask::new(context, GroundDestination::Hatch);
                         task.set_continuous_walk(continuous_walk);
                         returning = true;
+                    } else if !returning && o.flight.pilot.controls_armed {
+                        action.claim_held = true;
                     } else if returning && o.flight.pilot.transfer == TransferResult::Ready {
                         let p = &o.flight.pilot;
                         let actor = p.actor.unwrap().position;

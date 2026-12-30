@@ -73,7 +73,12 @@ impl GroundNavigationTask {
                 claim.owner.is_none()
                     && claim.claimant == Some(p.owner)
                     && claim.phase == PlanetClaimPhase::Raising
-                    && claim.status == PlanetClaimStatus::Raising
+                    && matches!(
+                        claim.status,
+                        PlanetClaimStatus::Raising
+                            | PlanetClaimStatus::OpposingSurfaceForces
+                            | PlanetClaimStatus::Contested
+                    )
                     && claim.flag.is_some_and(|flag| flag.player == p.owner)
             })
         {

@@ -168,6 +168,7 @@ fn sustained_walking_boards_sooner_through_real_transfers() {
             let action = SurfaceSortieAction {
                 interact_held: matches!(p.location, PilotLocation::Aboard(_))
                     && p.transfer == TransferResult::Ready,
+                claim_held: p.location == PilotLocation::OnFoot && p.controls_armed,
                 ..Default::default()
             };
             capture_fixture::step(&mut source, owner, &[action.encode(owner)], DT);

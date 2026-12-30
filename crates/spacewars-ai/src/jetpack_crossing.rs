@@ -212,6 +212,13 @@ impl JetpackCrossingPilot {
                 self.telemetry.claimed = true;
                 self.telemetry.goal = CrossingGoal::Survey;
                 self.telemetry.plan = None;
+            } else if p.balanced
+                && p.supported_planet == Some(p.planet.index)
+                && p.planet.claim.as_ref().is_some_and(|c| {
+                    c.status != scenario_spacewars::surface_sortie::PlanetClaimStatus::ApproachFlag
+                })
+            {
+                a.claim_held = true;
             }
             return a;
         }

@@ -638,11 +638,21 @@ impl GroundNavigationTask {
             {
                 0.45
             }
-            GroundDestination::Flag => p
-                .planet
-                .claim
-                .as_ref()
-                .map_or(2.8, |claim| claim.flag_interaction_range - 0.2),
+            GroundDestination::Flag => p.planet.claim.as_ref().map_or(2.8, |claim| {
+                if claim.claimant == Some(p.owner)
+                    && matches!(
+                        claim.status,
+                        scenario_spacewars::surface_sortie::PlanetClaimStatus::Lowering
+                            | scenario_spacewars::surface_sortie::PlanetClaimStatus::Raising
+                            | scenario_spacewars::surface_sortie::PlanetClaimStatus::OpposingSurfaceForces
+                            | scenario_spacewars::surface_sortie::PlanetClaimStatus::Contested
+                    )
+                {
+                    claim.flag_interaction_range
+                } else {
+                    claim.flag_interaction_range - 0.2
+                }
+            }),
             GroundDestination::Hatch => HATCH_APPROACH_RANGE,
             GroundDestination::Rebuild { .. } => 1.4,
         };
