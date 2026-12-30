@@ -1,4 +1,4 @@
-//! The tank_polar_v3 sensor contract shared by Clock, training and standalone duels.
+//! The tank_polar_v4 sensor contract shared by Clock, training and standalone duels.
 use engine_common::{ClockTankBrainMode, brain_controls::TankControls};
 use engine_core::Vec2;
 use engine_rapier::{
@@ -17,10 +17,7 @@ use engine_rapier::{
     },
 };
 
-use crate::{
-    Duel, ScorchedState, SeatControls,
-    host::{HostedDuel, TankControlState},
-};
+use crate::{Duel, ScorchedState, SeatControls, host::TankControlState};
 
 /// Recent fire and damage signals for one live seat. Each pilot starts with
 /// a clean history, even when taking over a tank in the middle of a fight.
@@ -88,7 +85,7 @@ pub struct TankTargetMarker {
     pub health_fraction: f32,
 }
 
-/// Optional command channels for a neural tank (`tank_polar_v3`):
+/// Optional command channels for a neural tank (`tank_polar_v4`):
 /// - `move_goal`: optional drive/hold waypoint (`context.goal` + `tank_extras[10]`).
 /// - `fire_targets`: optional shootable targets (`ObjectKind::ClockExit` in `objects`,
 ///   `tank_extras[11]`, and `tank_extras[5]` nearest target health).
@@ -105,14 +102,14 @@ pub struct TankOrders<'a> {
     pub fire_point: Option<Vec2>,
 }
 
-/// Populates a `tank_polar_v3` [`CreatureObservation`] (`31` shared creature
-/// self features + `16` tank extras = `47`) from a live
-/// [`HostedDuel`] inside `world`, so both training (`TankEpisode`) and live
+/// Populates a `tank_polar_v4` [`CreatureObservation`] (`31` shared creature
+/// self features + `20` tank extras = `51`) from a live
+/// [`Duel`] inside `world`, so both training (`TankEpisode`) and live
 /// autonomous neural tanks share the exact same observation contract.
 #[allow(clippy::too_many_arguments)]
 pub fn observe_tank_into(
     world: &PhysicsWorld,
-    duel: &HostedDuel,
+    duel: &Duel,
     slot: usize,
     orders: TankOrders<'_>,
     remaining_seconds: f32,
@@ -122,14 +119,13 @@ pub fn observe_tank_into(
     sensor: &PolarSensor,
     out: &mut CreatureObservation,
 ) -> Result<(), &'static str> {
-    let active = duel.active_duel().ok_or("duel retired")?;
-    if slot >= active.tanks.len() {
+    if slot >= duel.tanks.len() {
         return Err("invalid tank slot");
     }
-    active.observe_tank_into(
+    duel.observe_tank_into(
         world,
         slot,
-        duel.tank_control_state(slot),
+        duel.pilot_control(slot),
         orders,
         remaining_seconds,
         prev_controls,
@@ -151,7 +147,7 @@ impl Duel {
     }
 
     /// Reads turret, power, reload, and shell-count telemetry for tank `slot`,
-    /// used to construct `tank_polar_v3` observations without ballistic solvers.
+    /// used to construct `tank_polar_v4` observations without ballistic solvers.
     pub(super) fn tank_control_state(&self, slot: usize, next_shot: u64) -> TankControlState {
         let tank = self.tanks[slot];
         let min_power = cannon::MIN_POWER;
@@ -339,6 +335,36 @@ impl Duel {
 
         let barrel_dir = cannon::direction(ctrl.elevation, ctrl.facing, Vec2::Y);
         let (pitch_sin, pitch_cos) = libm::sincosf(own_motion.angle);
+        // Keep the actual impact in world coordinates for two seconds (a
+        // reload takes 1.25 s). This is where our shot landed relative to
+        // us now, with no target-relative error or suggested correction.
+        let (impact, recency) = self
+            .shot_observations()
+            .iter()
+            .rev()
+            .take_while(|shot| self.tick.saturating_sub(shot.tick) <= 120)
+            .find(|shot| {
+                shot.launch.owner == slot
+                    && !matches!(shot.termination, "expired" | "out of bounds")
+            })
+            .map_or((Vec2::ZERO, 0.), |shot| {
+                let age = self.tick.saturating_sub(shot.tick + 1);
+                let delta = self.placement.point_to_world(shot.end) - own_motion.position;
+                (
+                    delta / (DISTANCE_SCALE * body.body_length),
+                    1. - age as f32 / 120.,
+                )
+            });
+        // The broad goal vector still spans 150 m. Also express its
+        // vertical component over three body lengths at hill scale.
+        let near_y = if orders.move_goal.is_some()
+            || primary_fire_target.is_some()
+            || orders.fire_point.is_some()
+        {
+            (out.self_goal[1] * (DISTANCE_SCALE / 3.)).clamp(-1., 1.)
+        } else {
+            0.
+        };
         out.tank_extras = [
             barrel_dir.y,
             barrel_dir.x,
@@ -369,6 +395,10 @@ impl Duel {
             pitch_cos,
             f32::from(wheels[0].is_some()),
             f32::from(wheels[1].is_some()),
+            impact.x,
+            impact.y,
+            recency,
+            near_y,
         ];
         Ok(())
     }
@@ -495,7 +525,7 @@ mod tests {
     use super::*;
     use crate::{
         Command, Controls, ScorchedAction, ScorchedConfig, ScorchedScenario,
-        host::{self, Placement},
+        host::{self, HostedDuel, Placement},
     };
     use std::time::Duration;
 
@@ -510,7 +540,7 @@ mod tests {
         let mut world = ScorchedState::mechanics();
         assert!(host::capture_contacts(&mut world));
         let mut duel = HostedDuel::attach(&mut world, config, 19, Placement::standalone()).unwrap();
-        // T0–T2 training opens both neural seats without a scripted delay.
+        // Tank training opens both neural seats without a scripted delay.
         duel.reset_reload(0);
         duel.reset_reload(1);
         world.step(crate::DT);
@@ -535,7 +565,7 @@ mod tests {
             let mut standalone = CreatureObservation::default();
             observe_tank_into(
                 &world,
-                &duel,
+                duel.active_duel().unwrap(),
                 slot,
                 orders,
                 1500. * crate::DT,

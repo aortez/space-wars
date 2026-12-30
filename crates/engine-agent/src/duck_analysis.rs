@@ -59,7 +59,7 @@ pub enum AnalysisSuite {
     Classic1d,
     /// Evaluate all four Joust Clock Crow curriculum tiers (`crow-flight..crow-forage`).
     ClockCrow,
-    /// Evaluate all three Clock Tank artillery curriculum tiers (`tank-range..tank-duel`).
+    /// Evaluate all six Clock Tank artillery curriculum tiers (`tank-patrol..tank-duel`).
     ClockTank,
     /// Evaluate all five unified Spaceling curriculum tiers (`spaceling-footing..spaceling-carry`).
     Spaceling,
@@ -361,6 +361,7 @@ impl SensoryPathway {
                 dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]);
                 dst.crow_extras[4..10].copy_from_slice(&src.crow_extras[4..10]);
                 dst.tank_extras[5] = src.tank_extras[5];
+                dst.tank_extras[19] = src.tank_extras[19];
                 dst.tank_extras[10..12].copy_from_slice(&src.tank_extras[10..12]);
                 dst.spaceling_extras[4..6].copy_from_slice(&src.spaceling_extras[4..6]);
                 dst.spaceling_extras[9] = src.spaceling_extras[9];
@@ -397,7 +398,7 @@ impl SensoryPathway {
                 dst.crow_extras[..4].copy_from_slice(&src.crow_extras[..4]);
                 dst.tank_extras[..5].copy_from_slice(&src.tank_extras[..5]);
                 dst.tank_extras[6..10].copy_from_slice(&src.tank_extras[6..10]);
-                dst.tank_extras[12..].copy_from_slice(&src.tank_extras[12..]);
+                dst.tank_extras[12..19].copy_from_slice(&src.tank_extras[12..19]);
                 dst.spaceling_extras[..4].copy_from_slice(&src.spaceling_extras[..4]);
                 dst.spaceling_extras[6..9].copy_from_slice(&src.spaceling_extras[6..9]);
                 dst.ship_extras[2..4].copy_from_slice(&src.ship_extras[2..4]);
@@ -437,6 +438,7 @@ impl SensoryPathway {
                 dst.self_goal[..2].fill(0.0);
                 dst.crow_extras[4..10].fill(0.0);
                 dst.tank_extras[5] = 0.0;
+                dst.tank_extras[19] = 0.;
                 dst.tank_extras[10..12].fill(0.0);
                 dst.spaceling_extras[4..6].fill(0.0);
                 dst.spaceling_extras[9] = 0.0;
@@ -463,7 +465,7 @@ impl SensoryPathway {
                 dst.crow_extras[..4].fill(0.0);
                 dst.tank_extras[..5].fill(0.0);
                 dst.tank_extras[6..10].fill(0.0);
-                dst.tank_extras[12..].fill(0.0);
+                dst.tank_extras[12..19].fill(0.0);
                 dst.spaceling_extras[..4].fill(0.0);
                 dst.spaceling_extras[6..9].fill(0.0);
                 dst.ship_extras[2..4].fill(0.0);

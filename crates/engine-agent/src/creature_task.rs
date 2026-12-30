@@ -45,7 +45,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v2";
-pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
+pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v3";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
@@ -384,7 +384,7 @@ impl CreatureCase {
             )),
             CreatureTask::ClockTank => Self::ClockTank(TankCase::seeded(
                 seed,
-                ClockTankCoursePattern::TankRange,
+                ClockTankCoursePattern::TankPatrol,
                 false,
             )),
             CreatureTask::Spaceling => Self::Spaceling(SpacelingCase::seeded(
@@ -1585,10 +1585,8 @@ pub fn scoring_contract(
         CreatureTask::ClockTank => (
             vec!["Milestones", "Hits", "Near goal", "Progress"],
             Vec::new(),
-            "Success means a completed hold-fire patrol or a credited kill. Milestones count patrol approach thirds or damage quarters. Near goal measures patrol proximity or a near miss. All four residual terms reset on success. Tick score rewards faster completion.",
-            format!(
-                "Clock tanks ({mix_list}). Successes count patrol arrivals and credited kills."
-            ),
+            "Success requires stopping at a patrol goal without firing or earning a kill. Milestones count patrol approach thirds or damage quarters. Near goal measures patrol proximity or a near miss. Shell progress starts at launch and excludes blocked or self-damaging rounds. All four residual terms reset on success. Tick score rewards faster completion.",
+            format!("Clock tanks ({mix_list}). Successes count patrol stops and credited kills."),
         ),
         CreatureTask::NesFalling => (
             vec!["Stage progress"],
@@ -1676,10 +1674,10 @@ pub fn labeled_behavior(
             m.insert("mirror_b_success_fraction".into(), r(b.right_exit_fraction));
         }
         CreatureTask::ClockTank => {
-            m.insert("aim_adjust_fraction".into(), r(b.run_fraction));
+            m.insert("aim_input_fraction".into(), r(b.run_fraction));
             m.insert("fire_held_fraction".into(), r(b.jump_fraction));
             m.insert("fire_press_hz".into(), r(b.jump_press_hz));
-            m.insert("power_adjust_fraction".into(), r(b.dive_fraction));
+            m.insert("power_input_fraction".into(), r(b.dive_fraction));
             m.insert("reload_ready_fraction".into(), r(b.ledge_fraction));
             m.insert("unsupported_fraction".into(), r(b.airborne_fraction));
             m.insert("destroyed_fraction".into(), r(b.fall_fraction));
@@ -1817,7 +1815,7 @@ fn case_seed(task: CreatureTask, run: u64, generation: u64, index: usize, set: u
         // Keep Clock Duck's exact seed domain string bit-for-bit unchanged.
         CreatureTask::ClockDuck => hash.update(b"spacewars.clock_duck_cases.v1\0"),
         CreatureTask::ClockCrow => hash.update(b"spacewars.clock_crow_cases.v1\0"),
-        CreatureTask::ClockTank => hash.update(b"spacewars.clock_tank_cases.v1\0"),
+        CreatureTask::ClockTank => hash.update(b"spacewars.clock_tank_cases.v2\0"),
         CreatureTask::Spaceling => hash.update(b"spacewars.spaceling_cases.v2\0"),
         CreatureTask::SpacewarsShip => hash.update(b"spacewars.spacewars_ship_cases.v1\0"),
         CreatureTask::NesFalling => hash.update(b"spacewars.nes_falling_cases.v1\0"),
@@ -1952,6 +1950,28 @@ fn balance_ship_batch(entries: &mut [(u64, CoursePattern)], phase: u64) {
     }
 }
 
+/// Rotate the opening variant, including singleton reviews, independently
+/// within each tank tier. Never change the two seed-domain bits.
+fn balance_tank_seed(seed: u64, pattern: ClockTankCoursePattern, slot: usize, phase: u64) -> u64 {
+    let bit = TankCase::variant_bit(pattern);
+    if (phase ^ slot as u64) & 1 == 0 {
+        seed & !bit
+    } else {
+        seed | bit
+    }
+}
+
+fn balance_tank_batch(entries: &mut [(u64, CoursePattern)], phase: u64) {
+    let mut seen = [0; ClockTankCoursePattern::ALL.len()];
+    for (seed, pattern) in entries {
+        if let CoursePattern::ClockTank(p) = *pattern {
+            let slot = &mut seen[usize::from(p.tier())];
+            *seed = balance_tank_seed(*seed, p, *slot, phase);
+            *slot += 1;
+        }
+    }
+}
+
 fn courses(
     task: CreatureTask,
     seed: u64,
@@ -1996,6 +2016,8 @@ fn courses(
         .collect();
     if task == CreatureTask::SpacewarsShip {
         balance_ship_batch(&mut entries, phase);
+    } else if task == CreatureTask::ClockTank {
+        balance_tank_batch(&mut entries, phase);
     }
     Ok(entries
         .into_iter()
@@ -2048,6 +2070,8 @@ pub fn curriculum_graduation_cases(
             );
             let s = if task == CreatureTask::SpacewarsShip {
                 balance_ship_seed(s, slot, count, generation)
+            } else if let CoursePattern::ClockTank(p) = pattern {
+                balance_tank_seed(s, p, slot, generation)
             } else {
                 s
             };
@@ -2224,6 +2248,8 @@ fn curriculum_courses(
     if task == CreatureTask::SpacewarsShip {
         balance_ship_batch(&mut entries[..primary_slots], phase);
         balance_ship_batch(&mut entries[primary_slots..], phase);
+    } else if task == CreatureTask::ClockTank {
+        balance_tank_batch(&mut entries, phase);
     }
     Ok(entries
         .into_iter()
@@ -2278,6 +2304,8 @@ pub fn qualification_cases(
             .collect();
         if task == CreatureTask::SpacewarsShip {
             balance_ship_batch(&mut entries, seed);
+        } else if task == CreatureTask::ClockTank {
+            balance_tank_batch(&mut entries, seed);
         }
         entries
             .into_iter()

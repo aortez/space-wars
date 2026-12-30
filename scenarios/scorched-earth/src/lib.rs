@@ -45,7 +45,7 @@ mod suspension;
 #[cfg(test)]
 mod tests;
 pub use action::{Command, Controls, ScorchedAction, SeatControls};
-pub use bot::{CpuPolicy, ShotObservation};
+pub use bot::{CpuPolicy, Launch, ShotObservation};
 pub use course::DrivingCourse;
 pub use driving::{DrivingDiagnostics, FiringRange};
 pub use drop_test::DropHeight;

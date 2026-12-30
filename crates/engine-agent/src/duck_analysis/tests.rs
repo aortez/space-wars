@@ -9,14 +9,17 @@ use engine_common::ClockDuckCoursePattern;
 fn tank_pitch_and_contacts_belong_to_body_motion_and_leave_orders_alone() {
     use engine_common::brain_controls::TANK_SENSES;
     let mut source = CreatureObservation::default();
-    source.tank_extras[12..].copy_from_slice(&[-0.8, 0.6, 1., 0.]);
+    source.tank_extras[12..16].copy_from_slice(&[-0.8, 0.6, 1., 0.]);
+    source.tank_extras[16..19].fill(0.3);
     let mut observed = CreatureObservation::default();
     observed.tank_extras[10..12].fill(1.);
     SensoryPathway::BodyMotion.substitute_for_senses(&mut observed, &source, TANK_SENSES);
     assert_eq!(observed.tank_extras[12..], source.tank_extras[12..]);
+    observed.tank_extras[19] = 0.75;
     SensoryPathway::BodyMotion.zero_for_senses(&mut observed, TANK_SENSES);
-    assert_eq!(observed.tank_extras[12..], [0.; 4]);
+    assert_eq!(observed.tank_extras[12..19], [0.; 7]);
     assert_eq!(observed.tank_extras[10..12], [1.; 2]);
+    assert_eq!(observed.tank_extras[19], 0.75);
 }
 
 fn train_tiny_run(

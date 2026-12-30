@@ -1626,6 +1626,53 @@ fn clock_tank_patrol_and_kill_have_distinct_counts_even_when_scores_reset() {
 }
 
 #[test]
+fn clock_tank_exams_balance_real_combat_and_patrols_stay_in_their_own_tier() {
+    use crate::remote::catalog::expected_legs_per_visit;
+    let cfg = TrainerConfig::clock_tank();
+    assert_eq!(cfg.task.tier_count(), 6);
+    for (tier, p) in ClockTankCoursePattern::ALL.into_iter().enumerate() {
+        let tier = tier as u8;
+        assert_eq!(p.tier(), tier);
+        let legs = if tier == 0 { 3.0 } else { 4.0 };
+        assert_eq!(
+            expected_legs_per_visit(cfg.task, Some(tier), &cfg.case_mix, true),
+            legs
+        );
+        let mix = [CoursePattern::ClockTank(p)];
+        assert_eq!(expected_legs_per_visit(cfg.task, None, &mix, true), legs);
+        assert_eq!(ClockTankCoursePattern::parse_slug(p.slug()), Some(p));
+        let cases = creature_task::curriculum_graduation_cases(cfg.task, 1, 22, tier, 8).unwrap();
+        let mut second = 0;
+        for [left, right] in cases {
+            assert_eq!(left.seed(), right.seed());
+            assert_eq!(left.seed() >> 62, 1);
+            assert_eq!(left.pattern(), CoursePattern::ClockTank(p));
+            let CreatureCase::ClockTank(case) = left else {
+                panic!()
+            };
+            second += usize::from(case.second_variant());
+        }
+        assert_eq!(second, 4, "{p:?}");
+        let thresholds = CurriculumThresholds::new(cfg.task, tier, cfg.cases_per_generation);
+        let training = creature_task::curriculum_training_cases(
+            cfg.task,
+            1,
+            22,
+            tier,
+            cfg.cases_per_generation,
+        )
+        .unwrap();
+        for (i, pair) in training.iter().enumerate() {
+            assert_eq!(pair[0].seed() >> 62, 0);
+            assert_eq!(
+                pair[0].pattern() == CoursePattern::ClockTank(p),
+                i < thresholds.primary_slots
+            );
+        }
+    }
+}
+
+#[test]
 fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_path_buf();
@@ -1652,7 +1699,7 @@ fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
     assert_eq!(g1.curriculum_tier, Some(0));
     assert_eq!(
         g1.best.case.pattern(),
-        CoursePattern::ClockTank(engine_common::ClockTankCoursePattern::TankRange)
+        CoursePattern::ClockTank(engine_common::ClockTankCoursePattern::TankPatrol)
     );
     assert!(
         !g1.best.tank_controls.is_empty()
@@ -1687,11 +1734,11 @@ fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
     .unwrap();
     assert_eq!(report.recipe, creature_task::CLOCK_TANK_RECIPE);
     assert_eq!(report.scripted.exit_rate, 1.0);
-    assert_eq!(report.runs[0].tier_ladder.len(), 3);
+    assert_eq!(report.runs[0].tier_ladder.len(), 6);
 }
 
 #[test]
-fn clock_tank_t2_duel_runs_self_play_league_and_validates_dual_seat_replays() {
+fn clock_tank_t5_duel_runs_self_play_league_and_validates_dual_seat_replays() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_path_buf();
     let config = TrainerConfig {
@@ -1709,11 +1756,11 @@ fn clock_tank_t2_duel_runs_self_play_league_and_validates_dual_seat_replays() {
     };
     let mut job = Trainer::new(config, dir.clone()).unwrap();
     let g1 = job.run_generation().unwrap();
-    // Slot 0 of a 2-slot T2 TankDuel batch runs cross-island neural self-play
+    // Slot 0 of a 2-slot T5 TankDuel batch runs cross-island neural self-play
     // while slot 1 stays a stationary CPU anchor; `current` samples case 0.
     assert!(
         g1.current.is_tank_dual_seat(),
-        "T2 TankDuel case 0 must record dual-seat enemy_tank_controls"
+        "T5 TankDuel case 0 must record dual-seat enemy_tank_controls"
     );
     assert_eq!(
         g1.current.enemy_tank_controls.len(),

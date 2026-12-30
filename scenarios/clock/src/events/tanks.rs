@@ -343,14 +343,23 @@ impl TanksEvent {
         arena: &mut ClockArena,
         layout: Layout,
         display: crate::digits::DisplaySnapshot,
-        seed: u64,
+        case: episode::TankCase,
         config: ScorchedConfig,
-        with_digits: bool,
     ) -> Result<Self, Unavailable> {
         let mut owners = arena.owners().to_vec();
         owners.push(OWNER);
         arena.admit(&owners)?;
-        let place = placement(layout, arena.world(), Some(seed)).ok_or(Unavailable::Placement)?;
+        let seed = case.seed;
+        let with_digits = case.with_digits();
+        // Only a standing clock needs clearance above the landing pads.
+        // The open ranges select their actual terrain after picking lanes.
+        let mut place = placement(layout, arena.world(), with_digits.then_some(seed))
+            .ok_or(Unavailable::Placement)?;
+        if let Some(width) = case.range_width() {
+            place.level_range = true;
+            place.spawn_x = [-width * 0.5, width * 0.5];
+        }
+        let seed = case.terrain_seed(&place);
         let shape = config.shape;
         let world = arena.claim_resident(OWNER, layout);
         capture_contacts(world);
