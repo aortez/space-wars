@@ -32,7 +32,7 @@ fn settings_row_for_focus(focus: i32) -> Option<usize> {
     SETTINGS_FOCUS_IDS.iter().position(|&id| id == focus)
 }
 
-const BRAIN_ACTIONS: [(&str, &str); 16] = [
+const BRAIN_ACTIONS: [(&str, &str); 17] = [
     ("training.duck.brain.move", "Inspect move output"),
     ("training.duck.brain.jump", "Inspect jump output"),
     ("training.duck.brain.run", "Inspect run output"),
@@ -60,6 +60,10 @@ const BRAIN_ACTIONS: [(&str, &str); 16] = [
     (
         "training.duck.brain.save",
         "Save inspected brain to C3 library",
+    ),
+    (
+        "training.duck.brain.polar_scale",
+        "Toggle polar radial scale",
     ),
 ];
 
@@ -284,7 +288,8 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.duck.brain.step_back"
         | "training.duck.brain.next_event"
         | "training.duck.brain.lesion"
-        | "training.duck.brain.save" => {
+        | "training.duck.brain.save"
+        | "training.duck.brain.polar_scale" => {
             !w.get_duck_steering()
                 && !w.get_duck_insights()
                 && !runs_open
@@ -724,6 +729,7 @@ fn focus_id_static(w: &MainWindow, focus: i32) -> &'static str {
         128 => return "training.duck.brain.laser",
         129 => return "training.duck.queue.mode",
         130 => return "training.duck.queue.prune",
+        131 => return "training.duck.brain.polar_scale",
         _ => {}
     }
     let focus = focus as usize;
@@ -911,12 +917,12 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 if w.get_duck_action_labels().row_count() > 4 {
                     (
                         &[10, 11, 12, 13, 14, 15, 127, 128, 16, 17, 18, 19],
-                        &[20, 21, 66, 22, 23, 24, 25, 67],
+                        &[131, 20, 21, 66, 22, 23, 24, 25, 67],
                     )
                 } else {
                     (
                         &[10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-                        &[20, 21, 66, 22, 23, 24, 25, 67],
+                        &[131, 20, 21, 66, 22, 23, 24, 25, 67],
                     )
                 }
             } else {
@@ -1059,6 +1065,9 @@ fn focus_tip(w: &MainWindow, id: &str) -> &'static str {
         "training.duck.replay.toggle" => "Play or pause the active replay",
         "training.duck.brain.current" | "training.duck.brain.best" => {
             "Open the live neural network inspector for this replay"
+        }
+        "training.duck.brain.polar_scale" => {
+            "Toggle Polar senses radial scale between Log (equal per-band CNN view) and Lin (true world distance)"
         }
         "training.duck.brain.compare" => {
             "Compare champion from both doors or end active comparison"

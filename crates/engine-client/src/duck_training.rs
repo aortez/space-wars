@@ -425,6 +425,7 @@ struct View {
     inspect_active: Arc<AtomicBool>,
     brain_lesion: C3Lesion,
     brain_save_notice: Option<String>,
+    polar_log_scale: bool,
     shown_drivers_key: Option<(u64, C3Lesion, usize)>,
     best_lens: inspector::BestLens,
     best_source: BestSource,
@@ -1997,6 +1998,7 @@ impl View {
             inspect_active: Arc::new(AtomicBool::new(false)),
             brain_lesion: C3Lesion::None,
             brain_save_notice: None,
+            polar_log_scale: true,
             shown_drivers_key: None,
             best_lens: inspector::BestLens::Best,
             best_source: BestSource::FollowSelected,
@@ -6709,13 +6711,23 @@ mod tests {
         );
 
         let mut shown_drivers_key = None;
-        inspector::publish_decision(&w, &mut pane_a, None, &mut shown_drivers_key);
+        inspector::publish_decision(&w, &mut pane_a, None, true, &mut shown_drivers_key);
         assert_eq!(w.get_duck_drivers().row_count(), 8);
         assert_eq!(shown_drivers_key, Some(pane_a.drivers_identity(1)));
+        let log_img = w.get_duck_polar().to_rgb8().expect("log polar image");
+
+        // Toggling Log -> Linear on the same paused decision immediately re-renders.
+        inspector::publish_decision(&w, &mut pane_a, None, false, &mut shown_drivers_key);
+        let lin_img = w.get_duck_polar().to_rgb8().expect("linear polar image");
+        assert_ne!(
+            log_img.as_slice(),
+            lin_img.as_slice(),
+            "toggling polar_log_scale must re-render the polar radar even while paused"
+        );
 
         // Switching to pane B while its attribution is pending must clear pane A's
         // bars rather than displaying pane A's drivers under pane B's tick.
-        inspector::publish_decision(&w, &mut pane_b, None, &mut shown_drivers_key);
+        inspector::publish_decision(&w, &mut pane_b, None, true, &mut shown_drivers_key);
         assert_eq!(
             w.get_duck_drivers().row_count(),
             0,

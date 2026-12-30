@@ -3623,14 +3623,31 @@ impl HostedScenario {
     }
 
     pub(crate) fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = if crate::gpu_scene::requested()
+        self.render_frames_with_camera(viewport, None)
+    }
+
+    /// Renders the scenario's frames, optionally applying a purely visual
+    /// per-pane camera override BEFORE scenario culling, starfields, minimap
+    /// footprints, and host speech-bubble composition so terrain stays loaded
+    /// and bubbles stay upright, crisp, and contained inside zoomed shots.
+    pub(crate) fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&crate::client_scenarios::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = if let Some(transform) = camera_override {
+            self.inner
+                .render_frames_with_camera(viewport, Some(transform))
+        } else if crate::gpu_scene::requested()
             && let Some(frames) = crate::gpu_scene::source_control::render(|points| {
                 self.inner.render_frames_pooled(viewport, points)
-            }) {
+            })
+        {
             frames
         } else {
             self.inner.render_frames(viewport)
         };
+        let layout = self.frame_layout();
         if !self.speech.borrow().table.is_empty()
             && let Some(state) = self.inner.scene_state()
         {
@@ -3640,7 +3657,7 @@ impl HostedScenario {
                 crate::director::overlay_speech_bubbles(
                     &mut frames,
                     viewport,
-                    self.frame_layout(),
+                    layout,
                     &state,
                     &speech.table,
                 );

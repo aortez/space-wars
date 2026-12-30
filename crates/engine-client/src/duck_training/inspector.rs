@@ -628,12 +628,8 @@ impl View {
         if w.get_duck_brain_footer_legend().as_str() != legend {
             w.set_duck_brain_footer_legend(legend.into());
         }
-        let (marker_label, marker_color) = super::decision::polar_marker_legend(inspect_task);
-        if w.get_duck_brain_polar_marker_label().as_str() != marker_label {
-            w.set_duck_brain_polar_marker_label(marker_label.into());
-        }
-        if w.get_duck_brain_polar_marker_color() != marker_color {
-            w.set_duck_brain_polar_marker_color(marker_color);
+        if w.get_duck_brain_polar_log_scale() != self.polar_log_scale {
+            w.set_duck_brain_polar_log_scale(self.polar_log_scale);
         }
         if w.get_duck_action() >= names.len() as i32 {
             w.set_duck_action(1.min(names.len().saturating_sub(1) as i32));
@@ -1285,6 +1281,10 @@ impl View {
                 self.brain_save_notice = None;
                 self.close_inspector(w);
                 self.resume_playback(w);
+            }
+            "training.duck.brain.polar_scale" => {
+                self.polar_log_scale = !self.polar_log_scale;
+                w.set_duck_brain_polar_log_scale(self.polar_log_scale);
             }
             "training.duck.brain.save" => {
                 let slug = self.save_inspected_brain_to_library(w)?;
@@ -2272,6 +2272,7 @@ impl View {
                     w,
                     player,
                     self.brain_save_notice.as_deref(),
+                    self.polar_log_scale,
                     &mut self.shown_drivers_key,
                 );
             }
@@ -2367,6 +2368,7 @@ pub(super) fn publish_decision(
     w: &MainWindow,
     player: &mut Playback,
     save_notice: Option<&str>,
+    polar_log_scale: bool,
     shown_drivers_key: &mut Option<(u64, C3Lesion, usize)>,
 ) {
     let max_action = player.decision().map_or(
@@ -2388,6 +2390,7 @@ pub(super) fn publish_decision(
         searching_event: player.searching_event(),
         total_ticks: total,
         events_len: player.timeline_events().len(),
+        polar_log_scale,
     };
     if player.shown_inspection == Some(key) {
         return;
@@ -2440,7 +2443,12 @@ pub(super) fn publish_decision(
         w.set_duck_memory_summary(d.memory_summary().into());
         w.set_duck_signal(ModelRc::new(VecModel::from(player.signal(action))));
         w.set_duck_signal_scale(1.);
-        w.set_duck_polar(d.polar_image());
+        let scale = if polar_log_scale {
+            super::decision::PolarScale::Log
+        } else {
+            super::decision::PolarScale::Linear
+        };
+        w.set_duck_polar(d.polar_image(scale));
         let drivers_key = player.drivers_identity(action);
         if let Some(attr) = d.attribution_for_action(action) {
             let max_attr = attr.iter().map(|v| v.abs()).fold(0.05_f32, f32::max);

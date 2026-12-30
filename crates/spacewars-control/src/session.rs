@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::play::{
     FilmResolvedBrain, FilmResult, STAGE_DEFAULT_FPS, STAGE_DEFAULT_HEIGHT,
     STAGE_DEFAULT_MAX_DURATION_SECONDS, STAGE_DEFAULT_TITLE_CARD_SECONDS, STAGE_DEFAULT_WIDTH,
-    STAGE_PLAY_SCHEMA_VERSION, StageBeat, StageBrainBinding, StageClockConfig,
+    STAGE_PLAY_SCHEMA_VERSION, StageBeat, StageBrainBinding, StageCameraMode, StageClockConfig,
     StageNarrationConfig, StagePlayScript, StageScenarioCapabilities, StageWaitCondition,
 };
 use crate::{ProtocolError, SceneState};
@@ -420,8 +420,8 @@ impl StageSessionRequest {
             ],
             "clock_config": "start.clock?: { time?:'HH:MM:SS' (default '20:00:00'; '00:00:00'=midnight), date?:'YYYY-MM-DD', time_format?:'12-hour'|'24-hour', show_date?:bool, theme?:'auto'|'normal'|'christmas', lamps?:'steady'|'lively' }",
             "workflow_tips": [
-                "JSON-lines on stdin/stdout; world freezes between calls. sim_seconds=sim time, video_seconds=includes title card, audio_drain_seconds=cumulative video-time watermark where scheduled audio ends.",
-                "Bookmark before risky stunts/timing beats to rewind cleanly; pass snapshot=true on key beats/steps."
+                "JSON-lines stdin/stdout; time freezes between calls. sim_seconds=sim time, video_seconds=+title card, audio_drain_seconds=cumulative audio end watermark.",
+                "`camera` beats (`wide`/`focus`/`follow`, zoom 1..4, ease_seconds 0=cut) frame shots cleanly (Clock auto-clamps inside stage bounds). Bookmark to rewind cleanly."
             ],
             "example_cues": [
                 {"op": "start", "title": "Midnight Stage", "scenario": "clock", "clock": {"time": "00:00:00"}, "snapshot": true},
@@ -483,6 +483,18 @@ pub struct StageSessionLeaseSummary {
     pub status: Option<String>,
 }
 
+/// Live summary of the headless stage film camera on the primary stage pane
+/// (pane 0) when zoomed, focused, following, or easing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageSessionCameraSummary {
+    pub mode: StageCameraMode,
+    pub zoom: f32,
+    pub center: [f32; 2],
+    pub easing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_found: Option<bool>,
+}
+
 /// Structured JSON response emitted on stdout (one JSON line per request).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StageSessionResponse {
@@ -523,6 +535,8 @@ pub struct StageSessionResponse {
     pub snapshot_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<SceneState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<StageSessionCameraSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolved_brains: Vec<FilmResolvedBrain>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -562,6 +576,7 @@ impl StageSessionResponse {
             snapshot_path: None,
             snapshot_error: None,
             scene: None,
+            camera: None,
             resolved_brains: Vec::new(),
             leases: BTreeMap::new(),
             bookmarks: Vec::new(),
@@ -594,6 +609,7 @@ impl StageSessionResponse {
             snapshot_path: None,
             snapshot_error: None,
             scene: None,
+            camera: None,
             resolved_brains: Vec::new(),
             leases: BTreeMap::new(),
             bookmarks: Vec::new(),

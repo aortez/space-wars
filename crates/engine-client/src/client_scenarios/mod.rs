@@ -285,12 +285,63 @@ impl ScenarioRegistration {
     }
 }
 
+/// Purely visual per-pane camera transform applied before scenario culling,
+/// starfield projection, minimap viewport rectangles, and host speech bubbles.
+pub type CameraOverrideFn<'a> =
+    dyn Fn(usize, engine_common::Camera2, Viewport) -> engine_common::Camera2 + 'a;
+
+/// Returns the number of leading non-minimap player panes in `frames` for
+/// `layout`.
+pub(crate) fn player_pane_limit(layout: FrameLayout, frame_count: usize) -> usize {
+    match layout {
+        FrameLayout::PlayerViewsWithMinimaps => {
+            layout.player_count(frame_count).unwrap_or(frame_count)
+        }
+        FrameLayout::SpacewarsLocalPlay if frame_count >= 4 => 2,
+        _ => frame_count,
+    }
+}
+
+/// Applies a camera override to each non-minimap player pane in `frames`.
+/// Used as the default fallback for scenarios that do not cull geometry or
+/// project minimap footprints from the camera before emitting `RenderFrame`s.
+pub(crate) fn apply_camera_override_to_frames(
+    frames: &mut [RenderFrame],
+    viewport: Viewport,
+    layout: FrameLayout,
+    transform: &CameraOverrideFn<'_>,
+) {
+    let frame_count = frames.len();
+    let panes = crate::render::frame_viewports(viewport, frame_count, layout);
+    let limit = player_pane_limit(layout, frame_count);
+    for (index, (frame, pane)) in frames.iter_mut().zip(panes).enumerate() {
+        if index >= limit || layout.is_minimap(frame_count, index) {
+            continue;
+        }
+        frame.camera = transform(index, frame.camera, pane);
+    }
+}
+
 pub trait ClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration;
     fn tick_model(&self) -> TickModel;
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult;
     fn map_input(&self, input: &mut ClientInput, benchmark_active: bool) -> Vec<Action>;
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame>;
+    /// Renders frames with an optional purely visual per-pane camera override
+    /// applied before scenario culling, starfield projection, and minimap
+    /// footprints.
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self.render_frames(viewport);
+        if let Some(transform) = camera_override {
+            apply_camera_override_to_frames(&mut frames, viewport, self.frame_layout(), transform);
+        }
+        frames
+    }
     /// Opt-in allocation reuse, with exactly the ordinary owned frame contents.
     /// None leaves this adapter on its existing producer and avoids recycling.
     fn render_frames_pooled(
