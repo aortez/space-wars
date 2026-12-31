@@ -1631,7 +1631,7 @@ fn validate_clock_trigger(
             if clock.spider.is_some() {
                 "A spider is visiting; wait for departure"
             } else {
-                "The spider waits for the duck, crow or event to finish"
+                "The spider waits for the visitor or event to finish"
             },
         ))
     } else if clock
@@ -1677,10 +1677,12 @@ fn validate_clock_trigger(
         };
         Some((ControlFailureCode::ActionUnavailable, notice))
     } else if !clock.can_trigger
-        && !(request.event == engine_common::ClockEventKind::Crow
-            || (request.event == engine_common::ClockEventKind::Duck
-                && clock.lifecycle == "cooldown"
-                && clock.event_kind.is_none()))
+        && !(matches!(
+            request.event,
+            engine_common::ClockEventKind::Crow | engine_common::ClockEventKind::Spider
+        ) || (request.event == engine_common::ClockEventKind::Duck
+            && clock.lifecycle == "cooldown"
+            && clock.event_kind.is_none()))
     {
         Some((
             ControlFailureCode::ActionUnavailable,
@@ -2627,18 +2629,29 @@ mod tests {
                 assert!(failure.message.contains("dismiss the duck"));
                 assert_eq!(failure.current_clock_state, Some(clock.clone()));
             } else if entry.blocked_by_spider {
-                // The spider waits for the player's duck; none is visiting.
-                assert_eq!(event, ClockEventKind::Spider);
+                // Spider waits only for incompatible active events, not ducks or crows.
                 let failure = result.unwrap_err();
                 assert_eq!(failure.code, ControlFailureCode::ActionUnavailable);
                 assert_eq!(
                     failure.message,
-                    "The spider waits for the duck, crow or event to finish"
+                    "The spider waits for the visitor or event to finish"
                 );
             } else {
                 result.unwrap();
             }
         }
+        // Duck-first staging leaves Clock in the 120-tick post-admission
+        // cooldown (`can_trigger == false`); Spider must still validate cleanly.
+        let mut cooldown_clock = clock.clone();
+        cooldown_clock.lifecycle = "cooldown".into();
+        cooldown_clock.can_trigger = false;
+        cooldown_clock.event_kind = None;
+        validate_clock_trigger(
+            &ClockTriggerRequest::new(&cooldown_clock, ClockEventKind::Spider),
+            &ui,
+            &cooldown_clock,
+        )
+        .unwrap();
         scenario.step(
             &[ClockAction::preview_event(ClockEventKind::Crow)],
             Duration::ZERO,

@@ -497,12 +497,30 @@ impl Crow {
         nearby: bool,
         environment: Environment<'_>,
     ) -> Option<Perch> {
+        self.choose_filtered(candidates, nearby, environment, true)
+            .or_else(|| {
+                environment
+                    .spider
+                    .is_some()
+                    .then(|| self.choose_filtered(candidates, nearby, environment, false))
+                    .flatten()
+            })
+    }
+
+    fn choose_filtered(
+        &mut self,
+        candidates: &[Option<Perch>; PERCH_COLUMNS],
+        nearby: bool,
+        environment: Environment<'_>,
+        avoid_spider: bool,
+    ) -> Option<Perch> {
         let mut count = 0;
         let mut selected = None;
         for candidate in candidates.iter().flatten().copied() {
             if self.target.and_then(Target::key) == Some(candidate.key)
                 || environment.claimed.crowds(candidate.feet, self.layout)
                 || environment.wet_feet(candidate.feet, self.layout, self.water_tolerance)
+                || (avoid_spider && environment.spider_crowds(candidate.feet, self.layout))
             {
                 continue;
             }
@@ -789,21 +807,26 @@ impl Crow {
         }
         let nearby = matches!(self.target, Some(Target::Ground(_)))
             .then(|| {
-                candidates
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .filter(|p| {
-                        !environment.claimed.crowds(p.feet, self.layout)
-                            && !environment.wet_feet(p.feet, self.layout, self.water_tolerance)
-                    })
-                    .min_by(|a, b| {
-                        let cost = |p: Perch| {
-                            (p.feet.x - self.position.x).abs()
-                                + (Self::cruise_height(self.layout) - p.feet.y).abs() * 2.0
-                        };
-                        cost(*a).total_cmp(&cost(*b))
-                    })
+                let pick = |avoid_spider: bool| {
+                    candidates
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .filter(|p| {
+                            !environment.claimed.crowds(p.feet, self.layout)
+                                && !environment.wet_feet(p.feet, self.layout, self.water_tolerance)
+                                && (!avoid_spider
+                                    || !environment.spider_crowds(p.feet, self.layout))
+                        })
+                        .min_by(|a, b| {
+                            let cost = |p: Perch| {
+                                (p.feet.x - self.position.x).abs()
+                                    + (Self::cruise_height(self.layout) - p.feet.y).abs() * 2.0
+                            };
+                            cost(*a).total_cmp(&cost(*b))
+                        })
+                };
+                pick(true).or_else(|| environment.spider.is_some().then(|| pick(false)).flatten())
             })
             .flatten();
         if let Some(target) = nearby.or_else(|| self.choose(candidates, false, environment)) {
@@ -900,7 +923,10 @@ impl Crow {
         if let Some(target) = spots
             .into_iter()
             .flatten()
-            .filter(|spot| !environment.claimed.crowds(*spot, self.layout))
+            .filter(|spot| {
+                !environment.claimed.crowds(*spot, self.layout)
+                    && !environment.spider_crowds(*spot, self.layout)
+            })
             .min_by(|a, b| {
                 (a.x - self.position.x)
                     .abs()
@@ -1067,7 +1093,11 @@ impl Crow {
             || !supported
             || (falling_bodies && !self.on_spot());
         if matches!(self.phase, Phase::Perched | Phase::Pecking)
-            && (slipped || self.knocked_off(footing))
+            && (slipped
+                || self.knocked_off(footing)
+                || (!held_on_stage
+                    && self.directed_mode.is_none()
+                    && environment.spider_too_close(self.position, self.layout)))
         {
             self.escape(
                 &perches_with_standing(self.layout, segments, event, standing),
@@ -1084,6 +1114,10 @@ impl Crow {
             if held_on_stage {
                 if let Some(facing_right) = self.directed_face {
                     self.facing_right = facing_right;
+                } else if let Some(facing_right) =
+                    environment.spider_watch_facing(self.position, self.layout)
+                {
+                    self.facing_right = facing_right;
                 }
                 if self.apply_directed_landed_emote() {
                     return CrowStepOutcome::Active;
@@ -1093,6 +1127,10 @@ impl Crow {
                 }
                 self.stand();
                 return CrowStepOutcome::Active;
+            }
+            if let Some(facing_right) = environment.spider_watch_facing(self.position, self.layout)
+            {
+                self.facing_right = facing_right;
             }
             if self.phase_tick >= self.duration {
                 // A ground or treetop excursion ends the visit.
@@ -1106,6 +1144,10 @@ impl Crow {
             if held_on_stage {
                 if let Some(facing_right) = self.directed_face {
                     self.facing_right = facing_right;
+                } else if let Some(facing_right) =
+                    environment.spider_watch_facing(self.position, self.layout)
+                {
+                    self.facing_right = facing_right;
                 }
                 if self.apply_directed_landed_emote() {
                     return CrowStepOutcome::Active;
@@ -1116,6 +1158,10 @@ impl Crow {
                 self.stand();
                 return CrowStepOutcome::Active;
             }
+            if let Some(facing_right) = environment.spider_watch_facing(self.position, self.layout)
+            {
+                self.facing_right = facing_right;
+            }
             // Consider one excursion from the face after a short look around,
             // before spending the visit's time budget on additional hops.
             if self.phase_tick >= EXCURSION_LOOK_TICKS
@@ -1125,11 +1171,25 @@ impl Crow {
             }
             if self.phase_tick >= self.duration {
                 let candidates = perches_with_standing(self.layout, segments, event, standing);
-                if let Some(target) = self.choose(&candidates, true, environment) {
+                if let Some(target) = self.choose_filtered(&candidates, true, environment, true) {
                     self.hops += 1;
                     self.travel(Target::Digit(target), Phase::Hopping);
                     self.hop();
-                } else if let Some(target) = self.choose(&candidates, false, environment) {
+                } else if let Some(target) =
+                    self.choose_filtered(&candidates, false, environment, true)
+                {
+                    self.travel(Target::Digit(target), Phase::Flying);
+                } else if environment.spider.is_some()
+                    && let Some(target) =
+                        self.choose_filtered(&candidates, true, environment, false)
+                {
+                    self.hops += 1;
+                    self.travel(Target::Digit(target), Phase::Hopping);
+                    self.hop();
+                } else if environment.spider.is_some()
+                    && let Some(target) =
+                        self.choose_filtered(&candidates, false, environment, false)
+                {
                     self.travel(Target::Digit(target), Phase::Flying);
                 } else if self.crowded_out(&candidates, environment) {
                     // Every other perch is in the room of another crow of
@@ -1486,6 +1546,7 @@ impl CrowVisit {
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
         standing: Option<[Option<crate::fonts::CellMask>; DIGIT_SLOT_COUNT]>,
+        spider: Option<Vec2>,
     ) -> Self {
         assert!(
             (1..=MAX_CROWS).contains(&size),
@@ -1497,6 +1558,7 @@ impl CrowVisit {
         for member in 0..size {
             let environment = Environment {
                 claimed: Claimed::by_others(&crows, member),
+                spider,
                 ..Environment::default()
             };
             let crow = Crow::new(

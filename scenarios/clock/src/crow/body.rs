@@ -212,7 +212,7 @@ impl Default for Perches {
     fn default() -> Self {
         Self {
             placed: [None; PERCH_COLUMNS],
-            groups: [CollisionGroups::ALL; PERCH_COLUMNS],
+            groups: [crate::arena::CROW_PERCH_ALL; PERCH_COLUMNS],
         }
     }
 }
@@ -267,6 +267,7 @@ impl Perches {
                     let mut cell = ColliderSpec::cuboid(collider, half, half);
                     cell.friction = PERCH_FRICTION;
                     cell.restitution = 0.0;
+                    cell.collision_groups = crate::arena::CROW_PERCH_ALL;
                     assert!(world.insert_body(
                         BodyId::new(entity, BodyRole::PRIMARY),
                         BodySpec {
@@ -277,15 +278,15 @@ impl Perches {
                         &[cell],
                     ));
                     *placed = Some(*perch);
-                    *groups = CollisionGroups::ALL;
+                    *groups = crate::arena::CROW_PERCH_ALL;
                 }
             }
             if let Some(perch) = placed {
                 let held = crows_holding_perch(crows, perch.feet, layout);
                 let meets = if held == present {
-                    CollisionGroups::ALL
+                    crate::arena::CROW_PERCH_ALL
                 } else {
-                    crate::arena::holding(held)
+                    crate::arena::crow_perch(held)
                 };
                 if meets != *groups {
                     assert!(
@@ -305,7 +306,7 @@ impl Perches {
             if placed.take().is_some() {
                 world.remove_entity(perch_entity(column));
             }
-            self.groups[column] = CollisionGroups::ALL;
+            self.groups[column] = crate::arena::CROW_PERCH_ALL;
         }
     }
 

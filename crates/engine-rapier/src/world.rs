@@ -2147,10 +2147,21 @@ impl PhysicsWorld {
         self.bodies[index].solid_radius = Some(radius);
     }
 
+    #[cfg(test)]
     pub(crate) fn solid_body_motions(
         &self,
         excluded_entity: PhysicsId,
     ) -> impl Iterator<Item = (BodyMotionRecord, f32, bool)> + '_ {
+        self.solid_body_motions_filtered(excluded_entity, CollisionGroups::ALL)
+    }
+
+    pub(crate) fn solid_body_motions_filtered(
+        &self,
+        excluded_entity: PhysicsId,
+        groups: CollisionGroups,
+    ) -> impl Iterator<Item = (BodyMotionRecord, f32, bool)> + '_ {
+        let all = groups == CollisionGroups::ALL;
+        let filter = groups.to_rapier();
         self.bodies.iter().filter_map(move |entry| {
             if entry.id.entity == excluded_entity {
                 return None;
@@ -2159,9 +2170,59 @@ impl PhysicsWorld {
             if !body.is_enabled() {
                 return None;
             }
-            let radius = match entry.solid_radius {
-                Some(cached) => cached?,
-                None => self.compute_solid_radius(body)?,
+            let radius = if all {
+                match entry.solid_radius {
+                    Some(cached) => cached?,
+                    None => self.compute_solid_radius(body)?,
+                }
+            } else {
+                let mut any_match = false;
+                let mut any_skip = false;
+                for handle in body.colliders() {
+                    let Some(collider) = self.raw.colliders.get(*handle) else {
+                        continue;
+                    };
+                    if !collider.is_enabled() || collider.is_sensor() {
+                        continue;
+                    }
+                    if collider.collision_groups().test(filter) {
+                        any_match = true;
+                    } else {
+                        any_skip = true;
+                    }
+                }
+                if !any_match {
+                    return None;
+                }
+                if !any_skip {
+                    match entry.solid_radius {
+                        Some(cached) => cached?,
+                        None => self.compute_solid_radius(body)?,
+                    }
+                } else {
+                    body.colliders()
+                        .iter()
+                        .filter_map(|handle| self.raw.colliders.get(*handle))
+                        .filter(|collider| {
+                            collider.is_enabled()
+                                && !collider.is_sensor()
+                                && collider.collision_groups().test(filter)
+                        })
+                        .map(|collider| {
+                            let pose = collider.position_wrt_parent().copied().unwrap_or_default();
+                            if pose.translation.x == 0.0 && pose.translation.y == 0.0 {
+                                if let Some(cuboid) = collider.shape().as_cuboid() {
+                                    return cuboid.half_extents.length();
+                                }
+                                if let Some(ball) = collider.shape().as_ball() {
+                                    return ball.radius;
+                                }
+                            }
+                            let sphere = collider.shape().compute_bounding_sphere(&pose);
+                            sphere.center.length() + sphere.radius
+                        })
+                        .reduce(f32::max)?
+                }
             };
             Some((
                 BodyMotionRecord {

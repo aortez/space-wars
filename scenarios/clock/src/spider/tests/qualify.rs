@@ -288,10 +288,9 @@ fn a_visit_makes_the_run_its_world_and_a_refused_one_changes_nothing() {
     assert_eq!(state.arena_accounting().worlds, 1);
     gone(&state, 0);
 
-    // Two fixtures and a duck's visit leave the spider no room, which the
-    // catalog reports as a capacity refusal; a preview meanwhile is turned
-    // away by the visitor rule before the arena is asked, and changes
-    // nothing: the visit goes on.
+    // Two fixtures and a duck's visit leave the spider no room: the catalog
+    // reports a capacity refusal and a preview is turned away by the arena
+    // without disturbing the duck or existing residents.
     let mut config = config(ASPECT, ClockFont::Classic, FixtureStart::TwoOwners);
     config.events = ClockEvents::default();
     let mut state = ClockScenario::init(config, 7);
@@ -303,11 +302,12 @@ fn a_visit_makes_the_run_its_world_and_a_refused_one_changes_nothing() {
     tick(&mut state, &[]);
     assert!(state.duck_state().is_some());
     let before = (
-        state.arena_state(),
+        state.arena_state().claims,
         state.duck_state(),
         state.body_count(),
         state.event_id(),
     );
+    let refused_before = state.arena_accounting().refused;
     assert_eq!(
         state.event_blocked_by_arena(ClockEventKind::Spider),
         Some(crate::arena::Unavailable::Capacity)
@@ -317,7 +317,7 @@ fn a_visit_makes_the_run_its_world_and_a_refused_one_changes_nothing() {
     assert_eq!(state.spider_accounting().admitted, 0);
     assert_eq!(
         (
-            state.arena_state(),
+            state.arena_state().claims,
             state.duck_state(),
             state.body_count(),
             state.event_id(),
@@ -327,12 +327,12 @@ fn a_visit_makes_the_run_its_world_and_a_refused_one_changes_nothing() {
     );
     assert_eq!(
         state.event_notice.unwrap().0,
-        "The spider waits for the visitor or event to finish"
+        crate::arena::Unavailable::Capacity.notice()
     );
     assert_eq!(
         state.arena_accounting().refused,
-        0,
-        "the arena was not asked"
+        refused_before + 1,
+        "the arena refused the spider cleanly"
     );
 }
 

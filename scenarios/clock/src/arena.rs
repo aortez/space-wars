@@ -615,15 +615,27 @@ pub(crate) const fn crow(member: usize) -> CollisionGroups {
 }
 
 /// A player- or brain-controlled Joust crow: shares crow 0's bird group and
-/// also includes bit 0 so the room's frame rails and solid digit face bound it
-/// cleanly inside the Clock.
+/// includes bit 0 so solid digits (`CROW_DIGITS`) bound it cleanly inside the
+/// Clock, while filtering out `SPIDER_SURFACE` so Joust crows never double-hit
+/// the spider's digit proxies or frame rails when a spider visits.
 pub(crate) const JOUST_CROW: CollisionGroups =
-    CollisionGroups::new(FIRST_CROW | 1, !BIRDS | FIRST_CROW);
+    CollisionGroups::new(FIRST_CROW | 1, (!BIRDS | FIRST_CROW) & !SPIDER_SURFACE);
 
 /// What meets everything but the birds, except the crows whose groups are in
 /// `crows`: a perch that holds only those crows.
 pub(crate) const fn holding(crows: u32) -> CollisionGroups {
     CollisionGroups::new(u32::MAX, !BIRDS | crows)
+}
+
+/// Collision groups for a scripted crow perch when it holds every crow in the
+/// visit: excludes the spider body so the spider holds its own `SPIDER_SURFACES`
+/// digit proxy without colliding with a duplicate perch collider at the same cell.
+pub(crate) const CROW_PERCH_ALL: CollisionGroups = CollisionGroups::new(u32::MAX, !SPIDER_BODY);
+
+/// Collision groups for a scripted crow perch holding only the crows in `crows`,
+/// while remaining invisible to the spider body.
+pub(crate) const fn crow_perch(crows: u32) -> CollisionGroups {
+    CollisionGroups::new(u32::MAX, (!BIRDS | crows) & !SPIDER_BODY)
 }
 
 /// What stands for the edges of the view: the walls at its sides and the
@@ -636,15 +648,42 @@ pub(crate) const FRAME: CollisionGroups = CollisionGroups::new(u32::MAX, !BIRDS)
 /// tiers without obstructing duck clearance casts.
 pub(crate) const SNOW_CATCH: u32 = 1 << 14;
 
+/// Collision group bit reserved for the spider's room frame (`SPIDER_FRAME`)
+/// and digit-cell proxies (`SPIDER_SURFACES`) so the duck can enter and exit
+/// through its side doors and traverse courses without colliding with
+/// spider-only digit surfaces, while the spider's dynamic body itself still
+/// collides with both the duck and crows.
+pub(crate) const SPIDER_SURFACE: u32 = 1 << 15;
+
+/// Collision group bit for the spider's dynamic body so overlapping duck edge
+/// walls (`ENTRANCE_WALL`/`FAR_WALL`) and scripted crow perches (`CROW_PERCHES`)
+/// ignore the spider and let it hold its own `SPIDER_FRAME` and `SPIDER_SURFACES`.
+pub(crate) const SPIDER_BODY: u32 = 1 << 16;
+
+/// Collision groups for the spider's dynamic body and silk/grip queries.
+pub(crate) const SPIDER_COLLISION: CollisionGroups = CollisionGroups::new(SPIDER_BODY, u32::MAX);
+
+/// Collision groups for the spider's frame rails/ceiling/beam and digit-cell
+/// proxies: transparent to scripted crows (`!BIRDS`) and to the duck body,
+/// duck clearance casts, and Joust crows (`!SPIDER_SURFACE`), while remaining
+/// solid to the spider, stranded spaceling, evergreen wood, and fixtures.
+pub(crate) const SPIDER_SURFACE_COLLISION: CollisionGroups =
+    CollisionGroups::new(SPIDER_SURFACE, !BIRDS);
+
+/// Collision groups for the duck's dynamic hull: collides with every ordinary
+/// body (including the spider body and crows) while passing through the
+/// spider's frame rails and digit-cell proxies.
+pub(crate) const DUCK_COLLISION: CollisionGroups = CollisionGroups::new(u32::MAX, !SPIDER_SURFACE);
+
 /// Collision groups for snow-only catchers: visible to snow/snowman bodies and
 /// default `CollisionGroups::ALL` colliders, excluded from `DUCK_CLEARANCE_GROUPS`.
 pub(crate) const SNOW_CATCH_COLLISION: CollisionGroups = CollisionGroups::new(SNOW_CATCH, u32::MAX);
 
 /// Collision filter for duck ledge and clearance queries: sees all solid
 /// terrain, walls, flaps, and solid snowman tiers, while ignoring snow-only
-/// catchers that cannot physically push or support a duck.
+/// catchers and spider-only frame/digit proxies that cannot push a duck.
 pub(crate) const DUCK_CLEARANCE_GROUPS: CollisionGroups =
-    CollisionGroups::new(u32::MAX, !SNOW_CATCH);
+    CollisionGroups::new(u32::MAX, !(SNOW_CATCH | SPIDER_SURFACE));
 
 /// Exchange a closed bank for its drain panels, or back again. The
 /// house pegs stay with the ground while there is still a bearing face.

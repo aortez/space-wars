@@ -10,10 +10,10 @@
 //! other cell, by the cells' drawn boxes. The arena's own ray has the last
 //! word, and a shot that still fails is tried again elsewhere.
 //!
-//! The visit is solo. Only Digit Slide and Color Cycle stay live beside it;
-//! every other event waits for it, and it waits for ducks, crows and any
-//! event it does not keep live. A kind this module has not been told about
-//! does not compile, so a new event declares its compatibility here.
+//! The spider shares the arena with ducks, crows, Digit Slide, and Color Cycle;
+//! events that reshape or replace the face or bring incompatible actors wait for
+//! it, and it waits for them. A kind this module has not been told about does
+//! not compile, so a new event declares its compatibility here.
 
 use engine_common::{
     ClockEventKind, ClockSpiderFramePart, ClockSpiderHold, ClockSpiderMode, ClockSpiderPhase,
@@ -70,16 +70,40 @@ const MAX_SWINGS: u32 = 2;
 /// The most marks a shot is tried at before the plan changes.
 const MAX_RETRIES: u32 = 4;
 
-/// Whether `kind` may run beside a spider's visit. The time's own transition
-/// and a change of colour keep the digits where they are; everything else
-/// moves the face, changes the arena or brings another animal.
+/// Whether `kind` may run beside a spider's visit. Digit Slide and Color Cycle
+/// keep the room's layout compatible, and ducks and crows share the arena with
+/// the spider; everything else moves the face incompatibly or claims the room.
 pub(crate) fn compatible_event(kind: ClockEventKind) -> bool {
     use ClockEventKind::*;
     match kind {
-        DigitSlide | ColorCycle => true,
-        Falling | Meltdown | Duck | Marquee | Rain | Crow | Explosion | Aquarium | CellSwap
-        | Grass | SlotMachine | Spider | Coins | Tanks | Chess | Snow | Evergreen | Cocoa
-        | Life | Santa | NewYear | CountingSheep | Calendar | NightSky => false,
+        DigitSlide | ColorCycle | Duck | Crow => true,
+        Falling | Meltdown | Marquee | Rain | Explosion | Aquarium | CellSwap | Grass
+        | SlotMachine | Spider | Coins | Tanks | Chess | Snow | Evergreen | Cocoa | Life
+        | Santa | NewYear | CountingSheep | Calendar | NightSky => false,
+    }
+}
+
+/// Live body centers of companion visitors (duck and crows) sharing the arena
+/// with the spider, plus whether a duck course is present so course-obstacle
+/// recovery only engages alongside duck terrain and solo visits stay untouched.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Surroundings {
+    pub actors: [Option<Vec2>; 1 + crate::crow::MAX_CROWS],
+    pub duck_course: bool,
+}
+
+impl Surroundings {
+    fn nearest(&self, from: Vec2, within: f32) -> Option<Vec2> {
+        let limit_sq = within * within;
+        self.actors
+            .into_iter()
+            .flatten()
+            .filter_map(|at| {
+                let d2 = (from - at).length_squared();
+                (d2 <= limit_sq).then_some((d2, at))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, at)| at)
     }
 }
 
@@ -225,6 +249,41 @@ pub(crate) struct SpiderVisit {
     /// The crawl's direction and how long it goes on.
     direction: f32,
     crawl_until: u64,
+    /// Age tick before which a digit-crawl skitter reversal won't re-trigger.
+    evade_until: u64,
+    /// Consecutive ticks spent reeling up a line anchored to a higher Duck
+    /// course platform (`Hold::Floor`), starting height, and stall cooldown.
+    platform_climb_ticks: u64,
+    platform_climb_start_y: f32,
+    platform_climb_cooldown_until: u64,
+    /// Brief commitment onto a platform/hurdle top after rounding its side.
+    floor_round_until: u64,
+    floor_round_dir: f32,
+    /// Bounded horizontal floor evasion state so a stationary duck cannot trap
+    /// the spider in an oscillation loop.
+    floor_evade_until: u64,
+    floor_evade_cooldown_until: u64,
+    floor_evade_dir: f32,
+    /// Anchor position and age for detecting a stalled floor/platform crawl,
+    /// plus retry index for alternate ascent shots.
+    floor_stall_pos: Vec2,
+    floor_stall_since: u64,
+    floor_shot_retries: u32,
+    /// Stall tracker for reeling on a digit line (e.g. wedged under a Duck
+    /// overhang or stuck at `min_line` beside a Duck platform), for crawling a
+    /// digit blocked by a Duck platform, and for resting on a foreign body.
+    line_stall_ticks: u64,
+    digit_stall_pos: Vec2,
+    digit_stall_since: u64,
+    digit_stalls: u8,
+    exit_drop_until: u64,
+    avoid_slot: Option<u8>,
+    free_stall_pos: Vec2,
+    free_stall_since: u64,
+    /// Latched once a duck visit shares the arena during this visit so
+    /// course-obstacle recovery/exit fallbacks only activate alongside duck
+    /// terrain and leave solo spider visits bit-for-bit unchanged.
+    duck_course: bool,
     /// Set while a recovery began with the spider all but on what it was
     /// climbing to, and while it has landed on the floor in this one.
     catching: bool,
@@ -269,6 +328,27 @@ impl SpiderVisit {
             retries: 0,
             direction: 1.0,
             crawl_until: 0,
+            evade_until: 0,
+            platform_climb_ticks: 0,
+            platform_climb_start_y: 0.0,
+            platform_climb_cooldown_until: 0,
+            floor_round_until: 0,
+            floor_round_dir: 1.0,
+            floor_evade_until: 0,
+            floor_evade_cooldown_until: 0,
+            floor_evade_dir: 1.0,
+            floor_stall_pos: Vec2::ZERO,
+            floor_stall_since: 0,
+            floor_shot_retries: 0,
+            line_stall_ticks: 0,
+            digit_stall_pos: Vec2::ZERO,
+            digit_stall_since: 0,
+            digit_stalls: 0,
+            exit_drop_until: 0,
+            avoid_slot: None,
+            free_stall_pos: Vec2::ZERO,
+            free_stall_since: 0,
+            duck_course: false,
             catching: false,
             landed: false,
             climbs: 0,
@@ -299,6 +379,19 @@ impl SpiderVisit {
         self.landed = false;
         self.catch_all = false;
         self.flipped = false;
+        self.platform_climb_ticks = 0;
+        self.floor_round_until = 0;
+        self.floor_evade_until = 0;
+        self.floor_stall_since = self.age;
+        self.floor_shot_retries = 0;
+        self.line_stall_ticks = 0;
+        self.digit_stall_since = self.age;
+        self.digit_stalls = 0;
+        self.exit_drop_until = 0;
+        if phase != ClockSpiderPhase::Leaving {
+            self.avoid_slot = None;
+        }
+        self.free_stall_since = self.age;
     }
 
     /// The ticks at this display's pace of what takes `ticks` on the cabinet.
@@ -468,26 +561,172 @@ impl SpiderVisit {
         marks
     }
 
-    /// The mark to climb a digit by from the floor: the middle of the bottom
-    /// of the lowest cell of the slot nearest `from`, the two by the hatch
-    /// preferred.
-    fn floor_mark(boxes: &[CellBox], from: Vec2, pitch: f32) -> Option<Target> {
-        (0..4u8)
-            .filter_map(|slot| {
-                let lowest = boxes
-                    .iter()
-                    .filter(|b| b.slot == slot)
-                    .min_by(|a, b| a.lo.y.total_cmp(&b.lo.y))?;
-                let point = Vec2::new(lowest.center().x, lowest.lo.y);
-                let detour = if slot == 1 || slot == 2 {
-                    0.0
-                } else {
-                    4.0 * pitch
-                };
-                Some(((point.x - from.x).abs() + detour, Target { slot, point }))
+    /// The mark to climb a digit by from the floor or an elevated course
+    /// surface: the middle of the bottom of the lowest cell strictly above
+    /// `from` in the nearest slot, preferring the two hatch slots and avoiding
+    /// slots crowded by a nearby actor or previously pinched by a course slab.
+    fn ascent_mark(
+        boxes: &[CellBox],
+        from: Vec2,
+        pitch: f32,
+        radius: f32,
+        surroundings: Surroundings,
+        avoid_slot: Option<u8>,
+    ) -> Option<Target> {
+        let pick = |avoid_actors: bool, only_above: bool, skip_pinched: bool| {
+            (0..4u8)
+                .filter(|&slot| !skip_pinched || Some(slot) != avoid_slot)
+                .filter_map(|slot| {
+                    let lowest = boxes
+                        .iter()
+                        .filter(|b| b.slot == slot && (!only_above || b.lo.y > from.y + radius))
+                        .min_by(|a, b| a.lo.y.total_cmp(&b.lo.y))?;
+                    let point = Vec2::new(lowest.center().x, lowest.lo.y);
+                    if avoid_actors
+                        && surroundings.actors.into_iter().flatten().any(|actor| {
+                            (point.x - actor.x).abs() < 4.8 * radius
+                                && (from.y - actor.y).abs() < 4.5 * radius
+                        })
+                    {
+                        return None;
+                    }
+                    let detour = if slot == 1 || slot == 2 {
+                        0.0
+                    } else {
+                        4.0 * pitch
+                    };
+                    Some(((point.x - from.x).abs() + detour, Target { slot, point }))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, target)| target)
+        };
+        pick(true, true, true)
+            .or_else(|| pick(false, true, true))
+            .or_else(|| pick(true, false, true))
+            .or_else(|| pick(true, true, false))
+            .or_else(|| pick(false, true, false))
+            .or_else(|| pick(true, false, false))
+    }
+
+    /// Clear diagonal silk targets from an elevated or stalled floor/course
+    /// position across all four digit slots, nearest first (deprioritizing any
+    /// slot pinched by an intersecting course slab).
+    fn course_digit_marks(
+        &self,
+        boxes: &[CellBox],
+        from: Vec2,
+        radius: f32,
+        avoid_slot: Option<u8>,
+    ) -> Vec<Target> {
+        let mut marks = Vec::new();
+        for slot in [1u8, 2, 0, 3] {
+            marks.extend(self.underside_marks(boxes, slot, from, radius));
+            marks.extend(self.side_marks(boxes, slot, from, radius));
+        }
+        marks.sort_by(|a, b| {
+            let a_avoid = Some(a.slot) == avoid_slot;
+            let b_avoid = Some(b.slot) == avoid_slot;
+            a_avoid.cmp(&b_avoid).then_with(|| {
+                a.point
+                    .distance_to(from)
+                    .total_cmp(&b.point.distance_to(from))
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, target)| target)
+        });
+        marks
+    }
+
+    /// Continues reeling up a silk line tied to a higher Duck course platform
+    /// (`Hold::Floor`) across loss of foot support until the spider reaches the
+    /// platform or stalls and cuts free.
+    fn climbing_platform(&mut self, state: &SpiderFixtureState) -> Option<SpiderIntent> {
+        let line = state.spider.line?;
+        let r = state.spider.radius;
+        let pos = state.spider.position;
+        if !matches!(state.anchor, Some(Hold::Floor))
+            || line.anchor.y <= pos.y + 2.0 * r
+            || self.age < self.platform_climb_cooldown_until
+        {
+            self.platform_climb_ticks = 0;
+            return None;
+        }
+        if self.platform_climb_ticks == 0 {
+            self.platform_climb_start_y = pos.y;
+            self.climb_from = pos;
+        }
+        self.platform_climb_ticks += 1;
+        if self.platform_climb_ticks > self.ticks(150)
+            && pos.y < self.platform_climb_start_y + 1.5 * r
+        {
+            self.platform_climb_ticks = 0;
+            self.platform_climb_cooldown_until = self.age + self.ticks(90);
+            return Some(SpiderIntent {
+                cut: true,
+                grip: true,
+                ..SpiderIntent::default()
+            });
+        }
+        Some(self.climbing(line, pos, r))
+    }
+
+    /// Escapes when the spider is stalled with `support == None` and
+    /// `line == None` (for instance, resting atop a stationary duck or wedged
+    /// between a foreign obstacle and a course surface) by shooting silk up to
+    /// a digit or clear ceiling.
+    fn escape_stalled_free(
+        &mut self,
+        state: &SpiderFixtureState,
+        published: &[DigitSurface],
+        leaving: bool,
+    ) -> Option<SpiderIntent> {
+        let pos = state.spider.position;
+        let r = state.spider.radius;
+        if state.support.is_some() || state.spider.line.is_some() || state.spider.shot.is_some() {
+            self.free_stall_pos = pos;
+            self.free_stall_since = self.age;
+            return None;
+        }
+        // Catch a silk lifeline before falling through a pit in a Duck course.
+        if pos.y < self.layout.floor_y + 3.0 * r && state.spider.velocity.y < -2.0 {
+            return Some(SpiderIntent {
+                shoot: Some(Vec2::Y),
+                grip: true,
+                ..SpiderIntent::default()
+            });
+        }
+        if pos.distance_to(self.free_stall_pos) > 1.5 * r {
+            self.free_stall_pos = pos;
+            self.free_stall_since = self.age;
+            return None;
+        }
+        if self.age < self.free_stall_since + self.ticks(45) {
+            return None;
+        }
+        self.free_stall_since = self.age;
+        let boxes = Self::boxes(published);
+        let limit = self.layout.canopy_y - pos.y;
+        let overhead_digit = Self::above(&boxes, pos, None, limit, r);
+        let avoid = leaving.then_some(self.avoid_slot).flatten();
+        let overhead_usable = overhead_digit.is_some_and(|b| Some(b.slot) != avoid);
+        let aim = if overhead_usable
+            || (leaving && overhead_digit.is_none() && self.climb_leads_up(&boxes, state))
+        {
+            Vec2::Y
+        } else {
+            let marks = self.course_digit_marks(&boxes, pos, r, avoid);
+            if let Some(mark) = marks.get(self.floor_shot_retries as usize).copied() {
+                self.slot = mark.slot;
+                self.floor_shot_retries += 1;
+                mark.point - pos
+            } else {
+                self.floor_shot_retries = 0;
+                Vec2::Y
+            }
+        };
+        Some(SpiderIntent {
+            shoot: Some(aim),
+            grip: true,
+            ..SpiderIntent::default()
+        })
     }
 
     /// The shot up from where the spider holds on: straight up from a top
@@ -628,9 +867,11 @@ impl SpiderVisit {
         &mut self,
         state: &SpiderFixtureState,
         published: &[DigitSurface],
+        surroundings: Surroundings,
     ) -> SpiderIntent {
         self.age += 1;
         self.phase_tick += 1;
+        self.duck_course |= surroundings.duck_course;
         if self.failed_exit {
             // Reported for one tick where it stands, and then taken away.
             self.done = true;
@@ -644,18 +885,18 @@ impl SpiderVisit {
             self.leave(state);
         }
         match self.phase {
-            ClockSpiderPhase::Descending => self.descend(state),
+            ClockSpiderPhase::Descending => self.descend(state, surroundings),
             ClockSpiderPhase::Crossing => self.cross(state, published),
             ClockSpiderPhase::Climbing => self.climb(state),
-            ClockSpiderPhase::Crawling => self.crawl(state, published),
-            ClockSpiderPhase::Swinging => self.swing(state),
-            ClockSpiderPhase::Recovering => self.recover(state, published),
-            ClockSpiderPhase::Leaving => self.exit_step(state, published),
+            ClockSpiderPhase::Crawling => self.crawl(state, published, surroundings),
+            ClockSpiderPhase::Swinging => self.swing(state, surroundings),
+            ClockSpiderPhase::Recovering => self.recover(state, published, surroundings),
+            ClockSpiderPhase::Leaving => self.exit_step(state, published, surroundings),
         }
     }
 
     /// Down from the beam on a line, to under the digits.
-    fn descend(&mut self, state: &SpiderFixtureState) -> SpiderIntent {
+    fn descend(&mut self, state: &SpiderFixtureState, surroundings: Surroundings) -> SpiderIntent {
         let idle = SpiderIntent::default();
         match self.phase_tick {
             // The room's solids reach the queries at the next step.
@@ -681,7 +922,13 @@ impl SpiderVisit {
                         ..idle
                     };
                 }
-                if state.spider.position.y <= self.drop_to
+                let radius = state.spider.radius;
+                let startled = state.spider.position.y < self.layout.canopy_y - 3.0 * radius
+                    && surroundings
+                        .nearest(state.spider.position, 3.5 * radius)
+                        .is_some();
+                if startled
+                    || state.spider.position.y <= self.drop_to
                     || self.phase_tick > self.ticks(STEP_LIMIT_TICKS)
                 {
                     self.enter(ClockSpiderPhase::Crossing);
@@ -822,7 +1069,12 @@ impl SpiderVisit {
 
     /// Along the digit for a while, upward where the way is clear, and then
     /// a swing, another crawl or a crossing.
-    fn crawl(&mut self, state: &SpiderFixtureState, published: &[DigitSurface]) -> SpiderIntent {
+    fn crawl(
+        &mut self,
+        state: &SpiderFixtureState,
+        published: &[DigitSurface],
+        surroundings: Surroundings,
+    ) -> SpiderIntent {
         let grip = SpiderIntent {
             grip: true,
             ..SpiderIntent::default()
@@ -849,6 +1101,18 @@ impl SpiderVisit {
             }
             self.enter(ClockSpiderPhase::Recovering);
             return grip;
+        }
+        if self.age >= self.evade_until
+            && let Some(actor) =
+                surroundings.nearest(state.spider.position, 3.2 * state.spider.radius)
+        {
+            let up = state.spider.up;
+            let tangent = Vec2::new(up.y, -up.x) * self.direction;
+            if (actor - state.spider.position).dot(tangent) > 0.0 {
+                self.direction = -self.direction;
+                self.evade_until = self.age + self.ticks(60);
+                self.crawl_until = self.crawl_until.max(self.phase_tick + self.ticks(45));
+            }
         }
         // A line from the climb that brought it here is in the way of a
         // crawl round a corner.
@@ -903,7 +1167,7 @@ impl SpiderVisit {
 
     /// A line tied at its feet, some of it let out, and a drop to hang and
     /// swing on it below the digit.
-    fn swing(&mut self, state: &SpiderFixtureState) -> SpiderIntent {
+    fn swing(&mut self, state: &SpiderFixtureState, surroundings: Surroundings) -> SpiderIntent {
         let idle = SpiderIntent::default();
         let grip = SpiderIntent { grip: true, ..idle };
         let letting_out = self.ticks(SLACK_TICKS) + 2;
@@ -959,7 +1223,10 @@ impl SpiderVisit {
         if self.phase_tick == letting_out + 1 {
             self.swings += 1;
         }
-        if self.phase_tick >= letting_out + self.ticks(SWING_TICKS) {
+        let startled = surroundings
+            .nearest(state.spider.position, 3.5 * state.spider.radius)
+            .is_some();
+        if startled || self.phase_tick >= letting_out + self.ticks(SWING_TICKS) {
             self.enter(ClockSpiderPhase::Climbing);
             self.climb_from = state.spider.position;
             return SpiderIntent { reel: 1.0, ..idle };
@@ -969,11 +1236,28 @@ impl SpiderVisit {
 
     /// After a fall or a lost line: catch what is there, and from the floor
     /// walk under the nearest digit and climb it on a line.
-    fn recover(&mut self, state: &SpiderFixtureState, published: &[DigitSurface]) -> SpiderIntent {
+    fn recover(
+        &mut self,
+        state: &SpiderFixtureState,
+        published: &[DigitSurface],
+        surroundings: Surroundings,
+    ) -> SpiderIntent {
+        self.recover_with_mode(state, published, surroundings, false)
+    }
+
+    fn recover_with_mode(
+        &mut self,
+        state: &SpiderFixtureState,
+        published: &[DigitSurface],
+        surroundings: Surroundings,
+        leaving: bool,
+    ) -> SpiderIntent {
         let idle = SpiderIntent::default();
         let grip = SpiderIntent { grip: true, ..idle };
-        if self.phase_tick == 1 {
+        if !leaving && self.phase_tick == 1 {
             self.recoveries += 1;
+            self.floor_stall_pos = state.spider.position;
+            self.floor_stall_since = self.age;
         }
         if Self::holds_digit(state) {
             if self.catching {
@@ -985,31 +1269,250 @@ impl SpiderVisit {
         if matches!(state.support, Some(Hold::Floor)) && !self.landed {
             self.landed = true;
             self.falls += 1;
+            self.floor_stall_pos = state.spider.position;
+            self.floor_stall_since = self.age;
+            self.floor_shot_retries = 0;
         }
         if state.spider.shot.is_some() {
             return grip;
         }
-        if self.phase_tick > 3 * self.ticks(STEP_LIMIT_TICKS) {
+        if !leaving && self.phase_tick > 3 * self.ticks(STEP_LIMIT_TICKS) {
             self.leave(state);
             return grip;
         }
+        if let Some(line) = state.spider.line
+            && Self::tied_to_digit(state)
+        {
+            self.platform_climb_ticks = 0;
+            let r = state.spider.radius;
+            if self.duck_course {
+                let slow = state.spider.velocity.length() < 0.25 * r * self.layout.room_pace();
+                if slow {
+                    self.line_stall_ticks += 1;
+                } else {
+                    self.line_stall_ticks = 0;
+                }
+                if self.line_stall_ticks > self.ticks(90) {
+                    self.line_stall_ticks = 0;
+                    self.floor_shot_retries += 1;
+                    return SpiderIntent { cut: true, ..grip };
+                }
+                if leaving {
+                    return self.climbing(line, state.spider.position, r);
+                }
+            }
+            self.enter(ClockSpiderPhase::Climbing);
+            self.climb_from = state.spider.position;
+            return SpiderIntent { reel: 1.0, ..idle };
+        }
+        self.line_stall_ticks = 0;
+        let ceiling_or_beam = [
+            FramePart::CeilingLeft,
+            FramePart::CeilingRight,
+            FramePart::Beam,
+        ];
+        if self.duck_course
+            && !leaving
+            && self.phase_tick > self.ticks(150)
+            && Self::tied_to(state, &ceiling_or_beam)
+        {
+            // A recovery shot that reached the ceiling or beam after stalling
+            // on a course is already on the exit line: climb it instead of
+            // dropping back to the floor.
+            self.leave(state);
+            return self.climbing(
+                state.spider.line.expect("a line"),
+                state.spider.position,
+                state.spider.radius,
+            );
+        }
+        // Keep reeling up a line anchored to an overhead Duck course platform
+        // even after releasing foot support on the floor below.
+        if self.duck_course
+            && let Some(intent) = self.climbing_platform(state)
+        {
+            return intent;
+        }
         match state.support {
             Some(Hold::Floor) => {
-                if Self::tied_to_digit(state) {
-                    self.enter(ClockSpiderPhase::Climbing);
-                    self.climb_from = state.spider.position;
-                    return SpiderIntent { reel: 1.0, ..idle };
-                }
-                // Under the nearest digit by its lowest cell, then straight up.
+                let r = state.spider.radius;
+                let pos = state.spider.position;
                 let boxes = Self::boxes(published);
+                let limit = self.layout.canopy_y - pos.y;
+                let avoid = (self.duck_course && leaving)
+                    .then_some(self.avoid_slot)
+                    .flatten();
+                if self.duck_course {
+                    // Track stalled progress on the floor or an elevated platform.
+                    if pos.distance_to(self.floor_stall_pos) > 2.5 * r {
+                        self.floor_stall_pos = pos;
+                        self.floor_stall_since = self.age;
+                        self.floor_shot_retries = 0;
+                    }
+                    let stalled = self.age >= self.floor_stall_since + self.ticks(110);
+                    // Commit briefly past a just-rounded corner or stall-escape
+                    // reversal before reconsidering vertical/horizontal direction.
+                    if self.age < self.floor_round_until {
+                        return SpiderIntent {
+                            crawl: self.floor_round_dir,
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
+                    // On the side or underside of a duck course obstacle/platform:
+                    // normally climb up onto its top and commit past the corner;
+                    // if leaving after already stalling on a pinched digit, drop
+                    // cleanly away from the obstacle onto a lower surface so we
+                    // can climb a clear digit instead; otherwise if stalled, fire
+                    // silk outward-and-upward away from the wall to break free.
+                    if state.spider.up.y <= 0.5 {
+                        if leaving
+                            && self.digit_stalls >= 1
+                            && pos.y > self.layout.floor_y + 4.0 * r
+                        {
+                            self.avoid_slot = Some(self.slot);
+                            self.digit_stalls = 0;
+                            self.floor_round_until = 0;
+                            self.exit_drop_until = self.age + self.ticks(40);
+                            self.floor_shot_retries = 0;
+                            return SpiderIntent {
+                                cut: state.spider.line.is_some(),
+                                ..idle
+                            };
+                        }
+                        let up_crawl = if state.spider.up.x.abs() > 0.3 {
+                            -state.spider.up.x.signum()
+                        } else {
+                            self.direction
+                        };
+                        if stalled {
+                            let out_x = if state.spider.up.x.abs() > 0.2 {
+                                state.spider.up.x.signum()
+                            } else if self.floor_shot_retries.is_multiple_of(2) {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            let angle_x = match self.floor_shot_retries % 3 {
+                                0 => out_x * 0.65,
+                                1 => out_x * 1.15,
+                                _ => out_x * 0.25,
+                            };
+                            self.floor_shot_retries += 1;
+                            self.floor_stall_since = self.age.saturating_sub(self.ticks(80));
+                            return SpiderIntent {
+                                shoot: Some(Vec2::new(angle_x, 1.0)),
+                                cut: state.spider.line.is_some(),
+                                ..grip
+                            };
+                        }
+                        self.floor_round_dir = up_crawl;
+                        self.floor_round_until = self.age + self.ticks(20);
+                        return SpiderIntent {
+                            crawl: up_crawl,
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
+                    let overhead_digit = Self::above(&boxes, pos, None, limit, r);
+                    let overhead_usable = overhead_digit.is_some_and(|b| Some(b.slot) != avoid);
+                    // While leaving from a floor/platform top, if clear sky reaches
+                    // the ceiling or beam, shoot straight up to exit immediately.
+                    if leaving && overhead_digit.is_none() && self.climb_leads_up(&boxes, state) {
+                        return SpiderIntent {
+                            shoot: Some(Vec2::Y),
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
+                    // On an elevated platform (above the ordinary room floor) or
+                    // when horizontal movement has stalled on a course obstacle,
+                    // take a direct silk shot to an overhead or nearby digit mark
+                    // rather than walking off the platform edge.
+                    let elevated = pos.y > self.layout.floor_y + 2.5 * r;
+                    if elevated || stalled {
+                        if overhead_usable && self.floor_shot_retries == 0 {
+                            self.floor_shot_retries += 1;
+                            return SpiderIntent {
+                                shoot: Some(Vec2::Y),
+                                cut: state.spider.line.is_some(),
+                                ..grip
+                            };
+                        }
+                        let marks = self.course_digit_marks(&boxes, pos, r, avoid);
+                        let idx = self
+                            .floor_shot_retries
+                            .saturating_sub(usize::from(overhead_usable) as u32)
+                            as usize;
+                        if let Some(mark) = marks.get(idx).copied() {
+                            self.slot = mark.slot;
+                            self.floor_shot_retries += 1;
+                            return SpiderIntent {
+                                shoot: Some(mark.point - pos),
+                                cut: state.spider.line.is_some(),
+                                ..grip
+                            };
+                        }
+                        if stalled && self.climb_leads_up(&boxes, state) {
+                            self.floor_stall_since = self.age;
+                            self.floor_shot_retries = 0;
+                            return SpiderIntent {
+                                shoot: Some(Vec2::Y),
+                                cut: state.spider.line.is_some(),
+                                ..grip
+                            };
+                        }
+                    }
+                }
+                // Bounded evasion when a duck or crow approaches on the floor:
+                // zip straight up if a digit hangs overhead, or skitter away
+                // for a bounded burst without oscillating against a stationary actor.
+                if let Some(actor) = surroundings.nearest(pos, 4.5 * r) {
+                    if Self::above(&boxes, pos, None, limit, 0.0)
+                        .is_some_and(|b| Some(b.slot) != avoid)
+                        && self.floor_shot_retries < 2
+                    {
+                        self.floor_shot_retries += 1;
+                        return SpiderIntent {
+                            shoot: Some(Vec2::Y),
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
+                    if self.age >= self.floor_evade_cooldown_until {
+                        self.floor_evade_dir = if pos.x >= actor.x { 1.0 } else { -1.0 };
+                        self.floor_evade_until = self.age + self.ticks(40);
+                        self.floor_evade_cooldown_until = self.age + self.ticks(200);
+                    }
+                }
+                if self.age < self.floor_evade_until {
+                    let (low, high) = SpiderFixture::room(self.layout);
+                    let away = self.floor_evade_dir;
+                    let has_room = (away > 0.0 && high.x - pos.x > 2.5 * r)
+                        || (away < 0.0 && pos.x - low.x > 2.5 * r);
+                    if has_room {
+                        return SpiderIntent {
+                            crawl: away,
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
+                    self.floor_evade_until = 0;
+                }
+                // Under the nearest clear digit above us by its lowest cell, then straight up.
                 let Some(target) =
-                    Self::floor_mark(&boxes, state.spider.position, self.layout.pitch)
+                    Self::ascent_mark(&boxes, pos, self.layout.pitch, r, surroundings, avoid)
                 else {
-                    return grip;
+                    // Already at or above the lowest cells: shoot straight up.
+                    return SpiderIntent {
+                        shoot: Some(Vec2::Y),
+                        cut: state.spider.line.is_some(),
+                        ..grip
+                    };
                 };
                 self.slot = target.slot;
-                let dx = target.point.x - state.spider.position.x;
-                if dx.abs() > 0.3 * state.spider.radius {
+                let dx = target.point.x - pos.x;
+                if dx.abs() > 0.3 * r {
                     return SpiderIntent {
                         crawl: dx.signum(),
                         cut: state.spider.line.is_some(),
@@ -1041,10 +1544,10 @@ impl SpiderVisit {
             }
             Some(Hold::Surface { .. } | Hold::Rigid(_) | Hold::Retired(_)) => grip,
             None => {
-                if Self::tied_to_digit(state) {
-                    self.enter(ClockSpiderPhase::Climbing);
-                    self.climb_from = state.spider.position;
-                    return SpiderIntent { reel: 1.0, ..idle };
+                if self.duck_course
+                    && let Some(intent) = self.escape_stalled_free(state, published, leaving)
+                {
+                    return intent;
                 }
                 // Falling, or hanging on a line to the beam or the ceiling:
                 // let it down to the floor.
@@ -1083,6 +1586,22 @@ impl SpiderVisit {
         self.climb_from = position;
         self.pick_direction = true;
         self.stepping = false;
+        self.platform_climb_ticks = 0;
+        self.floor_round_until = 0;
+        self.floor_evade_until = 0;
+        self.floor_stall_pos = position;
+        self.floor_stall_since = self.age;
+        self.floor_shot_retries = 0;
+        self.line_stall_ticks = 0;
+        self.digit_stall_pos = position;
+        self.digit_stall_since = self.age;
+        self.digit_stalls = 0;
+        self.exit_drop_until = 0;
+        if exit != Exit::ToTop {
+            self.avoid_slot = None;
+        }
+        self.free_stall_pos = position;
+        self.free_stall_since = self.age;
     }
 
     /// The way out, step by step.
@@ -1090,6 +1609,7 @@ impl SpiderVisit {
         &mut self,
         state: &SpiderFixtureState,
         published: &[DigitSurface],
+        surroundings: Surroundings,
     ) -> SpiderIntent {
         let idle = SpiderIntent::default();
         let grip = SpiderIntent { grip: true, ..idle };
@@ -1120,8 +1640,25 @@ impl SpiderVisit {
                 if state.spider.shot.is_some() {
                     return grip;
                 }
+                if self.duck_course && self.age < self.exit_drop_until {
+                    let landed_top =
+                        matches!(state.support, Some(Hold::Floor)) && state.spider.up.y > 0.5;
+                    if position.y <= layout.floor_y + 4.0 * r
+                        || landed_top
+                        || matches!(state.support, Some(Hold::Frame(_)))
+                    {
+                        self.exit_drop_until = 0;
+                    } else {
+                        return SpiderIntent {
+                            cut: state.spider.line.is_some(),
+                            ..idle
+                        };
+                    }
+                }
                 match state.support {
-                    Some(Hold::Floor) => return self.recover_for_exit(state, published),
+                    Some(Hold::Floor) => {
+                        return self.recover_for_exit(state, published, surroundings);
+                    }
                     Some(Hold::Frame(FramePart::LeftRail | FramePart::RightRail)) => {
                         // Into the ceiling from the top of the rail, and
                         // from lower down a line straight up to it, which a
@@ -1149,8 +1686,36 @@ impl SpiderVisit {
                         if let Some(line) = state.spider.line
                             && Self::tied_to_digit(state)
                         {
-                            // Hanging under a digit: back onto it.
+                            // Hanging under a digit: back onto it, cutting free
+                            // if wedged beneath a duck platform/overhang or
+                            // stuck at `min_line` unable to grip the digit.
+                            if self.duck_course {
+                                self.platform_climb_ticks = 0;
+                                let slow = state.spider.velocity.length()
+                                    < 0.25 * r * self.layout.room_pace();
+                                if slow {
+                                    self.line_stall_ticks += 1;
+                                } else {
+                                    self.line_stall_ticks = 0;
+                                }
+                                if self.line_stall_ticks > self.ticks(90) {
+                                    self.line_stall_ticks = 0;
+                                    self.floor_shot_retries += 1;
+                                    return SpiderIntent { cut: true, ..grip };
+                                }
+                            }
                             return climbing(self, line);
+                        }
+                        self.line_stall_ticks = 0;
+                        if self.duck_course
+                            && let Some(intent) = self.climbing_platform(state)
+                        {
+                            return intent;
+                        }
+                        if self.duck_course
+                            && let Some(intent) = self.escape_stalled_free(state, published, true)
+                        {
+                            return intent;
                         }
                         // Falling, or hanging on a line to nothing useful:
                         // down to the floor and up from there.
@@ -1194,7 +1759,31 @@ impl SpiderVisit {
                     self.crawl_until = self.phase_tick + self.ticks(SKY_SEARCH_TICKS) / 4;
                 }
                 let boxes = Self::boxes(published);
-                if self.phase_tick >= self.crawl_until
+                let held_box = Self::held_box(&boxes, state);
+                if let Some(held) = held_box
+                    && Some(held.slot) != self.avoid_slot
+                    && held.slot != self.slot
+                {
+                    self.slot = held.slot;
+                    self.digit_stalls = 0;
+                }
+                // Once a Duck platform has already blocked this digit, skip
+                // upward steps back into the same digit slot so the spider
+                // crawls cleanly out to clear sky or drops to a clear digit
+                // rather than yo-yoing back into the blocked overhang.
+                let same_slot_after_stall = self.digit_stalls > 0
+                    && held_box.is_some_and(|held| {
+                        Self::above(
+                            &boxes,
+                            position,
+                            Some(held.id),
+                            layout.canopy_y - position.y,
+                            0.0,
+                        )
+                        .is_some_and(|target| target.slot == held.slot)
+                    });
+                if !same_slot_after_stall
+                    && self.phase_tick >= self.crawl_until
                     && let Some(aim) = Self::aim_up(state)
                     && self.climb_leads_up(&boxes, state)
                 {
@@ -1212,8 +1801,32 @@ impl SpiderVisit {
                 // end of its row it can get round. Then on the way it is
                 // going, which keeps the digit on the same side and so,
                 // round every corner and out of any pocket, goes the whole
-                // way round the digit.
-                if self.pick_direction
+                // way round the digit. If a duck platform blocks that side,
+                // reverse once stalled; if both sides of the digit are pinched
+                // by intersecting platforms, drop cleanly to a lower surface
+                // and climb a clear digit instead.
+                if self.duck_course && position.distance_to(self.digit_stall_pos) > 2.0 * r {
+                    self.digit_stall_pos = position;
+                    self.digit_stall_since = self.age;
+                }
+                if self.duck_course && self.age >= self.digit_stall_since + self.ticks(100) {
+                    self.digit_stalls = self.digit_stalls.saturating_add(1);
+                    self.digit_stall_pos = position;
+                    self.digit_stall_since = self.age;
+                    if self.digit_stalls >= 2 && position.y > layout.floor_y + 4.0 * r {
+                        self.avoid_slot = held_box.map(|b| b.slot);
+                        self.digit_stalls = 0;
+                        self.floor_round_until = 0;
+                        self.exit_drop_until = self.age + self.ticks(40);
+                        self.floor_shot_retries = 0;
+                        return SpiderIntent {
+                            cut: state.spider.line.is_some(),
+                            ..idle
+                        };
+                    }
+                    self.direction = -self.direction;
+                    self.pick_direction = false;
+                } else if self.pick_direction
                     && let Some(direction) = Self::to_row_end(&boxes, state)
                 {
                     self.direction = direction;
@@ -1302,12 +1915,24 @@ impl SpiderVisit {
                 if state.spider.shot.is_some() {
                     return idle;
                 }
+                if self.duck_course && Self::on_ceiling(state) && !out_of_view {
+                    // Caught the ceiling underside beside the hatch while
+                    // reeling toward the beam: crawl into the hatch from here
+                    // instead of bouncing off the lip.
+                    self.step_exit(Exit::ToHatch, position);
+                    return grip;
+                }
                 if let Some(line) = state.spider.line
                     && Self::tied_to(state, &[FramePart::Beam])
                 {
+                    let half_hatch = HATCH_WIDTH_PITCH * layout.pitch * 0.5;
+                    let near_ceiling_lip = self.duck_course
+                        && !out_of_view
+                        && position.y >= layout.canopy_y - 3.0 * r
+                        && position.x.abs() > half_hatch - r;
                     return SpiderIntent {
                         reel: 1.0,
-                        grip: line.distance <= r,
+                        grip: line.distance <= r || near_ceiling_lip,
                         ..idle
                     };
                 }
@@ -1345,10 +1970,11 @@ impl SpiderVisit {
         &mut self,
         state: &SpiderFixtureState,
         published: &[DigitSurface],
+        surroundings: Surroundings,
     ) -> SpiderIntent {
         let phase_tick = self.phase_tick;
         self.phase = ClockSpiderPhase::Recovering;
-        let intent = self.recover(state, published);
+        let intent = self.recover_with_mode(state, published, surroundings, true);
         if self.phase == ClockSpiderPhase::Recovering {
             self.phase = ClockSpiderPhase::Leaving;
             self.phase_tick = phase_tick;

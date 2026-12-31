@@ -2576,8 +2576,11 @@ impl ClockState {
     /// event: it comes beside the one under way, and the terrain stays. Nor
     /// does a visit to the chess board, which waits for the event instead.
     fn arena_owners_for_event(&self, kind: ClockEventKind) -> Option<Vec<arena::Owner>> {
-        let beside = matches!(kind, ClockEventKind::Crow | ClockEventKind::Chess)
-            || (kind == ClockEventKind::Duck && self.event_kind() == Some(ClockEventKind::Tanks));
+        let beside = matches!(
+            kind,
+            ClockEventKind::Crow | ClockEventKind::Spider | ClockEventKind::Chess
+        ) || (kind == ClockEventKind::Duck
+            && self.event_kind() == Some(ClockEventKind::Tanks));
         let adding = match kind {
             ClockEventKind::Duck => vec![arena::Owner::Visit],
             ClockEventKind::Spider => vec![arena::Owner::Spider],
@@ -2742,7 +2745,6 @@ impl ClockState {
             && self.active_event.is_none()
             && !self.arena.holds(arena::Owner::Visit)
             && self.chess_visit.is_none()
-            && self.spider_visit.is_none()
             && !self.event_blocked_by_tanks(ClockEventKind::Duck)
             && !self.event_blocked_by_crow(ClockEventKind::Duck)
             && self.event_blocked_by_arena(ClockEventKind::Duck).is_none()
@@ -2960,19 +2962,16 @@ impl ClockState {
 
     /// The spider rule, both ways: while the spider visits, every event the
     /// visit does not keep live waits for it, and another spider does; and
-    /// the spider itself waits for a duck, a crow and any event it would not
-    /// keep live.
+    /// the spider itself waits for any event it would not keep live. Ducks
+    /// and crows share the arena with the spider.
     pub fn event_blocked_by_spider(&self, kind: ClockEventKind) -> bool {
         if self.spider_visit.is_some() {
             return !spider::visit::compatible_event(kind);
         }
         kind == ClockEventKind::Spider
-            && (self.duck_visit.is_some()
-                || self.crow_visit.is_some()
-                || self.player_crow.is_some()
-                || self
-                    .event_kind()
-                    .is_some_and(|kind| !spider::visit::compatible_event(kind)))
+            && self
+                .event_kind()
+                .is_some_and(|kind| !spider::visit::compatible_event(kind))
     }
 
     fn finish_spider_visit(&mut self) {
@@ -3356,13 +3355,14 @@ impl ClockState {
     }
 
     /// Whether `kind` can be triggered right now, honoring Clock's co-staging
-    /// contract (`Crow` comes beside active events/visits; `Duck` can enter
-    /// beside an active `Crow` even during the brief post-admission cooldown).
+    /// contract (`Crow` and `Spider` come beside compatible active events and
+    /// visits; `Duck` can enter beside an active `Crow` or `Spider` even during
+    /// the brief post-admission cooldown).
     pub fn can_trigger_event_kind(&self, kind: ClockEventKind) -> bool {
         if !self.heard_the_time() || self.event_blocked(kind) {
             return false;
         }
-        if kind == ClockEventKind::Crow {
+        if matches!(kind, ClockEventKind::Crow | ClockEventKind::Spider) {
             return true;
         }
         if kind == ClockEventKind::Duck {
@@ -3729,6 +3729,7 @@ impl ClockState {
             match self.arena.admit(&owners) {
                 Ok(()) => {
                     let standing = self.active_tanks_standing();
+                    let spider = self.spider_body_position();
                     let visit = crow::CrowVisit::new(
                         layout,
                         seed,
@@ -3739,6 +3740,7 @@ impl ClockState {
                         &self.segments,
                         self.event_kind(),
                         standing,
+                        spider,
                     );
                     visit.enter(self.arena.claim_resident(arena::Owner::Crow, layout));
                     self.crow_visit = Some(visit);
@@ -4381,10 +4383,11 @@ impl ClockState {
         // acts on its intent.
         if self.spider.is_some() {
             self.settle_surfaces();
+            let surroundings = self.spider_surroundings(layout);
             let spider = self.spider.as_mut().expect("a spider");
             if let Some(visit) = &mut self.spider_visit {
                 let state = spider.state(&self.arena, &self.published);
-                spider.set_intent(visit.decide(&state, &self.published));
+                spider.set_intent(visit.decide(&state, &self.published, surroundings));
             }
             spider.drive(&mut self.arena, &self.published, events::duck::DT);
         }
@@ -4863,6 +4866,35 @@ impl ClockState {
                     if rain.responsive_floor().is_some_and(|floor| floor.opening <= 1e-6)))
     }
 
+    fn spider_body_position(&self) -> Option<engine_core::Vec2> {
+        self.spider
+            .as_ref()
+            .and_then(|spider| spider.body_position(&self.arena))
+    }
+
+    fn spider_surroundings(&self, layout: Layout) -> spider::visit::Surroundings {
+        let mut actors = [None; 1 + crow::MAX_CROWS];
+        actors[0] = self.duck_visit.as_deref().and_then(|duck| {
+            let world = self.arena.held(arena::Owner::Visit)?;
+            duck.world_position(world)
+        });
+        let crow_radius = layout.pitch * crow::body::RADIUS_PITCH;
+        if let Some(crow_visit) = &self.crow_visit {
+            for (slot, state) in actors[1..].iter_mut().zip(crow_visit.diagnostics()) {
+                *slot = Some(engine_core::Vec2::new(
+                    state.position_milli[0] as f32 / 1000.0,
+                    state.position_milli[1] as f32 / 1000.0 + crow_radius,
+                ));
+            }
+        } else if let Some(player_crow) = &self.player_crow {
+            actors[1] = Some(player_crow.position + engine_core::Vec2::new(0.0, crow_radius));
+        }
+        spider::visit::Surroundings {
+            actors,
+            duck_course: self.duck_visit.is_some(),
+        }
+    }
+
     fn update_crow(&mut self, advance: bool) {
         let kind = self.event_kind();
         if let Some(player_crow) = &mut self.player_crow {
@@ -4879,6 +4911,7 @@ impl ClockState {
         }
         let ground_available = self.crow_ground_available();
         let standing = self.active_tanks_standing();
+        let spider = self.spider_body_position();
         let Some(crow) = &mut self.crow_visit else {
             return;
         };
@@ -4890,6 +4923,7 @@ impl ClockState {
             ground_available,
             // The visit adds what each crow's companions have claimed.
             claimed: crow::Claimed::default(),
+            spider,
         };
         let world = self
             .arena

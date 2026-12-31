@@ -254,14 +254,6 @@ impl ClockState {
         if self.take_over_duck(player) || self.player_duck_session().is_some() {
             return;
         }
-        // A new animal waits for the spider, as the spider waits for a duck.
-        if self.spider_visit.is_some() {
-            self.event_notice = Some((
-                "Spider is visiting",
-                self.schedule.tick + 2 * u64::from(FIXED_HZ),
-            ));
-            return;
-        }
         // A joining player's visit claims the arena, and brings a standalone
         // event it joins into it. The arena refuses before anything changes.
         let owners = self.player_visit_owners();
@@ -315,9 +307,6 @@ impl ClockState {
                 // own comes in.
                 None => {}
             }
-        }
-        if self.spider_visit.is_some() {
-            return ActivityOutlook::Refused(Refusal::SpiderVisiting);
         }
         if let Err(unavailable) = self.arena.admissible(&self.player_visit_owners()) {
             return ActivityOutlook::Refused(Refusal::Arena(unavailable));
@@ -537,13 +526,6 @@ impl ClockState {
             if owner == player {
                 self.finish_player_crow();
             }
-            return;
-        }
-        if self.spider_visit.is_some() {
-            self.event_notice = Some((
-                "Spider is visiting",
-                self.schedule.tick + 2 * u64::from(FIXED_HZ),
-            ));
             return;
         }
         // Hand off the same seat's player duck so one controller never drives

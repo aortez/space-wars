@@ -155,7 +155,7 @@ fn crows_leave_one_at_a_time_and_the_last_ends_the_visit_once() {
                 assert!(state.event_blocked_by_crow(kind));
             }
             assert!(!state.event_blocked_by_crow(ClockEventKind::Tanks));
-            assert!(state.event_blocked_by_spider(ClockEventKind::Spider));
+            assert!(!state.event_blocked_by_spider(ClockEventKind::Spider));
             assert!(state.automatic_events_suspended());
             let id = state.event_id();
             ClockScenario::step(

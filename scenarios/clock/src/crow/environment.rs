@@ -15,9 +15,43 @@ pub(crate) struct Environment<'a> {
     /// What the other crows of the visit have claimed, which this crow leaves
     /// to them.
     pub claimed: Claimed,
+    /// Live spider body center when a spider shares the arena, so crows avoid
+    /// landing right on it, turn to eye it nearby, and startle if it creeps
+    /// into their perch.
+    pub spider: Option<Vec2>,
 }
 
 impl Environment<'_> {
+    /// Whether a perch or ground spot at `feet` sits too close to the spider
+    /// for a crow to choose it comfortably.
+    pub fn spider_crowds(self, feet: Vec2, layout: Layout) -> bool {
+        self.spider.is_some_and(|spider| {
+            (spider.x - feet.x).abs() < layout.pitch * 2.0
+                && (spider.y - feet.y).abs() < layout.pitch * 1.8
+        })
+    }
+
+    /// Whether the spider has crept into a perched crow's personal space,
+    /// startling an autonomous crow into fleeing to another perch.
+    pub fn spider_too_close(self, feet: Vec2, layout: Layout) -> bool {
+        self.spider.is_some_and(|spider| {
+            (spider.x - feet.x).abs() < layout.pitch * 1.5
+                && (spider.y - feet.y).abs() < layout.pitch * 1.35
+        })
+    }
+
+    /// When a spider is within watching range of a perched crow, returns
+    /// `Some(facing_right)` so the crow turns to keep an eye on it.
+    pub fn spider_watch_facing(self, feet: Vec2, layout: Layout) -> Option<bool> {
+        let spider = self.spider?;
+        let dx = spider.x - feet.x;
+        let dy = spider.y - feet.y;
+        (dx.abs() < layout.pitch * 4.0
+            && dy.abs() < layout.pitch * 2.8
+            && dx.abs() > layout.pitch * 0.15)
+            .then_some(dx > 0.0)
+    }
+
     /// Detect pooled water above this visitor's tolerated depth at either foot.
     pub fn wet_feet(self, feet: Vec2, layout: Layout, tolerance: WaterTolerance) -> bool {
         self.water.is_some_and(|water| {

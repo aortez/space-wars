@@ -290,19 +290,20 @@ fn manual_requests_add_one_spider_and_busy_ones_report_why() {
     assert_eq!(state.event_notice.unwrap().0, "Spider is visiting");
     assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
     assert_eq!(state.spider_state(), before);
-    assert!(state.event_blocked_by_spider(ClockEventKind::Duck));
+    assert!(!state.event_blocked_by_spider(ClockEventKind::Duck));
+    assert!(!state.event_blocked_by_spider(ClockEventKind::Crow));
     assert!(state.event_blocked_by_spider(ClockEventKind::Spider));
     assert!(!state.event_blocked_by_spider(ClockEventKind::DigitSlide));
-    // A player's duck summoned now waits as well.
-    let bodies = state.body_count();
+    // A player's duck and crows can join beside the spider cleanly.
     sync(&mut state, &[ClockAction::toggle_player_duck(1)]);
-    assert_eq!(state.event_notice.unwrap().0, "Spider is visiting");
-    assert!(state.player_duck_session().is_none());
+    assert!(state.player_duck_session().is_some());
     assert_eq!(state.spider_state(), before);
-    assert_eq!(state.body_count(), bodies);
+    preview(&mut state, ClockEventKind::Crow);
+    assert!(state.crow_state().is_some());
+    assert_eq!(state.spider_state(), before);
 
-    // The spider waits for a duck, a crow, a player's duck and an event it
-    // would not keep live, and takes nothing over.
+    // The spider joins beside a duck, a crow, or a player's duck, and still
+    // waits for incompatible events without taking them over.
     for (kind, action) in [
         (
             ClockEventKind::Duck,
@@ -313,6 +314,28 @@ fn manual_requests_add_one_spider_and_busy_ones_report_why() {
             ClockAction::preview_event(ClockEventKind::Crow),
         ),
         (ClockEventKind::Duck, ClockAction::toggle_player_duck(1)),
+    ] {
+        let mut state = visited(ASPECT, ClockFont::Classic, 5);
+        state.config.events = ClockEvents::default();
+        sync(&mut state, &[action]);
+        for _ in 0..30 {
+            tick(&mut state, &[]);
+        }
+        assert!(
+            !state.event_blocked_by_spider(ClockEventKind::Spider),
+            "{kind:?}"
+        );
+        preview(&mut state, ClockEventKind::Spider);
+        assert!(state.spider_state().is_some(), "{kind:?}: spider joined");
+        assert_eq!(state.spider_accounting().admitted, 1, "{kind:?}");
+        assert!(
+            state.duck_state().is_some()
+                || state.player_duck_state().is_some()
+                || state.crow_state().is_some(),
+            "{kind:?}: companion stayed"
+        );
+    }
+    for (kind, action) in [
         (
             ClockEventKind::Rain,
             ClockAction::preview_event(ClockEventKind::Rain),

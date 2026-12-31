@@ -33,8 +33,8 @@ use engine_core::Vec2;
 use engine_rapier::{
     spider::{Spider, SpiderCounts, SpiderIntent, SpiderSpec, SpiderState},
     world::{
-        BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec,
-        CollisionGroups, PhysicsId, PhysicsWorld,
+        BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
+        PhysicsWorld,
     },
 };
 
@@ -326,6 +326,16 @@ fn proxy_collider(index: usize) -> ColliderId {
     ColliderId::new(proxy_entity(index), ColliderRole::PRIMARY, 0)
 }
 
+/// Whether `entity` is the room floor or a visiting duck's course terrain
+/// (which replaces `ARENA_FLOOR` while a duck holds the arena).
+fn is_floor_surface(entity: PhysicsId) -> bool {
+    let v = entity.value();
+    canonical::ARENA_FLOOR.contains(&v)
+        || canonical::COURSE.contains(&v)
+        || canonical::HURDLES.contains(&v)
+        || canonical::RESPONSIVE_PANELS.contains(&v)
+}
+
 /// The distance from `point` to the box from `min` to `max`, zero inside it.
 fn distance_to_rect(point: Vec2, min: Vec2, max: Vec2) -> f32 {
     let nearest = Vec2::new(point.x.clamp(min.x, max.x), point.y.clamp(min.y, max.y));
@@ -377,6 +387,7 @@ impl SpiderFixture {
         let spec = SpiderSpec::new(radius, crate::arena::gravity(layout));
         let pace = layout.room_pace();
         SpiderSpec {
+            collision_groups: crate::arena::SPIDER_COLLISION,
             silk_range: spec.silk_range.max(reach),
             max_line: spec.max_line.max(reach),
             crawl_speed: CRAWL_SPEED * pace,
@@ -455,7 +466,7 @@ impl SpiderFixture {
         // The room's own solids by their geometry, and whatever else is in
         // the arena, as its index has it, before anything is claimed.
         let clear = arena.world().is_none_or(|world| {
-            world.capsule_is_clear(position, 0.0, 0.0, radius, CollisionGroups::ALL)
+            world.capsule_is_clear(position, 0.0, 0.0, radius, crate::arena::SPIDER_COLLISION)
         });
         if !clear || !Self::clear(layout, slabs, published, position, radius) {
             return Err(SpiderRefusal::Blocked);
@@ -472,7 +483,7 @@ impl SpiderFixture {
                 (max.x - min.x) * 0.5,
                 (max.y - min.y) * 0.5,
             );
-            collider.collision_groups = crate::arena::FRAME;
+            collider.collision_groups = crate::arena::SPIDER_SURFACE_COLLISION;
             assert!(world.insert_body(
                 BodyId::new(entity, BodyRole::PRIMARY),
                 BodySpec {
@@ -559,6 +570,7 @@ impl SpiderFixture {
                     cuboid.local_position = pose.offset;
                     cuboid.friction = CELL_FRICTION;
                     cuboid.restitution = 0.0;
+                    cuboid.collision_groups = crate::arena::SPIDER_SURFACE_COLLISION;
                     // From where the surface stood, so the step moves the
                     // proxy as it moves the surface.
                     let (position, angle) = self
@@ -672,7 +684,7 @@ impl SpiderFixture {
                     None => refuse(|r| r.foreign += 1),
                 }
             } else if FramePart::of(entity).is_some()
-                || canonical::ARENA_FLOOR.contains(&entity.value())
+                || is_floor_surface(entity)
                 || rigid.contains(&collider)
             {
                 true
@@ -707,7 +719,7 @@ impl SpiderFixture {
         if let Some(part) = FramePart::of(entity) {
             return Hold::Frame(part);
         }
-        if canonical::ARENA_FLOOR.contains(&entity.value()) {
+        if is_floor_surface(entity) {
             return Hold::Floor;
         }
         Hold::Rigid(
@@ -715,6 +727,14 @@ impl SpiderFixture {
                 .collider_body(collider)
                 .expect("a held collider has a body"),
         )
+    }
+
+    /// Live world-space center of the spider's dynamic body, if present.
+    pub fn body_position(&self, arena: &ClockArena) -> Option<Vec2> {
+        let world = arena.held(Owner::Spider)?;
+        world
+            .motion(self.spider.body())
+            .map(|motion| motion.position)
     }
 
     pub fn state(&self, arena: &ClockArena, published: &[DigitSurface]) -> SpiderFixtureState {

@@ -5,8 +5,8 @@ use engine_common::{
 };
 use engine_core::Vec2;
 use engine_rapier::world::{
-    BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, CollisionGroups,
-    PhysicsId, PhysicsWorld,
+    BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
+    PhysicsWorld,
 };
 
 use super::{
@@ -218,6 +218,9 @@ impl CrowDigits {
             return Vec::new();
         }
         // Avoid duplicating solid faces owned by Aquarium, Tanks, or Snow.
+        // Keep `CROW_DIGITS` alive alongside Spider (with `!SPIDER_BODY`
+        // filtering) so neither Joust crows nor ducks ever lose digit support
+        // when a spider enters or departs.
         let other_face_present = world
             .contains_entity(PhysicsId::new(canonical::AQUARIUM_DIGITS.start))
             || world.contains_entity(PhysicsId::new(canonical::TANKS_DIGITS.start))
@@ -287,7 +290,7 @@ impl CrowDigits {
                 spec.local_position = (*min + *max) * 0.5;
                 spec.friction = DIGIT_FRICTION;
                 spec.restitution = 0.0;
-                spec.collision_groups = CollisionGroups::ALL;
+                spec.collision_groups = crate::arena::CROW_PERCH_ALL;
                 spec
             })
             .collect();
