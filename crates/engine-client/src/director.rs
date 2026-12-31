@@ -402,6 +402,26 @@ impl LeaseTable {
         self.leases.values().any(ActiveLease::is_executing)
     }
 
+    /// Returns canonical actor keys whose actively executing non-Exit lease
+    /// targets `DirectorTarget::Actor { id }` matching `target_actor_id` (using
+    /// trimmed ID comparison consistent with target resolution).
+    pub(crate) fn actors_targeting(&self, target_actor_id: &str) -> Vec<String> {
+        self.leases
+            .iter()
+            .filter(|(actor, lease)| {
+                actor.as_str() != target_actor_id
+                    && lease.is_executing()
+                    && lease.goal.directive != spacewars_control::DirectorDirective::Exit
+                    && matches!(
+                        &lease.goal.target,
+                        spacewars_control::DirectorTarget::Actor { id }
+                            if id.trim() == target_actor_id
+                    )
+            })
+            .map(|(actor, _)| actor.clone())
+            .collect()
+    }
+
     /// Advances all leases by one 60 Hz simulation tick and removes expired
     /// entries, returning metadata for the leases that expired.
     pub(crate) fn tick_all(&mut self) -> Vec<ExpiredLease> {

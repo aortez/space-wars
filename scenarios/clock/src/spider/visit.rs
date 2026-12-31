@@ -331,6 +331,7 @@ pub(crate) struct SpiderVisit {
     direct_stall_count: u8,
     direct_best_dist: f32,
     direct_progress_since: u64,
+    direct_dive_needs_digit: bool,
     /// Set while a recovery began with the spider all but on what it was
     /// climbing to, and while it has landed on the floor in this one.
     catching: bool,
@@ -406,6 +407,7 @@ impl SpiderVisit {
             direct_stall_count: 0,
             direct_best_dist: f32::INFINITY,
             direct_progress_since: 0,
+            direct_dive_needs_digit: false,
             catching: false,
             landed: false,
             climbs: 0,
@@ -440,6 +442,7 @@ impl SpiderVisit {
             self.direct_shot_cooldown_until = 0;
             self.direct_best_dist = f32::INFINITY;
             self.direct_progress_since = self.age;
+            self.direct_dive_needs_digit = false;
             match goal {
                 Some(
                     DirectedSpiderGoal::Hold
@@ -1026,6 +1029,62 @@ impl SpiderVisit {
         }
     }
 
+    /// Crawls smoothly down off a ceiling top or vertical hatch wall onto the
+    /// ceiling underside, then ties a silk line and drops cleanly into view.
+    fn descend_from_ceiling_or_beam(
+        &mut self,
+        state: &SpiderFixtureState,
+        pos: Vec2,
+        r: f32,
+    ) -> SpiderIntent {
+        let idle = SpiderIntent::default();
+        let grip = SpiderIntent { grip: true, ..idle };
+        if let Some(Hold::Frame(part @ (FramePart::CeilingLeft | FramePart::CeilingRight))) =
+            state.support
+            && (pos.y > self.layout.canopy_y || state.spider.up.y > -0.5)
+        {
+            // On CeilingLeft (x < 0), +1 crawls right across the top, down the
+            // inner vertical hatch wall, and round onto the underside. On
+            // CeilingRight (x > 0), -1 does the mirror path with no sign flip.
+            let crawl = match part {
+                FramePart::CeilingLeft => 1.0,
+                FramePart::CeilingRight => -1.0,
+                _ => unreachable!(),
+            };
+            return SpiderIntent {
+                crawl,
+                cut: state.spider.line.is_some(),
+                ..grip
+            };
+        }
+        if let Some(line) = state.spider.line
+            && Self::tied_to(
+                state,
+                &[
+                    FramePart::Beam,
+                    FramePart::CeilingLeft,
+                    FramePart::CeilingRight,
+                ],
+            )
+        {
+            let drop_slack = (SpiderFixture::spec(self.layout).min_line + 0.8) * r;
+            if line.length < drop_slack {
+                return SpiderIntent { reel: -1.0, ..grip };
+            }
+            self.phase = ClockSpiderPhase::Descending;
+            return SpiderIntent { reel: -1.0, ..idle };
+        }
+        let aim = state
+            .spider
+            .support
+            .map_or(-state.spider.up, |s| s.point - pos);
+        SpiderIntent {
+            shoot: Some(aim),
+            cut: state.spider.line.is_some(),
+            ..grip
+        }
+    }
+
     /// Physical execution of non-exit [`DirectedSpiderGoal`] commands using
     /// ordinary [`SpiderIntent`] outputs.
     fn decide_directed(
@@ -1046,6 +1105,36 @@ impl SpiderVisit {
         }
         match goal {
             DirectedSpiderGoal::Hold => {
+                // If Hold is issued while the spider is still above/in the
+                // ceiling hatch (e.g. immediately after trigger or interrupting
+                // Exit), descend visibly into the top of the room before holding.
+                let visible_hold_y = self.layout.canopy_y - 4.0 * r;
+                if pos.y > visible_hold_y {
+                    if state.spider.shot.is_some() {
+                        return SpiderIntent {
+                            grip: state.support.is_some(),
+                            ..idle
+                        };
+                    }
+                    if state.support.is_none() {
+                        self.phase = ClockSpiderPhase::Descending;
+                        if state.spider.line.is_some() {
+                            return SpiderIntent { reel: -1.0, ..idle };
+                        }
+                        return SpiderIntent {
+                            shoot: Some(Vec2::Y),
+                            ..idle
+                        };
+                    }
+                    if matches!(
+                        state.support,
+                        Some(Hold::Frame(
+                            FramePart::Beam | FramePart::CeilingLeft | FramePart::CeilingRight
+                        ))
+                    ) {
+                        return self.descend_from_ceiling_or_beam(state, pos, r);
+                    }
+                }
                 if state.support.is_some() {
                     if Self::holds_digit(state) {
                         self.phase = ClockSpiderPhase::Crawling;
@@ -1067,6 +1156,37 @@ impl SpiderVisit {
                 }
             }
             DirectedSpiderGoal::Emote { dive: true } => {
+                // A floor/course-origin Dive must genuinely acquire digit (or
+                // beam/ceiling) support first before releasing into Swinging,
+                // reusing course-aware recovery around Duck platforms and walls.
+                if Self::holds_digit(state)
+                    || matches!(
+                        state.support,
+                        Some(Hold::Frame(
+                            FramePart::Beam | FramePart::CeilingLeft | FramePart::CeilingRight
+                        ))
+                    )
+                {
+                    self.direct_dive_needs_digit = false;
+                } else if matches!(state.support, Some(Hold::Floor))
+                    || (state.support.is_none()
+                        && pos.y <= self.layout.floor_y + 4.5 * r
+                        && !Self::tied_to_digit(state))
+                {
+                    self.direct_dive_needs_digit = true;
+                }
+                if self.direct_dive_needs_digit {
+                    if let Some(line) = state.spider.line
+                        && Self::tied_to_digit(state)
+                    {
+                        self.phase = ClockSpiderPhase::Climbing;
+                        if state.support.is_some() {
+                            self.climb_from = pos;
+                        }
+                        return self.climbing(line, pos, r);
+                    }
+                    return self.recover_with_mode(state, published, surroundings, false, false);
+                }
                 if state.support.is_none() {
                     if let Some(line) = state.spider.line {
                         self.phase = ClockSpiderPhase::Swinging;
@@ -1591,9 +1711,18 @@ impl SpiderVisit {
             }
 
             // Subcase A2: Dangling mid-air below the digits.
+            // Check anchor X as well as instantaneous body X so lateral pendulum
+            // swings under a well-placed anchor stay hovering instead of reeling
+            // back up onto the digit. Keep `2.0 * r` floor clearance here so low
+            // explicit `go_to point(...)` targets remain reachable (Follow's
+            // higher overhead clamp lives in the Follow target resolver).
             let drop_x = Self::nearest_clear_underside_x(&boxes, desired_slot, target.x, r);
+            let over_target_x = (pos.x - target.x).abs() <= 4.5 * r
+                || (pos.x - drop_x).abs() <= 2.5 * r
+                || (line.anchor.x - target.x).abs() <= 4.5 * r
+                || (line.anchor.x - drop_x).abs() <= 2.5 * r;
             let hanging_over_dangle = wants_dangle
-                && ((pos.x - target.x).abs() <= 4.5 * r || (pos.x - drop_x).abs() <= 2.5 * r)
+                && over_target_x
                 && (anchor_slot == Some(desired_slot) || anchor_is_ceiling);
             if hanging_over_dangle {
                 self.phase = ClockSpiderPhase::Swinging;
@@ -1704,11 +1833,12 @@ impl SpiderVisit {
                     && !wants_floor
                     && target.y > pos.y + 2.5 * r
                     && line.anchor.y > pos.y + 1.6 * r;
-                let crossing_same_slot_closer = !wants_dangle
-                    && !wants_floor
+                let crossing_same_slot_closer = !wants_floor
                     && anchor_slot == Some(desired_slot)
                     && line.distance > 1.8 * r
-                    && line.anchor.distance_to(target) + 1.2 * r < pos.distance_to(target);
+                    && ((!wants_dangle
+                        && line.anchor.distance_to(target) + 1.2 * r < pos.distance_to(target))
+                        || (wants_dangle && line.anchor.y + 1.5 * r < pos.y));
                 if climbing_to_other_slot || climbing_higher || crossing_same_slot_closer {
                     self.phase = ClockSpiderPhase::Climbing;
                     return self.climbing(line, pos, r);
@@ -1850,6 +1980,32 @@ impl SpiderVisit {
                         .map_or(-state.spider.up, |s| s.point - pos);
                     return SpiderIntent {
                         shoot: Some(aim),
+                        ..grip
+                    };
+                }
+                // If perched on an upper bar of `desired_slot` while wanting to
+                // dangle beneath the bottom bar, bridge downward onto a lower bar
+                // whenever a clear body-wide shot opens.
+                if (!clear_below || pos.y > digit_low_y + 2.5 * r)
+                    && self.age >= self.direct_shot_cooldown_until
+                    && let Some(mark) = self.directed_same_slot_mark(
+                        &boxes,
+                        desired_slot,
+                        pos,
+                        Vec2::new(drop_x, digit_low_y),
+                        Self::held_id(state),
+                        state.spider.up,
+                        r,
+                    )
+                    && mark.y + 1.5 * r < pos.y
+                {
+                    self.phase = ClockSpiderPhase::Crossing;
+                    self.climb_from = pos;
+                    self.catch_all = false;
+                    self.direct_shot_cooldown_until = self.age + self.ticks(75);
+                    return SpiderIntent {
+                        shoot: Some(mark - pos),
+                        cut: state.spider.line.is_some(),
                         ..grip
                     };
                 }
@@ -2011,52 +2167,7 @@ impl SpiderVisit {
                 FramePart::Beam | FramePart::CeilingLeft | FramePart::CeilingRight
             ))
         ) {
-            let half_hatch = HATCH_WIDTH_PITCH * self.layout.pitch * 0.5;
-            if matches!(
-                state.support,
-                Some(Hold::Frame(
-                    FramePart::CeilingLeft | FramePart::CeilingRight
-                ))
-            ) && pos.y > self.layout.canopy_y
-                && pos.x.abs() > half_hatch - r
-            {
-                let crawl = if state.spider.up.y > 0.0 {
-                    -pos.x.signum()
-                } else {
-                    pos.x.signum()
-                };
-                return SpiderIntent {
-                    crawl,
-                    cut: state.spider.line.is_some(),
-                    ..grip
-                };
-            }
-            if let Some(line) = state.spider.line
-                && Self::tied_to(
-                    state,
-                    &[
-                        FramePart::Beam,
-                        FramePart::CeilingLeft,
-                        FramePart::CeilingRight,
-                    ],
-                )
-            {
-                let drop_slack = (SpiderFixture::spec(self.layout).min_line + 0.8) * r;
-                if line.length < drop_slack {
-                    return SpiderIntent { reel: -1.0, ..grip };
-                }
-                self.phase = ClockSpiderPhase::Descending;
-                return SpiderIntent { reel: -1.0, ..idle };
-            }
-            let aim = state
-                .spider
-                .support
-                .map_or(-state.spider.up, |s| s.point - pos);
-            return SpiderIntent {
-                shoot: Some(aim),
-                cut: state.spider.line.is_some(),
-                ..grip
-            };
+            return self.descend_from_ceiling_or_beam(state, pos, r);
         }
 
         if matches!(
