@@ -2251,6 +2251,105 @@ fn smb_enemy_specific_velocities_held_hammers_and_water_speed_match_rom() {
         "expected underwater top_speed=90 px/s, got {}",
         obs.self_goal[22] * speed_norm
     );
+
+    // 7. Grounded Bowser (`$078A > 1`) must ignore stale `$00A0` left over from a prior
+    // `$15` flame (`0x0B` -> `-660 px/s`), report `vx = 0` when pinned at `x_lo >= 0xC8`,
+    // and report live fixed-point `vy` once airborne (`$078A == 0`).
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x2d;
+    ram[0x0087] = 160;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 128;
+    ram[0x00a0] = 0x0b; // stale flame byte
+    ram[0x0434] = 0x40;
+    ram[0x078a] = 0x21; // grounded walk countdown
+    ram[0x0365] = 0x02; // walking east +30 px/s
+    let (bvx, bvy) = find_only_hazard_vel(&ram);
+    assert!(
+        (bvx - 30.0).abs() < 1e-3 && bvy.abs() < 1e-3,
+        "grounded Bowser must ignore stale $00A0: ({bvx}, {bvy})"
+    );
+    ram[0x0046] = 1; // facing east, pinned past right edge
+    ram[0x0087] = 0xc8;
+    let (bvx_pin, bvy_pin) = find_only_hazard_vel(&ram);
+    assert!(
+        bvx_pin.abs() < 1e-3 && bvy_pin.abs() < 1e-3,
+        "pinned Bowser must report vx=0: ({bvx_pin}, {bvy_pin})"
+    );
+    ram[0x078a] = 0; // airborne fall() active
+    ram[0x00a0] = 0xfe; // -2 + 0.25 = -1.75 px/frame -> +105 px/s Y-up
+    let (_, bvy_air) = find_only_hazard_vel(&ram);
+    assert!(
+        (bvy_air - 105.0).abs() < 1e-2,
+        "airborne Bowser fixed-point vy: {bvy_air}"
+    );
+
+    // 8. Arcing/falling enemies (`$0E` hopper, `$14` flying Cheep-Cheep) include `$0434/256`
+    // sub-pixel `vy`, while grounded walkers (`$06` Goomba, `state=0`) ignore stale `$0434`.
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x0e;
+    ram[0x0087] = 150;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 160;
+    ram[0x0058] = 0xf8; // -30 px/s
+    ram[0x00a0] = 0x00;
+    ram[0x0434] = 0xc0; // +0.75 px/frame down -> -45 px/s Y-up
+    let (hvx, hvy) = find_only_hazard_vel(&ram);
+    assert!(
+        (hvx - (-30.0)).abs() < 1e-3 && (hvy - (-45.0)).abs() < 1e-2,
+        "hopper sub-pixel vy: ({hvx}, {hvy})"
+    );
+    ram[0x0016] = 0x06; // grounded Goomba (`state = 0`)
+    ram[0x001e] = 0x00;
+    let (_, gvy_ground) = find_only_hazard_vel(&ram);
+    assert!(
+        gvy_ground.abs() < 1e-3,
+        "grounded Goomba must ignore stale $0434: {gvy_ground}"
+    );
+    ram[0x001e] = 0x01; // falling Goomba (`state & 7 == 1`)
+    let (_, gvy_fall) = find_only_hazard_vel(&ram);
+    assert!(
+        (gvy_fall - (-45.0)).abs() < 1e-2,
+        "falling Goomba must include $0434: {gvy_fall}"
+    );
+
+    // 9. Horizontal hovering Green Paratroopa (`$10`) includes ±15 px/s vertical sway from `$0009 & 0x40`.
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x10;
+    ram[0x0087] = 150;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 120;
+    ram[0x0058] = 0x10;
+    ram[0x00a0] = 0x02; // east
+    ram[0x0009] = 0x00; // bit 6 clear -> rising +15 px/s
+    let (pvx, pvy_up) = find_only_hazard_vel(&ram);
+    assert!(
+        (pvx - 60.0).abs() < 1e-3 && (pvy_up - 15.0).abs() < 1e-3,
+        "Paratroopa $10 rising: ({pvx}, {pvy_up})"
+    );
+    ram[0x0009] = 0x40; // bit 6 set -> sinking -15 px/s
+    let (_, pvy_dn) = find_only_hazard_vel(&ram);
+    assert!(
+        (pvy_dn - (-15.0)).abs() < 1e-3,
+        "Paratroopa $10 sinking: {pvy_dn}"
+    );
+
+    // 10. Drop-lift (`$29`) reports `vy = 0` when un-ridden (`$03A2 & 0x80 != 0`) despite
+    // stale `$00A0 = 2`, and live downward speed when ridden (`$03A2 = 0`).
+    let mut ram = base_ram();
+    ram[0x00a0 + 2] = 2; // stale 2 px/frame down (-120 px/s)
+    ram[0x0434 + 2] = 0;
+    ram[0x03a2 + 2] = 0xff; // un-ridden
+    assert_eq!(
+        super::smb::lift_velocity_world_px_s(&ram, 2, 0x29),
+        (0.0, 0.0)
+    );
+    ram[0x03a2 + 2] = 0x00; // ridden
+    let (lvx, lvy) = super::smb::lift_velocity_world_px_s(&ram, 2, 0x29);
+    assert!(lvx.abs() < 1e-3 && (lvy - (-120.0)).abs() < 1e-3);
 }
 
 #[test]
