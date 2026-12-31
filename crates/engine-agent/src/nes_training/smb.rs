@@ -685,7 +685,7 @@ fn screen_to_world_y(screen_y: f32) -> f32 {
 /// actual RAM semantics (since `$0058+n` and `$00A0+n` are reused for timers,
 /// swim phases, or target rows by several enemy types).
 #[inline]
-pub fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: u8) -> (f32, f32) {
+fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: u8) -> (f32, f32) {
     match enemy_id {
         // Blooper (`$CB89`): `$00A0` is swim phase, `$0058` horizontal whole px/frame,
         // `$0434` upward rise whole px/frame, `$0046` facing (`1` east, `2` west).
@@ -787,7 +787,9 @@ pub fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: 
         // Bowser (`$D07F`): linked rear body (`active & 0x80 != 0`) follows the front slot's
         // motion. `$D07F` only runs `fall()` when `$078A+front == 0` (and initializes `-2` on
         // `== 1`); while grounded (`jump_timer > 1`), `$00A0+front` retains stale bytes from
-        // prior slot occupants (e.g. a `$15` flame's `$0B` -> `-660 px/s`).
+        // prior slot occupants (e.g. a `$15` flame's `$0B` -> `-660 px/s`). `$D0B0–$D0CF`
+        // skips walking at `x_lo >= 0xC8` only while `jump_timer != 0` and Mario is strictly
+        // to Bowser's right (signed 16-bit `$E143` comparison, not the stale facing byte).
         0x2d => {
             let front_slot = if (active & 0x80) != 0 {
                 usize::from(active & 0x07).min(4)
@@ -795,9 +797,12 @@ pub fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: 
                 slot
             };
             let jump_timer = ram[ADDR_ENEMY_TIMER + front_slot];
-            let skip_walk = jump_timer != 0
-                && ram[ADDR_ENEMY_FACING + front_slot] == 1
-                && ram[ADDR_ENEMY_X + front_slot] >= 0xc8;
+            let bowser_x = (u16::from(ram[ADDR_ENEMY_PAGE + front_slot]) << 8)
+                | u16::from(ram[ADDR_ENEMY_X + front_slot]);
+            let mario_strictly_right =
+                (SmbAdapter::mario_world_x_u16(ram).wrapping_sub(bowser_x) as i16) > 0;
+            let skip_walk =
+                jump_timer != 0 && mario_strictly_right && ram[ADDR_ENEMY_X + front_slot] >= 0xc8;
             let vx = if (ram[ADDR_BOWSER_ANIM] & 0x80) != 0 || skip_walk {
                 0.0
             } else {
@@ -813,12 +818,16 @@ pub fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: 
             (vx, vy)
         }
         // Standard horizontal/vertical movers (Koopas, Goomba, Hammer Bro, hopping Paratroopa,
-        // Spinies, flying Cheep-Cheep). Grounded walkers do not run gravity; airborne and arcing
-        // movers integrate fixed-point `$00A0 + $0434 / 256`.
+        // Spinies, flying Cheep-Cheep). Grounded walkers/shells do not run gravity; airborne
+        // states (`$CA77–$CA98`: `state & 0x40 != 0` for falling kicked shells `0xC4`, or
+        // `state & 0x80 == 0 && (state & 7) in {1, 2, 5}` for falling walkers/stationary shells
+        // and bumped enemies) and arcing movers integrate fixed-point `$00A0 + $0434 / 256`.
         _ => {
             let vx = f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0);
-            let grounded_walker = matches!(enemy_id, 0x00..=0x03 | 0x06)
-                && (ram[ADDR_ENEMY_STATE + slot] & 0x07) != 1;
+            let state = ram[ADDR_ENEMY_STATE + slot];
+            let airborne =
+                (state & 0x40) != 0 || ((state & 0x80) == 0 && matches!(state & 0x07, 1 | 2 | 5));
+            let grounded_walker = matches!(enemy_id, 0x00..=0x03 | 0x06) && !airborne;
             let vy = if grounded_walker {
                 0.0
             } else {
@@ -838,7 +847,7 @@ pub fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: 
 /// (`$D631`) skip gravity while un-ridden (`$03A2+slot & 0x80 != 0`) leaving stale `$00A0`;
 /// other vertical lifts integrate `$00A0 + $0434 / 256`.
 #[inline]
-pub fn lift_velocity_world_px_s(ram: &[u8], slot: usize, enemy_id: u8) -> (f32, f32) {
+fn lift_velocity_world_px_s(ram: &[u8], slot: usize, enemy_id: u8) -> (f32, f32) {
     match enemy_id {
         0x28 => {
             let mag = f32::from(ram[ADDR_ENEMY_VX + slot]) * (60.0 / 16.0);
