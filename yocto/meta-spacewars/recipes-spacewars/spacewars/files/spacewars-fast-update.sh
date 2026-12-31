@@ -34,7 +34,7 @@ service_command() {
 # Require three consecutive responses from the same process; a crash loop is
 # not a healthy deployment. Bound each call as well as the overall poll count.
 healthy() {
-    local good=0 previous_pid= pid attempt
+    local good=0 previous_pid='' pid attempt
     for ((attempt = 0; attempt < 20; attempt++)); do
         sleep 1
         pid=$(service_command show --property=MainPID --value) || return 1
