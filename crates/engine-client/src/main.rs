@@ -4673,8 +4673,8 @@ mod tests {
         let window = MainWindow::new().unwrap();
         // The same row in match, combat and travel must cycle in both directions.
         for (scenario, focus) in [
-            ("spacewars", 8),
-            ("spacewars-terrain-combat", 5),
+            ("spacewars", 6),
+            ("spacewars-terrain-combat", 3),
             ("spacewars-terrain-travel", 2),
         ] {
             window.set_launcher_scenario(scenario.into());
