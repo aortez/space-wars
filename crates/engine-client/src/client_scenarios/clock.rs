@@ -14,8 +14,8 @@ use engine_rapier::world::polar::{
 };
 use scenario_clock::chess::Bird as ChessBird;
 use scenario_clock::{
-    ClockAction, ClockChessNetEvent, ClockConfig, ClockDate, ClockReading, ClockScenario,
-    ClockState, DuckDeparture, DuckTraveler, RemoteChessVisit,
+    ClockAction, ClockChessNetEvent, ClockConfig, ClockDate, ClockOfflineNetwork, ClockReading,
+    ClockScenario, ClockState, DuckDeparture, DuckTraveler, RemoteChessVisit,
 };
 
 use super::{
@@ -1957,8 +1957,9 @@ impl Drop for ClockClientScenario {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClockTime {
     Reading(ClockReading),
-    /// The time's source can't vouch for the host's time.
-    Unknown,
+    /// The time's source can't vouch for the host's time, alongside read-only
+    /// link state for the offline setup marquee (#1284).
+    Unknown(ClockOfflineNetwork),
 }
 
 impl ClockTime {
@@ -1967,9 +1968,9 @@ impl ClockTime {
     fn now(source: &TimeSource) -> Self {
         if let TimeSource::Scripted(reading) = source {
             let reading = *reading.lock().unwrap();
-            return reading.map_or(Self::Unknown, Self::Reading);
+            return reading.map_or(Self::Unknown(ClockOfflineNetwork::Unknown), Self::Reading);
         }
-        let (usable, timezone) = source.reading_context();
+        let (usable, timezone, network) = source.reading_context();
         if usable {
             if let Some(zone) = timezone
                 && let Some(reading) = clock_reading_for_zone(jiff::Timestamp::now(), &zone)
@@ -1978,14 +1979,23 @@ impl ClockTime {
             }
             Self::Reading(local_clock_reading())
         } else {
-            Self::Unknown
+            Self::Unknown(network)
         }
     }
 
-    fn action(self) -> Action {
+    fn actions(self, previous: Option<Self>) -> Vec<Action> {
         match self {
-            Self::Reading(reading) => ClockAction::set_reading(reading),
-            Self::Unknown => ClockAction::set_time_unknown(),
+            Self::Reading(reading) => vec![ClockAction::set_reading(reading)],
+            Self::Unknown(network) => match previous {
+                Some(Self::Unknown(_)) => vec![ClockAction::set_offline_network(network)],
+                _ if network == ClockOfflineNetwork::Unknown => {
+                    vec![ClockAction::set_time_unknown()]
+                }
+                _ => vec![
+                    ClockAction::set_offline_network(network),
+                    ClockAction::set_time_unknown(),
+                ],
+            },
         }
     }
 }
@@ -1993,10 +2003,11 @@ impl ClockTime {
 impl ClockClientScenario {
     /// Tells the Clock the time, unless it already has it.
     fn actions_for(&self, time: ClockTime) -> Vec<Action> {
-        if self.last_emitted.replace(Some(time)) == Some(time) {
+        let previous = self.last_emitted.replace(Some(time));
+        if previous == Some(time) {
             Vec::new()
         } else {
-            vec![time.action()]
+            time.actions(previous)
         }
     }
 
@@ -3952,7 +3963,7 @@ pub(crate) fn create_for_film(
     );
     state.set_viewport(viewport.width, viewport.height);
     let now = ClockTime::now(&time);
-    ClockScenario::step(&mut state, &[now.action()], Duration::ZERO);
+    ClockScenario::step(&mut state, &now.actions(None), Duration::ZERO);
     let duck_brain = Some(ClockDuckBrainHost::configured(
         settings.creature_brains.clock_duck_brain.clone(),
         settings.clock.duck_brains,
@@ -4071,7 +4082,7 @@ fn live(
         state.set_plant_conditions(0, [0; 2]);
     }
     let now = ClockTime::now(&time);
-    ClockScenario::step(&mut state, &[now.action()], Duration::ZERO);
+    ClockScenario::step(&mut state, &now.actions(None), Duration::ZERO);
     let duck_brain = Some(ClockDuckBrainHost::configured(
         settings.creature_brains.clock_duck_brain.clone(),
         settings.clock.duck_brains,
@@ -5357,7 +5368,7 @@ impl ClientScenario for ClockClientScenario {
     fn clock_menu_time(&self) -> Option<String> {
         Some(match ClockTime::now(&self.time) {
             ClockTime::Reading(reading) => reading.time_label(self.state.time_format()),
-            ClockTime::Unknown => "--:--".into(),
+            ClockTime::Unknown(_) => "--:--".into(),
         })
     }
 

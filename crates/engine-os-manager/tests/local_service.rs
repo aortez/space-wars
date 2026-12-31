@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
-use engine_os_manager::service::{DeviceStatus, StatusServer, authorized, read_status};
+use engine_os_manager::service::{
+    DeviceStatus, NetworkSummary, StatusServer, authorized, read_status,
+};
 use engine_os_manager::store::TimeStore;
 use engine_os_manager::time::*;
 use std::fs;
@@ -24,6 +26,7 @@ fn snapshot() -> DeviceStatus {
         install_admission: None,
         install_automatic: None,
         timezone: None,
+        network: None,
         time: TimeStatus {
             usable: false,
             source: None,
@@ -529,4 +532,27 @@ fn incomplete_requests_have_an_absolute_deadline() {
     assert!(response(&socket, b"{").get("error").is_some());
     assert!(started.elapsed() >= Duration::from_secs(4));
     assert!(started.elapsed() < Duration::from_secs(7));
+}
+
+#[test]
+fn status_round_trips_optional_network_summary() {
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("status.sock");
+    let uid = unsafe { libc::geteuid() };
+    let mut with_network = snapshot();
+    with_network.network = Some(NetworkSummary {
+        wifi_connected: false,
+        ethernet_connected: false,
+    });
+    let expected = with_network.network;
+    let _server =
+        StatusServer::bind(&socket, uid, Arc::new(move || Ok(with_network.clone()))).unwrap();
+    let observed = read_status(&socket).unwrap();
+    assert_eq!(observed.network, expected);
+
+    // Status JSON without the optional network field still deserializes cleanly.
+    let mut value = serde_json::to_value(&observed).unwrap();
+    value.as_object_mut().unwrap().remove("network");
+    let legacy: DeviceStatus = serde_json::from_value(value).unwrap();
+    assert_eq!(legacy.network, None);
 }

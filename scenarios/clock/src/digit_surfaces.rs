@@ -638,7 +638,10 @@ pub(crate) fn publish(state: &ClockState) -> Vec<DigitSurface> {
         for (cell, id) in state.surfaces.face(slot) {
             let pose = match &state.active_event {
                 Some(event) => event.face_pose(layout, slot, cell),
-                None => SurfacePose::anchored(face_layout, slot, cell),
+                None => match state.offline_marquee.as_deref() {
+                    Some(event) => event.face_pose(layout, slot, cell),
+                    None => SurfacePose::anchored(face_layout, slot, cell),
+                },
             };
             poses.push((id, pose));
         }

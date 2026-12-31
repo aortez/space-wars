@@ -17,6 +17,14 @@ const MAX_REQUEST: usize = 1024;
 const MAX_RESPONSE: usize = 16 * 1024;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Read-only primary link availability observed by the network coordinator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkSummary {
+    pub wifi_connected: bool,
+    pub ethernet_connected: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceStatus {
@@ -46,6 +54,10 @@ pub struct DeviceStatus {
     /// Active persisted device time zone; absent if saved state is unreadable.
     #[serde(default)]
     pub timezone: Option<crate::timezone::Status>,
+    /// Current primary link availability, omitted when the network coordinator
+    /// has no fresh observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkSummary>,
 }
 
 pub struct ObservedState {
@@ -78,6 +90,7 @@ impl ObservedState {
             install_admission: None,
             install_automatic: None,
             timezone: None,
+            network: None,
         })
     }
 }

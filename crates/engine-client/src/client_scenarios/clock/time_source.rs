@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use scenario_clock::ClockOfflineNetwork;
 use spacewars_control::device_time::{
-    DeviceClockSnapshot, DeviceTimezone, STATUS_SOCKET, clock_snapshot,
+    DeviceClockSnapshot, DeviceNetworkState, DeviceTimezone, STATUS_SOCKET, clock_snapshot,
 };
 
 /// How often the device service is asked.
@@ -59,29 +60,34 @@ impl TimeSource {
         self.reading_context().0
     }
 
-    /// Reads usability and the active IANA time zone atomically from one
-    /// observation so a frame cannot combine two different snapshots.
-    pub(crate) fn reading_context(&self) -> (bool, Option<String>) {
+    /// Reads usability, active IANA time zone, and read-only link state
+    /// atomically from one device status observation so a frame cannot combine
+    /// two different snapshots.
+    pub(crate) fn reading_context(&self) -> (bool, Option<String>, ClockOfflineNetwork) {
         match self {
-            Self::Host => (true, None),
+            Self::Host => (true, None, ClockOfflineNetwork::Unknown),
             Self::Device(device) => device.snapshot(),
-            Self::Unknown => (false, None),
-            Self::Scripted(reading) => (reading.lock().unwrap().is_some(), None),
+            Self::Unknown => (false, None, ClockOfflineNetwork::Unknown),
+            Self::Scripted(reading) => (
+                reading.lock().unwrap().is_some(),
+                None,
+                ClockOfflineNetwork::Unknown,
+            ),
         }
     }
 }
 
 #[derive(Default)]
 struct DeviceClockState {
-    /// The latest usability verdict and when it came.
-    latest: Option<(bool, Instant)>,
+    /// The latest usability verdict, optional primary link state, and when it arrived.
+    latest: Option<(bool, Option<DeviceNetworkState>, Instant)>,
     /// The latest persisted IANA time zone and generation reported by or saved
     /// to the device service.
     timezone: Option<DeviceTimezone>,
 }
 
-/// The device service's latest word on the time and time zone, kept fresh by a
-/// thread of its own so that no frame ever waits on the service.
+/// The device service's latest word on the time, time zone, and link state,
+/// kept fresh by a thread of its own so that no frame ever waits on the service.
 pub(crate) struct DeviceTime {
     state: Mutex<DeviceClockState>,
     /// Bumped by local saves so an in-flight status poll cannot overwrite a
@@ -127,7 +133,10 @@ impl DeviceTime {
     pub(crate) fn watch(path: PathBuf, poll: Duration, hold: Duration) -> Arc<Self> {
         let device = Arc::new(Self {
             state: Mutex::new(DeviceClockState::default()),
+<<<<<<< HEAD
             timezone_write_seq: AtomicU64::new(0),
+=======
+>>>>>>> b2032f0a (Clock: show helpful offline setup marquee while time is unknown)
             hold,
         });
         let (answered, first_answer) = mpsc::channel();
@@ -167,8 +176,8 @@ impl DeviceTime {
         device
     }
 
-    /// Keeps the service's latest verdict and time zone, and logs usability
-    /// transitions.
+    /// Keeps the service's latest verdict, time zone, and link state, and logs
+    /// usability transitions.
     fn hear(
         &self,
         answer: io::Result<DeviceClockSnapshot>,
@@ -178,7 +187,7 @@ impl DeviceTime {
         let usable = {
             let mut state = self.state.lock().unwrap();
             if let Ok(snapshot) = &answer {
-                state.latest = Some((snapshot.usable, Instant::now()));
+                state.latest = Some((snapshot.usable, snapshot.network, Instant::now()));
                 if self.timezone_write_seq.load(Ordering::Acquire) == poll_seq {
                     state.timezone = snapshot.timezone.clone();
                 } else if let Some(observed) = &snapshot.timezone
@@ -192,7 +201,7 @@ impl DeviceTime {
             }
             state
                 .latest
-                .is_some_and(|(usable, at)| usable && at.elapsed() <= self.hold)
+                .is_some_and(|(usable, _, at)| usable && at.elapsed() <= self.hold)
         };
         if said != Some(usable) {
             match answer {
@@ -209,13 +218,24 @@ impl DeviceTime {
         Some(usable)
     }
 
-    pub(crate) fn snapshot(&self) -> (bool, Option<String>) {
+    pub(crate) fn snapshot(&self) -> (bool, Option<String>, ClockOfflineNetwork) {
         let state = self.state.lock().unwrap();
-        let usable = state
-            .latest
-            .is_some_and(|(usable, at)| usable && at.elapsed() <= self.hold);
         let zone = state.timezone.as_ref().map(|tz| tz.zone.clone());
-        (usable, zone)
+        match state.latest {
+            Some((usable, network, at)) if at.elapsed() <= self.hold => (
+                usable,
+                zone,
+                match network {
+                    Some(DeviceNetworkState::Offline) => ClockOfflineNetwork::NoNetwork,
+                    Some(DeviceNetworkState::WifiConnected) => ClockOfflineNetwork::WifiConnected,
+                    Some(DeviceNetworkState::EthernetConnected) => {
+                        ClockOfflineNetwork::EthernetConnected
+                    }
+                    None => ClockOfflineNetwork::Unknown,
+                },
+            ),
+            _ => (false, zone, ClockOfflineNetwork::Unknown),
+        }
     }
 
     pub(crate) fn usable(&self) -> bool {
@@ -388,7 +408,11 @@ mod tests {
         let device = DeviceTime::watch(path, Duration::from_secs(3600), Duration::from_secs(60));
         assert_eq!(
             device.snapshot(),
-            (true, Some("America/Los_Angeles".into()))
+            (
+                true,
+                Some("America/Los_Angeles".into()),
+                ClockOfflineNetwork::Unknown
+            )
         );
 
         // A poll observes a newer CLI change at generation 3 (Tokyo).
@@ -401,6 +425,7 @@ mod tests {
                     zone: "Asia/Tokyo".into(),
                     runtime_error: None,
                 }),
+                network: None,
             }),
             current_seq,
             Some(true),
@@ -433,6 +458,7 @@ mod tests {
                     zone: "Asia/Tokyo".into(),
                     runtime_error: None,
                 }),
+                network: None,
             }),
             stale_seq,
             Some(true),
@@ -445,9 +471,62 @@ mod tests {
         assert!(!TimeSource::from_override(Some("unknown")).usable());
         assert_eq!(
             TimeSource::from_override(Some("host")).reading_context(),
-            (true, None)
+            (true, None, ClockOfflineNetwork::Unknown)
         );
         // Not even in a kiosk build.
         assert!(TimeSource::from_override(None).usable());
+    }
+
+    #[test]
+    fn device_network_summary_tracks_live_updates_and_expires_on_silence() {
+        const OFFLINE: u8 = 10;
+        const WIFI: u8 = 11;
+        const ETHERNET: u8 = 12;
+
+        let mode = Arc::new(AtomicU8::new(OFFLINE));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server_mode = Arc::clone(&mode);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let answer = match server_mode.load(Ordering::SeqCst) {
+                    OFFLINE => {
+                        "{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":false,\"ethernet_connected\":false}}\n"
+                    }
+                    WIFI => {
+                        "{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":true,\"ethernet_connected\":false}}\n"
+                    }
+                    ETHERNET => {
+                        "{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":false,\"ethernet_connected\":true}}\n"
+                    }
+                    _ => continue,
+                };
+                let _ = (&stream).write_all(answer.as_bytes());
+            }
+        });
+
+        let device = DeviceTime::watch(path, Duration::from_millis(10), Duration::from_millis(250));
+        let wait_for = |want: (bool, ClockOfflineNetwork)| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (device.snapshot().0, device.snapshot().2) != want {
+                assert!(Instant::now() < deadline, "never reached {want:?}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for((false, ClockOfflineNetwork::NoNetwork));
+
+        mode.store(WIFI, Ordering::SeqCst);
+        wait_for((false, ClockOfflineNetwork::WifiConnected));
+
+        mode.store(ETHERNET, Ordering::SeqCst);
+        wait_for((false, ClockOfflineNetwork::EthernetConnected));
+
+        // Once the service goes silent past hold, link state clears back to Unknown.
+        mode.store(NO_ANSWER, Ordering::SeqCst);
+        wait_for((false, ClockOfflineNetwork::Unknown));
     }
 }

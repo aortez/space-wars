@@ -795,3 +795,139 @@ fn getting_the_time_back_mid_event_ends_every_event_on_the_new_reading() {
         );
     }
 }
+
+#[test]
+fn offline_setup_marquee_messages_validate_and_action_round_trips() {
+    for network in [
+        ClockOfflineNetwork::Unknown,
+        ClockOfflineNetwork::NoNetwork,
+        ClockOfflineNetwork::WifiConnected,
+        ClockOfflineNetwork::EthernetConnected,
+    ] {
+        let action = ClockAction::set_offline_network(network);
+        assert_eq!(
+            ClockAction::decode(&action),
+            Some(ClockAction::SetOfflineNetwork(network))
+        );
+        assert!(!network.setup_messages().is_empty());
+        for text in network.setup_messages() {
+            let parsed: ClockMarqueeMessage = text
+                .parse()
+                .unwrap_or_else(|e| panic!("invalid setup message {text:?}: {e}"));
+            assert_eq!(parsed.as_str(), *text);
+        }
+    }
+    let bad = Action::scenario(
+        CLOCK_ACTION_SET_OFFLINE_NETWORK,
+        [CLOCK_ACTION_VERSION.to_le_bytes().as_slice(), &[99]].concat(),
+    );
+    assert_eq!(ClockAction::decode(&bad), None);
+}
+
+#[test]
+fn offline_setup_marquee_scrolls_in_every_profile_updates_on_wifi_and_hands_off_to_live_time() {
+    for profile in [
+        ClockEventProfile::Off,
+        ClockEventProfile::Calm,
+        ClockEventProfile::Demo,
+    ] {
+        let config = ClockConfig {
+            event_profile: profile,
+            events: events(|_| false),
+            ..ClockConfig::default()
+        };
+        let mut state = clock(config, 42);
+        act(
+            &mut state,
+            ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+        );
+        act(&mut state, ClockAction::set_time_unknown());
+        assert!(!state.offline_marquee_active());
+        assert_eq!(state.marquee_state(), None);
+
+        // Stays on clean `--:--` throughout the initial delay.
+        ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS - 1);
+        assert!(!state.offline_marquee_active(), "{profile:?}");
+
+        // Next tick starts the first offline Wi-Fi instruction marquee without
+        // disturbing the normal event scheduler.
+        ticks(&mut state, 1);
+        assert!(state.offline_marquee_active(), "{profile:?}");
+        assert_eq!(state.event_id(), 0, "{profile:?}");
+        assert_eq!(state.lifecycle(), EventLifecycle::Idle, "{profile:?}");
+        let first = state.marquee_state().expect("first offline marquee");
+        assert_eq!(first.content, "NO WI-FI - WAITING FOR TIME");
+        assert_eq!(first.preset, ClockMarqueePreset::TextScroll);
+        assert!(first.scrolling);
+        assert_no_time(&state, "first offline marquee");
+
+        // Pausing (Duration::ZERO) freezes the marquee; resuming advances it.
+        let frozen_progress = first.progress_milli;
+        ClockScenario::step(&mut state, &[], Duration::ZERO);
+        assert_eq!(
+            state.marquee_state().unwrap().progress_milli,
+            frozen_progress
+        );
+        ticks(&mut state, 120);
+        assert!(state.marquee_state().unwrap().progress_milli > frozen_progress);
+
+        // Finish the first marquee and wait the quiet gap -> second instruction scrolls.
+        while state.offline_marquee_active() {
+            assert_no_time(&state, "scrolling first message");
+            ticks(&mut state, 1);
+        }
+        ticks(&mut state, OFFLINE_MARQUEE_GAP_TICKS - 1);
+        assert!(!state.offline_marquee_active());
+        ticks(&mut state, 1);
+        let second = state.marquee_state().expect("second offline marquee");
+        assert_eq!(second.content, "TAP: MORE - SYSTEM - NETWORK");
+
+        // Connecting Wi-Fi while still waiting for NTP immediately stops the
+        // stale "NO WI-FI" prompt and soon scrolls the Wi-Fi connected message.
+        act(
+            &mut state,
+            ClockAction::set_offline_network(ClockOfflineNetwork::WifiConnected),
+        );
+        assert!(!state.offline_marquee_active());
+        ticks(&mut state, OFFLINE_MARQUEE_CHANGE_DELAY_TICKS);
+        let synced_wifi = state.marquee_state().expect("wifi connected marquee");
+        assert_eq!(synced_wifi.content, "WI-FI CONNECTED - SYNCING TIME");
+
+        // As soon as usable time arrives, the offline marquee stops immediately
+        // and hands off cleanly to live time with zero stale dashes.
+        ticks(&mut state, 60);
+        assert!(state.offline_marquee_active());
+        let live = reading(14, 25, 0);
+        ClockScenario::step(&mut state, &[ClockAction::set_reading(live)], TICK);
+        assert!(!state.time_unknown());
+        assert!(!state.offline_marquee_active());
+        assert_eq!(state.marquee_state(), None);
+        assert_eq!(state.reading(), Some(live));
+        assert!(!state.display().is_unknown());
+        assert_eq!(
+            state.display().digits,
+            digits::snapshot(live, state.time_format()).digits
+        );
+    }
+}
+
+#[test]
+fn offline_setup_marquee_yields_to_visitors_and_manual_events() {
+    let mut state = clock(all_enabled(ClockEventProfile::Off), 43);
+    act(
+        &mut state,
+        ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+    );
+    act(&mut state, ClockAction::set_time_unknown());
+    ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS);
+    assert!(state.offline_marquee_active());
+
+    // Inviting a visitor clears the offline setup marquee cleanly without
+    // leaving orphaned surfaces.
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Duck));
+    assert!(!state.offline_marquee_active());
+    assert!(state.has_duck_visit());
+    // While the duck visits, the offline marquee stays out of the way.
+    ticks(&mut state, OFFLINE_MARQUEE_GAP_TICKS + 120);
+    assert!(!state.offline_marquee_active());
+}

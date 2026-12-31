@@ -426,6 +426,7 @@ impl ClockState {
         // An automatic actor already fading out is gone. Retain an event's
         // leased arena, then let the usual join path create a fresh visit.
         self.finish_duck_visit();
+        self.clear_offline_marquee();
         let session = self.player_duck_sequence + 1;
         let layout = Layout::new(self.aspect_ratio());
         let seed = self.player_seed.wrapping_add(session);
@@ -566,6 +567,7 @@ impl ClockState {
             self.active_event.as_ref(),
             self.floor.geometry(self.arena.floor_layout(layout)),
         );
+        self.clear_offline_marquee();
         self.player_crow = Some(crow);
         self.sync_event_schedule();
         self.event_notice = Some((
