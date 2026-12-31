@@ -7,6 +7,7 @@
 #[cfg(test)]
 mod aquarium_visual_tests;
 mod autostart;
+mod bedtime_backlight;
 mod bluetooth;
 mod camera_probe;
 #[cfg(test)]
@@ -4934,6 +4935,7 @@ mod tests {
                 show_date: true,
                 week_start: engine_common::ClockWeekStart::Sunday,
                 event_profile: ClockEventProfile::Demo,
+                bedtime: engine_common::ClockBedtimeSettings::default(),
                 events: engine_common::ClockEvents {
                     falling: false,
                     color_cycle: true,

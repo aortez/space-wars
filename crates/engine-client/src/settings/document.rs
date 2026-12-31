@@ -26,6 +26,7 @@ impl<'a> Document<'a> {
             )) {
                 Ok(mut settings) => {
                     settings.audio = settings.audio.normalized();
+                    settings.clock.bedtime = settings.clock.bedtime.normalized();
                     return Ok(Self {
                         settings,
                         repaired,

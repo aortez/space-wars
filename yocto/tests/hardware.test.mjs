@@ -327,6 +327,23 @@ test('Picade udev identities separate the gamepad from utility and power keys', 
   assert.ok(keyboard.includes('TAG+="power-switch"'));
 });
 
+test('backlight udev rule, hardware recipe, and kiosk failsafe scope permissions without touching /boot', () => {
+  const rules = readFileSync(join(hardwareFiles, '71-spacewars-backlight.rules'), 'utf8')
+    .split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
+  assert.equal(rules.length, 1);
+  assert.match(rules[0], /SUBSYSTEM=="backlight"/);
+  assert.match(rules[0], /KERNEL=="backlight"/);
+  assert.match(rules[0], /chgrp spacewars \/sys\$devpath\/brightness \/sys\$devpath\/bl_power/);
+  assert.match(rules[0], /chmod 0660 \/sys\$devpath\/brightness \/sys\$devpath\/bl_power/);
+
+  const recipe = readFileSync(join(YOCTO_DIR, 'meta-spacewars/recipes-spacewars/spacewars-hardware/spacewars-hardware.bb'), 'utf8');
+  assert.match(recipe, /file:\/\/71-spacewars-backlight\.rules/);
+  assert.match(recipe, /71-spacewars-backlight\.rules \$\{D\}\$\{nonarch_base_libdir\}\/udev\/rules\.d\//);
+
+  const kiosk = readFileSync(join(YOCTO_DIR, 'meta-spacewars/recipes-spacewars/spacewars/files/spacewars-kiosk.service'), 'utf8');
+  assert.match(kiosk, /^ExecStopPost=-\/bin\/sh -c '.*\/sys\/class\/backlight\/backlight.*max_brightness.*>.*brightness"'$/m);
+});
+
 test('flash help documents explicit hardware selection without accessing disks or saved settings', () => {
   const output = execFileSync(process.execPath, [join(YOCTO_DIR, 'scripts/flash.mjs'), '--help'], { encoding: 'utf8' });
   assert.match(output, /--profile/);

@@ -359,9 +359,9 @@ fn rollover_only_weights_an_eligible_rewind_at_an_existing_deadline() {
         schedule.ready_at[ColorCycle as usize] = 0;
         schedule.ready_at[Life as usize] = 0;
         schedule.tick = deadline - 1;
-        assert_eq!(schedule.due_event_at(true, reading, preset), None);
+        assert_eq!(schedule.due_event_at(true, reading, preset, false), None);
         schedule.advance_tick();
-        schedule.due_event_at(true, reading, preset).unwrap()
+        schedule.due_event_at(true, reading, preset, false).unwrap()
     };
     let mut ordinary = 0;
     let mut weighted = 0;
@@ -384,14 +384,23 @@ fn rollover_only_weights_an_eligible_rewind_at_an_existing_deadline() {
         schedule.tick = schedule.next_event_tick.unwrap();
         let reading = ClockReading::new(23, 59, 40);
         schedule.last_kind = Some(Life);
-        assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
+        assert_ne!(
+            schedule.due_event_at(true, reading, Rewind, false),
+            Some(Life)
+        );
         schedule.last_kind = None;
         schedule.ready_at[Life as usize] = schedule.tick + 1;
-        assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
+        assert_ne!(
+            schedule.due_event_at(true, reading, Rewind, false),
+            Some(Life)
+        );
         schedule.ready_at[Life as usize] = 0;
         schedule.enabled.life = false;
         schedule.enabled.counting_sheep = false;
-        assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
+        assert_ne!(
+            schedule.due_event_at(true, reading, Rewind, false),
+            Some(Life)
+        );
     }
 }
 
@@ -408,7 +417,7 @@ fn december_scheduling_weights_snow_and_cocoa_higher_without_blocking_other_even
         let dec_wait = dec.next_event_tick.unwrap();
         advance(&mut dec, dec_wait);
         let dk = dec
-            .due_event_at(true, Some(december), ClockLifePreset::Random)
+            .due_event_at(true, Some(december), ClockLifePreset::Random, false)
             .unwrap();
         if matches!(dk, ClockEventKind::Snow | ClockEventKind::Cocoa) {
             dec_winter += 1;

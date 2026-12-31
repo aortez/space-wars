@@ -9,6 +9,7 @@ SRC_URI = " \
     file://hyperpixel.txt \
     file://picade.txt \
     file://70-spacewars-picade.rules \
+    file://71-spacewars-backlight.rules \
     file://spacewars-hardware.sh \
     file://spacewars-hardware.service \
     file://spacewars-profile.dts.in \
@@ -30,6 +31,7 @@ do_install() {
     install -m 0755 ${WORKDIR}/spacewars-hardware.sh ${D}${bindir}/spacewars-hardware
     install -m 0644 ${WORKDIR}/spacewars-hardware.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${WORKDIR}/70-spacewars-picade.rules ${D}${nonarch_base_libdir}/udev/rules.d/
+    install -m 0644 ${WORKDIR}/71-spacewars-backlight.rules ${D}${nonarch_base_libdir}/udev/rules.d/
 }
 
 do_deploy() {

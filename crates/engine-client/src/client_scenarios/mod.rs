@@ -429,6 +429,12 @@ pub trait ClientScenario {
         None
     }
 
+    /// The Clock's configured Bedtime mode and whether Bedtime hours are
+    /// currently active (always `false` when time is unknown).
+    fn clock_bedtime_state(&self) -> Option<(engine_common::ClockBedtimeMode, bool)> {
+        None
+    }
+
     /// Makes the Clock activity `request` names, at the time the host has
     /// now, if it would still do what its menu showed, and says how the
     /// Clock answered.

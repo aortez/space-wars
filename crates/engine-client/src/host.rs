@@ -88,10 +88,27 @@ impl std::fmt::Debug for ChessSettingsSink {
     }
 }
 
+struct BedtimeScreenHandle(Rc<RefCell<crate::bedtime_backlight::BedtimeScreenController>>);
+
+impl Default for BedtimeScreenHandle {
+    fn default() -> Self {
+        Self(Rc::new(RefCell::new(
+            crate::bedtime_backlight::BedtimeScreenController::system(),
+        )))
+    }
+}
+
+impl std::fmt::Debug for BedtimeScreenHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BedtimeScreenHandle(..)")
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ScenarioControls {
     pub(crate) stations: crate::station_controls::Link,
     pub(crate) clock_art: Option<scenario_clock::creature_art::Pack>,
+    bedtime_screen: BedtimeScreenHandle,
     audio: Option<engine_common::AudioSettings>,
     request: Option<ScenarioControlRequest>,
     clock_state: Option<spacewars_control::ClockState>,
@@ -733,7 +750,48 @@ impl ScenarioControls {
         self.replace_request(ScenarioControlRequest::ZoomOut { player });
     }
 
+    pub(crate) fn sync_bedtime(
+        &self,
+        window: &MainWindow,
+        state: Option<(engine_common::ClockBedtimeMode, bool)>,
+        overlay_or_menu_open: bool,
+    ) {
+        let mut controller = self.bedtime_screen.0.borrow_mut();
+        let asleep = match state {
+            Some((mode, active)) => {
+                controller.sync(mode, active, overlay_or_menu_open, Instant::now())
+            }
+            None => {
+                controller.wake_full();
+                false
+            }
+        };
+        if window.get_clock_bedtime_asleep() != asleep {
+            window.set_clock_bedtime_asleep(asleep);
+        }
+    }
+
+    pub(crate) fn wake_bedtime_for_peek(&self, window: &MainWindow) -> bool {
+        let woke = self
+            .bedtime_screen
+            .0
+            .borrow_mut()
+            .wake_for_peek(Instant::now());
+        if woke && window.get_clock_bedtime_asleep() {
+            window.set_clock_bedtime_asleep(false);
+        }
+        woke
+    }
+
+    pub(crate) fn wake_bedtime_full(&self, window: &MainWindow) {
+        self.bedtime_screen.0.borrow_mut().wake_full();
+        if window.get_clock_bedtime_asleep() {
+            window.set_clock_bedtime_asleep(false);
+        }
+    }
+
     pub fn clear(&mut self) {
+        self.bedtime_screen.0.borrow_mut().wake_full();
         self.drop_chess_request();
         if let Some((serial, request, _)) = self.scene_mutation_pending.take() {
             self.scene_mutation_answer = Some((
@@ -1296,6 +1354,7 @@ pub fn start_scenario_loop(
             return;
         };
         if window.get_launcher_visible() {
+            controls.borrow().wake_bedtime_full(&window);
             return;
         }
 
@@ -1425,6 +1484,7 @@ pub fn start_scenario_loop(
             }
         }
         if window.get_launcher_visible() {
+            controls.borrow().wake_bedtime_full(&window);
             return;
         }
 
@@ -1545,6 +1605,18 @@ pub fn start_scenario_loop(
         }
         set_game_over(&window, game_over);
         set_ingame_menu(&window, paused && !game_over);
+        let overlay_open = window.get_launcher_visible()
+            || window.get_ingame_menu_visible()
+            || window.get_game_over_visible()
+            || window.get_install_fenced()
+            || window.get_updates_visible()
+            || window.get_art_visible()
+            || window.get_touch_test_visible();
+        controls.borrow().sync_bedtime(
+            &window,
+            scenario.inner.clock_bedtime_state(),
+            overlay_open,
+        );
         if scenario_name == "remote" {
             window.set_compact_hud_visible(
                 scenario.frame_layout() == render::FrameLayout::PlayerViewsWithMinimaps,

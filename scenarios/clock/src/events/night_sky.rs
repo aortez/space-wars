@@ -1928,7 +1928,7 @@ mod tests {
                 {
                     schedule.advance_tick();
                 }
-                if schedule.due_event_at(true, Some(reading), ClockLifePreset::Random)
+                if schedule.due_event_at(true, Some(reading), ClockLifePreset::Random, false)
                     == Some(ClockEventKind::NightSky)
                 {
                     night_sky_picks += 1;

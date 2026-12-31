@@ -208,6 +208,8 @@ enum UiScreenArg {
     LauncherSettings,
     #[value(name = "launcher.clock-look")]
     LauncherClockLook,
+    #[value(name = "launcher.clock-bedtime")]
+    LauncherClockBedtime,
     #[value(name = "launcher.clock-artwork")]
     LauncherClockArtwork,
     #[value(name = "launcher.clock-events")]
@@ -250,6 +252,8 @@ enum UiScreenArg {
     PauseClock,
     #[value(name = "pause.clock-look")]
     PauseClockLook,
+    #[value(name = "pause.clock-bedtime")]
+    PauseClockBedtime,
     #[value(name = "pause.clock-artwork")]
     PauseClockArtwork,
     #[value(name = "pause.clock-events")]
@@ -280,6 +284,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::LauncherStations => Self::LauncherStations,
             UiScreenArg::LauncherSettings => Self::LauncherSettings,
             UiScreenArg::LauncherClockLook => Self::LauncherClockLook,
+            UiScreenArg::LauncherClockBedtime => Self::LauncherClockBedtime,
             UiScreenArg::LauncherClockArtwork => Self::LauncherClockArtwork,
             UiScreenArg::LauncherClockEvents => Self::LauncherClockEvents,
             UiScreenArg::LauncherClockFonts => Self::LauncherClockFonts,
@@ -301,6 +306,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::PauseEvents => Self::PauseEvents,
             UiScreenArg::PauseClock => Self::PauseClock,
             UiScreenArg::PauseClockLook => Self::PauseClockLook,
+            UiScreenArg::PauseClockBedtime => Self::PauseClockBedtime,
             UiScreenArg::PauseClockArtwork => Self::PauseClockArtwork,
             UiScreenArg::PauseClockEvents => Self::PauseClockEvents,
             UiScreenArg::PauseClockFonts => Self::PauseClockFonts,

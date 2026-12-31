@@ -22,6 +22,8 @@ ExecStart=/usr/bin/engine-client --fullscreen --config-dir /var/lib/spacewars
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
+# Never leave the display backlight asleep if the kiosk stops or crashes (#1283).
+ExecStopPost=-/bin/sh -c 'b=/sys/class/backlight/backlight; [ -w "$b/brightness" ] && [ -r "$b/max_brightness" ] && cat "$b/max_brightness" > "$b/brightness"'
 
 [Install]
 WantedBy=multi-user.target

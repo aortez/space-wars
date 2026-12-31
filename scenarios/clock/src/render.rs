@@ -131,15 +131,73 @@ pub fn render_frame(state: &ClockState) -> RenderFrame {
     // A lightning flash lights the room, the spotlights' pools with it.
     lightning::flash(&mut frame, flash_level(state));
     month::overlay(&mut frame, state);
+    if state.bedtime_dim_active() {
+        bedtime_dim(&mut frame);
+    }
     creature_art::trial_camera(state, &mut frame);
     frame
 }
 
 /// How bright the lightning's flash is now, from 0 for none to 1 at full.
+/// Suppressed during Bedtime so a dark bedroom is never lit by a sudden flash.
 fn flash_level(state: &ClockState) -> f32 {
+    if state.bedtime_dim_active() {
+        return 0.0;
+    }
     match &state.active_event {
         Some(crate::events::ActiveEvent::Rain(rain)) => rain.flash(),
         _ => 0.0,
+    }
+}
+
+/// Shifts the entire rendered Clock into a cozy, low-luminance warm amber
+/// nightlight palette (#1283): eliminates harsh blue glare while keeping digits
+/// and time labels clearly legible in a dark bedroom.
+fn bedtime_dim(frame: &mut RenderFrame) {
+    for layer in &mut frame.layers {
+        let z = layer.z;
+        for primitive in &mut layer.primitives {
+            match primitive {
+                RenderPrimitive::Circle(circle) => {
+                    if let Some(fill) = &mut circle.fill {
+                        fill.color = bedtime_dim_color(fill.color, z);
+                    }
+                    if let Some(stroke) = &mut circle.stroke {
+                        stroke.color = bedtime_dim_color(stroke.color, z);
+                    }
+                }
+                RenderPrimitive::Polygon(polygon) => {
+                    if let Some(fill) = &mut polygon.fill {
+                        fill.color = bedtime_dim_color(fill.color, z);
+                    }
+                    if let Some(stroke) = &mut polygon.stroke {
+                        stroke.color = bedtime_dim_color(stroke.color, z);
+                    }
+                }
+                RenderPrimitive::Line(line) => {
+                    line.stroke.color = bedtime_dim_color(line.stroke.color, z);
+                }
+                RenderPrimitive::Text(text) => {
+                    text.color = bedtime_dim_color(text.color, z);
+                }
+            }
+        }
+    }
+}
+
+fn bedtime_dim_color(color: RenderColor, layer_z: i32) -> RenderColor {
+    let r = color.r.clamp(0.0, 1.0);
+    let g = color.g.clamp(0.0, 1.0);
+    let b = color.b.clamp(0.0, 1.0);
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let peak = r.max(g).max(b);
+    let strength = (0.65 * luma + 0.35 * peak).clamp(0.0, 1.0);
+    let alpha_scale = if layer_z == GLOW_LAYER { 0.55 } else { 1.0 };
+    RenderColor {
+        r: (strength * 0.42 + r * 0.04).clamp(0.0, 0.45),
+        g: (strength * 0.16 + g * 0.02).clamp(0.0, 0.20),
+        b: (strength * 0.03 + b * 0.01).clamp(0.0, 0.05),
+        a: (color.a * alpha_scale).clamp(0.0, 1.0),
     }
 }
 

@@ -3958,6 +3958,7 @@ pub(crate) fn create_for_film(
             afterglow: settings.clock.afterglow,
             life_preset: settings.clock.life_preset,
             theme: settings.clock.theme,
+            bedtime: settings.clock.bedtime.normalized(),
         },
         seed,
     );
@@ -4063,6 +4064,7 @@ fn live(
             afterglow: settings.clock.afterglow,
             life_preset: settings.clock.life_preset,
             theme: settings.clock.theme,
+            bedtime: settings.clock.bedtime.normalized(),
         },
         seed,
     );
@@ -5370,6 +5372,10 @@ impl ClientScenario for ClockClientScenario {
             ClockTime::Reading(reading) => reading.time_label(self.state.time_format()),
             ClockTime::Unknown(_) => "--:--".into(),
         })
+    }
+
+    fn clock_bedtime_state(&self) -> Option<(engine_common::ClockBedtimeMode, bool)> {
+        Some((self.state.bedtime_mode(), self.state.bedtime_active()))
     }
 
     fn clock_activity(

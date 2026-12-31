@@ -20,7 +20,7 @@ export struct SettingsListRow { id: string, label: string, value: string, help: 
 // which leads to the activities, Play as, Invite and Events to start one now,
 // to More and to the settings: the top page, Look and Events. The launcher's
 // Scenario Settings show the settings alone.
-export struct ClockMenuPages { activities: [SettingsListRow], play: [SettingsListRow], invite: [SettingsListRow], start: [SettingsListRow], more: [SettingsListRow], top: [SettingsListRow], look: [SettingsListRow], artwork: [SettingsListRow], events: [SettingsListRow] }
+export struct ClockMenuPages { activities: [SettingsListRow], play: [SettingsListRow], invite: [SettingsListRow], start: [SettingsListRow], more: [SettingsListRow], top: [SettingsListRow], look: [SettingsListRow], bedtime: [SettingsListRow], artwork: [SettingsListRow], events: [SettingsListRow] }
 export struct ScoreboardRow { player: string, controller: string, wins: string, losses: string, draws: string, won: bool, accent: color }
 export struct DuckOutput {
     name: string,
@@ -1533,6 +1533,8 @@ export component MainWindow inherits Window {
     callback launcher-quit();
     callback ingame-resume();
     callback ingame-clock-open();
+    in-out property <bool> clock-bedtime-asleep: false;
+    callback clock-bedtime-peek();
     // The Clock's pages: which one shows, "activities", "play", "invite",
     // "start", "more", "top", "look" or "events", each menu's pages, the pause
     // menu's and the launcher's, and what a row's ‹ ›, a tap on it, its Play
@@ -1546,6 +1548,7 @@ export component MainWindow inherits Window {
         : root.clock-menu-page == "invite" ? root.clock-menu-pages.invite
         : root.clock-menu-page == "start" ? root.clock-menu-pages.start
         : root.clock-menu-page == "more" ? root.clock-menu-pages.more
+        : root.clock-menu-page == "bedtime" ? root.clock-menu-pages.bedtime
         : root.clock-menu-page == "artwork" ? root.clock-menu-pages.artwork
         : root.clock-menu-page == "look" ? root.clock-menu-pages.look
         : root.clock-menu-page == "events" ? root.clock-menu-pages.events
@@ -1892,22 +1895,48 @@ export component MainWindow inherits Window {
         }
     }
 
+    if root.clock-bedtime-asleep && root.launcher-scenario == "clock" && !root.launcher-visible
+        && !root.launcher-busy && !root.ingame-menu-visible && !root.game-over-visible
+        && !root.install-fenced && !root.updates-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #000000;
+    }
+
     // Inactive panels must leave the item tree: visible:false still incurs
     // software-renderer dirty-region/bounds work. Persistent state stays in root.
     if root.launcher-scenario == "clock" && !root.launcher-visible
         && !root.launcher-busy && !root.ingame-menu-visible && !root.game-over-visible: TouchArea {
+        private property <bool> woke-from-bedtime-sleep: false;
         width: parent.width;
         height: parent.height;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
                 UserActivity.pointer-held = true;
                 UserActivity.notify();
-            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                if (root.clock-bedtime-asleep) {
+                    self.woke-from-bedtime-sleep = true;
+                    root.clock-bedtime-peek();
+                }
+            } else if (event.kind == PointerEventKind.cancel) {
+                UserActivity.pointer-held = false;
+                self.woke-from-bedtime-sleep = false;
+            } else if (event.kind == PointerEventKind.up) {
                 UserActivity.pointer-held = false;
             }
         }
         // Open only on release: the opening gesture cannot click a menu item.
-        clicked => { root.keyboard-action(8, false); }
+        // If this gesture woke the display from Bedtime sleep, consume it so
+        // the person sees the warm dim Clock rather than the pause menu.
+        clicked => {
+            if (self.woke-from-bedtime-sleep) {
+                self.woke-from-bedtime-sleep = false;
+            } else if (root.clock-bedtime-asleep) {
+                root.clock-bedtime-peek();
+            } else {
+                root.keyboard-action(8, false);
+            }
+        }
     }
 
     if root.ingame-menu-visible: Rectangle {
@@ -1916,7 +1945,7 @@ export component MainWindow inherits Window {
         // The Clock's own pages tell the time now in their header, so the
         // paused face, which stands still, all but disappears behind them.
         // Behind Settings it stays in view, to show what Look changes.
-        background: root.ingame-clock-visible && root.clock-menu-page != "top" && root.clock-menu-page != "look" && root.clock-menu-page != "artwork" && root.clock-menu-page != "events" ? #050514f4 : #050514cc;
+        background: root.ingame-clock-visible && root.clock-menu-page != "top" && root.clock-menu-page != "look" && root.clock-menu-page != "bedtime" && root.clock-menu-page != "artwork" && root.clock-menu-page != "events" ? #050514f4 : #050514cc;
 
         Rectangle {
             x: (parent.width - self.width) / 2;
@@ -1943,6 +1972,7 @@ export component MainWindow inherits Window {
                     : root.clock-menu-page == "invite" ? "Invite"
                     : root.clock-menu-page == "start" ? "Events"
                     : root.clock-menu-page == "more" ? "More"
+                    : root.clock-menu-page == "bedtime" ? "Look › Bedtime"
                     : root.clock-menu-page == "artwork" ? "Look › Artwork"
                     : root.clock-menu-page == "look" ? "Settings › Look"
                     : root.clock-menu-page == "events" ? "Settings › Events"
@@ -2222,7 +2252,7 @@ export component MainWindow inherits Window {
                         : root.clock-settings-error != "" ? root.clock-settings-error
                         : root.clock-activity-refusal != "" ? root.clock-activity-refusal
                         : clock-page.focused < clock-page.rows ? root.clock-menu-rows[clock-page.focused].help
-                        : root.clock-menu-page == "artwork" ? "Back to Look."
+                        : root.clock-menu-page == "bedtime" || root.clock-menu-page == "artwork" ? "Back to Look."
                         : clock-page.under-settings ? "Back to Settings." : "Back to the Clock's menu.";
                 }
                 if !clock-page.first: MenuButton {
@@ -2549,7 +2579,7 @@ export component MainWindow inherits Window {
                     : root.launcher-settings-visible && root.launcher-material-match && root.width < 600px ? Math.min(parent.height - 24px, 680px)
                     : Math.min(parent.height - 24px, root.launcher-controls-visible || root.launcher-settings-visible ? 440px : root.width < 600px ? 580px : 520px);
                 heading: root.launcher-settings-visible ? "Options" : root.launcher-controls-visible ? "Controls" : "Space-Wars";
-                subtitle: root.launcher-error-text != "" ? root.launcher-error-text : self.show-save-error ? "Save failed. Retry Save in System." : root.launcher-settings-visible && root.launcher-material-match ? "World seed: " + root.launcher-seed-text : self.clock-settings && root.clock-menu-page != "top" ? root.launcher-scenario-title + (root.clock-menu-page == "look" ? " › Look" : root.clock-menu-page == "artwork" ? " › Look › Artwork" : " › Events") : root.launcher-controls-visible || root.launcher-settings-visible ? root.launcher-scenario-title : root.autostart-caption != "" ? root.autostart-caption : "Choose a scenario";
+                subtitle: root.launcher-error-text != "" ? root.launcher-error-text : self.show-save-error ? "Save failed. Retry Save in System." : root.launcher-settings-visible && root.launcher-material-match ? "World seed: " + root.launcher-seed-text : self.clock-settings && root.clock-menu-page != "top" ? root.launcher-scenario-title + (root.clock-menu-page == "look" ? " › Look" : root.clock-menu-page == "bedtime" ? " › Look › Bedtime" : root.clock-menu-page == "artwork" ? " › Look › Artwork" : " › Events") : root.launcher-controls-visible || root.launcher-settings-visible ? root.launcher-scenario-title : root.autostart-caption != "" ? root.autostart-caption : "Choose a scenario";
                 error: root.launcher-error-text != "" || self.show-save-error;
                 hint: root.launcher-controls-visible || root.launcher-settings-visible ? "" : root.launcher-focus-index == 0 ? (self.width < 600px ? "Left / Right browse · A confirm" : "Left / Right browse · A / Enter confirm · Start plays") : self.width < 600px ? "D-pad move · A select · Tap to choose" : "D-pad / arrows move · A / Enter selects · Tap to choose";
 
@@ -3349,7 +3379,7 @@ export component MainWindow inherits Window {
                             preview: clock-settings-page.focused < clock-settings-page.rows && root.clock-menu-rows[clock-settings-page.focused].id == "afterglow";
                             sample: root.clock-afterglow-preview;
                             message: clock-settings-page.focused < clock-settings-page.rows ? root.clock-menu-rows[clock-settings-page.focused].help
-                                : root.clock-menu-page == "top" ? "Back to the launcher." : root.clock-menu-page == "artwork" ? "Back to Look." : "Back to Options.";
+                                : root.clock-menu-page == "top" ? "Back to the launcher." : root.clock-menu-page == "bedtime" || root.clock-menu-page == "artwork" ? "Back to Look." : "Back to Options.";
                         }
                     }
 
