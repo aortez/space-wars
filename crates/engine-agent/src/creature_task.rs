@@ -1675,7 +1675,7 @@ pub fn scoring_contract(
         CreatureTask::ClockTank => (
             vec!["Milestones", "Hits", "Near goal", "Progress"],
             Vec::new(),
-            "Success requires both patrol stops without firing or a credited kill in combat. Each patrol leg earns two approach milestones and a third for stopping. Combat milestones count damage quarters. Near goal measures patrol proximity or a near miss. Shell progress starts at launch and excludes blocked or self-damaging rounds. All four residual terms reset on success. Tick score rewards faster completion.",
+            "Success requires both patrol stops without firing or a credited kill in combat. Each patrol leg earns two approach milestones and a third for stopping. Combat milestones count damage quarters. Near goal measures patrol proximity or a near miss. Shell progress starts at launch and excludes blocked or self-damaging rounds. All four residual terms reset on success. Tick score rewards faster completion. On curriculum tiers with earlier-tier review slots, once worse-side primary successes reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary successes above the bar before normal lexicographic ordering resumes.",
             format!(
                 "Clock tanks ({mix_list}). Successes count two-stop patrols and credited kills."
             ),

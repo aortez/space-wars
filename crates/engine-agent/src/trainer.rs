@@ -922,6 +922,12 @@ fn fitness_order(
     active_tier: Option<u8>,
     cases_per_generation: usize,
 ) -> FitnessOrder {
+    // Scoped to ClockTank (covered by `clock_tank_duel_v5`) so existing
+    // non-tank runs keep their exact `islands_pinned_nes_v5` selection and
+    // robust-median semantics across resumes.
+    if task != CreatureTask::ClockTank {
+        return FitnessOrder::plain();
+    }
     active_tier.map_or_else(FitnessOrder::plain, |tier| {
         CurriculumThresholds::new(task, tier, cases_per_generation).fitness_order()
     })

@@ -556,6 +556,18 @@ impl HostedDuel {
             || placement.bounds.max.x < placement.terrain_width as f32 * CELL_SIZE * 0.5 + 0.75
             || placement.bounds.min.y > -33.0
             || placement.bounds.max.y < 20.0
+            || placement.range_wall.is_some_and(|wall| {
+                !wall.half_width.is_finite()
+                    || !wall.height.is_finite()
+                    || wall.half_width <= 0.0
+                    || wall.height <= 0.0
+                    || -5.0 + wall.height > FIELD_HEIGHT as f32 * CELL_SIZE * 0.5
+                    || -5.0 + wall.height > placement.bounds.max.y
+            })
+            || placement
+                .landing_positions(seed)
+                .iter()
+                .any(|p| !p.x.is_finite() || !p.y.is_finite())
         {
             return Err(HostError::Configuration);
         }

@@ -1997,11 +1997,17 @@ mod tests {
                     }
                     TankRange => {
                         assert!((left.position.y - right.position.y).abs() < 0.1);
+                        let dx = right.position.x - left.position.x;
+                        let expected_band = if case.second_variant() {
+                            56.0..=80.0
+                        } else {
+                            36.0..=56.0
+                        };
                         assert!(
-                            (right.position.x - left.position.x - case.range_width().unwrap())
-                                .abs()
-                                < 0.5
+                            (expected_band.start() - 0.5..=expected_band.end() + 0.5).contains(&dx),
+                            "walled TankRange span out of bounds ({case:?}): dx={dx}"
                         );
+                        assert!((dx - case.range_width().unwrap()).abs() < 0.5);
                         let wall = case.range_wall().expect("walled range");
                         assert!(wall.height >= 6.0 && wall.half_width >= 5.0);
                         let place = ad.placement();
@@ -2422,26 +2428,96 @@ mod tests {
                     TankCase::seeded(seed, ClockTankCoursePattern::TankRange, entrance_right);
                 let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
                 let charge_dir: i16 = if entrance_right { -1000 } else { 1000 };
-                let flat_charge = TankControls {
-                    drive_milli: charge_dir,
-                    aim_milli: -1000,
-                    power_milli: 1000,
-                    fire: true,
-                };
                 while ep.controls_active() {
-                    ep.step(flat_charge);
+                    let elev_deg = ep
+                        .state
+                        .parts()
+                        .unwrap()
+                        .1
+                        .pilot_control(ep.own_slot)
+                        .elevation
+                        .to_degrees();
+                    let fire = ep.has_fire_target() && elev_deg <= 5.5;
+                    ep.step(TankControls {
+                        drive_milli: charge_dir,
+                        aim_milli: -1000,
+                        power_milli: 1000,
+                        fire,
+                    });
                 }
                 let stats = ep.stats();
+                let (_, duel) = ep.state.parts().unwrap();
+                let own_launches: Vec<f32> = duel
+                    .shot_observations()
+                    .iter()
+                    .filter(|s| s.launch.owner == ep.own_slot)
+                    .map(|s| s.launch.elevation.to_degrees())
+                    .collect();
+                assert_eq!(
+                    stats.unauthorized_shots, 0,
+                    "authorized 5-degree regression must not trigger ceasefire ({case:?})"
+                );
+                assert!(
+                    stats.shots > 0 && !own_launches.is_empty(),
+                    "test must actually fire authorized 5-degree rounds ({case:?})"
+                );
+                assert!(
+                    own_launches.iter().all(|&deg| deg <= 5.5),
+                    "all launches must be at ~5° mechanical stop ({case:?}): {own_launches:?}"
+                );
+                assert_eq!(
+                    stats.hits, 0,
+                    "flat 5-degree fire must not hit across the range wall ({case:?}): stats={stats:?}"
+                );
                 assert_ne!(
                     ep.progress().outcome,
                     Some(ClockDuckOutcome::Exited),
                     "flat 5-degree charge must not win walled TankRange ({case:?}): stats={stats:?}"
                 );
                 assert!(
-                    stats.self_damage > 0.0 || stats.self_killed || stats.unauthorized_shots > 0,
-                    "charging the range wall while firing flat must incur self-damage or ceasefire penalty ({case:?}): stats={stats:?}"
+                    stats.self_damage > 0.0 || stats.self_killed,
+                    "charging the range wall while firing flat must incur self-damage ({case:?}): stats={stats:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn walled_range_variant_one_enforces_ceasefire_before_fire_is_authorized() {
+        for entrance_right in [false, true] {
+            let case = TankCase::seeded(
+                42 | (1 << 10),
+                ClockTankCoursePattern::TankRange,
+                entrance_right,
+            );
+            let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+            assert!(!ep.has_fire_target());
+            // Fire once before authorization and confirm early fire records an
+            // unauthorized shot and blocks credit / Exited.
+            let mut fired_early = false;
+            while ep.controls_active() {
+                if !fired_early {
+                    ep.step(TankControls {
+                        fire: true,
+                        ..TankControls::default()
+                    });
+                    fired_early = ep.unauthorized_shots() > 0;
+                } else {
+                    ep.step(TankControls::default());
+                }
+            }
+            let stats = ep.stats();
+            assert!(
+                stats.unauthorized_shots > 0,
+                "firing during Variant 1 ceasefire must record unauthorized shots ({case:?})"
+            );
+            assert_eq!(stats.hits, 0);
+            assert_eq!(stats.damage_dealt, 0.0);
+            assert_ne!(
+                ep.progress().outcome,
+                Some(ClockDuckOutcome::Exited),
+                "early fire during Variant 1 ceasefire must prevent Exited ({case:?})"
+            );
         }
     }
 

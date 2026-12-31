@@ -2693,4 +2693,45 @@ fn curriculum_thresholds_fitness_order_promotes_graduating_review_retention_in_s
     assert_eq!(phase.phase(), Phase::Plateau);
     phase.update(Some(grad_four), order);
     assert_eq!(phase.phase(), Phase::Recovery);
+
+    // Non-tank runs keep plain Fitness::cmp ordering under `islands_pinned_nes_v5`,
+    // while ClockTank uses graduation-aligned review ranking on T1+ only.
+    for other_task in [
+        CreatureTask::ClockDuck,
+        CreatureTask::SpacewarsShip,
+        CreatureTask::NesSmb2,
+        CreatureTask::Spaceling,
+    ] {
+        assert_eq!(
+            fitness_order(other_task, Some(1), 6),
+            FitnessOrder::plain(),
+            "{other_task:?} must retain plain FitnessOrder"
+        );
+    }
+    assert_eq!(
+        fitness_order(CreatureTask::ClockTank, Some(0), 6),
+        FitnessOrder::plain()
+    );
+    assert_eq!(fitness_order(CreatureTask::ClockTank, Some(1), 6), order);
+
+    // Mixed-band 3-sample robust median: under plain ordering, A(3/5+1/1) < B(4/5+1/1) < C(5/5+0/1)
+    // picks B, whereas under T1 ClockTank ordering, A(Band 0) < C(Band 1) < B(Band 2) picks C.
+    let samples = [unready_three, grad_four, stuck_five];
+    assert_eq!(
+        selection::median(&samples, FitnessOrder::plain()),
+        grad_four
+    );
+    assert_eq!(selection::median(&samples, order), stuck_five);
+
+    // Tier boundary check (T1 -> T2): saved T1 scores (5 primary + 1 review,
+    // primary_needed=4) rank 4/5+0/1 above 3/5+1/1, whereas T2 thresholds
+    // (4 primary + 2 review, primary_needed=3) would invert that pair.
+    let four_no_review = duck_recipe::merged_with_review(
+        [[score(4, 0, 100, 9000), score(4, 0, 100, 9000)]],
+        [[score(0, 0, 10, 1500), score(0, 0, 10, 1500)]],
+    );
+    let t1_order = fitness_order(CreatureTask::ClockTank, Some(1), 6);
+    let t2_order = fitness_order(CreatureTask::ClockTank, Some(2), 6);
+    assert!(t1_order.gt(&four_no_review, &unready_three));
+    assert!(t2_order.gt(&unready_three, &four_no_review));
 }

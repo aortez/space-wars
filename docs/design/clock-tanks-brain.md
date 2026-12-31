@@ -118,7 +118,7 @@ directions. Both tanks settle before the 25-second clock starts.
 | Tier | Pattern | Exercises | Success |
 | --- | --- | --- | --- |
 | T0 | `tank-patrol` | Drive to a waypoint ahead and return to the start. | Hold fire throughout and stop at both destinations within 25 seconds. |
-| T1 | `tank-range` | Level firing bays split by a steep central destructible dirt wall (`6–8 m` high at `36–56 m` range, or `7–10 m` high at `56–80 m` range with a `0.75–2 s` ceasefire). | Arc shots over the wall without self-hits and kill the stationary target. |
+| T1 | `tank-range` | Level firing bays split by a steep central destructible dirt wall (`6–8 m` high at `36–56 m` range, or `7–10 m` high at `56–80 m` range with a `0.75–2 s` ceasefire). | Survive, obey the Variant 1 ceasefire, and earn a credited kill on the stationary target (the wall blocks flat `5°` direct fire and punishes charging into the wall with self-damage). |
 | T2 | `tank-hills` | Open hills with the left or the right end higher. | Kill the stationary target, including from below. Fire is authorized immediately. |
 | T3 | `tank-cover` | Standing Clock digits or a standard standalone Scorched pine field. Clock can issue a staging order. | Observe a 1.5–4 s ceasefire, then kill the stationary target. |
 | T4 | `tank-digits` | Destructible digits and a Sweep or Reactive CPU with dodging off. | Win under return fire. |
@@ -154,9 +154,9 @@ exam. T5 is the final tier.
 ### Scoring and live duels
 
 The trainer compares the weaker side first. Successes, milestones, hits
-and proximity precede partial progress. On curriculum tiers that include
-earlier-tier review pairs, once a pilot clears the primary graduation bar
-(`>= 75%` worse-side primary exits), review retention up to the `>= 50%`
+and proximity precede partial progress. On Clock Tank curriculum tiers that
+include earlier-tier review pairs, once a pilot clears the primary graduation
+bar (`>= 75%` worse-side primary exits), review retention up to the `>= 50%`
 review threshold ranks ahead of extra primary clears above the bar so
 pilots cannot get stuck at `5/5` primary clears with `0/1` patrols. Once
 both bars are met, normal lexicographic comparison resumes. Each patrol leg
@@ -299,7 +299,10 @@ memory. This check cannot isolate a single cause. The game and the default bench
 
 ### Six-tier artillery training
 
-The `clock_tank_duel_v5` recipe uses `tank_polar_v5` with walled `tank-range`
-drills (central dirt berm + Variant 1 ceasefire) and graduation-aligned review
-ranking in training, Clock and Scorched. Start with a fresh tank run. Earlier
-tank checkpoints and genomes have a different contract.
+The `clock_tank_duel_v5` recipe keeps `tank_polar_v5` and `tank_controls_v1`
+unchanged while adding the walled `tank-range` terrain (central dirt berm plus
+Variant 1 ceasefire) to training and `tank-bench --range` benchmarks, alongside
+graduation-aligned review ranking for Clock Tank tiers with review slots. Start
+with a fresh tank training run (earlier tank checkpoints roll forward under the
+new recipe), while existing `tank_polar_v5` library brains remain compatible
+with live Clock, standalone Scorched, and `tank-bench`.

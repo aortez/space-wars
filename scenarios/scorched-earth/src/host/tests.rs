@@ -2352,3 +2352,46 @@ fn range_wall_raises_symmetric_steep_barrier_between_level_firing_bays() {
     assert!((left.y - right.y).abs() < 1e-5);
     assert!((left.y - (-3.0)).abs() < 1e-5);
 }
+
+#[test]
+fn attach_rejects_invalid_range_wall_dimensions_without_modifying_world() {
+    let invalid_walls = [
+        RangeWall {
+            half_width: 30.0,
+            height: f32::INFINITY,
+        },
+        RangeWall {
+            half_width: f32::NAN,
+            height: 8.0,
+        },
+        RangeWall {
+            half_width: 0.0,
+            height: 8.0,
+        },
+        RangeWall {
+            half_width: 10.0,
+            height: -1.0,
+        },
+        RangeWall {
+            half_width: 10.0,
+            height: 40.0,
+        },
+    ];
+    for wall in invalid_walls {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::new(0.0, -GRAVITY),
+            collect_events: true,
+            ..Default::default()
+        });
+        let config = config(GrainShape::Round);
+        let mut place = Placement::new(20_000..60_000, Budget::required(config));
+        place.level_range = true;
+        place.range_wall = Some(wall);
+        assert_eq!(
+            HostedDuel::attach(&mut world, config, 42, place).err(),
+            Some(HostError::Configuration),
+            "invalid wall {wall:?} must be rejected before touching world"
+        );
+        assert_eq!(world.entity_ids().count(), 0);
+    }
+}
