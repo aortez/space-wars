@@ -384,6 +384,7 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             launcher_clock_inventory(context)
         }
         UiScreen::LauncherClockLook
+        | UiScreen::LauncherClockBedtime
         | UiScreen::LauncherClockArtwork
         | UiScreen::LauncherClockEvents => launcher_clock_inventory(context),
         UiScreen::LauncherSettings => launcher_settings_inventory(context),
@@ -423,6 +424,7 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
         | UiScreen::PauseMore
         | UiScreen::PauseClock
         | UiScreen::PauseClockLook
+        | UiScreen::PauseClockBedtime
         | UiScreen::PauseClockArtwork
         | UiScreen::PauseClockEvents => pause_clock_inventory(context),
         UiScreen::LauncherClockFonts | UiScreen::PauseClockFonts => UiInventory {
@@ -1762,6 +1764,7 @@ mod tests {
         for screen in [
             UiScreen::LauncherSettings,
             UiScreen::LauncherClockLook,
+            UiScreen::LauncherClockBedtime,
             UiScreen::LauncherClockEvents,
         ] {
             let inventory = inventory_for_screen(screen, &launcher);
@@ -1782,7 +1785,7 @@ mod tests {
             assert_eq!(inventory.actions, UiAction::ALL.to_vec(), "{screen}");
         }
 
-        for page in [Page::Top, Page::Look, Page::Events] {
+        for page in [Page::Top, Page::Look, Page::Bedtime, Page::Events] {
             assert_eq!(
                 classify_screen(ScreenVisibility {
                     ingame_menu: true,

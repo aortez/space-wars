@@ -27,6 +27,8 @@ Restart=always
 RestartSec=2
 RestartMode=direct
 NoNewPrivileges=true
+# Never leave the display backlight asleep or blanked if the kiosk stops or crashes (#1283).
+ExecStopPost=-/bin/sh -c 'b=/sys/class/backlight/backlight; if [ -w "$b/bl_power" ]; then printf "0\n" > "$b/bl_power"; fi; if [ -w "$b/brightness" ] && [ -r "$b/max_brightness" ]; then cat "$b/max_brightness" > "$b/brightness"; fi'
 
 [Install]
 WantedBy=multi-user.target

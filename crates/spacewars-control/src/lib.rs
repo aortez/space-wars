@@ -120,6 +120,8 @@ pub enum UiScreen {
     LauncherSettings,
     #[serde(rename = "launcher.clock-look")]
     LauncherClockLook,
+    #[serde(rename = "launcher.clock-bedtime")]
+    LauncherClockBedtime,
     #[serde(rename = "launcher.clock-artwork")]
     LauncherClockArtwork,
     #[serde(rename = "launcher.clock-events")]
@@ -169,6 +171,8 @@ pub enum UiScreen {
     PauseClock,
     #[serde(rename = "pause.clock-look")]
     PauseClockLook,
+    #[serde(rename = "pause.clock-bedtime")]
+    PauseClockBedtime,
     #[serde(rename = "pause.clock-artwork")]
     PauseClockArtwork,
     #[serde(rename = "pause.clock-events")]
@@ -200,6 +204,7 @@ impl UiScreen {
             Self::LauncherStations => "launcher.stations",
             Self::LauncherSettings => "launcher.settings",
             Self::LauncherClockLook => "launcher.clock-look",
+            Self::LauncherClockBedtime => "launcher.clock-bedtime",
             Self::LauncherClockArtwork => "launcher.clock-artwork",
             Self::LauncherClockEvents => "launcher.clock-events",
             Self::LauncherClockFonts => "launcher.clock-fonts",
@@ -222,6 +227,7 @@ impl UiScreen {
             Self::PauseEvents => "pause.events",
             Self::PauseClock => "pause.clock",
             Self::PauseClockLook => "pause.clock-look",
+            Self::PauseClockBedtime => "pause.clock-bedtime",
             Self::PauseClockArtwork => "pause.clock-artwork",
             Self::PauseClockEvents => "pause.clock-events",
             Self::PauseClockFonts => "pause.clock-fonts",
@@ -247,6 +253,7 @@ impl UiScreen {
                 | Self::LauncherClockEvents
                 | Self::LauncherClockFonts
                 | Self::LauncherClockLook
+                | Self::LauncherClockBedtime
                 | Self::LauncherClockArtwork
                 | Self::LauncherNetwork
                 | Self::LauncherStations
@@ -957,6 +964,7 @@ mod tests {
             (UiScreen::LauncherPower, "launcher.power"),
             (UiScreen::LauncherSettings, "launcher.settings"),
             (UiScreen::LauncherClockLook, "launcher.clock-look"),
+            (UiScreen::LauncherClockBedtime, "launcher.clock-bedtime"),
             (UiScreen::LauncherClockArtwork, "launcher.clock-artwork"),
             (UiScreen::LauncherClockEvents, "launcher.clock-events"),
             (UiScreen::LauncherControls, "launcher.controls"),
@@ -975,6 +983,7 @@ mod tests {
             (UiScreen::PauseArtStudio, "pause.art-studio"),
             (UiScreen::PauseClock, "pause.clock"),
             (UiScreen::PauseClockLook, "pause.clock-look"),
+            (UiScreen::PauseClockBedtime, "pause.clock-bedtime"),
             (UiScreen::PauseClockArtwork, "pause.clock-artwork"),
             (UiScreen::PauseClockEvents, "pause.clock-events"),
             (UiScreen::GameOver, "game-over"),

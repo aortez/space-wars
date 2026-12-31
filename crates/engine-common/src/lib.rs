@@ -393,6 +393,154 @@ pub struct ClockSettings {
     pub life_preset: ClockLifePreset,
     /// The look the Clock wears (#458); Auto in old settings.
     pub theme: ClockThemeChoice,
+    /// Nighttime bedroom screen comfort schedule and mode (#1283); Off in old settings.
+    pub bedtime: ClockBedtimeSettings,
+}
+
+/// Default Bedtime start: 20:00 (8:00 PM) local time.
+pub const DEFAULT_CLOCK_BEDTIME_START_MINUTE: u16 = 20 * 60;
+/// Default Bedtime end: 07:00 (7:00 AM) local time.
+pub const DEFAULT_CLOCK_BEDTIME_END_MINUTE: u16 = 7 * 60;
+/// Bedtime time-picker increment in minutes.
+pub const CLOCK_BEDTIME_STEP_MINUTES: u16 = 30;
+/// Number of half-hour stops in a 24-hour day (00:00..23:30).
+pub const CLOCK_BEDTIME_STOPS: usize = 48;
+
+/// How the Clock handles bedroom screen comfort during scheduled Bedtime hours (#1283).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockBedtimeMode {
+    /// Always run at ordinary brightness and full event cadence.
+    #[default]
+    Off = 0,
+    /// Render with a warm, low-luminance nightlight palette during Bedtime hours.
+    Dim = 1,
+    /// Sleep the display backlight during Bedtime hours; tap to peek in Dim mode.
+    ScreenOff = 2,
+}
+
+impl ClockBedtimeMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Dim, Self::ScreenOff];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Dim => "Dim",
+            Self::ScreenOff => "Screen off",
+        }
+    }
+}
+
+/// Persistent Bedtime schedule and quiet-nights settings (#1283).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockBedtimeSettings {
+    pub mode: ClockBedtimeMode,
+    /// Local Bedtime start in minutes since midnight (`0..1440`). Default `20:00`.
+    pub start_minute: u16,
+    /// Local Bedtime end in minutes since midnight (`0..1440`). Default `07:00`.
+    pub end_minute: u16,
+    /// Suppress bright/jarring automatic Clock events during Bedtime hours.
+    pub quiet_nights: bool,
+}
+
+impl Default for ClockBedtimeSettings {
+    fn default() -> Self {
+        Self {
+            mode: ClockBedtimeMode::Off,
+            start_minute: DEFAULT_CLOCK_BEDTIME_START_MINUTE,
+            end_minute: DEFAULT_CLOCK_BEDTIME_END_MINUTE,
+            quiet_nights: true,
+        }
+    }
+}
+
+impl ClockBedtimeSettings {
+    /// Clamps out-of-range persisted minute fields back to their defaults.
+    pub const fn normalized(self) -> Self {
+        Self {
+            mode: self.mode,
+            start_minute: if self.start_minute < 24 * 60 {
+                self.start_minute
+            } else {
+                DEFAULT_CLOCK_BEDTIME_START_MINUTE
+            },
+            end_minute: if self.end_minute < 24 * 60 {
+                self.end_minute
+            } else {
+                DEFAULT_CLOCK_BEDTIME_END_MINUTE
+            },
+            quiet_nights: self.quiet_nights,
+        }
+    }
+
+    /// Whether `(hour, minute)` falls inside the half-open `[start, end)` window.
+    /// Windows where `start > end` cross midnight cleanly; `start == end` is empty.
+    pub const fn in_window(self, hour: u8, minute: u8) -> bool {
+        if hour >= 24 || minute >= 60 {
+            return false;
+        }
+        let s = self.normalized();
+        if s.start_minute == s.end_minute {
+            return false;
+        }
+        let now = (hour as u16) * 60 + (minute as u16);
+        if s.start_minute < s.end_minute {
+            now >= s.start_minute && now < s.end_minute
+        } else {
+            now >= s.start_minute || now < s.end_minute
+        }
+    }
+
+    /// Whether Bedtime comfort mode is currently active. Stays inactive when
+    /// `mode == Off` or local time is unknown (`None`).
+    pub const fn is_active(self, reading_hm: Option<(u8, u8)>) -> bool {
+        if matches!(self.mode, ClockBedtimeMode::Off) {
+            return false;
+        }
+        match reading_hm {
+            Some((hour, minute)) => self.in_window(hour, minute),
+            None => false,
+        }
+    }
+
+    /// Whether Quiet Nights event suppression is currently active.
+    pub const fn quiet_active(self, reading_hm: Option<(u8, u8)>) -> bool {
+        self.quiet_nights && self.is_active(reading_hm)
+    }
+
+    /// Formats a minute-of-day (`0..1440`) using the Clock's 12-hour or 24-hour format.
+    pub fn format_minute(minute_of_day: u16, format: ClockTimeFormat) -> String {
+        let clamped = minute_of_day % (24 * 60);
+        let hour = clamped / 60;
+        let minute = clamped % 60;
+        match format {
+            ClockTimeFormat::TwentyFourHour => format!("{hour:02}:{minute:02}"),
+            ClockTimeFormat::TwelveHour => {
+                let meridiem = if hour < 12 { "AM" } else { "PM" };
+                let hour12 = match hour % 12 {
+                    0 => 12,
+                    value => value,
+                };
+                format!("{hour12}:{minute:02} {meridiem}")
+            }
+        }
+    }
+
+    /// Compact summary shown on the Clock Look page's Bedtime row.
+    pub fn summary(self, format: ClockTimeFormat) -> String {
+        let s = self.normalized();
+        if s.mode == ClockBedtimeMode::Off {
+            return "Off".into();
+        }
+        format!(
+            "{} · {}–{}",
+            s.mode.label(),
+            Self::format_minute(s.start_minute, format),
+            Self::format_minute(s.end_minute, format)
+        )
+    }
 }
 
 /// First column of the Clock's local month view.
@@ -6612,5 +6760,75 @@ mod spacewars_settings_tests {
         assert!(!encoded.contains("autostart_single_view"));
         let reloaded: SpacewarsSettings = toml::from_str(&encoded).unwrap();
         assert!(!reloaded.autostart_single_view);
+    }
+
+    #[test]
+    fn clock_bedtime_schedule_handles_midnight_same_day_unknown_time_and_toml_defaults() {
+        let mut bedtime = ClockBedtimeSettings::default();
+        assert_eq!(bedtime.mode, ClockBedtimeMode::Off);
+        assert_eq!(bedtime.start_minute, 20 * 60);
+        assert_eq!(bedtime.end_minute, 7 * 60);
+        assert!(bedtime.quiet_nights);
+        assert!(!bedtime.is_active(Some((22, 0))));
+        assert!(!bedtime.quiet_active(Some((22, 0))));
+        assert_eq!(bedtime.summary(ClockTimeFormat::TwentyFourHour), "Off");
+
+        bedtime.mode = ClockBedtimeMode::Dim;
+        assert!(!bedtime.is_active(None));
+        assert!(!bedtime.is_active(Some((19, 59))));
+        assert!(bedtime.is_active(Some((20, 0))));
+        assert!(bedtime.is_active(Some((23, 59))));
+        assert!(bedtime.is_active(Some((0, 0))));
+        assert!(bedtime.is_active(Some((6, 59))));
+        assert!(!bedtime.is_active(Some((7, 0))));
+        assert!(bedtime.quiet_active(Some((23, 30))));
+        assert_eq!(
+            bedtime.summary(ClockTimeFormat::TwentyFourHour),
+            "Dim · 20:00–07:00"
+        );
+        assert_eq!(
+            bedtime.summary(ClockTimeFormat::TwelveHour),
+            "Dim · 8:00 PM–7:00 AM"
+        );
+
+        let nap = ClockBedtimeSettings {
+            mode: ClockBedtimeMode::ScreenOff,
+            start_minute: 13 * 60,
+            end_minute: 15 * 60,
+            quiet_nights: false,
+        };
+        assert!(!nap.is_active(Some((12, 59))));
+        assert!(nap.is_active(Some((13, 0))));
+        assert!(nap.is_active(Some((14, 59))));
+        assert!(!nap.is_active(Some((15, 0))));
+        assert!(!nap.quiet_active(Some((14, 0))));
+
+        let empty = ClockBedtimeSettings {
+            mode: ClockBedtimeMode::ScreenOff,
+            start_minute: 20 * 60,
+            end_minute: 20 * 60,
+            quiet_nights: true,
+        };
+        assert!(!empty.is_active(Some((20, 0))));
+
+        let bad = ClockBedtimeSettings {
+            mode: ClockBedtimeMode::Dim,
+            start_minute: 25 * 60,
+            end_minute: 9999,
+            quiet_nights: true,
+        }
+        .normalized();
+        assert_eq!(bad.start_minute, DEFAULT_CLOCK_BEDTIME_START_MINUTE);
+        assert_eq!(bad.end_minute, DEFAULT_CLOCK_BEDTIME_END_MINUTE);
+
+        let from_old_toml: ClockSettings = toml::from_str("show_date = true\n").unwrap();
+        assert_eq!(from_old_toml.bedtime, ClockBedtimeSettings::default());
+        let encoded = toml::to_string(&ClockSettings {
+            bedtime: nap,
+            ..ClockSettings::default()
+        })
+        .unwrap();
+        let reloaded: ClockSettings = toml::from_str(&encoded).unwrap();
+        assert_eq!(reloaded.bedtime, nap);
     }
 }

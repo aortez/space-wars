@@ -7,6 +7,7 @@
 #[cfg(test)]
 mod aquarium_visual_tests;
 mod autostart;
+mod bedtime_backlight;
 mod bluetooth;
 mod camera_probe;
 #[cfg(test)]
@@ -629,6 +630,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 w.set_remote_guest_active(false);
                 controls.borrow_mut().clear();
+                controls.borrow().wake_bedtime_full(&w);
                 input.borrow_mut().clear();
                 input.borrow_mut().clear_remote_seats();
                 w.set_ingame_menu_visible(false);
@@ -846,6 +848,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(timer) => *render_timer.borrow_mut() = Some(timer),
                     Err(error) => {
                         tracing::error!(%error, "direct scenario launch failed; showing launcher.");
+                        scenario_controls.borrow().wake_bedtime_full(window);
                         show_launcher(
                             window,
                             &effective_launch,
@@ -2508,6 +2511,7 @@ fn handle_return_to_launcher(
     window.set_remote_guest_active(false);
     window.set_lobby_return_active(false);
     scenario_controls.borrow_mut().clear();
+    scenario_controls.borrow().wake_bedtime_full(&window);
     input.borrow_mut().clear();
     input.borrow_mut().clear_remote_seats();
     input.borrow_mut().reset_spacewars_controls();
@@ -4895,6 +4899,7 @@ mod tests {
                 show_date: true,
                 week_start: engine_common::ClockWeekStart::Sunday,
                 event_profile: ClockEventProfile::Demo,
+                bedtime: engine_common::ClockBedtimeSettings::default(),
                 events: engine_common::ClockEvents {
                     falling: false,
                     color_cycle: true,

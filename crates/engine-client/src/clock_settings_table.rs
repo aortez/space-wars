@@ -3,14 +3,15 @@
 //! the same values in the same order wherever it is shown.
 
 use engine_common::{
-    ClockAfterglow, ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode,
+    CLOCK_BEDTIME_STEP_MINUTES, CLOCK_BEDTIME_STOPS, ClockAfterglow, ClockBedtimeMode,
+    ClockBedtimeSettings, ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode,
     ClockEventProfile, ClockLampMode, ClockLifePreset, ClockMarqueePreset, ClockRainAmount,
     ClockSettings, ClockSnowAmount, ClockTankBrainMode, ClockThemeChoice, ClockTimeFormat,
     ClockWeekStart,
 };
 
 use crate::ui_navigation;
-use Section::{Digits, HowOften, Look, Room, Visitors};
+use Section::{Bedtime, Digits, HowOften, Look, Room, Visitors};
 
 /// One Clock setting: what it is called, the values it takes and how it reads
 /// and writes them.
@@ -33,6 +34,12 @@ pub(crate) trait ClockSetting: Sync {
     /// switch.
     fn is_switch(&self) -> bool {
         false
+    }
+
+    /// Display text for the current value, formatted with the active settings
+    /// (for example, 12-hour vs 24-hour Bedtime times).
+    fn value_label(&self, settings: &ClockSettings) -> String {
+        self.labels()[self.index(settings)].to_owned()
     }
 }
 
@@ -67,6 +74,7 @@ const fn about(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Look,
+    Bedtime,
     HowOften,
     Digits,
     Visitors,
@@ -77,7 +85,7 @@ impl Section {
     /// The heading over the section's rows, if it has one.
     pub(crate) const fn heading(self) -> Option<&'static str> {
         match self {
-            Self::Look | Self::HowOften => None,
+            Self::Look | Self::Bedtime | Self::HowOften => None,
             Self::Digits => Some("Digits"),
             Self::Visitors => Some("Visitors"),
             Self::Room => Some("Room"),
@@ -85,10 +93,10 @@ impl Section {
     }
 }
 
-/// The settings in the order the pages list them: the Look page's, then the
-/// Events page's, how often first and then the events by group, alphabetical
-/// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 35] = [
+/// The settings in the order the pages list them: the Look page's, Bedtime's,
+/// then the Events page's, how often first and then the events by group,
+/// alphabetical within each.
+pub(crate) static SETTINGS: [&dyn ClockSetting; 39] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -137,6 +145,42 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 35] = [
             "The first day of each row in Calendar.",
         ),
         value: |settings| &mut settings.week_start,
+    },
+    &Choice::<ClockBedtimeMode> {
+        about: about(
+            "bedtime-mode",
+            "Mode",
+            Bedtime,
+            "Off: always normal. Dim: warm nightlight. Screen off: sleep backlight, tap to peek.",
+        ),
+        value: |settings| &mut settings.bedtime.mode,
+    },
+    &HalfHourTime {
+        about: about(
+            "bedtime-start",
+            "Starts",
+            Bedtime,
+            "Local time when Bedtime begins each evening.",
+        ),
+        minute: |settings| &mut settings.bedtime.start_minute,
+    },
+    &HalfHourTime {
+        about: about(
+            "bedtime-end",
+            "Ends",
+            Bedtime,
+            "Local time when the Clock wakes to normal daytime brightness.",
+        ),
+        minute: |settings| &mut settings.bedtime.end_minute,
+    },
+    &Switch {
+        about: about(
+            "bedtime-quiet",
+            "Quiet nights",
+            Bedtime,
+            "Suppress bright automatic events during Bedtime, keeping the room calm or gently showing Night Sky.",
+        ),
+        on: |settings| &mut settings.bedtime.quiet_nights,
     },
     &Choice::<ClockEventProfile> {
         about: about(
@@ -649,6 +693,51 @@ impl Choices for ClockThemeChoice {
     }
 }
 
+impl Choices for ClockBedtimeMode {
+    const ALL: &'static [Self] = &ClockBedtimeMode::ALL;
+    fn label(self) -> &'static str {
+        ClockBedtimeMode::label(self)
+    }
+}
+
+/// Time-of-day selector stepped in 30-minute increments (`00:00`..`23:30`).
+struct HalfHourTime {
+    about: About,
+    minute: fn(&mut ClockSettings) -> &mut u16,
+}
+
+const HALF_HOUR_LABELS: [&str; CLOCK_BEDTIME_STOPS] = [
+    "00:00", "00:30", "01:00", "01:30", "02:00", "02:30", "03:00", "03:30", "04:00", "04:30",
+    "05:00", "05:30", "06:00", "06:30", "07:00", "07:30", "08:00", "08:30", "09:00", "09:30",
+    "10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:30",
+    "15:00", "15:30", "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00", "19:30",
+    "20:00", "20:30", "21:00", "21:30", "22:00", "22:30", "23:00", "23:30",
+];
+
+impl ClockSetting for HalfHourTime {
+    fn about(&self) -> &About {
+        &self.about
+    }
+
+    fn labels(&self) -> Vec<&'static str> {
+        HALF_HOUR_LABELS.to_vec()
+    }
+
+    fn index(&self, settings: &ClockSettings) -> usize {
+        let minute = read(settings, self.minute) % (24 * 60);
+        usize::from(minute / CLOCK_BEDTIME_STEP_MINUTES).min(CLOCK_BEDTIME_STOPS - 1)
+    }
+
+    fn choose(&self, settings: &mut ClockSettings, index: usize) {
+        *(self.minute)(settings) =
+            (index.min(CLOCK_BEDTIME_STOPS - 1) as u16) * CLOCK_BEDTIME_STEP_MINUTES;
+    }
+
+    fn value_label(&self, settings: &ClockSettings) -> String {
+        ClockBedtimeSettings::format_minute(read(settings, self.minute), settings.time_format)
+    }
+}
+
 /// The defaults, then the defaults with every setting stepped one to eight
 /// places, one place at a time. Among them each switch is both ways round,
 /// and Rain, Crow and Marquee are off keeping Heavy, Hardy and Text spin.
@@ -845,6 +934,10 @@ mod tests {
                         "time-format" => rest.time_format = start.time_format,
                         "show-date" => rest.show_date = start.show_date,
                         "week-start" => rest.week_start = start.week_start,
+                        "bedtime-mode" => rest.bedtime.mode = start.bedtime.mode,
+                        "bedtime-start" => rest.bedtime.start_minute = start.bedtime.start_minute,
+                        "bedtime-end" => rest.bedtime.end_minute = start.bedtime.end_minute,
+                        "bedtime-quiet" => rest.bedtime.quiet_nights = start.bedtime.quiet_nights,
                         "theme" => rest.theme = start.theme,
                         "lamps" => rest.lamps = start.lamps,
                         "afterglow" => rest.afterglow = start.afterglow,
@@ -881,13 +974,17 @@ mod tests {
             .collect::<Vec<_>>();
         table.sort_unstable();
         for menu in [Menu::Pause, Menu::Launcher] {
-            let rows = [Page::Top, Page::Look, Page::Artwork, Page::Events]
-                .into_iter()
-                .flat_map(|page| {
-                    clock_menu::rows(menu, page, &ClockSettings::default(), "Original")
-                })
-                .filter(|row| row.kind != crate::SettingsRowKind::Heading)
-                .collect::<Vec<_>>();
+            let rows = [
+                Page::Top,
+                Page::Look,
+                Page::Bedtime,
+                Page::Artwork,
+                Page::Events,
+            ]
+            .into_iter()
+            .flat_map(|page| clock_menu::rows(menu, page, &ClockSettings::default(), "Original"))
+            .filter(|row| row.kind != crate::SettingsRowKind::Heading)
+            .collect::<Vec<_>>();
             let (mut settings, rest): (Vec<_>, Vec<_>) = rows
                 .iter()
                 .map(|row| row.id.as_str())
@@ -899,6 +996,7 @@ mod tests {
                 [
                     "look",
                     "events",
+                    "bedtime",
                     "fonts",
                     "artwork",
                     "art-pack",

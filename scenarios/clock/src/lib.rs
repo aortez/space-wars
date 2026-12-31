@@ -9,6 +9,8 @@ mod arena_contract;
 pub mod arena_fixture;
 #[cfg(test)]
 mod autonomous_tests;
+#[cfg(test)]
+mod bedtime_tests;
 mod calendar;
 #[cfg(test)]
 mod calendar_tests;
@@ -107,12 +109,12 @@ pub use digits::{
 pub use chess::RemoteRole as ClockChessRemoteRole;
 pub use crow::episode as crow_training;
 use engine_common::{
-    Action, ClockAfterglow, ClockCalendarBlock, ClockCrowBrainMode, ClockCrowWaterTolerance,
-    ClockDuckBrainMode, ClockEventKind, ClockEventProfile, ClockEvents, ClockFont, ClockFontPool,
-    ClockFontSettings, ClockLampMode, ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset,
-    ClockRainAmount, ClockSettings, ClockSnowAmount, ClockTankBrainMode, ClockTheme,
-    ClockThemeChoice, ClockTimeFormat, ClockWeekStart, Observation, RenderFrame, Scenario,
-    StepResult, TickModel,
+    Action, ClockAfterglow, ClockBedtimeMode, ClockBedtimeSettings, ClockCalendarBlock,
+    ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind,
+    ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode,
+    ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount, ClockSettings,
+    ClockSnowAmount, ClockTankBrainMode, ClockTheme, ClockThemeChoice, ClockTimeFormat,
+    ClockWeekStart, Observation, RenderFrame, Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -195,7 +197,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 25;
+pub const CLOCK_ACTION_VERSION: u16 = 26;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -272,7 +274,7 @@ impl ClockOfflineNetwork {
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const CONFIGURE_HEADER: usize = 24;
+const CONFIGURE_HEADER: usize = 30;
 const MIN_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + 1;
 const MAX_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
@@ -402,6 +404,11 @@ impl ClockAction {
         payload.push(settings.week_start as u8);
         payload.push(settings.crow_brains as u8);
         payload.push(settings.tank_brains as u8);
+        let bedtime = settings.bedtime.normalized();
+        payload.push(bedtime.mode as u8);
+        payload.push(u8::from(bedtime.quiet_nights));
+        payload.extend_from_slice(&bedtime.start_minute.to_le_bytes());
+        payload.extend_from_slice(&bedtime.end_minute.to_le_bytes());
         debug_assert_eq!(payload.len(), CONFIGURE_HEADER);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
@@ -566,6 +573,23 @@ impl ClockAction {
                     afterglow: *ClockAfterglow::ALL.get(usize::from(payload[19]))?,
                     life_preset: *ClockLifePreset::ALL.get(usize::from(payload[20]))?,
                     theme: *ClockThemeChoice::ALL.get(usize::from(payload[16]))?,
+                    bedtime: {
+                        let mode = *ClockBedtimeMode::ALL.get(usize::from(payload[24]))?;
+                        if payload[25] > 1 {
+                            return None;
+                        }
+                        let start_minute = u16::from_le_bytes([payload[26], payload[27]]);
+                        let end_minute = u16::from_le_bytes([payload[28], payload[29]]);
+                        if start_minute >= 24 * 60 || end_minute >= 24 * 60 {
+                            return None;
+                        }
+                        ClockBedtimeSettings {
+                            mode,
+                            start_minute,
+                            end_minute,
+                            quiet_nights: payload[25] != 0,
+                        }
+                    },
                     show_date: payload[10] != 0,
                     week_start: *ClockWeekStart::ALL.get(usize::from(payload[21]))?,
                     marquee_message: std::str::from_utf8(&payload[CONFIGURE_HEADER..])
@@ -718,6 +742,8 @@ pub struct ClockConfig {
     /// The look the Clock wears (#455). The client passes the saved choice
     /// (#458); fixtures keep Normal unless they choose another.
     pub theme: ClockThemeChoice,
+    /// Nighttime bedroom screen comfort schedule and mode (#1283).
+    pub bedtime: ClockBedtimeSettings,
 }
 
 impl Default for ClockConfig {
@@ -756,6 +782,7 @@ impl Default for ClockConfig {
             afterglow: ClockAfterglow::default(),
             life_preset: ClockLifePreset::default(),
             theme: ClockThemeChoice::Normal,
+            bedtime: ClockBedtimeSettings::default(),
         }
     }
 }
@@ -796,6 +823,7 @@ impl ClockConfig {
             afterglow: self.afterglow,
             life_preset: self.life_preset,
             theme: self.theme,
+            bedtime: self.bedtime.normalized(),
         }
     }
 }
@@ -1378,7 +1406,42 @@ impl ClockState {
             afterglow: self.config.afterglow,
             life_preset: self.config.life_preset,
             theme: self.config.theme,
+            bedtime: self.config.bedtime,
         }
+    }
+
+    pub fn bedtime_mode(&self) -> ClockBedtimeMode {
+        self.config.bedtime.mode
+    }
+
+    /// Whether scheduled Bedtime comfort mode is active right now. Stays off
+    /// when `bedtime.mode == Off` or while local time is unknown (`--:--`).
+    pub fn bedtime_active(&self) -> bool {
+        self.heard_the_time()
+            && self
+                .config
+                .bedtime
+                .is_active(self.reading.map(|r| (r.hour(), r.minute())))
+    }
+
+    /// Whether the warm, low-luminance nightlight palette should be rendered.
+    /// True in both Dim and Screen off modes so tap-to-peek wakes gently in Dim.
+    pub fn bedtime_dim_active(&self) -> bool {
+        self.bedtime_active()
+    }
+
+    /// Whether Quiet Nights automatic event suppression is active right now.
+    pub fn bedtime_quiet_active(&self) -> bool {
+        self.heard_the_time()
+            && self
+                .config
+                .bedtime
+                .quiet_active(self.reading.map(|r| (r.hour(), r.minute())))
+    }
+
+    /// Whether a local player is currently controlling a duck or crow in the Clock.
+    pub fn has_player_session(&self) -> bool {
+        self.player_duck_session().is_some() || self.player_crow.is_some()
     }
 
     fn configure(&mut self, settings: ClockSettings) {
@@ -1421,6 +1484,7 @@ impl ClockState {
         self.config.life_preset = settings.life_preset;
         // Only the look follows a new theme, fading after the step's actions.
         self.config.theme = settings.theme;
+        self.config.bedtime = settings.bedtime.normalized();
         if events_changed {
             self.sync_event_schedule();
         }
@@ -2499,7 +2563,7 @@ impl ClockState {
     /// disabled, the scene is busy/ineligible, or a resume invite's match ID /
     /// action count does not match this Clock's unfinished match.
     pub fn admit_remote_chess_visit(&mut self, spec: RemoteChessVisit) -> bool {
-        if spec.require_enabled && !self.config.events.chess {
+        if spec.require_enabled && (!self.config.events.chess || self.bedtime_quiet_active()) {
             return false;
         }
         let Ok(stage) = self.chess_admission() else {
@@ -2887,6 +2951,7 @@ impl ClockState {
             .as_deref()
             .is_none_or(events::duck::DuckEvent::is_clear_for_arrival);
         self.config.events.duck
+            && !self.bedtime_quiet_active()
             && duck_slot_free
             && self.active_event.is_none()
             && !self.arena.holds(arena::Owner::Visit)
@@ -4071,6 +4136,7 @@ impl ClockState {
         let seed = self.schedule.start(kind);
         self.random_afterglow = render::random_afterglow(seed);
         if kind == ClockEventKind::Grass && self.config.events.grass && self.ceiling.start(seed) {
+            self.ceiling.preview = preview;
             self.plan_ceiling_material();
             // Delivery belongs to the aperture, not the short notice event.
             self.event_notice = Some(("Ceiling opening", self.schedule.tick + 360));
@@ -4499,9 +4565,10 @@ impl ClockState {
                         && self
                             .reading
                             .is_some_and(events::new_year::in_pre_countdown_hush)));
-            if !self.director_auto_events_held && new_year_due.is_some() {
+            let quiet_night = self.bedtime_quiet_active();
+            if !self.director_auto_events_held && !quiet_night && new_year_due.is_some() {
                 self.start_event(ClockEventKind::NewYear);
-            } else if !self.director_auto_events_held && santa_year.is_some() {
+            } else if !self.director_auto_events_held && !quiet_night && santa_year.is_some() {
                 self.start_event(ClockEventKind::Santa);
             } else if !holiday_hush
                 && !self.director_auto_events_held
@@ -4511,9 +4578,12 @@ impl ClockState {
                     self.heard_the_time(),
                     self.reading,
                     self.config.life_preset,
+                    quiet_night,
                 )
             {
-                self.trigger_event(kind);
+                if self.can_trigger_event() && !self.event_blocked(kind) {
+                    self.start_event(kind);
+                }
             }
             // A newly inserted shared batch must be advanced/read back with
             // the character this tick too; otherwise the rendered bars lag
@@ -4919,7 +4989,11 @@ impl ClockState {
 
     /// The share of their light the lamps give at the reading's time of day.
     /// While the time is unknown they hold the light of the last reading.
+    /// During Bedtime hours they stay at their low nighttime glow immediately.
     pub(crate) fn lamp_output(&self) -> f32 {
+        if self.bedtime_dim_active() {
+            return lamps::light::output(0.0);
+        }
         lamps::light::output(lamps::light::daylight(self.lamp_reading))
     }
 
@@ -5204,10 +5278,13 @@ impl ClockState {
         self.reading = Some(reading);
         self.sync_calendar();
         self.lamp_reading = Some(reading);
+        let quiet_night = self.bedtime_quiet_active();
         let mut cancel_stale_new_year = false;
         let mut celebrated_year = None;
         if let Some(ActiveEvent::NewYear(event)) = &mut self.active_event {
-            if event.sync_reading(reading) {
+            if event.is_live_sync() && !event.in_show() && quiet_night {
+                cancel_stale_new_year = true;
+            } else if event.sync_reading(reading) {
                 cancel_stale_new_year = true;
             } else if event.is_live_sync() && event.in_show() {
                 celebrated_year = Some(event.target_year);
@@ -5236,6 +5313,7 @@ impl ClockState {
         self.show(next, minute_changed);
         if slide
             && !self.director_auto_events_held
+            && !self.bedtime_quiet_active()
             && let Some(kind) = self.schedule.time_change_event()
         {
             self.start_event_from(kind, Some(previous), false);
@@ -5599,6 +5677,20 @@ impl Scenario for ClockScenario {
                 state.advance_tick();
             }
             return StepResult::default();
+        }
+        if state.bedtime_quiet_active() {
+            // Entering Quiet Nights cancels pending automatic ceiling deliveries
+            // and live New Year countdowns while preserving explicit previews.
+            if !state.ceiling.preview && state.ceiling.phase != ceiling::Phase::Closed {
+                state.cancel_ceiling();
+            }
+            if matches!(
+                &state.active_event,
+                Some(ActiveEvent::NewYear(event)) if event.is_live_sync() && !event.in_show()
+            ) {
+                state.finish_event();
+                state.schedule.clear_cooldown(ClockEventKind::NewYear);
+            }
         }
         let closing = state.ceiling.phase == ceiling::Phase::Closing;
         if state.ceiling.advance(dt) {

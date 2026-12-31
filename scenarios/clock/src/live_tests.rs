@@ -52,6 +52,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                         afterglow: ClockAfterglow::ALL[bits % ClockAfterglow::ALL.len()],
                         life_preset: ClockLifePreset::ALL[bits % ClockLifePreset::ALL.len()],
                         theme: ClockThemeChoice::ALL[(bits >> 4) % ClockThemeChoice::ALL.len()],
+                        bedtime: engine_common::ClockBedtimeSettings::default(),
                         marquee_message: "Hi, it's 12:34!".parse().unwrap(),
                         events: ClockEvents {
                             falling: bits & 1 != 0,
@@ -207,6 +208,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
         show_date: true,
         week_start: ClockWeekStart::Sunday,
         event_profile: ClockEventProfile::Off,
+        bedtime: engine_common::ClockBedtimeSettings::default(),
         events: ClockEvents {
             falling: false,
             color_cycle: false,

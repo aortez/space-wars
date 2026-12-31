@@ -3844,10 +3844,17 @@ mod tests {
                     Page::More,
                     Page::Top,
                     Page::Look,
+                    Page::Bedtime,
                     Page::Artwork,
                     Page::Events,
                 ][..],
-                Menu::Launcher => &[Page::Top, Page::Look, Page::Artwork, Page::Events],
+                Menu::Launcher => &[
+                    Page::Top,
+                    Page::Look,
+                    Page::Bedtime,
+                    Page::Artwork,
+                    Page::Events,
+                ],
             };
             for &page in pages {
                 open(menu, page);
@@ -3923,6 +3930,7 @@ mod tests {
                             }
                             (Menu::Pause, Page::Start) => (Page::Activities, "pause.events".into()),
                             (Menu::Pause, Page::More) => (Page::Activities, "pause.more".into()),
+                            (_, Page::Bedtime) => (Page::Look, format!("{prefix}bedtime")),
                             (_, Page::Artwork) => (Page::Look, format!("{prefix}artwork")),
                             _ => (Page::Top, format!("{prefix}{}", page.name())),
                         };

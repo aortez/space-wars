@@ -104,6 +104,9 @@ if [ "$profile" = hyperpixel ]; then
         if [ -e "$backlight/bl_power" ]; then
             printf '0\n' > "$backlight/bl_power"
             printf '1\n' > "$backlight/brightness"
+            if [ "$(id -u)" = 0 ] && chgrp spacewars "$backlight/brightness" "$backlight/bl_power" 2>/dev/null; then
+                chmod 0660 "$backlight/brightness" "$backlight/bl_power" 2>/dev/null || true
+            fi
             break
         fi
         attempts=$((attempts + 1))

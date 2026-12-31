@@ -129,6 +129,7 @@ pub(crate) enum Page {
     #[default]
     Top,
     Look,
+    Bedtime,
     Artwork,
     Events,
 }
@@ -144,6 +145,7 @@ impl Page {
             Self::More => "more",
             Self::Top => "top",
             Self::Look => "look",
+            Self::Bedtime => "bedtime",
             Self::Artwork => "artwork",
             Self::Events => "events",
         }
@@ -158,6 +160,7 @@ impl Page {
             "start" => Self::Start,
             "more" => Self::More,
             "look" => Self::Look,
+            "bedtime" => Self::Bedtime,
             "artwork" => Self::Artwork,
             "events" => Self::Events,
             _ => Self::Top,
@@ -175,6 +178,7 @@ impl Page {
             (Menu::Pause, Self::More) => UiScreen::PauseMore,
             (Menu::Pause, Self::Top) => UiScreen::PauseClock,
             (Menu::Pause, Self::Look) => UiScreen::PauseClockLook,
+            (Menu::Pause, Self::Bedtime) => UiScreen::PauseClockBedtime,
             (Menu::Pause, Self::Artwork) => UiScreen::PauseClockArtwork,
             (Menu::Pause, Self::Events) => UiScreen::PauseClockEvents,
             (
@@ -182,6 +186,7 @@ impl Page {
                 Self::Activities | Self::Play | Self::Invite | Self::Start | Self::More | Self::Top,
             ) => UiScreen::LauncherSettings,
             (Menu::Launcher, Self::Look) => UiScreen::LauncherClockLook,
+            (Menu::Launcher, Self::Bedtime) => UiScreen::LauncherClockBedtime,
             (Menu::Launcher, Self::Artwork) => UiScreen::LauncherClockArtwork,
             (Menu::Launcher, Self::Events) => UiScreen::LauncherClockEvents,
         }
@@ -195,6 +200,7 @@ impl Page {
             (Menu::Pause, Self::Start) => Some((Self::Activities, "events")),
             (Menu::Pause, Self::More) => Some((Self::Activities, "more")),
             (Menu::Pause, Self::Top) => Some((Self::Activities, "settings")),
+            (_, Self::Bedtime) => Some((Self::Look, "bedtime")),
             (_, Self::Artwork) => Some((Self::Look, "artwork")),
             (_, Self::Look) => Some((Self::Top, "look")),
             (_, Self::Events) => Some((Self::Top, "events")),
@@ -235,6 +241,7 @@ pub(crate) fn publish(window: &MainWindow, settings: &ClockSettings) {
         more: model(rows(menu, Page::More, settings, pack)),
         top: model(rows(menu, Page::Top, settings, pack)),
         look: model(rows(menu, Page::Look, settings, pack)),
+        bedtime: model(rows(menu, Page::Bedtime, settings, pack)),
         artwork: model(rows(menu, Page::Artwork, settings, pack)),
         events: model(rows(menu, Page::Events, settings, pack)),
         ..activities
@@ -420,6 +427,12 @@ pub(crate) fn rows(
                 }
             }
             rows.page(
+                "bedtime",
+                "Bedtime",
+                &settings.bedtime.summary(settings.time_format),
+                "Nighttime dim palette, screen sleep with tap-to-peek, and quiet nights.",
+            );
+            rows.page(
                 "fonts",
                 "Fonts",
                 &fonts_summary(settings),
@@ -431,6 +444,13 @@ pub(crate) fn rows(
                 pack,
                 "Choose creature artwork or open Art Studio.",
             );
+        }
+        Page::Bedtime => {
+            for setting in clock_settings_table::SETTINGS {
+                if setting.about().section == Section::Bedtime {
+                    rows.setting(setting, settings);
+                }
+            }
         }
         Page::Artwork => {
             rows.push(
@@ -460,7 +480,7 @@ pub(crate) fn rows(
             let mut section = None;
             for setting in clock_settings_table::SETTINGS {
                 let about = setting.about();
-                if about.section == Section::Look {
+                if matches!(about.section, Section::Look | Section::Bedtime) {
                     continue;
                 }
                 if section != Some(about.section) {
@@ -499,6 +519,7 @@ pub(crate) fn page_rows(window: &MainWindow, menu: Menu) -> ModelRc<SettingsList
         Page::More => pages.more,
         Page::Top => pages.top,
         Page::Look => pages.look,
+        Page::Bedtime => pages.bedtime,
         Page::Artwork => pages.artwork,
         Page::Events => pages.events,
     }
@@ -538,7 +559,10 @@ pub(crate) fn reset(window: &MainWindow, menu: Menu) {
 /// closes, so that Settings reopen there, even after Restart.
 pub(crate) fn leave_settings(window: &MainWindow) {
     let page = page(window);
-    if matches!(page, Page::Top | Page::Look | Page::Artwork | Page::Events) {
+    if matches!(
+        page,
+        Page::Top | Page::Look | Page::Bedtime | Page::Artwork | Page::Events
+    ) {
         window.set_clock_settings_left_page(page.name().into());
         window.set_clock_settings_left_focus(Menu::Pause.focus(window));
     }
@@ -572,6 +596,7 @@ pub(crate) fn open_row(window: &MainWindow, menu: Menu, index: i32) {
         (_, "more") => show(window, menu, Page::More, None),
         (_, "look") => show(window, menu, Page::Look, None),
         (_, "events") => show(window, menu, Page::Events, None),
+        (Page::Look, "bedtime") => show(window, menu, Page::Bedtime, None),
         (Page::Look, "artwork") => show(window, menu, Page::Artwork, None),
         (_, "fonts") => window.invoke_clock_fonts_open(),
         _ => {}
@@ -935,10 +960,11 @@ impl Rows {
         } else {
             SettingsRowKind::Choice
         };
+        let label = setting.value_label(settings);
         self.push(
             about.id,
             about.label,
-            value(about.id, settings),
+            &label,
             about.help,
             kind,
             self.playable && event(about.id).is_some(),

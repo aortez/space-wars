@@ -1141,7 +1141,7 @@ impl EventSchedule {
 
     #[cfg(test)]
     pub fn due_event(&mut self, synchronized: bool) -> Option<ClockEventKind> {
-        self.due_event_at(synchronized, None, ClockLifePreset::Random)
+        self.due_event_at(synchronized, None, ClockLifePreset::Random, false)
     }
 
     pub fn due_event_at(
@@ -1149,6 +1149,7 @@ impl EventSchedule {
         synchronized: bool,
         reading: Option<ClockReading>,
         life_preset: ClockLifePreset,
+        quiet_night: bool,
     ) -> Option<ClockEventKind> {
         if !synchronized
             || self.lifecycle != EventLifecycle::Idle
@@ -1159,15 +1160,23 @@ impl EventSchedule {
         let mut eligible: Vec<_> = ClockEventKind::ALL
             .into_iter()
             .filter(|kind| {
-                self.periodic_enabled(*kind) && self.ready_at[*kind as usize] <= self.tick
+                (!quiet_night || *kind == ClockEventKind::NightSky)
+                    && self.periodic_enabled(*kind)
+                    && self.ready_at[*kind as usize] <= self.tick
             })
             .collect();
         if eligible.is_empty() {
-            self.next_event_tick = ClockEventKind::ALL
-                .into_iter()
-                .filter(|kind| self.periodic_enabled(*kind))
-                .map(|kind| self.ready_at[kind as usize])
-                .min();
+            if quiet_night {
+                // Keep the periodic schedule alive across quiet nights so daytime
+                // events resume naturally at morning wake (even if Night Sky is off).
+                self.schedule_next();
+            } else {
+                self.next_event_tick = ClockEventKind::ALL
+                    .into_iter()
+                    .filter(|kind| self.periodic_enabled(*kind))
+                    .map(|kind| self.ready_at[kind as usize])
+                    .min();
+            }
             return None;
         }
         if eligible.len() > 1 {

@@ -58,6 +58,16 @@ pub(crate) fn install(
     });
 
     let weak = window.as_weak();
+    let peek_controls = Rc::clone(&controls);
+    window.on_clock_bedtime_peek(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if window.get_install_fenced() {
+            return;
+        }
+        peek_controls.borrow().wake_bedtime_for_peek(&window);
+    });
+
+    let weak = window.as_weak();
     let adjust_controls = Rc::clone(&controls);
     window.on_clock_menu_adjust(move |index, delta| {
         let Some(window) = weak.upgrade() else { return };

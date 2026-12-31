@@ -1,0 +1,3 @@
+# Allow the kiosk account to sleep and wake the display backlight for Clock
+# Bedtime mode (#1283) without loosening sandbox boundaries or touching /boot.
+ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="backlight", RUN+="/bin/sh -c 'chgrp spacewars /sys$devpath/brightness /sys$devpath/bl_power && chmod 0660 /sys$devpath/brightness /sys$devpath/bl_power'"
