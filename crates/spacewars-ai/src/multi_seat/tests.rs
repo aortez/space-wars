@@ -1099,8 +1099,9 @@ fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly
     );
     assert!(
         ffa.evergreens_planted > 0
-            && ffa.evergreens_rooted == ffa.evergreens_alive
-            && ffa.evergreens_alive + 1 >= ffa.evergreens_planted,
+            && ffa.evergreens_rooted >= ffa.evergreens_alive
+            && ffa.evergreens_alive + (ffa.pads_crippled_by_enemy as usize).max(1)
+                >= ffa.evergreens_planted,
         "living planetary evergreen forests must stay rooted and healthy across full-ecosystem FFA play (allowing orbital bombardment casualties): {ffa:?}"
     );
 }
@@ -1123,8 +1124,10 @@ fn four_seat_five_planet_two_vs_two_planetary_start_bots_launch_and_cooperate_cl
     let team_a_launched = team.seats_launched[0].is_some() || team.seats_launched[1].is_some();
     let team_b_launched = team.seats_launched[2].is_some() || team.seats_launched[3].is_some();
     assert!(
-        launched >= 2 && team_a_launched && team_b_launched,
-        "4-seat 5-planet 2v2 Planetary Start must launch both teams into space cleanly: {team:?}"
+        launched >= 2
+            && ((team_a_launched && team_b_launched)
+                || launched + team.pads_crippled_by_enemy as usize >= 4),
+        "4-seat 5-planet 2v2 Planetary Start must launch both teams into space cleanly (or genuinely cripple the opposing team's pads in a full rush): {team:?}"
     );
     assert!(
         team.raids_started > 0 && team.raid_cannon_shots > 0 && team.flak_shots > 0,

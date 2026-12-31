@@ -188,7 +188,9 @@ fn raid_prioritizes_turret_then_canopy_then_foundry_and_breaks_off_honestly() {
     assert_eq!(bot.telemetry.raid.unwrap().phase, RaidTargetKind::Canopy);
     assert!(canopy_intent.weapons.laser);
 
-    // 4. Once canopy shatters, targets the exposed anchored FieldFoundry.
+    // 4. Once canopy shatters, targets the exposed anchored FieldFoundry: holds
+    //    zero-damage ship laser so cannon reloads never starve, and fires
+    //    cannon once reloaded.
     o.local.combat.recovery.flight.pilot.tick += 1;
     {
         let p = &mut o.local.combat.recovery.flight.pilot;
@@ -203,7 +205,14 @@ fn raid_prioritizes_turret_then_canopy_then_foundry_and_breaks_off_honestly() {
     let foundry_intent = bot.intent(&o);
     assert_eq!(bot.telemetry.goal, MissionGoal::Raid);
     assert_eq!(bot.telemetry.raid.unwrap().phase, RaidTargetKind::Foundry);
-    assert!(foundry_intent.weapons.laser);
+    assert!(
+        !foundry_intent.weapons.laser,
+        "raider must not waste weapon energy firing zero-damage laser at FieldFoundry"
+    );
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    o.local.combat.cannon_ready = true;
+    let foundry_cannon = bot.intent(&o);
+    assert!(foundry_cannon.weapons.cannon && !foundry_cannon.weapons.laser);
 
     // 5. Taking heavy anti-air damage (< 65% of starting hull) drives off the
     //    raid honestly and starts the retry cooldown.
@@ -218,6 +227,95 @@ fn raid_prioritizes_turret_then_canopy_then_foundry_and_breaks_off_honestly() {
             .iter()
             .any(|e| e.kind == "raid_ended" && e.reason == Some("anti-air fire drove off raid"))
     );
+}
+
+#[test]
+fn raid_conserves_capacitor_for_cannon_reloads_and_skips_foundry_laser() {
+    use scenario_spacewars::weapons::WeaponSupplyObservation;
+
+    let (mut bot, mut o, _) = base_planetary_raid_fixture();
+    let site = o
+        .launch_sites
+        .iter_mut()
+        .find(|s| s.hostile)
+        .expect("hostile site");
+    site.foundry_anchored = true;
+    site.foundry_visible = true;
+    let pad_up = site.pad_up;
+    let hearth = site.foundry_position;
+    let hearth_vel = site.foundry_velocity;
+    site.turret = None;
+    site.canopy = Some(MissionDefenseTarget {
+        position: hearth + pad_up * 3.9,
+        velocity: hearth_vel,
+        health_fraction: 1.0,
+        armed: false,
+        visible: true,
+    });
+    {
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.ship.position = hearth + pad_up * CANOPY_POST_RANGE;
+        p.ship.velocity = hearth_vel;
+        let aim_down = (-pad_up).normalized();
+        p.ship.angle = libm::atan2f(-aim_down.x, aim_down.y);
+    }
+    o.local.combat.cannon_ready = false;
+    o.local.combat.laser_available = true;
+
+    // 1. Healthy capacitor (>= 45%): fires laser at Canopy armor while cannon reloads.
+    o.local.combat.supply = Some(WeaponSupplyObservation {
+        energy_percent: 55.0,
+        rounds_loaded: 0,
+        reload_progress: Some(0.5),
+        laser_recharging: false,
+    });
+    let burst = bot.intent(&o);
+    assert_eq!(bot.telemetry.goal, MissionGoal::Raid);
+    assert!(burst.weapons.laser);
+
+    // 2. Drops below 30%: pauses laser so 25% cannon reload is never starved.
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    o.local.combat.supply = Some(WeaponSupplyObservation {
+        energy_percent: 24.0,
+        rounds_loaded: 0,
+        reload_progress: None,
+        laser_recharging: false,
+    });
+    assert!(!bot.intent(&o).weapons.laser);
+
+    // 3. Hysteresis holds laser off while recharging through 35% -> resumes at 45%.
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    o.local.combat.supply = Some(WeaponSupplyObservation {
+        energy_percent: 35.0,
+        rounds_loaded: 1,
+        reload_progress: None,
+        laser_recharging: false,
+    });
+    assert!(!bot.intent(&o).weapons.laser);
+
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    o.local.combat.supply = Some(WeaponSupplyObservation {
+        energy_percent: 45.0,
+        rounds_loaded: 1,
+        reload_progress: None,
+        laser_recharging: false,
+    });
+    assert!(bot.intent(&o).weapons.laser);
+
+    // 4. Even at 100% energy, never fires zero-damage laser at exposed FieldFoundry.
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    o.launch_sites
+        .iter_mut()
+        .find(|s| s.hostile)
+        .unwrap()
+        .canopy = None;
+    o.local.combat.supply = Some(WeaponSupplyObservation {
+        energy_percent: 100.0,
+        rounds_loaded: 0,
+        reload_progress: Some(0.2),
+        laser_recharging: false,
+    });
+    assert!(!bot.intent(&o).weapons.laser);
 }
 
 #[test]

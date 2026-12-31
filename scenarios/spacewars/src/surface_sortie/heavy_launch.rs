@@ -1841,14 +1841,15 @@ impl HeavyLaunch {
         }
         if !self.boarded_once {
             // Under orbital raid threat in Planetary Start, automatically queue
-            // surface fortification (overhead blast canopy + anti-air turret)
-            // up to MAX_AUTO_DEFENSE_CASTS so the slower builder isn't defenseless.
+            // surface fortification (anti-air turret first to shoot back right
+            // away, then overhead blast canopy) up to MAX_AUTO_DEFENSE_CASTS so
+            // the slower builder isn't defenseless.
             if allow_repair && rival_in_orbit && foundry.anchored(world) {
-                if self.canopy.is_none() && self.canopy_casts < defense::MAX_AUTO_DEFENSE_CASTS {
-                    return Some(super::foundry::FoundryRecipe::FoundryCanopy);
-                }
                 if self.turret.is_none() && self.turret_casts < defense::MAX_AUTO_DEFENSE_CASTS {
                     return Some(super::foundry::FoundryRecipe::DefenseTurret);
+                }
+                if self.canopy.is_none() && self.canopy_casts < defense::MAX_AUTO_DEFENSE_CASTS {
+                    return Some(super::foundry::FoundryRecipe::FoundryCanopy);
                 }
             }
             for recipe in [
@@ -3183,6 +3184,9 @@ impl SurfaceSortieState {
         });
         let preserve_turret_apron = heavy.scratch_ship
             && (heavy.turret.is_some()
+                || heavy.foundry.as_ref().is_some_and(|f| {
+                    f.selected_recipe == Some(super::foundry::FoundryRecipe::DefenseTurret)
+                })
                 || (self.rival_in_orbit_for(player) && heavy.tank.is_none()));
         let (x_start, x_steps, x_max) = if heavy.foundry.is_some() {
             if heavy.surface_radius < 45.0 {
