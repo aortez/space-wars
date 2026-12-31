@@ -331,6 +331,8 @@ test('backlight udev rule, hardware recipe, and kiosk failsafe scope permissions
   const rules = readFileSync(join(hardwareFiles, '71-spacewars-backlight.rules'), 'utf8')
     .split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
   assert.equal(rules.length, 1);
+  assert.match(rules[0], /ACTION=="add"/);
+  assert.doesNotMatch(rules[0], /change/);
   assert.match(rules[0], /SUBSYSTEM=="backlight"/);
   assert.match(rules[0], /KERNEL=="backlight"/);
   assert.match(rules[0], /chgrp spacewars \/sys\$devpath\/brightness \/sys\$devpath\/bl_power/);
@@ -341,7 +343,40 @@ test('backlight udev rule, hardware recipe, and kiosk failsafe scope permissions
   assert.match(recipe, /71-spacewars-backlight\.rules \$\{D\}\$\{nonarch_base_libdir\}\/udev\/rules\.d\//);
 
   const kiosk = readFileSync(join(YOCTO_DIR, 'meta-spacewars/recipes-spacewars/spacewars/files/spacewars-kiosk.service'), 'utf8');
-  assert.match(kiosk, /^ExecStopPost=-\/bin\/sh -c '.*\/sys\/class\/backlight\/backlight.*max_brightness.*>.*brightness"'$/m);
+  assert.match(kiosk, /^ExecStopPost=-\/bin\/sh -c '.*\/sys\/class\/backlight\/backlight.*bl_power.*max_brightness.*>.*brightness"; fi'$/m);
+});
+
+test('HyperPixel hardware fallback grants backlight permissions without getent', t => {
+  const f = fixture(t, 'hyperpixel');
+  const backlight = join(f.sys, 'class/backlight/backlight');
+  mkdirSync(backlight, { recursive: true });
+  writeFileSync(join(backlight, 'bl_power'), '4\n');
+  writeFileSync(join(backlight, 'brightness'), '0\n');
+
+  const bin = join(f.root, 'bin');
+  const log = join(f.root, 'perm.log');
+  mkdirSync(bin, { recursive: true });
+  for (const cmd of ['cat', 'grep', 'mkdir', 'mktemp', 'mv', 'rm', 'sed', 'sleep', 'tr']) {
+    const resolved = execFileSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' }).trim();
+    writeFileSync(join(bin, cmd), `#!/bin/sh\nexec "${resolved}" "$@"\n`, { mode: 0o755 });
+  }
+  writeFileSync(join(bin, 'id'), '#!/bin/sh\necho 0\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'chgrp'), `#!/bin/sh\necho "chgrp $*" >> "${log}"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'chmod'), `#!/bin/sh\necho "chmod $*" >> "${log}"\n`, { mode: 0o755 });
+
+  const result = spawnSync('/bin/sh', [join(hardwareFiles, 'spacewars-hardware.sh')], {
+    encoding: 'utf8',
+    env: {
+      PATH: bin,
+      SPACEWARS_BOOT_DIR: f.boot,
+      SPACEWARS_HARDWARE_RUN_DIR: f.run,
+      SPACEWARS_SYS_DIR: f.sys,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const calls = readFileSync(log, 'utf8');
+  assert.match(calls, new RegExp(`chgrp spacewars ${backlight}/brightness ${backlight}/bl_power`));
+  assert.match(calls, new RegExp(`chmod 0660 ${backlight}/brightness ${backlight}/bl_power`));
 });
 
 test('flash help documents explicit hardware selection without accessing disks or saved settings', () => {

@@ -325,6 +325,14 @@ pub(crate) fn apply_camera_override_to_frames(
     }
 }
 
+/// Bedtime display state published by the Clock scenario for backlight control (#1283).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockBedtimeDisplayState {
+    pub mode: engine_common::ClockBedtimeMode,
+    pub active: bool,
+    pub player_active: bool,
+}
+
 pub trait ClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration;
     fn tick_model(&self) -> TickModel;
@@ -429,9 +437,10 @@ pub trait ClientScenario {
         None
     }
 
-    /// The Clock's configured Bedtime mode and whether Bedtime hours are
-    /// currently active (always `false` when time is unknown).
-    fn clock_bedtime_state(&self) -> Option<(engine_common::ClockBedtimeMode, bool)> {
+    /// The Clock's configured Bedtime mode, whether Bedtime hours are currently
+    /// active (always `false` when time is unknown), and whether a local player
+    /// is currently controlling a Clock creature.
+    fn clock_bedtime_state(&self) -> Option<ClockBedtimeDisplayState> {
         None
     }
 

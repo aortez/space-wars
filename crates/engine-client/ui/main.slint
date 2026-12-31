@@ -1897,7 +1897,7 @@ export component MainWindow inherits Window {
 
     if root.clock-bedtime-asleep && root.launcher-scenario == "clock" && !root.launcher-visible
         && !root.launcher-busy && !root.ingame-menu-visible && !root.game-over-visible
-        && !root.install-fenced && !root.updates-visible: Rectangle {
+        && !root.install-fenced && !root.updates-visible && root.updates-notice == "": Rectangle {
         width: parent.width;
         height: parent.height;
         background: #000000;
@@ -1914,15 +1914,18 @@ export component MainWindow inherits Window {
             if (event.kind == PointerEventKind.down) {
                 UserActivity.pointer-held = true;
                 UserActivity.notify();
-                if (root.clock-bedtime-asleep) {
-                    self.woke-from-bedtime-sleep = true;
+                if (event.button == PointerEventButton.left) {
+                    self.woke-from-bedtime-sleep = root.clock-bedtime-asleep;
+                    if (root.clock-bedtime-asleep) {
+                        root.clock-bedtime-peek();
+                    }
+                } else if (root.clock-bedtime-asleep) {
+                    self.woke-from-bedtime-sleep = false;
                     root.clock-bedtime-peek();
                 }
-            } else if (event.kind == PointerEventKind.cancel) {
+            } else if (event.kind == PointerEventKind.cancel || event.kind == PointerEventKind.up) {
                 UserActivity.pointer-held = false;
                 self.woke-from-bedtime-sleep = false;
-            } else if (event.kind == PointerEventKind.up) {
-                UserActivity.pointer-held = false;
             }
         }
         // Open only on release: the opening gesture cannot click a menu item.

@@ -411,7 +411,7 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     render_segments(&mut frame, state, face);
     if let Some(crate::events::ActiveEvent::Rain(event)) = &state.active_event {
-        rain::render(&mut frame, event);
+        rain::render(&mut frame, event, !state.bedtime_dim_active());
     }
     if let Some(crate::events::ActiveEvent::Meltdown(event)) = &state.active_event {
         meltdown::render(&mut frame, event, layout, state.appearance());

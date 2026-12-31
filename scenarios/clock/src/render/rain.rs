@@ -3,8 +3,10 @@
 use super::*;
 use crate::rain::RainEvent;
 
-pub(super) fn render(frame: &mut RenderFrame, event: &RainEvent) {
-    lightning::bolt(frame, event);
+pub(super) fn render(frame: &mut RenderFrame, event: &RainEvent, allow_lightning: bool) {
+    if allow_lightning {
+        lightning::bolt(frame, event);
+    }
     let opacity = event.opacity();
     // Digit ledges and released water share the face's layer, above dim anchors.
     // The colon/AM-PM are display-only and drawn afterwards, remaining legible.

@@ -34,6 +34,7 @@ pub struct Ceiling {
     pub deliveries: u64,
     pub cancellations: u64,
     pending: bool,
+    pub(crate) preview: bool,
     pub(crate) material: Vec<crate::grass::SoilSite>,
     pub cancelled_material: u64,
     pub planned_material: u64,
@@ -93,6 +94,7 @@ impl Ceiling {
             self.elapsed = Duration::ZERO;
         }
         self.pending = false;
+        self.preview = false;
         self.cancelled_material += self.material.len() as u64;
         self.material.clear();
     }
@@ -118,6 +120,9 @@ impl Ceiling {
             if self.elapsed == duration {
                 self.phase = next;
                 self.elapsed = Duration::ZERO;
+                if next == Phase::Closed {
+                    self.preview = false;
+                }
                 if next == Phase::Open && std::mem::take(&mut self.pending) {
                     delivered = true;
                     self.deliveries += 1;

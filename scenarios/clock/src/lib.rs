@@ -1439,6 +1439,11 @@ impl ClockState {
                 .quiet_active(self.reading.map(|r| (r.hour(), r.minute())))
     }
 
+    /// Whether a local player is currently controlling a duck or crow in the Clock.
+    pub fn has_player_session(&self) -> bool {
+        self.player_duck_session().is_some() || self.player_crow.is_some()
+    }
+
     fn configure(&mut self, settings: ClockSettings) {
         // Only a change to the events' switches or profile re-syncs the
         // schedule. A re-sync counts an event blocked at that moment, as Chess
@@ -4131,6 +4136,7 @@ impl ClockState {
         let seed = self.schedule.start(kind);
         self.random_afterglow = render::random_afterglow(seed);
         if kind == ClockEventKind::Grass && self.config.events.grass && self.ceiling.start(seed) {
+            self.ceiling.preview = preview;
             self.plan_ceiling_material();
             // Delivery belongs to the aperture, not the short notice event.
             self.event_notice = Some(("Ceiling opening", self.schedule.tick + 360));
@@ -4575,7 +4581,9 @@ impl ClockState {
                     quiet_night,
                 )
             {
-                self.trigger_event(kind);
+                if self.can_trigger_event() && !self.event_blocked(kind) {
+                    self.start_event(kind);
+                }
             }
             // A newly inserted shared batch must be advanced/read back with
             // the character this tick too; otherwise the rendered bars lag
@@ -5270,10 +5278,13 @@ impl ClockState {
         self.reading = Some(reading);
         self.sync_calendar();
         self.lamp_reading = Some(reading);
+        let quiet_night = self.bedtime_quiet_active();
         let mut cancel_stale_new_year = false;
         let mut celebrated_year = None;
         if let Some(ActiveEvent::NewYear(event)) = &mut self.active_event {
-            if event.sync_reading(reading) {
+            if event.is_live_sync() && !event.in_show() && quiet_night {
+                cancel_stale_new_year = true;
+            } else if event.sync_reading(reading) {
                 cancel_stale_new_year = true;
             } else if event.is_live_sync() && event.in_show() {
                 celebrated_year = Some(event.target_year);
@@ -5666,6 +5677,20 @@ impl Scenario for ClockScenario {
                 state.advance_tick();
             }
             return StepResult::default();
+        }
+        if state.bedtime_quiet_active() {
+            // Entering Quiet Nights cancels pending automatic ceiling deliveries
+            // and live New Year countdowns while preserving explicit previews.
+            if !state.ceiling.preview && state.ceiling.phase != ceiling::Phase::Closed {
+                state.cancel_ceiling();
+            }
+            if matches!(
+                &state.active_event,
+                Some(ActiveEvent::NewYear(event)) if event.is_live_sync() && !event.in_show()
+            ) {
+                state.finish_event();
+                state.schedule.clear_cooldown(ClockEventKind::NewYear);
+            }
         }
         let closing = state.ceiling.phase == ceiling::Phase::Closing;
         if state.ceiling.advance(dt) {

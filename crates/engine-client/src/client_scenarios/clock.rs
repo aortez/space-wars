@@ -3877,8 +3877,18 @@ fn create_launch(
         });
     }
     let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
+    // Launch previews are explicit interactive demos without Clock Bedtime touch-wake
+    // handlers, so keep Bedtime disabled on them (#1283).
+    let mut preview_settings = settings.clone();
+    preview_settings.clock.bedtime = engine_common::ClockBedtimeSettings::default();
     // This preview builds its own launch pad on a fresh floor.
-    let mut host = live(seed, settings, viewport, ScenarioStartMode::Normal, time);
+    let mut host = live(
+        seed,
+        &preview_settings,
+        viewport,
+        ScenarioStartMode::Normal,
+        time,
+    );
     let _ = host.state.admit_evergreen();
     if !host.state.start_spaceling_launch() {
         return Err(ScenarioCreateError::RuntimeInitialization {
@@ -3902,7 +3912,15 @@ fn create_crewed_launch(
         });
     }
     let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
-    let mut host = live(seed, settings, viewport, ScenarioStartMode::Normal, time);
+    let mut preview_settings = settings.clone();
+    preview_settings.clock.bedtime = engine_common::ClockBedtimeSettings::default();
+    let mut host = live(
+        seed,
+        &preview_settings,
+        viewport,
+        ScenarioStartMode::Normal,
+        time,
+    );
     let _ = host.state.admit_evergreen();
     if !host.state.start_spaceling_crewed_launch() {
         return Err(ScenarioCreateError::RuntimeInitialization {
@@ -5374,8 +5392,12 @@ impl ClientScenario for ClockClientScenario {
         })
     }
 
-    fn clock_bedtime_state(&self) -> Option<(engine_common::ClockBedtimeMode, bool)> {
-        Some((self.state.bedtime_mode(), self.state.bedtime_active()))
+    fn clock_bedtime_state(&self) -> Option<super::ClockBedtimeDisplayState> {
+        Some(super::ClockBedtimeDisplayState {
+            mode: self.state.bedtime_mode(),
+            active: self.state.bedtime_active(),
+            player_active: self.state.has_player_session(),
+        })
     }
 
     fn clock_activity(
@@ -9470,6 +9492,74 @@ mod tests {
         assert_eq!(
             empty_perch.lease.status, "target_lost",
             "N3: perch digit(0) on empty 12-hour leading digit must return target_lost"
+        );
+    }
+
+    #[test]
+    fn launch_previews_keep_bedtime_disabled_while_clock_sleeps_during_bedtime() {
+        let mut settings = Settings::default();
+        settings.clock.bedtime = engine_common::ClockBedtimeSettings {
+            mode: engine_common::ClockBedtimeMode::ScreenOff,
+            start_minute: 20 * 60,
+            end_minute: 7 * 60,
+            quiet_nights: true,
+        };
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 480.0,
+        };
+        let clock = live(
+            7,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(22, 30, 0).unwrap(),
+            )))),
+        );
+        assert_eq!(
+            clock.clock_bedtime_state(),
+            Some(crate::client_scenarios::ClockBedtimeDisplayState {
+                mode: engine_common::ClockBedtimeMode::ScreenOff,
+                active: true,
+                player_active: false,
+            })
+        );
+
+        let launch = create_launch(
+            7,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            &ScenarioAsset::None,
+        )
+        .expect("clock-launch scenario");
+        assert_eq!(
+            launch.clock_bedtime_state(),
+            Some(crate::client_scenarios::ClockBedtimeDisplayState {
+                mode: engine_common::ClockBedtimeMode::Off,
+                active: false,
+                player_active: false,
+            })
+        );
+
+        let crewed = create_crewed_launch(
+            7,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            &ScenarioAsset::None,
+        )
+        .expect("clock-crewed-launch scenario");
+        assert_eq!(
+            crewed.clock_bedtime_state(),
+            Some(crate::client_scenarios::ClockBedtimeDisplayState {
+                mode: engine_common::ClockBedtimeMode::Off,
+                active: false,
+                player_active: false,
+            })
         );
     }
 }

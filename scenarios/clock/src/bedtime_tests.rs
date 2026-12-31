@@ -337,3 +337,229 @@ fn configure_action_round_trips_bedtime_settings_and_rejects_invalid_bytes() {
         );
     }
 }
+
+fn events_disabled() -> ClockEvents {
+    ClockEvents {
+        falling: false,
+        color_cycle: false,
+        meltdown: false,
+        duck: false,
+        marquee: false,
+        digit_slide: false,
+        rain: false,
+        crow: false,
+        explosion: false,
+        aquarium: false,
+        cell_swap: false,
+        grass: false,
+        slot_machine: false,
+        spider: false,
+        coins: false,
+        tanks: false,
+        chess: false,
+        snow: false,
+        evergreen: false,
+        cocoa: false,
+        life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
+    }
+}
+
+#[test]
+fn quiet_nights_entry_cancels_live_new_year_countdown_and_automatic_ceiling_but_keeps_previews() {
+    // 1. Live NYE countdown starts at 23:59:50 (outside 00:00–07:00 Bedtime),
+    //    then midnight enters Quiet Nights -> countdown cancels with zero fireworks.
+    let mut state = bedtime_clock(
+        ClockBedtimeMode::Dim,
+        0,
+        7 * 60,
+        true,
+        ClockEventProfile::Demo,
+        ClockEvents::default(),
+        reading(2026, 12, 31, 23, 59, 50),
+    );
+    assert!(!state.bedtime_quiet_active());
+    ClockScenario::step(&mut state, &[], dt());
+    assert_eq!(state.event_kind(), Some(ClockEventKind::NewYear));
+    assert_eq!(state.event_phase(), Some(crate::EventPhase::Warning));
+
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(reading(2027, 1, 1, 0, 0, 0))],
+        dt(),
+    );
+    assert!(state.bedtime_quiet_active());
+    assert_eq!(
+        state.event_kind(),
+        None,
+        "live NYE countdown must cancel cleanly upon entering Quiet Nights"
+    );
+
+    // Explicit user preview of New Year during Quiet Nights is still allowed.
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::preview_event(ClockEventKind::NewYear)],
+        dt(),
+    );
+    assert_eq!(state.event_kind(), Some(ClockEventKind::NewYear));
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(reading(2027, 1, 1, 0, 0, 1))],
+        dt(),
+    );
+    assert_eq!(
+        state.event_kind(),
+        Some(ClockEventKind::NewYear),
+        "explicit New Year preview must survive Quiet Nights"
+    );
+
+    // 2. Automatic Grass ceiling opening before 20:00 cancels cleanly upon
+    //    crossing into 20:00–07:00 Quiet Nights without delivering material.
+    let mut grass_only = events_disabled();
+    grass_only.grass = true;
+    let mut grass_state = bedtime_clock(
+        ClockBedtimeMode::Dim,
+        20 * 60,
+        7 * 60,
+        true,
+        ClockEventProfile::Demo,
+        grass_only,
+        reading(2026, 7, 4, 19, 59, 59),
+    );
+    let mut opened = false;
+    for _ in 0..(20 * FIXED_HZ as u64) {
+        ClockScenario::step(&mut grass_state, &[], dt());
+        if grass_state.grass_state().ceiling_phase == "opening" {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened, "expected automatic Grass ceiling to begin opening");
+    assert_eq!(grass_state.grass_state().ceiling_deliveries, 0);
+
+    // Cross into 20:00 Quiet Nights before the 5s opening finishes.
+    ClockScenario::step(
+        &mut grass_state,
+        &[ClockAction::set_reading(reading(2026, 7, 4, 20, 0, 0))],
+        dt(),
+    );
+    assert!(grass_state.bedtime_quiet_active());
+    assert_eq!(grass_state.grass_state().ceiling_phase, "closed");
+    assert_eq!(grass_state.grass_state().ceiling_deliveries, 0);
+    assert!(grass_state.grass_state().ceiling_cancellations >= 1);
+
+    // Explicit Grass preview during Quiet Nights still opens and delivers.
+    ClockScenario::step(
+        &mut grass_state,
+        &[ClockAction::preview_event(ClockEventKind::Grass)],
+        dt(),
+    );
+    assert_eq!(grass_state.grass_state().ceiling_phase, "opening");
+    for _ in 0..(6 * FIXED_HZ as u64) {
+        ClockScenario::step(&mut grass_state, &[], dt());
+    }
+    assert_eq!(
+        grass_state.grass_state().ceiling_deliveries,
+        1,
+        "explicit Grass preview must still open and deliver during Quiet Nights"
+    );
+}
+
+#[test]
+fn bedtime_dim_suppresses_lightning_flash_and_bolt_geometry_during_heavy_rain() {
+    let mut events = events_disabled();
+    events.rain = true;
+    let mut dim_rain = bedtime_clock(
+        ClockBedtimeMode::Dim,
+        20 * 60,
+        7 * 60,
+        true,
+        ClockEventProfile::Off,
+        events,
+        reading(2026, 7, 4, 22, 0, 0),
+    );
+    let mut day_rain = bedtime_clock(
+        ClockBedtimeMode::Off,
+        20 * 60,
+        7 * 60,
+        true,
+        ClockEventProfile::Off,
+        events,
+        reading(2026, 7, 4, 22, 0, 0),
+    );
+    let heavy = ClockSettings {
+        events,
+        rain_amount: engine_common::ClockRainAmount::Heavy,
+        bedtime: ClockBedtimeSettings {
+            mode: ClockBedtimeMode::Dim,
+            start_minute: 20 * 60,
+            end_minute: 7 * 60,
+            quiet_nights: true,
+        },
+        ..ClockSettings::default()
+    };
+    let day_heavy = ClockSettings {
+        bedtime: ClockBedtimeSettings {
+            mode: ClockBedtimeMode::Off,
+            ..heavy.bedtime
+        },
+        ..heavy
+    };
+    ClockScenario::step(
+        &mut dim_rain,
+        &[
+            ClockAction::configure(heavy),
+            ClockAction::preview_event(ClockEventKind::Rain),
+        ],
+        dt(),
+    );
+    ClockScenario::step(
+        &mut day_rain,
+        &[
+            ClockAction::configure(day_heavy),
+            ClockAction::preview_event(ClockEventKind::Rain),
+        ],
+        dt(),
+    );
+
+    let mut saw_day_bolt = false;
+    for _ in 0..(12 * FIXED_HZ as u64) {
+        ClockScenario::step(&mut dim_rain, &[], dt());
+        ClockScenario::step(&mut day_rain, &[], dt());
+        let day_frame = ClockScenario::render_frame(&day_rain);
+        let day_bolts: usize = day_frame
+            .layers
+            .iter()
+            .filter(|l| l.z == crate::render::lightning::BOLT_LAYER)
+            .map(|l| l.primitives.len())
+            .sum();
+        if day_bolts > 0 {
+            saw_day_bolt = true;
+            let dim_frame = ClockScenario::render_frame(&dim_rain);
+            let dim_bolts: usize = dim_frame
+                .layers
+                .iter()
+                .filter(|l| l.z == crate::render::lightning::BOLT_LAYER)
+                .map(|l| l.primitives.len())
+                .sum();
+            assert_eq!(
+                dim_bolts, 0,
+                "Bedtime Dim must suppress lightning bolt geometry as well as flash"
+            );
+            for (z, color) in all_colors(&dim_frame) {
+                assert!(
+                    color.r <= 0.46 && color.g <= 0.21 && color.b <= 0.06,
+                    "lightning frame leaked bright color {color:?} on layer {z}"
+                );
+            }
+        }
+    }
+    assert!(
+        saw_day_bolt,
+        "expected Heavy Rain control run to strike lightning at least once"
+    );
+}
