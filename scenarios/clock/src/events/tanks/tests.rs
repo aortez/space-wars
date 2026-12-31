@@ -18,6 +18,7 @@ use std::time::Duration;
 mod blocks;
 mod crow;
 mod duck;
+mod spider;
 
 fn ready(aspect: f32, seed: u64, format: ClockTimeFormat) -> ClockState {
     let mut state = ClockScenario::init(
@@ -458,15 +459,14 @@ fn start_fighting(state: &mut ClockState) {
 }
 
 #[test]
-fn spider_is_excluded_while_ducks_and_crows_share_tanks_in_both_directions() {
-    // Spider remains excluded in both directions.
+fn spider_ducks_and_crows_share_tanks_in_both_directions_while_chess_waits() {
+    // Spider + Tanks (Spider first -> Tanks starts cleanly alongside Spider).
     let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
     state.preview_event(ClockEventKind::Spider);
-    let before = (state.event_id(), state.spider_state());
+    assert!(state.spider_state().is_some());
     state.preview_event(ClockEventKind::Tanks);
-    assert!(state.tanks_state().is_none());
-    assert_eq!(before, (state.event_id(), state.spider_state()));
-    assert!(state.event_notice.is_some());
+    assert!(state.tanks_state().is_some());
+    assert!(state.spider_state().is_some());
 
     // Automatic Duck + Tanks (Duck first -> Tanks beams onto Duck's platforms).
     let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
@@ -485,12 +485,16 @@ fn spider_is_excluded_while_ducks_and_crows_share_tanks_in_both_directions() {
     assert!(state.tanks_state().is_some());
     assert!(!tanks(&state).has_own_terrain());
 
-    // Tanks first -> Spider refused; Duck, player Duck, and Crow all join cleanly!
+    // Tanks first -> Chess refused; Spider, Crow, Duck, and player Duck all join cleanly!
     let mut state = ready(5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
     state.preview_event(ClockEventKind::Tanks);
     let before = state.tanks_state();
+    state.preview_event(ClockEventKind::Chess);
+    assert!(state.chess_state().is_none());
+    assert_eq!(state.tanks_state(), before);
+
     state.preview_event(ClockEventKind::Spider);
-    assert!(state.spider_state().is_none());
+    assert!(state.spider_state().is_some());
     assert_eq!(state.tanks_state(), before);
 
     state.preview_event(ClockEventKind::Crow);

@@ -681,8 +681,10 @@ fn spider_duck_and_crow_co_stage_simultaneously_and_stay_within_arena_capacity()
         assert!(state.duck_state().is_some(), "{order:?}");
         assert_eq!(state.crow_states().len(), 2, "{order:?}");
 
-        // Incompatible events (e.g., Tanks, Rain) still wait while Spider is visiting.
-        assert!(state.event_blocked_by_spider(ClockEventKind::Tanks));
+        // Incompatible events (e.g., Meltdown, Rain) still wait while Spider is visiting,
+        // while Tanks, DigitSlide, and ColorCycle are compatible.
+        assert!(!state.event_blocked_by_spider(ClockEventKind::Tanks));
+        assert!(state.event_blocked_by_spider(ClockEventKind::Meltdown));
         assert!(state.event_blocked_by_spider(ClockEventKind::Rain));
 
         // DigitSlide / ColorCycle still stay compatible beside all three visitors.
@@ -1014,6 +1016,7 @@ fn directed_spider_moves_to_digit_holds_dives_and_exits_cleanly() {
         slot: Some(2),
         arrival_radius: 4.5,
         require_support: false,
+        floor_goal: false,
     })));
     let mut reached_slot2 = false;
     for _ in 0..1800 {
@@ -1132,6 +1135,7 @@ fn directed_spider_dangles_above_floor_target_and_resumes_autonomy_on_clear() {
         slot: None,
         arrival_radius: 3.0,
         require_support: false,
+        floor_goal: false,
     })));
     let mut dangled_below_digits = false;
     for _ in 0..1800 {
@@ -1194,6 +1198,7 @@ fn directed_spider_recovers_floor_to_digit_center_gap_post_hop_and_revocable_exi
         slot: None,
         arrival_radius: 3.0,
         require_support: true,
+        floor_goal: true,
     })));
     let mut reached_floor = false;
     for _ in 0..3600 {
@@ -1223,6 +1228,7 @@ fn directed_spider_recovers_floor_to_digit_center_gap_post_hop_and_revocable_exi
         slot: Some(2),
         arrival_radius: 4.5,
         require_support: false,
+        floor_goal: false,
     })));
     let mut reached_slot2 = false;
     for _ in 0..3600 {
@@ -1250,6 +1256,7 @@ fn directed_spider_recovers_floor_to_digit_center_gap_post_hop_and_revocable_exi
         slot: None,
         arrival_radius: 3.0,
         require_support: true,
+        floor_goal: true,
     })));
     let mut returned_floor = false;
     for _ in 0..3600 {
@@ -1319,6 +1326,7 @@ fn directed_spider_recovers_floor_to_digit_center_gap_post_hop_and_revocable_exi
             slot: Some(2),
             arrival_radius: 4.5,
             require_support: false,
+            floor_goal: false,
         }))
     );
     let mut descended_from_beam = false;
@@ -1415,6 +1423,7 @@ fn directed_spider_reaches_60_digit_and_floor_targets_across_timings() {
                 slot: Some(slot),
                 arrival_radius: 4.5,
                 require_support: false,
+                floor_goal: false,
             })));
             let mut arrived = false;
             for _ in 0..3600 {
@@ -1451,6 +1460,7 @@ fn directed_spider_reaches_60_digit_and_floor_targets_across_timings() {
                 slot: None,
                 arrival_radius: 3.0,
                 require_support: true,
+                floor_goal: true,
             })));
             let mut arrived = false;
             for _ in 0..3600 {
@@ -1530,6 +1540,7 @@ fn directed_spider_hold_from_hatch_descends_into_view_and_floor_dive_climbs_firs
         slot: None,
         arrival_radius: 3.0,
         require_support: true,
+        floor_goal: true,
     })));
     let mut reached_floor = false;
     for _ in 0..1800 {
@@ -1606,6 +1617,7 @@ fn directed_spider_hold_from_hatch_descends_into_view_and_floor_dive_climbs_firs
             slot: None,
             arrival_radius: 4.0,
             require_support: true,
+            floor_goal: true,
         })));
         for _ in 0..1200 {
             tick(&mut cstate, &[]);

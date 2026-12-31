@@ -189,10 +189,10 @@ impl Solids {
                 collider.friction = 1.0;
                 collider.restitution = 0.0;
                 // Collide with every Tanks actor (tanks, shells, loose blocks,
-                // dirt, wreck pieces, spacelings) and Joust crows (which carry
-                // bit 0), while letting scripted crows fly cleanly past digit
-                // faces and perch strictly on `CROW_PERCHES`.
-                collider.collision_groups = crate::arena::FRAME;
+                // dirt, wreck pieces, spacelings), ducks, and Joust crows,
+                // while letting scripted crows fly cleanly past digit faces and
+                // letting the spider hold its own `SPIDER_SURFACES` proxies.
+                collider.collision_groups = crate::arena::TANKS_DIGIT_FRAME;
                 collider
             })
             .collect();
@@ -235,7 +235,7 @@ impl Solids {
                     .expect("a standing face cell's collider");
             }
         }
-        self.groups = vec![crate::arena::FRAME; cells.len()];
+        self.groups = vec![crate::arena::TANKS_DIGIT_FRAME; cells.len()];
         self.cells = cells;
         self.synced = Some(key);
     }
@@ -262,12 +262,12 @@ impl Solids {
                         Some(perch) if perch.key == [slot, grid.x as u8, grid.y as u8] => {
                             let held =
                                 crate::crow::body::crows_holding_perch(crows, perch.feet, layout);
-                            crate::arena::holding(held)
+                            crate::arena::crow_perch(held)
                         }
-                        _ => crate::arena::FRAME,
+                        _ => crate::arena::TANKS_DIGIT_FRAME,
                     }
                 }
-                None => crate::arena::FRAME,
+                None => crate::arena::TANKS_DIGIT_FRAME,
             };
             if desired != *groups {
                 let id = ColliderId::new(BODY, ColliderRole::PRIMARY, index as u16);
@@ -280,20 +280,20 @@ impl Solids {
         }
     }
 
-    /// Restores every standing digit cell to `arena::FRAME` when no scripted
-    /// crow visit is sharing the duel's digit face.
+    /// Restores every standing digit cell to `arena::TANKS_DIGIT_FRAME` when no
+    /// scripted crow visit is sharing the duel's digit face.
     pub(crate) fn clear_crow_perches(&mut self, world: &mut PhysicsWorld) {
         if !world.contains_entity(BODY) {
             return;
         }
         for (index, groups) in self.groups.iter_mut().enumerate() {
-            if *groups != crate::arena::FRAME {
+            if *groups != crate::arena::TANKS_DIGIT_FRAME {
                 let id = ColliderId::new(BODY, ColliderRole::PRIMARY, index as u16);
                 assert!(
-                    world.set_collision_groups(id, crate::arena::FRAME),
+                    world.set_collision_groups(id, crate::arena::TANKS_DIGIT_FRAME),
                     "standing digit collider {index}"
                 );
-                *groups = crate::arena::FRAME;
+                *groups = crate::arena::TANKS_DIGIT_FRAME;
             }
         }
     }

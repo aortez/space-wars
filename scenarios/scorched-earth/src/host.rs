@@ -150,6 +150,9 @@ pub struct Placement {
     /// When true, the duel inserts no chunked dirt hills of its own and fights
     /// directly on the host's existing fixed surfaces.
     pub no_terrain: bool,
+    /// Collision groups applied to the duel's terrain assembly and inherited by
+    /// detached terrain fragments and blasted loose dirt grains.
+    pub terrain_collision_groups: CollisionGroups,
     /// Shell retirement bounds, relative to `origin`, enclosing the hill field.
     pub bounds: Bounds,
     pub available: Budget,
@@ -168,6 +171,7 @@ impl Placement {
             spawn_x: [-27.0, 27.0],
             spawn_y: None,
             no_terrain: false,
+            terrain_collision_groups: CollisionGroups::ALL,
             bounds: Bounds {
                 min: Vec2::new(-100.0, -50.0),
                 max: Vec2::new(100.0, f32::MAX),

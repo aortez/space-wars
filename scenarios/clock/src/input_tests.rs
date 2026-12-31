@@ -318,12 +318,12 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
         );
         next(&mut state);
         // The spider waits for the Slot Machine before it in the catalog, so
-        // Next moves on to Coins, and Falling waits for the spider. Chess
-        // waits for Tanks in the same way. Next sends the birds at the chess
-        // board home, and starts nothing else.
+        // Next moves on to Coins, while Tanks can share the arena with the
+        // spider. Chess waits for Tanks in the same way. Next sends the birds
+        // at the chess board home, and starts nothing else.
         let expected = match kind {
             ClockEventKind::SlotMachine => ClockEventKind::Coins,
-            ClockEventKind::Spider => ClockEventKind::ColorCycle,
+            ClockEventKind::Spider => ClockEventKind::Tanks,
             ClockEventKind::Tanks => ClockEventKind::Snow,
             ClockEventKind::Chess => ClockEventKind::Chess,
             ClockEventKind::Cocoa => ClockEventKind::Santa,

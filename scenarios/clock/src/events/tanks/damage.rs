@@ -128,8 +128,10 @@ fn insert_block(
     let id = body(index);
     let shape = ColliderId::new(id.entity, ColliderRole::PRIMARY, 0);
     let mut collider = ColliderSpec::cuboid(shape, half, half);
-    // Ordinary solid membership lets the solver, support probes,
-    // plotted arcs and actual shells meet the same square.
+    // Ordinary solid membership lets the solver, support probes, plotted arcs,
+    // actual shells, and the spider body meet the same square, while excluding
+    // `SPIDER_SURFACE` so loose blocks never double-hit spider digit proxies.
+    collider.collision_groups = CollisionGroups::new(u32::MAX, !crate::arena::SPIDER_SURFACE);
     collider.density = ROCK.density;
     collider.friction = 1.0;
     collider.restitution = 0.0;
@@ -550,7 +552,7 @@ impl Damage {
                             motion.position,
                             motion.angle,
                             &[square],
-                            CollisionGroups::ALL,
+                            CollisionGroups::new(u32::MAX, !crate::arena::SPIDER_SURFACE),
                             &excluded,
                         )
                         .into_iter()

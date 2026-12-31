@@ -1135,9 +1135,10 @@ fn arena_contract_the_crow_comes_and_goes_in_room_of_its_own() {
     assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
     keep(&mut state, 10, "crow joined Tanks");
 
-    // Duck visits share Tanks' arena too, while Spider remains excluded.
+    // Duck and Spider visits share Tanks' arena too, while Chess remains excluded.
     assert!(!state.event_blocked_by_tanks(ClockEventKind::Duck));
-    assert!(state.event_blocked_by_tanks(ClockEventKind::Spider));
+    assert!(!state.event_blocked_by_tanks(ClockEventKind::Spider));
+    assert!(state.event_blocked_by_tanks(ClockEventKind::Chess));
     assert_eq!(
         state
             .arena
@@ -1148,18 +1149,25 @@ fn arena_contract_the_crow_comes_and_goes_in_room_of_its_own() {
         state
             .arena
             .admissible(&[Owner::Event(ClockEventKind::Tanks), Owner::Spider]),
+        Ok(())
+    );
+    assert_eq!(
+        state
+            .arena
+            .admissible(&[Owner::Event(ClockEventKind::Tanks), Owner::Chess]),
         Err(Unavailable::Capacity)
     );
     state.preview_event(ClockEventKind::Spider);
-    assert!(state.spider_state().is_none());
-    assert_eq!(
-        state.event_notice.map(|(notice, _)| notice),
-        Some("Tanks is using the arena")
-    );
+    assert!(state.spider_state().is_some());
+    assert!(state.arena.holds(Owner::Spider));
+    assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
+    keep(&mut state, 10, "spider joined Tanks");
     state.preview_event(ClockEventKind::Duck);
     assert!(state.duck_state().is_some());
-    keep(&mut state, 10, "duck joined Tanks");
+    keep(&mut state, 10, "duck joined Tanks beside spider and crow");
     assert!(state.arena.holds(Owner::Visit));
+    assert!(state.arena.holds(Owner::Crow));
+    assert!(state.arena.holds(Owner::Spider));
     assert!(state.arena.holds(Owner::Event(ClockEventKind::Tanks)));
 }
 

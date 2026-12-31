@@ -247,7 +247,7 @@ impl Damage {
                         position,
                         motion.angle,
                         &[square],
-                        CollisionGroups::ALL,
+                        CollisionGroups::new(u32::MAX, !crate::arena::SPIDER_SURFACE),
                         &[child_entity],
                     )
                     .into_iter()

@@ -326,14 +326,16 @@ fn proxy_collider(index: usize) -> ColliderId {
     ColliderId::new(proxy_entity(index), ColliderRole::PRIMARY, 0)
 }
 
-/// Whether `entity` is the room floor or a visiting duck's course terrain
-/// (which replaces `ARENA_FLOOR` while a duck holds the arena).
-fn is_floor_surface(entity: PhysicsId) -> bool {
+/// Whether `entity` is the room floor, a visiting duck's course terrain
+/// (which replaces `ARENA_FLOOR` while a duck holds the arena), or a live
+/// Tanks terrain hill/fragment.
+fn is_floor_surface(entity: PhysicsId, terrain: &[PhysicsId]) -> bool {
     let v = entity.value();
     canonical::ARENA_FLOOR.contains(&v)
         || canonical::COURSE.contains(&v)
         || canonical::HURDLES.contains(&v)
         || canonical::RESPONSIVE_PANELS.contains(&v)
+        || terrain.contains(&entity)
 }
 
 /// The distance from `point` to the box from `min` to `max`, zero inside it.
@@ -358,6 +360,8 @@ pub(crate) struct SpiderFixture {
     /// The colliders of rigid bodies carrying surfaces the spider may hold,
     /// as of the last bind.
     rigid: Vec<ColliderId>,
+    /// Live Tanks terrain entity IDs that count as crawlable floor.
+    terrain: Vec<PhysicsId>,
     rigid_bodies: usize,
     unproxied: usize,
     refusals: Refusals,
@@ -510,6 +514,7 @@ impl SpiderFixture {
             indices: BTreeMap::new(),
             previous: BTreeMap::new(),
             rigid: Vec::new(),
+            terrain: Vec::new(),
             rigid_bodies: 0,
             unproxied: 0,
             refusals: Refusals::default(),
@@ -638,6 +643,12 @@ impl SpiderFixture {
         };
     }
 
+    /// Updates the live Tanks terrain entities recognized as crawlable floor.
+    pub(crate) fn sync_terrain(&mut self, terrain: &[PhysicsId]) {
+        self.terrain.clear();
+        self.terrain.extend_from_slice(terrain);
+    }
+
     /// What the spider is asked to do on the next moving tick.
     pub fn set_intent(&mut self, intent: SpiderIntent) {
         self.intent = intent;
@@ -672,6 +683,7 @@ impl SpiderFixture {
         };
         let slots = &self.slots;
         let rigid = &self.rigid;
+        let terrain = &self.terrain;
         let eligible = |collider: ColliderId| {
             let entity = collider.entity;
             if let Some(index) = proxy_index(entity) {
@@ -684,7 +696,7 @@ impl SpiderFixture {
                     None => refuse(|r| r.foreign += 1),
                 }
             } else if FramePart::of(entity).is_some()
-                || is_floor_surface(entity)
+                || is_floor_surface(entity, terrain)
                 || rigid.contains(&collider)
             {
                 true
@@ -719,7 +731,7 @@ impl SpiderFixture {
         if let Some(part) = FramePart::of(entity) {
             return Hold::Frame(part);
         }
-        if is_floor_surface(entity) {
+        if is_floor_surface(entity, &self.terrain) {
             return Hold::Floor;
         }
         Hold::Rigid(

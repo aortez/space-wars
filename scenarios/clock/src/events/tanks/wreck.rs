@@ -515,7 +515,7 @@ impl Wreck {
                     motion.position + *lift,
                     angle,
                     half,
-                    CollisionGroups::ALL,
+                    CollisionGroups::new(u32::MAX, !crate::arena::SPIDER_SURFACE),
                     &[piece.body.entity],
                 )
             })
@@ -544,7 +544,10 @@ impl Wreck {
                 },
                 parent,
                 parent.position,
-                TerrainSpec::default(),
+                TerrainSpec {
+                    collision_groups: CollisionGroups::new(u32::MAX, !crate::arena::SPIDER_SURFACE),
+                    ..TerrainSpec::default()
+                },
                 self.grain,
             )
             .expect("reserved dirt conversion");
