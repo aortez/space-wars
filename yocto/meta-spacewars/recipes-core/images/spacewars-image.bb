@@ -122,6 +122,15 @@ EOF
 }
 ROOTFS_POSTPROCESS_COMMAND:append = " setup_spacewars_coredumps;"
 
+setup_spacewars_timezone() {
+    # Point /etc/localtime at the world-readable runtime symlink maintained by
+    # engine-os-manager from /data/spacewars-system/timezone. Remove the static
+    # /etc/timezone text file so tools do not disagree with /etc/localtime.
+    rm -f ${IMAGE_ROOTFS}/etc/localtime ${IMAGE_ROOTFS}/etc/timezone
+    ln -s /run/spacewars-timezone/localtime ${IMAGE_ROOTFS}/etc/localtime
+}
+ROOTFS_POSTPROCESS_COMMAND:append = " setup_spacewars_timezone;"
+
 IMAGE_INSTALL:append = " \
     alsa-utils \
     dosfstools \
@@ -131,7 +140,14 @@ IMAGE_INSTALL:append = " \
     rsync \
     screen \
     strace \
+    tzdata-africa \
+    tzdata-americas \
+    tzdata-asia \
+    tzdata-atlantic \
+    tzdata-australia \
     tzdata-core \
+    tzdata-europe \
+    tzdata-pacific \
     tree \
     vim \
 "

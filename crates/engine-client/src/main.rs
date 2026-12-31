@@ -63,6 +63,7 @@ mod sound_controls;
 #[cfg(test)]
 mod spider_visual_tests;
 mod station_controls;
+mod timezone_controls;
 use engine_client::stations;
 #[cfg(test)]
 mod thruster_visual_tests;
@@ -732,6 +733,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(Path::new("."))
             .to_path_buf(),
     )?;
+    timezone_controls::install(&window, Arc::clone(&settings))?;
     clock_art::install(
         &window,
         clock_art::folder(args.clock_art.as_deref(), config_directory),
@@ -1609,6 +1611,8 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
         network_controls::handle_action(window, action);
     } else if window.get_controllers_visible() && window.get_sound_visible() {
         controller_controls::handle_action(window, action);
+    } else if window.get_timezone_visible() && window.get_sound_visible() {
+        timezone_controls::handle_action(window, action);
     } else if window.get_autostart_settings_visible() && window.get_sound_visible() {
         autostart::handle_action(window, action);
     } else if window.get_device_info_visible() && window.get_sound_visible() {
@@ -2641,6 +2645,7 @@ fn clear_runtime_diagnostics(window: &MainWindow) {
 fn hide_launcher_surfaces(window: &MainWindow) {
     window.set_art_visible(false);
     window.set_autostart_settings_visible(false);
+    window.set_timezone_visible(false);
     window.set_sound_visible(false);
     window.set_stations_visible(false);
     window.set_launcher_visible(false);

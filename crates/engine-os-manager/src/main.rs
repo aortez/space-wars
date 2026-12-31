@@ -84,6 +84,11 @@ enum Command {
         #[arg(long, group = "change")]
         window: Option<String>,
     },
+    /// Read or persist the device's IANA time zone (for example, America/New_York).
+    Timezone {
+        /// IANA time zone identifier to save; omit to print the active zone.
+        zone: Option<String>,
+    },
     /// Inspect the current time provider without changing clocks or state.
     Probe,
     /// Read NetworkManager radio/checkpoint state without changing connectivity.
@@ -341,6 +346,16 @@ fn run(args: Args) -> engine_os_manager::Result<()> {
                 serde_json::to_string(&service::install_policy(SOCKET_PATH.as_ref(), change)?)?
             );
         }
+        Command::Timezone { zone } => match zone {
+            Some(zone) => println!(
+                "{}",
+                serde_json::to_string(&service::set_timezone(SOCKET_PATH.as_ref(), &zone)?)?
+            ),
+            None => {
+                let status = service::read_status(SOCKET_PATH.as_ref())?;
+                println!("{}", serde_json::to_string(&status.timezone)?);
+            }
+        },
         Command::SyncNow => println!(
             "{}",
             serde_json::to_string(&service::sync_now(SOCKET_PATH.as_ref())?)?
@@ -706,6 +721,10 @@ mod daemon {
         let install_policy = Arc::new(engine_os_manager::install_policy::Preference::open(
             engine_os_manager::install_policy::STATE_DIRECTORY.as_ref(),
         ));
+        let timezone = Arc::new(engine_os_manager::timezone::Preference::open(
+            engine_os_manager::timezone::STATE_DIRECTORY.as_ref(),
+        ));
+        timezone.apply_runtime_localtime();
         let install_admission = engine_os_manager::install_admission::History::open(
             engine_os_manager::install_admission::STATE_DIRECTORY.as_ref(),
         );
@@ -750,16 +769,19 @@ mod daemon {
             boot_id.clone(),
         )?;
         let update_status = updates.handle();
-        // Installation decisions read the time the installer itself trusts.
+        // Installation decisions read the time the installer itself trusts,
+        // judged in the device's persisted time zone so updates follow live TZ edits.
         let install_clock = updates.handle();
+        let install_timezone = timezone.clone();
         let install_gate = Arc::new(engine_os_manager::install_admission::Gatekeeper::new(
             install_policy.clone(),
             install_admission,
             Arc::new(move || {
-                install_clock
-                    .install_time()
-                    .ok()
-                    .and_then(engine_os_manager::install_admission::Moment::local)
+                let usable = install_clock.install_time().ok()?;
+                let zone = install_timezone.active_zone()?;
+                Some(engine_os_manager::install_admission::Moment::at(
+                    usable, &zone,
+                ))
             }),
         ));
         let install = engine_os_manager::install_handoff::service::Runtime::bind_native(
@@ -779,7 +801,8 @@ mod daemon {
         let sync = checks.clone();
         let reader = shared.clone();
         let saved_policy = install_policy.clone();
-        let _server = StatusServer::bind_with_actions(
+        let saved_timezone = timezone.clone();
+        let _server = StatusServer::bind_with_device_actions(
             SOCKET_PATH.as_ref(),
             1000,
             Arc::new(move || {
@@ -790,6 +813,7 @@ mod daemon {
                 status.time_check = Some(checks.status()?);
                 status.update = Some(update_status.status()?);
                 status.install_policy = saved_policy.status();
+                status.timezone = saved_timezone.status();
                 let admission = install_gate.status(
                     status
                         .update
@@ -808,6 +832,7 @@ mod daemon {
                 service::UpdateAction::Select(channel) => update_action.select_channel(channel),
             })),
             Some(Arc::new(move |change| install_policy.change(change))),
+            Some(Arc::new(move |zone| timezone.change(zone))),
         )?;
         let mut rtc_worker: Option<RtcWorker> = None;
         let mut save_retry = Instant::now();

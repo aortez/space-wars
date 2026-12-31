@@ -24,6 +24,7 @@ impl Fixture {
             "recovery",
             "time",
             "time-check",
+            "timezone",
             "update-check",
             "updates",
         ] {

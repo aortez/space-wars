@@ -60,6 +60,7 @@ fn only_safe_pre_ota_service_stores_are_preserved_during_bootstrap() {
         "time",
         "network",
         "time-check",
+        "timezone",
         "update-check",
     ] {
         fs::create_dir(system.join(name)).unwrap();

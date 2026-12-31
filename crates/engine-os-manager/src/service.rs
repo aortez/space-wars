@@ -43,6 +43,9 @@ pub struct DeviceStatus {
     /// What the service that starts automatic attempts last did.
     #[serde(default)]
     pub install_automatic: Option<crate::install_handoff::automatic::Status>,
+    /// Active persisted device time zone; absent if saved state is unreadable.
+    #[serde(default)]
+    pub timezone: Option<crate::timezone::Status>,
 }
 
 pub struct ObservedState {
@@ -74,6 +77,7 @@ impl ObservedState {
             install_policy: None,
             install_admission: None,
             install_automatic: None,
+            timezone: None,
         })
     }
 }
@@ -91,6 +95,7 @@ pub type Update =
 pub type InstallPolicy = Arc<
     dyn Fn(crate::install_policy::Change) -> Result<crate::install_policy::Status> + Send + Sync,
 >;
+pub type Timezone = Arc<dyn Fn(&str) -> Result<crate::timezone::Status> + Send + Sync>;
 
 /// The preference as saved, returned only after it is durable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,6 +103,14 @@ pub type InstallPolicy = Arc<
 pub struct InstallPolicySaved {
     pub schema: u32,
     pub install_policy: crate::install_policy::Status,
+}
+
+/// The time zone as saved, returned only after it is durable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimezoneSaved {
+    pub schema: u32,
+    pub timezone: crate::timezone::Status,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -127,6 +140,11 @@ enum Request {
         mode: Option<crate::install_policy::Mode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<crate::install_policy::Window>,
+    },
+    /// Persist a validated IANA time zone identifier.
+    Timezone {
+        schema: u32,
+        zone: String,
     },
 }
 
@@ -159,6 +177,18 @@ impl StatusServer {
         update: Option<Update>,
         policy: Option<InstallPolicy>,
     ) -> Result<Self> {
+        Self::bind_with_device_actions(path, kiosk_uid, read, sync, update, policy, None)
+    }
+
+    pub fn bind_with_device_actions(
+        path: &Path,
+        kiosk_uid: u32,
+        read: StatusReader,
+        sync: Option<SyncNow>,
+        update: Option<Update>,
+        policy: Option<InstallPolicy>,
+        timezone: Option<Timezone>,
+    ) -> Result<Self> {
         let listener = UnixListener::bind(path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
         listener.set_nonblocking(true)?;
@@ -188,6 +218,7 @@ impl StatusServer {
                         let sync = sync.clone();
                         let update = update.clone();
                         let policy = policy.clone();
+                        let timezone = timezone.clone();
                         let stop = stopped.clone();
                         workers.push(thread::spawn(move || {
                             let _ = handle(
@@ -196,6 +227,7 @@ impl StatusServer {
                                 sync.as_ref(),
                                 update.as_ref(),
                                 policy.as_ref(),
+                                timezone.as_ref(),
                                 &stop,
                             );
                         }));
@@ -259,6 +291,7 @@ fn handle(
     sync: Option<&SyncNow>,
     update: Option<&Update>,
     policy: Option<&InstallPolicy>,
+    timezone: Option<&Timezone>,
     stop: &AtomicBool,
 ) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -311,6 +344,30 @@ fn handle(
                     &InstallPolicySaved {
                         schema: 1,
                         install_policy,
+                    },
+                ),
+                None => write_json(
+                    &mut stream,
+                    &serde_json::json!({"schema":1,"error":"unavailable"}),
+                ),
+            };
+        }
+        Request::Timezone { schema: 1, zone } => {
+            if !crate::timezone::valid_zone_syntax(zone.trim()) {
+                return write_json(
+                    &mut stream,
+                    &serde_json::json!({"schema":1,"error":"invalid-request"}),
+                );
+            }
+            return match timezone
+                .filter(|_| !stop.load(Ordering::Relaxed))
+                .and_then(|timezone| timezone(&zone).ok())
+            {
+                Some(timezone) => write_json(
+                    &mut stream,
+                    &TimezoneSaved {
+                        schema: 1,
+                        timezone,
                     },
                 ),
                 None => write_json(
@@ -460,6 +517,28 @@ pub fn install_policy(
         return Err(Error::Invalid("unsupported install policy reply".into()));
     }
     Ok(saved.install_policy)
+}
+
+/// Persists a validated IANA time zone through the root-owned service.
+pub fn set_timezone(path: &Path, zone: &str) -> Result<crate::timezone::Status> {
+    let mut stream = connect(path)?;
+    if peer_credentials(&stream)?.uid != 0 {
+        return Err(Error::Invalid("unexpected device service owner".into()));
+    }
+    write_json(
+        &mut stream,
+        &Request::Timezone {
+            schema: 1,
+            zone: zone.trim().to_owned(),
+        },
+    )?;
+    let response = read_frame(&mut stream, MAX_RESPONSE, REQUEST_DEADLINE)?;
+    let saved: TimezoneSaved = serde_json::from_slice(&response)
+        .map_err(|_| Error::Invalid("time zone change was not confirmed; read status".into()))?;
+    if saved.schema != 1 {
+        return Err(Error::Invalid("unsupported time zone reply".into()));
+    }
+    Ok(saved.timezone)
 }
 
 fn connect(path: &Path) -> Result<UnixStream> {

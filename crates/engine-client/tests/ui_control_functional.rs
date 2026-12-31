@@ -78,6 +78,9 @@ mod spacewars_terrain;
 #[path = "ui_control_functional/autostart.rs"]
 mod autostart;
 
+#[path = "ui_control_functional/timezone.rs"]
+mod timezone;
+
 #[path = "ui_control_functional/spacewars_match.rs"]
 mod spacewars_match;
 

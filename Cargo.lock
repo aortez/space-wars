@@ -1629,6 +1629,7 @@ dependencies = [
  "i-slint-backend-linuxkms",
  "i-slint-core",
  "i-slint-renderer-femtovg",
+ "jiff",
  "libm",
  "lyon_tessellation",
  "nix 0.31.4",

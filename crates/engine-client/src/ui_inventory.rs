@@ -6,6 +6,7 @@ use spacewars_control::{UiAction, UiControl, UiScreen};
 pub(crate) struct ScreenVisibility {
     pub(crate) updates: bool,
     pub(crate) autostart: bool,
+    pub(crate) timezone: bool,
     pub(crate) launcher_busy: bool,
     pub(crate) sound: bool,
     pub(crate) device_info: bool,
@@ -56,6 +57,8 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
             UiScreen::LauncherNetwork
         } else if visibility.sound && visibility.controllers {
             UiScreen::LauncherControllers
+        } else if visibility.sound && visibility.timezone {
+            UiScreen::LauncherTimezone
         } else if visibility.sound && visibility.autostart {
             UiScreen::LauncherAutostart
         } else if visibility.sound && visibility.device_info {
@@ -81,6 +84,8 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
         UiScreen::PauseNetwork
     } else if visibility.ingame_menu && visibility.sound && visibility.controllers {
         UiScreen::PauseControllers
+    } else if visibility.ingame_menu && visibility.sound && visibility.timezone {
+        UiScreen::PauseTimezone
     } else if visibility.ingame_menu && visibility.sound && visibility.autostart {
         UiScreen::PauseAutostart
     } else if visibility.ingame_menu && visibility.sound && visibility.device_info {
@@ -118,6 +123,9 @@ pub(crate) struct UiInventoryContext {
     pub(crate) automatic: bool,
     pub(crate) autostart_controls: Vec<UiControl>,
     pub(crate) autostart_focus: i32,
+    pub(crate) timezone_controls: Vec<UiControl>,
+    pub(crate) timezone_selected: Option<String>,
+    pub(crate) timezone_error: Option<String>,
     pub(crate) device_info_controls: Vec<UiControl>,
     pub(crate) controller_controls: Vec<UiControl>,
     pub(crate) controller_focus: i32,
@@ -338,6 +346,20 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             controls: context.device_info_controls.clone(),
             actions: UiAction::ALL.to_vec(),
             error: None,
+        },
+        UiScreen::LauncherTimezone | UiScreen::PauseTimezone => UiInventory {
+            selected_control: context.timezone_selected.clone(),
+            controls: context.timezone_controls.clone(),
+            actions: vec![
+                UiAction::Up,
+                UiAction::Down,
+                UiAction::Left,
+                UiAction::Right,
+                UiAction::Confirm,
+                UiAction::Back,
+                UiAction::Start,
+            ],
+            error: context.timezone_error.clone(),
         },
         UiScreen::LauncherAutostart | UiScreen::PauseAutostart => UiInventory {
             selected_control: selected_from_index(
@@ -1066,6 +1088,7 @@ fn sound_inventory(context: &UiInventoryContext) -> UiInventory {
     );
     controls.push(UiControl::new("settings.device-info", "Device Info", true));
     controls.push(UiControl::new("settings.autostart", "Auto-start", true));
+    controls.push(UiControl::new("settings.timezone", "Time Zone", true));
     controls.push(UiControl::new("settings.controllers", "Controllers", true));
     controls.push(UiControl::new("settings.network", "Network", true));
     controls.push(UiControl::new("settings.stations", "Multiplayer", true));
@@ -1095,7 +1118,9 @@ fn sound_inventory(context: &UiInventoryContext) -> UiInventory {
         ),
     );
     UiInventory {
-        selected_control: if context.sound_focus_index == 10 {
+        selected_control: if context.sound_focus_index == 11 {
+            Some("settings.timezone".into())
+        } else if context.sound_focus_index == 10 {
             Some("settings.stations".into())
         } else if context.sound_focus_index == 9 {
             Some("settings.updates".into())
@@ -1324,6 +1349,7 @@ mod tests {
                 network: false,
                 stations: false,
                 autostart: false,
+                timezone: false,
                 launcher: true,
                 launcher_controls: true,
                 launcher_settings: true,

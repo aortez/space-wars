@@ -1,11 +1,13 @@
-//! Where the Clock learns whether it may show the host's time (#257).
+//! Where the Clock learns whether it may show the host's time (#257) and
+//! which persisted IANA time zone is active (#1280).
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use spacewars_control::device_time::{STATUS_SOCKET, time_usable};
+use spacewars_control::device_time::{DeviceClockSnapshot, STATUS_SOCKET, clock_snapshot};
 
 /// How often the device service is asked.
 const POLL: Duration = Duration::from_secs(1);
@@ -17,6 +19,8 @@ const FIRST_CALL: Duration = Duration::from_millis(250);
 /// doesn't blank the face. After it, the time is unknown. The service takes
 /// longer than this to restart, so a restart shows `--:--` until it answers.
 const HOLD: Duration = Duration::from_secs(5);
+
+static SHARED: OnceLock<Arc<DeviceTime>> = OnceLock::new();
 
 /// Decides whether the Clock may show the host's time.
 #[derive(Clone)]
@@ -33,13 +37,15 @@ pub(crate) enum TimeSource {
 }
 
 impl TimeSource {
-    /// `SPACEWARS_CLOCK_TIME=unknown` previews `--:--`, and `host` trusts the
-    /// host's clock even on a kiosk. Otherwise a kiosk build asks its device
-    /// service and a desktop trusts its own clock.
+    /// `SPACEWARS_CLOCK_TIME=unknown` previews `--:--`, `host` trusts the
+    /// host's clock even on a kiosk, and `device` queries the device service
+    /// even on desktop. Otherwise a kiosk build asks its device service and a
+    /// desktop trusts its own clock.
     pub(crate) fn from_override(value: Option<&str>) -> Self {
         match value {
             Some("unknown") => Self::Unknown,
             Some("host") => Self::Host,
+            Some("device") => Self::Device(DeviceTime::shared()),
             // Tests never ask the real service, so none depends on the
             // machine it runs on.
             _ if cfg!(all(feature = "pi-kiosk", not(test))) => Self::Device(DeviceTime::shared()),
@@ -55,24 +61,58 @@ impl TimeSource {
             Self::Scripted(reading) => reading.lock().unwrap().is_some(),
         }
     }
+
+    pub(crate) fn timezone(&self) -> Option<String> {
+        match self {
+            Self::Device(device) => device.timezone(),
+            Self::Host | Self::Unknown | Self::Scripted(_) => None,
+        }
+    }
 }
 
-/// The device service's latest word on the time, kept fresh by a thread of
-/// its own so that no frame ever waits on the service.
+#[derive(Default)]
+struct DeviceClockState {
+    /// The latest usability verdict and when it came.
+    latest: Option<(bool, Instant)>,
+    /// The latest persisted IANA time zone reported by or saved to the device service.
+    timezone: Option<String>,
+}
+
+/// The device service's latest word on the time and time zone, kept fresh by a
+/// thread of its own so that no frame ever waits on the service.
 pub(crate) struct DeviceTime {
-    /// The latest verdict and when it came.
-    latest: Mutex<Option<(bool, Instant)>>,
+    state: Mutex<DeviceClockState>,
+    /// Bumped by local saves so an in-flight status poll cannot overwrite a
+    /// newer confirmed time zone with stale data.
+    timezone_write_seq: AtomicU64,
     hold: Duration,
 }
 
 impl DeviceTime {
+    /// The socket path used to query the device service, allowing tests or
+    /// development runs to override it via `SPACEWARS_DEVICE_STATUS_SOCKET`.
+    pub(crate) fn status_socket_path() -> PathBuf {
+        std::env::var_os("SPACEWARS_DEVICE_STATUS_SOCKET")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(STATUS_SOCKET))
+    }
+
     /// The one watcher every Clock on this kiosk shares. It starts with the
     /// first Clock and keeps watching through pauses and other scenarios.
     pub(crate) fn shared() -> Arc<Self> {
-        static SHARED: OnceLock<Arc<DeviceTime>> = OnceLock::new();
         SHARED
-            .get_or_init(|| Self::watch(PathBuf::from(STATUS_SOCKET), POLL, HOLD))
+            .get_or_init(|| Self::watch(Self::status_socket_path(), POLL, HOLD))
             .clone()
+    }
+
+    /// Immediately notifies an already-running shared watcher that a new time
+    /// zone was durably saved, so the live Clock updates without waiting for
+    /// the next status poll.
+    pub(crate) fn notify_saved_timezone(zone: &str) {
+        if let Some(device) = SHARED.get() {
+            device.set_timezone_now(zone.to_owned());
+        }
     }
 
     /// Asks the service at `path` on a thread of its own, at once and then
@@ -84,7 +124,8 @@ impl DeviceTime {
     /// trusting the host's clock.
     pub(crate) fn watch(path: PathBuf, poll: Duration, hold: Duration) -> Arc<Self> {
         let device = Arc::new(Self {
-            latest: Mutex::new(None),
+            state: Mutex::new(DeviceClockState::default()),
+            timezone_write_seq: AtomicU64::new(0),
             hold,
         });
         let (answered, first_answer) = mpsc::channel();
@@ -95,11 +136,17 @@ impl DeviceTime {
                 let mut answered = Some(answered);
                 let mut said = None;
                 loop {
-                    let answer = time_usable(&path, CALL);
+                    let seq = watcher
+                        .upgrade()
+                        .map(|device| device.timezone_write_seq.load(Ordering::Acquire));
+                    let Some(seq) = seq else {
+                        return;
+                    };
+                    let answer = clock_snapshot(&path, CALL);
                     let Some(device) = watcher.upgrade() else {
                         return;
                     };
-                    said = device.hear(answer, said);
+                    said = device.hear(answer, seq, said);
                     drop(device);
                     if let Some(answered) = answered.take() {
                         let _ = answered.send(());
@@ -118,11 +165,20 @@ impl DeviceTime {
         device
     }
 
-    /// Keeps the service's latest verdict, and logs the one the Clock follows
-    /// whenever it changes.
-    fn hear(&self, answer: io::Result<bool>, said: Option<bool>) -> Option<bool> {
-        if let Ok(usable) = answer {
-            *self.latest.lock().unwrap() = Some((usable, Instant::now()));
+    /// Keeps the service's latest verdict and time zone, and logs usability
+    /// transitions.
+    fn hear(
+        &self,
+        answer: io::Result<DeviceClockSnapshot>,
+        poll_seq: u64,
+        said: Option<bool>,
+    ) -> Option<bool> {
+        if let Ok(snapshot) = &answer {
+            let mut state = self.state.lock().unwrap();
+            state.latest = Some((snapshot.usable, Instant::now()));
+            if self.timezone_write_seq.load(Ordering::Acquire) == poll_seq {
+                state.timezone = snapshot.timezone.clone();
+            }
         }
         let usable = self.usable();
         if said != Some(usable) {
@@ -141,10 +197,20 @@ impl DeviceTime {
     }
 
     pub(crate) fn usable(&self) -> bool {
-        self.latest
+        self.state
             .lock()
             .unwrap()
+            .latest
             .is_some_and(|(usable, at)| usable && at.elapsed() <= self.hold)
+    }
+
+    pub(crate) fn timezone(&self) -> Option<String> {
+        self.state.lock().unwrap().timezone.clone()
+    }
+
+    pub(crate) fn set_timezone_now(&self, zone: String) {
+        self.timezone_write_seq.fetch_add(1, Ordering::AcqRel);
+        self.state.lock().unwrap().timezone = Some(zone);
     }
 }
 
@@ -161,6 +227,13 @@ mod tests {
 
     /// A stand-in device service whose verdict a test can change, or silence.
     fn service(verdict: Arc<AtomicU8>) -> (tempfile::TempDir, PathBuf) {
+        service_with_zone(verdict, Arc::new(Mutex::new(None)))
+    }
+
+    fn service_with_zone(
+        verdict: Arc<AtomicU8>,
+        zone: Arc<Mutex<Option<String>>>,
+    ) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -169,9 +242,15 @@ mod tests {
                 let stream = stream.unwrap();
                 let mut request = String::new();
                 BufReader::new(&stream).read_line(&mut request).unwrap();
+                let tz_json = zone
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|z| format!(",\"timezone\":{{\"generation\":1,\"zone\":\"{z}\"}}"))
+                    .unwrap_or_default();
                 let answer = match verdict.load(Ordering::SeqCst) {
-                    USABLE => "{\"schema\":1,\"time\":{\"usable\":true}}\n",
-                    UNKNOWN => "{\"schema\":1,\"time\":{\"usable\":false}}\n",
+                    USABLE => format!("{{\"schema\":1,\"time\":{{\"usable\":true}}{tz_json}}}\n"),
+                    UNKNOWN => format!("{{\"schema\":1,\"time\":{{\"usable\":false}}{tz_json}}}\n"),
                     _ => continue,
                 };
                 let _ = (&stream).write_all(answer.as_bytes());
@@ -272,9 +351,49 @@ mod tests {
     }
 
     #[test]
+    fn timezone_tracks_service_status_and_updates_immediately_on_save() {
+        let verdict = Arc::new(AtomicU8::new(USABLE));
+        let zone = Arc::new(Mutex::new(Some("America/Los_Angeles".to_owned())));
+        let (_dir, path) = service_with_zone(verdict, zone.clone());
+        let device = DeviceTime::watch(path, Duration::from_secs(3600), Duration::from_secs(60));
+        assert!(device.usable());
+        assert_eq!(device.timezone().as_deref(), Some("America/Los_Angeles"));
+
+        // Local save updates immediately even before the next poll.
+        device.set_timezone_now("America/New_York".into());
+        assert_eq!(device.timezone().as_deref(), Some("America/New_York"));
+
+        // A stale poll snapshot captured before the local save cannot roll it back.
+        let stale_seq = device.timezone_write_seq.load(Ordering::Acquire) - 1;
+        device.hear(
+            Ok(DeviceClockSnapshot {
+                usable: true,
+                timezone: Some("America/Los_Angeles".into()),
+            }),
+            stale_seq,
+            Some(true),
+        );
+        assert_eq!(device.timezone().as_deref(), Some("America/New_York"));
+
+        // A fresh poll with a newer zone from the service updates normally.
+        *zone.lock().unwrap() = Some("Asia/Tokyo".into());
+        let current_seq = device.timezone_write_seq.load(Ordering::Acquire);
+        device.hear(
+            Ok(DeviceClockSnapshot {
+                usable: true,
+                timezone: Some("Asia/Tokyo".into()),
+            }),
+            current_seq,
+            Some(true),
+        );
+        assert_eq!(device.timezone().as_deref(), Some("Asia/Tokyo"));
+    }
+
+    #[test]
     fn the_preview_the_override_and_tests_never_ask_the_service() {
         assert!(!TimeSource::from_override(Some("unknown")).usable());
         assert!(TimeSource::from_override(Some("host")).usable());
+        assert_eq!(TimeSource::from_override(Some("host")).timezone(), None);
         // Not even in a kiosk build.
         assert!(TimeSource::from_override(None).usable());
     }
