@@ -293,6 +293,7 @@ fn install_inner(
                         | "training.preview.best"
                         | "training.preview.split"
                         | "training.preview.speed"
+                        | "training.preview.goals"
                         | "training.pause"
                         | "training.resume"
                         | "training.stop"
@@ -327,6 +328,9 @@ fn install_inner(
             }
             "training.preview.follow" => {
                 window.set_training_preview_follow(!window.get_training_preview_follow());
+            }
+            "training.preview.goals" => {
+                window.set_training_preview_goals(!window.get_training_preview_goals());
             }
             "training.back" => {
                 duck_commands.disarm_stop(&window);

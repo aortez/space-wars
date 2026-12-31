@@ -79,6 +79,7 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.stop" | "training.duck.stop_button" => w.get_training_can_stop(),
         "training.new" => w.get_training_can_start(),
         "training.preview.follow" => w.get_duck_can_follow(),
+        "training.preview.goals" => scores,
         "training.preview.best" => !(w.get_duck_inspect() >= 0 && vs_scripted),
         "training.preview.split" => {
             w.get_duck_wide() && !w.get_duck_compare() && w.get_duck_inspect() < 0
@@ -464,6 +465,14 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             },
         ),
         (
+            "training.preview.goals",
+            if w.get_training_preview_goals() {
+                "Goals on"
+            } else {
+                "Goals off"
+            },
+        ),
+        (
             "training.duck.brain.current",
             if w.get_duck_compare() {
                 "Inspect left-door replay"
@@ -730,6 +739,7 @@ fn focus_id_static(w: &MainWindow, focus: i32) -> &'static str {
         129 => return "training.duck.queue.mode",
         130 => return "training.duck.queue.prune",
         131 => return "training.duck.brain.polar_scale",
+        132 => return "training.preview.goals",
         _ => {}
     }
     let focus = focus as usize;
@@ -785,9 +795,9 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             };
             let selected_best = w.get_training_preview_mode() == 2;
             let mut replay_rail: Vec<i32> = if w.get_duck_result() {
-                vec![4, 5, 8, 1, 9, 7, 26, 0, 2, 3]
+                vec![4, 5, 8, 132, 1, 9, 7, 26, 0, 2, 3]
             } else {
-                vec![4, 5, 8, 9, 7, 26, 0, 1, 2, 3]
+                vec![4, 5, 8, 132, 9, 7, 26, 0, 1, 2, 3]
             };
             if w.get_duck_compare() {
                 // Dedicated End compare button sits directly under the two Compare pane buttons.
@@ -1032,6 +1042,9 @@ fn focus_tip(w: &MainWindow, id: &str) -> &'static str {
         "training.preview.speed" => "Cycle replay playback speed (1x, 2x, 4x)",
         "training.preview.follow" => {
             "Pin the current replay or automatically jump to each new generation"
+        }
+        "training.preview.goals" => {
+            "Show or hide viewer-side goal markers on the training replay viewport"
         }
         "training.duck.steer" => "Adjust population, mutation, workers, or target generations",
         "training.duck.insights" => "Open population diversity, archetypes, and brain diagnostics",

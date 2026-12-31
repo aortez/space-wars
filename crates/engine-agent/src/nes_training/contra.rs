@@ -46,7 +46,7 @@ use super::{
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
-    ClockDuckOutcome, NativeVideoCrop, NesContraCoursePattern,
+    ClockDuckOutcome, NativeVideoCrop, NesContraCoursePattern, ViewerGoalMarker, ViewerGoalOverlay,
     brain_controls::{ContraControls, CreatureControls},
 };
 use engine_core::Vec2;
@@ -1780,6 +1780,49 @@ impl NesGameAdapter for ContraAdapter {
             wall_sliding: false,
             blast_knocks: 0,
         })
+    }
+
+    fn viewer_goal_overlay(&self, machine: &NesMachine) -> ViewerGoalOverlay {
+        let mut overlay = ViewerGoalOverlay::empty_native();
+        let ram = machine.bus().ram();
+        if !Self::is_ram_gameplay_active(ram) {
+            return overlay;
+        }
+        let level = ram[ADDR_CURRENT_LEVEL];
+        let (origin, _) = Self::player_pos_and_vel(ram);
+        let mut nearest: Option<(f32, f32, f32)> = None;
+        for slot in 0..16 {
+            if ram[ADDR_ENEMY_ROUTINE + slot] == 0 {
+                continue;
+            }
+            let et = ram[ADDR_ENEMY_TYPE + slot];
+            if is_spawner_or_non_entity(level, et) || !is_boss_or_objective(level, et) {
+                continue;
+            }
+            let state_width = ram[ADDR_ENEMY_STATE_WIDTH + slot];
+            let inactive_or_exploding = (state_width & 0x81) == 0x81;
+            if inactive_or_exploding && effective_objective_hp(ram, level, slot, et) == 0 {
+                continue;
+            }
+            let sx = f32::from(ram[ADDR_ENEMY_X + slot]);
+            let sy = f32::from(ram[ADDR_ENEMY_Y + slot]);
+            let dist = (Vec2::new(sx, screen_to_world_y(sy)) - origin).length();
+            if nearest.is_none_or(|(best, _, _)| dist < best) {
+                nearest = Some((dist, sx, sy));
+            }
+        }
+        let crop = self.visible_crop();
+        let target = nearest.map(|(_, sx, sy)| (sx, sy)).or_else(|| {
+            let indoor_cleared = ram[ADDR_LOCATION_TYPE] != 0 && ram[ADDR_INDOOR_CLEARED] != 0;
+            indoor_cleared.then_some((128.0, 96.0))
+        });
+        if let Some((sx, sy)) = target
+            && (crop.x as f32..=(crop.x + crop.width) as f32).contains(&sx)
+            && (crop.y as f32..=(crop.y + crop.height) as f32).contains(&sy)
+        {
+            overlay.markers.push(ViewerGoalMarker::active(sx, sy));
+        }
+        overlay
     }
 
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {

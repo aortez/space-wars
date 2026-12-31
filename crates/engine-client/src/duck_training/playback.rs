@@ -391,7 +391,7 @@ pub(super) struct Playback {
     episode: CreatureEpisode,
     renderer: RasterRenderer,
     native_renderer: NativeVideoRenderer,
-    last_frame: Option<(u64, u32, u32)>,
+    last_frame: Option<(u64, u32, u32, bool)>,
     framebuffer_stale: bool,
     receiver: Option<Receiver<Result<TraceSlot, String>>>,
     inspect: Arc<AtomicBool>,
@@ -1651,22 +1651,43 @@ impl Playback {
         max_width: u32,
         max_height: u32,
     ) -> (String, String, Option<slint::Image>) {
+        self.frame_with_goals(max_width, max_height, true)
+    }
+
+    pub fn frame_with_goals(
+        &mut self,
+        max_width: u32,
+        max_height: u32,
+        show_goals: bool,
+    ) -> (String, String, Option<slint::Image>) {
         let case = self.case;
         let width = max_width
             .min(max_height.saturating_mul(u32::from(case.width())) / u32::from(case.height()))
             .max(1);
         let height = (width * u32::from(case.height()) / u32::from(case.width())).max(1);
         let progress = self.episode.progress();
-        let key = (progress.tick, width, height);
+        let key = (progress.tick, width, height, show_goals);
         let image = if self.framebuffer_stale || self.last_frame == Some(key) {
             None
         } else {
             self.last_frame = Some(key);
+            let overlay = show_goals.then(|| self.episode.viewer_goal_overlay());
             if let Some(native_frame) = self.episode.native_video_frame() {
-                self.native_renderer.present_cropped(native_frame).ok()
+                self.native_renderer
+                    .present_cropped_with_overlay(native_frame, overlay.as_ref(), progress.tick)
+                    .ok()
             } else {
+                let mut frame = self.episode.render_frame();
+                if let Some(ov) = overlay.as_ref() {
+                    crate::goal_overlay::append_world_goal_overlay(
+                        &mut frame,
+                        width as f32 / height as f32,
+                        ov,
+                        progress.tick,
+                    );
+                }
                 Some(self.renderer.image_from_frames_with_layout(
-                    &[self.episode.render_frame()],
+                    &[frame],
                     Viewport::new(width as f32, height as f32),
                     FrameLayout::EqualHorizontal,
                     RasterOptions::default(),
@@ -3069,5 +3090,44 @@ mod tests {
             "step_with_attribution() must use shared_genome to fill attribution inline"
         );
         assert!(!archive.has_pending_attribution());
+    }
+
+    #[test]
+    fn toggling_viewer_goal_overlay_refreshes_paused_frame_and_changes_pixels() {
+        let case = CreatureCase::default_for_task(CreatureTask::ClockDuck, 1);
+        let genome = Arc::new(C3Genome::random(7, 0));
+        let mut live = Playback::new_live(
+            "GoalOverlay".into(),
+            1,
+            genome,
+            case,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        // Advance past Clock Duck's door-entrance intro so the live navigation goal is active.
+        for _ in 0..180 {
+            if live.episode.tick_sample().is_some() {
+                break;
+            }
+            live.step();
+        }
+        assert!(live.episode.tick_sample().is_some());
+        let (_, _, with_goals) = live.frame_with_goals(320, 180, true);
+        let (_, _, cached_same) = live.frame_with_goals(320, 180, true);
+        let (_, _, without_goals) = live.frame_with_goals(320, 180, false);
+
+        assert!(with_goals.is_some(), "initial frame renders");
+        assert!(cached_same.is_none(), "unchanged toggle hits frame cache");
+        let img_on = with_goals.unwrap().to_rgb8().unwrap();
+        let img_off = without_goals
+            .expect("toggling goals off must invalidate frame cache immediately")
+            .to_rgb8()
+            .unwrap();
+        assert_ne!(
+            img_on.as_bytes(),
+            img_off.as_bytes(),
+            "enabling vs disabling goal overlay must visibly change rendered frame pixels"
+        );
     }
 }

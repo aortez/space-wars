@@ -30,6 +30,7 @@ mod duck_training;
 mod film;
 mod frame_trace;
 mod gamepad;
+mod goal_overlay;
 mod gpu_scene;
 mod gpu_text;
 mod host;

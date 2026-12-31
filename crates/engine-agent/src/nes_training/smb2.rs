@@ -49,7 +49,8 @@ use super::{
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
-    ClockDuckOutcome, NativeVideoCrop, NesSmb2CoursePattern,
+    ClockDuckOutcome, NativeVideoCrop, NesSmb2CoursePattern, ViewerGoalKind, ViewerGoalMarker,
+    ViewerGoalOverlay,
     brain_controls::{CreatureControls, Smb2Controls},
 };
 use engine_core::Vec2;
@@ -2719,6 +2720,126 @@ impl NesGameAdapter for Smb2Adapter {
             wall_sliding: false,
             blast_knocks: 0,
         })
+    }
+
+    fn viewer_goal_overlay(&self, machine: &NesMachine) -> ViewerGoalOverlay {
+        let mut overlay = ViewerGoalOverlay::empty_native();
+        let ram = machine.bus().ram();
+        if !Self::is_ram_gameplay_active(ram) {
+            return overlay;
+        }
+        let crop = self.visible_crop();
+        let min_x = crop.x as f32;
+        let max_x = (crop.x + crop.width) as f32;
+        let min_y = crop.y as f32;
+        let max_y = (crop.y + crop.height) as f32;
+        let (cam_x, cam_y) = Self::camera_world_xy(ram);
+        let has_key = Self::is_holding_key(ram);
+        let key_used = ram[ADDR_KEY_USED] != 0;
+        let carried_idx = usize::from(ram[ADDR_CARRIED_OBJ_INDEX]);
+
+        let mut hawkmouth_pos: Option<(f32, f32)> = None;
+        let mut rocket_pos: Option<(f32, f32)> = None;
+        let mut crystal_pos: Option<(f32, f32)> = None;
+        let mut boss_pos: Option<(f32, f32)> = None;
+        let mut key_pos: Option<(f32, f32)> = None;
+        let mut hawkmouth_boss_present = false;
+        let mut hawkmouth_boss_enterable = false;
+
+        for slot in 0..OBJECT_SLOTS {
+            if ram[ADDR_ENEMY_STATE + slot] != ENEMY_STATE_ALIVE {
+                continue;
+            }
+            if ram[ADDR_HOLDING_ITEM] != 0 && slot == carried_idx {
+                continue;
+            }
+            let et = ram[ADDR_OBJECT_TYPE + slot];
+            if is_non_entity_spawner(et) {
+                continue;
+            }
+            let ox = (i32::from(ram[ADDR_OBJECT_X_HI + slot]) << 8)
+                | i32::from(ram[ADDR_OBJECT_X_LO + slot]);
+            let oy = (i32::from(ram[ADDR_OBJECT_Y_HI + slot] as i8) << 8)
+                | i32::from(ram[ADDR_OBJECT_Y_LO + slot]);
+            let osx = (ox - cam_x) as f32 + 8.0;
+            let base_et = base_enemy_type(et);
+            let y_off = if is_exit_hawkmouth_enemy(et) || base_et == 0x2d {
+                32.0
+            } else {
+                8.0
+            };
+            let osy = (oy - cam_y) as f32 + y_off;
+            if !(-32.0..=288.0).contains(&osx) || !(-32.0..=272.0).contains(&osy) {
+                continue;
+            }
+            if is_exit_hawkmouth_enemy(et) {
+                hawkmouth_pos = Some((osx, osy));
+            } else if base_et == 0x2d {
+                hawkmouth_boss_present = true;
+                if is_hawkmouth_boss_enterable(ram, slot) {
+                    hawkmouth_boss_enterable = true;
+                    hawkmouth_pos = Some((osx, osy));
+                } else if is_hawkmouth_boss_attacking(ram, slot) {
+                    boss_pos = Some((osx, osy));
+                }
+            } else if base_et == 0x38 {
+                rocket_pos = Some((osx, osy));
+            } else if base_et == 0x44 {
+                if !is_hidden_inside_birdo(ram, slot) {
+                    crystal_pos = Some((osx, osy));
+                }
+            } else if is_boss_enemy(et) {
+                boss_pos = Some((osx, osy));
+            } else if base_et == 0x3d && !has_key && !key_used && !is_hidden_inside_birdo(ram, slot)
+            {
+                key_pos = Some((osx, osy));
+            }
+        }
+
+        let hawkmouth_open = if hawkmouth_boss_present {
+            hawkmouth_boss_enterable
+        } else {
+            is_exit_hawkmouth_enterable(ram)
+        };
+        let concrete_target = if hawkmouth_open && let Some(p) = hawkmouth_pos {
+            Some((p.0, p.1, true))
+        } else if let Some(p) = rocket_pos {
+            Some((p.0, p.1, true))
+        } else if let Some(p) = crystal_pos {
+            Some((p.0, p.1, true))
+        } else if let Some(p) = boss_pos {
+            Some((p.0, p.1, true))
+        } else if let Some(p) = key_pos {
+            Some((p.0, p.1, true))
+        } else if has_key && let Some(locked) = self.area_exits.iter().find(|e| e.locked) {
+            Some((
+                (locked.world_x - cam_x) as f32 + 8.0,
+                (locked.world_y - cam_y) as f32 + 16.0,
+                true,
+            ))
+        } else if let Some((gx, gy)) = self.area_primary_exit {
+            // Only show an ordinary area exit once it scrolls into view so open
+            // horizontal/vertical traversal stays uncluttered.
+            Some(((gx - cam_x) as f32 + 8.0, (gy - cam_y) as f32 + 16.0, false))
+        } else {
+            None
+        };
+
+        if let Some((sx, sy, allow_offscreen)) = concrete_target {
+            let in_view = (min_x..=max_x).contains(&sx) && (min_y..=max_y).contains(&sy);
+            if in_view || allow_offscreen {
+                overlay.markers.push(ViewerGoalMarker {
+                    x: sx,
+                    y: sy,
+                    kind: ViewerGoalKind::Active,
+                    step: None,
+                    span_half_width: None,
+                    surface_y: None,
+                    offscreen: !in_view,
+                });
+            }
+        }
+        overlay
     }
 
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {

@@ -1053,6 +1053,7 @@ export component MainWindow inherits Window {
     in-out property <int> training-preview-speed: 0;
     in-out property <string> training-preview-speed-label: "1×";
     in-out property <bool> training-preview-follow: true;
+    in-out property <bool> training-preview-goals: true;
     in property <bool> duck-job;
     in property <[string]> duck-action-labels: ["Move", "Jump", "Run", "Dive"];
     in property <string> duck-brain-footer-legend: "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub";
@@ -3988,13 +3989,31 @@ export component MainWindow inherits Window {
                     hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.duck.brain.compare"); }
                 }
-                if root.duck-inspect < 0: DuckRailButton {
-                    height: rail.button-height; text-size: rail.button-text-size; text: "Speed " + root.training-preview-speed-label; selected: root.training-focus == 8;
-                    tip: "Cycle replay playback speed (1×, 2×, 4×, Still)";
-                    icon: @image-url("icons/speed.svg");
-                    enabled: !root.duck-steering && !root.duck-insights && !root.duck-runs-open;
-                    hovered-tip(t) => { root.duck-hover-tip = t; }
-                    activated => { root.training-command("training.preview.speed"); }
+                if root.duck-inspect < 0: HorizontalLayout {
+                    height: rail.button-height;
+                    spacing: 4px;
+                    DuckRailButton {
+                        horizontal-stretch: 1; align-start: false; text-padding: 3px;
+                        height: rail.button-height; text-size: rail.button-text-size;
+                        text: root.training-preview-speed-label; selected: root.training-focus == 8;
+                        tip: "Cycle replay playback speed (1×, 2×, 4×, Still)";
+                        icon: @image-url("icons/speed.svg");
+                        enabled: !root.duck-steering && !root.duck-insights && !root.duck-runs-open;
+                        hovered-tip(t) => { root.duck-hover-tip = t; }
+                        activated => { root.training-command("training.preview.speed"); }
+                    }
+                    DuckRailButton {
+                        horizontal-stretch: 1; align-start: false; text-padding: 3px;
+                        height: rail.button-height; text-size: rail.button-text-size;
+                        text: root.duck-wide ? "Goals" : (root.width >= 960px ? "Goal" : "");
+                        tip: root.training-preview-goals ? "Hide viewer-side active goal markers on replay frames" : "Show viewer-side active goal markers on replay frames";
+                        icon: @image-url("icons/target.svg");
+                        primary: root.training-preview-goals;
+                        selected: root.training-focus == 132;
+                        enabled: !root.duck-steering && !root.duck-insights && !root.duck-runs-open;
+                        hovered-tip(t) => { root.duck-hover-tip = t; }
+                        activated => { root.training-command("training.preview.goals"); }
+                    }
                 }
                 if root.duck-inspect < 0 && root.duck-result: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: root.duck-replay-paused ? "Play replay" : "Pause replay";

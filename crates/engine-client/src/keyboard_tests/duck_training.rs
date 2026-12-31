@@ -333,6 +333,12 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     assert!(!window.get_duck_replay_paused());
     activate("training.preview.best");
     assert!(!window.get_duck_replay_paused());
+    // Toggling global Goals overlay updates window state immediately.
+    assert!(window.get_training_preview_goals());
+    activate("training.preview.goals");
+    assert!(!window.get_training_preview_goals());
+    activate("training.preview.goals");
+    assert!(window.get_training_preview_goals());
     // Cycling speed up to 4x and into Still pauses, then Play replay resumes.
     activate("training.preview.speed");
     activate("training.preview.speed");
