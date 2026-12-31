@@ -2251,6 +2251,155 @@ fn smb_enemy_specific_velocities_held_hammers_and_water_speed_match_rom() {
         "expected underwater top_speed=90 px/s, got {}",
         obs.self_goal[22] * speed_norm
     );
+
+    // 7. Grounded Bowser (`$078A > 1`) ignores stale `$00A0` left over from a prior
+    // `$15` flame (`0x0B` -> `-660 px/s`), reports `vx = 0` when pinned (`$078A != 0`,
+    // `x_lo >= 0xC8`, and Mario strictly to Bowser's right), resumes walking when Mario
+    // is at equal/less X even with stale east facing (`$0046 == 1`), and reports live
+    // fixed-point `vy` at takeoff (`$078A == 1`) and mid-jump (`$078A == 0`).
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x2d;
+    ram[0x0087] = 160;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 128;
+    ram[0x00a0] = 0x0b; // stale flame byte
+    ram[0x0434] = 0x40;
+    ram[0x078a] = 0x21; // grounded walk countdown
+    ram[0x0365] = 0x02; // walking east +30 px/s
+    let (bvx, bvy) = find_only_hazard_vel(&ram);
+    assert!(
+        (bvx - 30.0).abs() < 1e-3 && bvy.abs() < 1e-3,
+        "grounded Bowser must ignore stale $00A0: ({bvx}, {bvy})"
+    );
+    ram[0x0046] = 1; // east facing
+    ram[0x0087] = 0xc8; // Bowser x = 0xC8
+    ram[0x0086] = 0xc9; // Mario strictly to Bowser's right -> pinned
+    let (bvx_pin, bvy_pin) = find_only_hazard_vel(&ram);
+    assert!(
+        bvx_pin.abs() < 1e-3 && bvy_pin.abs() < 1e-3,
+        "pinned Bowser (Mario > Bowser X) must report vx=0: ({bvx_pin}, {bvy_pin})"
+    );
+    ram[0x0086] = 0xc8; // equal X with stale east facing -> walks again (+30 px/s)
+    let (bvx_eq, bvy_eq) = find_only_hazard_vel(&ram);
+    assert!(
+        (bvx_eq - 30.0).abs() < 1e-3 && bvy_eq.abs() < 1e-3,
+        "Bowser at equal X with stale facing=1 must resume walking: ({bvx_eq}, {bvy_eq})"
+    );
+    ram[0x078a] = 1; // takeoff boundary (`$FE:00` -> +120 px/s Y-up)
+    ram[0x00a0] = 0xfe;
+    ram[0x0434] = 0x00;
+    let (_, bvy_takeoff) = find_only_hazard_vel(&ram);
+    assert!(
+        (bvy_takeoff - 120.0).abs() < 1e-2,
+        "Bowser timer-1 takeoff vy: {bvy_takeoff}"
+    );
+    ram[0x078a] = 0; // airborne fall() active
+    ram[0x0434] = 0x40; // -2 + 0.25 = -1.75 px/frame -> +105 px/s Y-up
+    let (_, bvy_air) = find_only_hazard_vel(&ram);
+    assert!(
+        (bvy_air - 105.0).abs() < 1e-2,
+        "airborne Bowser fixed-point vy: {bvy_air}"
+    );
+
+    // 8. Arcing/falling enemies (`$0E` hopper, `$14` flying Cheep-Cheep) and falling
+    // walkers/shells (`0x01`, `0x02`, `0xC4`) include `$0434/256` sub-pixel `vy`, while
+    // grounded walkers/shells (`0x00`, `0x04`, `0x84`) ignore stale `$0434`.
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x0e;
+    ram[0x0087] = 150;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 160;
+    ram[0x0058] = 0xf8; // -30 px/s
+    ram[0x00a0] = 0x00;
+    ram[0x0434] = 0xc0; // +0.75 px/frame down -> -45 px/s Y-up
+    let (hvx, hvy) = find_only_hazard_vel(&ram);
+    assert!(
+        (hvx - (-30.0)).abs() < 1e-3 && (hvy - (-45.0)).abs() < 1e-2,
+        "hopper sub-pixel vy: ({hvx}, {hvy})"
+    );
+    ram[0x0016] = 0x14; // flying Cheep-Cheep arcing upward
+    ram[0x0058] = 0x10; // +60 px/s
+    ram[0x00a0] = 0xff; // -1 + 0.5 = -0.5 px/frame -> +30 px/s Y-up
+    ram[0x0434] = 0x80;
+    let (cvx, cvy) = find_only_hazard_vel(&ram);
+    assert!(
+        (cvx - 60.0).abs() < 1e-3 && (cvy - 30.0).abs() < 1e-2,
+        "flying Cheep-Cheep fixed-point vel: ({cvx}, {cvy})"
+    );
+    ram[0x00a0] = 0x00;
+    ram[0x0434] = 0xc0; // +0.75 px/frame down -> -45 px/s Y-up
+    for (enemy_id, state, expected_vy, label) in [
+        (0x06_u8, 0x00_u8, 0.0_f32, "grounded Goomba"),
+        (0x06, 0x01, -45.0, "falling Goomba"),
+        (0x00, 0x84, 0.0, "grounded kicked Koopa shell"),
+        (0x00, 0xc4, -45.0, "falling kicked Koopa shell"),
+        (0x02, 0x04, 0.0, "grounded stationary Buzzy shell"),
+        (0x02, 0x02, -45.0, "falling stationary Buzzy shell"),
+    ] {
+        ram[0x0016] = enemy_id;
+        ram[0x001e] = state;
+        let (_, vy) = find_only_hazard_vel(&ram);
+        assert!(
+            (vy - expected_vy).abs() < 1e-2,
+            "{label} (id={enemy_id:#04x}, state={state:#04x}): expected vy={expected_vy}, got {vy}"
+        );
+    }
+
+    // 9. Horizontal hovering Green Paratroopa (`$10`) includes ±15 px/s vertical sway from `$0009 & 0x40`.
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x10;
+    ram[0x0087] = 150;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 120;
+    ram[0x0058] = 0x10;
+    ram[0x00a0] = 0x02; // east
+    ram[0x0009] = 0x00; // bit 6 clear -> rising +15 px/s
+    let (pvx, pvy_up) = find_only_hazard_vel(&ram);
+    assert!(
+        (pvx - 60.0).abs() < 1e-3 && (pvy_up - 15.0).abs() < 1e-3,
+        "Paratroopa $10 rising: ({pvx}, {pvy_up})"
+    );
+    ram[0x0009] = 0x40; // bit 6 set -> sinking -15 px/s
+    let (_, pvy_dn) = find_only_hazard_vel(&ram);
+    assert!(
+        (pvy_dn - (-15.0)).abs() < 1e-3,
+        "Paratroopa $10 sinking: {pvy_dn}"
+    );
+
+    // 10. Drop-lift (`$29`) in slot 2 reports `nearest[5] == 0` when un-ridden (`$03A4 = 0xFF`)
+    // despite stale `$00A2 = 0x01, $0436 = 0x40` (-75 px/s), and reports `-75 px/s` when
+    // ridden (`$03A4 = 0x02`, matching ROM `$DBEA–$DBED` storing the slot index).
+    let mut ram = base_ram();
+    ram[0x0086] = 64; // Mario x = 64 (center 72)
+    ram[0x00ce] = 160; // Small Mario center screen_y = 184 (world_y = 56), feet at 192
+    ram[0x000f + 2] = 1;
+    ram[0x0016 + 2] = 0x29;
+    ram[0x0087 + 2] = 48; // 48 px wide lift covering x = 48..96 directly beneath Mario
+    ram[0x00b6 + 2] = 1;
+    ram[0x00cf + 2] = 192;
+    ram[0x00a0 + 2] = 0x01; // +1.25 px/frame down -> -75 px/s Y-up
+    ram[0x0434 + 2] = 0x40;
+    ram[0x03a2 + 2] = 0xff; // un-ridden
+    adapter
+        .encode_ram_into(&ram, 30, CreatureControls::default(), &mut obs)
+        .unwrap();
+    let un_ridden_vy = obs.geometry.nearest[5] * speed_norm;
+    assert!(
+        un_ridden_vy.abs() < 1e-2,
+        "un-ridden drop-lift must report nearest vy=0, got {un_ridden_vy}"
+    );
+    ram[0x03a2 + 2] = 0x02; // ridden by slot 2
+    adapter
+        .encode_ram_into(&ram, 31, CreatureControls::default(), &mut obs)
+        .unwrap();
+    let ridden_vy = obs.geometry.nearest[5] * speed_norm;
+    assert!(
+        (ridden_vy - (-75.0)).abs() < 1e-2,
+        "ridden slot-2 drop-lift must report nearest vy=-75 px/s, got {ridden_vy}"
+    );
 }
 
 #[test]

@@ -115,6 +115,7 @@ pub const SMB_VISIBLE_CROP: NativeVideoCrop = NativeVideoCrop {
 
 // RAM addresses
 const ADDR_PLAYER_FACING: usize = 0x0003;
+const ADDR_FRAME_COUNTER: usize = 0x0009;
 const ADDR_ENGINE_SUB: usize = 0x000e;
 const ADDR_ENEMY_FLAG: usize = 0x000f;
 const ADDR_POWERUP_FLAG: usize = 0x0014;
@@ -153,6 +154,7 @@ const ADDR_MISC_Y: usize = 0x00db;
 const ADDR_BOWSER_ANIM: usize = 0x0363;
 const ADDR_BOWSER_SPEED: usize = 0x0365;
 const ADDR_FIREBAR_SPEED: usize = 0x0388;
+const ADDR_LIFT_RIDER: usize = 0x03a2;
 const ADDR_ENEMY_Y_REM: usize = 0x0417;
 const ADDR_ENEMY_VY_FRAC: usize = 0x0434;
 const ADDR_CURRENT_X_HI: usize = 0x046b;
@@ -747,7 +749,9 @@ fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: u8) 
                 * 60.0;
             (0.0, vy)
         }
-        // Horizontal hovering Green Paratroopa: patrol ramp magnitude in `$0058`, direction in `$00A0 & 2`.
+        // Horizontal hovering Green Paratroopa (`$CB25`): patrol ramp magnitude in `$0058`,
+        // direction in `$00A0 & 2`, plus ±15 px/s vertical sway (`±1 px` every 4 frames,
+        // downward when `$0009 & 0x40 != 0`).
         0x10 => {
             let mag = f32::from(ram[ADDR_ENEMY_VX + slot]) * (60.0 / 16.0);
             let vx = if (ram[ADDR_ENEMY_VY + slot] & 0x02) != 0 {
@@ -755,7 +759,12 @@ fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: u8) 
             } else {
                 -mag
             };
-            (vx, 0.0)
+            let vy = if (ram[ADDR_FRAME_COUNTER] & 0x40) != 0 {
+                -15.0
+            } else {
+                15.0
+            };
+            (vx, vy)
         }
         // Lakitu (`MoveLakitu`): constant altitude (`$00A0` stores direction, not vertical speed).
         0x11 => (
@@ -776,28 +785,97 @@ fn enemy_velocity_world_px_s(ram: &[u8], slot: usize, active: u8, enemy_id: u8) 
             (vx, vy)
         }
         // Bowser (`$D07F`): linked rear body (`active & 0x80 != 0`) follows the front slot's
-        // vertical motion rather than its own retained slot bytes.
+        // motion. `$D07F` only runs `fall()` when `$078A+front == 0` (and initializes `-2` on
+        // `== 1`); while grounded (`jump_timer > 1`), `$00A0+front` retains stale bytes from
+        // prior slot occupants (e.g. a `$15` flame's `$0B` -> `-660 px/s`). `$D0B0–$D0CF`
+        // skips walking at `x_lo >= 0xC8` only while `jump_timer != 0` and Mario is strictly
+        // to Bowser's right (signed 16-bit `$E143` comparison, not the stale facing byte).
         0x2d => {
             let front_slot = if (active & 0x80) != 0 {
                 usize::from(active & 0x07).min(4)
             } else {
                 slot
             };
-            let vx = if (ram[ADDR_BOWSER_ANIM] & 0x80) != 0 {
+            let jump_timer = ram[ADDR_ENEMY_TIMER + front_slot];
+            let bowser_x = (u16::from(ram[ADDR_ENEMY_PAGE + front_slot]) << 8)
+                | u16::from(ram[ADDR_ENEMY_X + front_slot]);
+            let mario_strictly_right =
+                (SmbAdapter::mario_world_x_u16(ram).wrapping_sub(bowser_x) as i16) > 0;
+            let skip_walk =
+                jump_timer != 0 && mario_strictly_right && ram[ADDR_ENEMY_X + front_slot] >= 0xc8;
+            let vx = if (ram[ADDR_BOWSER_ANIM] & 0x80) != 0 || skip_walk {
                 0.0
             } else {
                 f32::from(ram[ADDR_BOWSER_SPEED] as i8) * 15.0
             };
-            let vy = -(f32::from(ram[ADDR_ENEMY_VY + front_slot] as i8)
-                + f32::from(ram[ADDR_ENEMY_VY_FRAC + front_slot]) / 256.0)
-                * 60.0;
+            let vy = if jump_timer > 1 {
+                0.0
+            } else {
+                -(f32::from(ram[ADDR_ENEMY_VY + front_slot] as i8)
+                    + f32::from(ram[ADDR_ENEMY_VY_FRAC + front_slot]) / 256.0)
+                    * 60.0
+            };
             (vx, vy)
         }
-        // Standard horizontal/vertical movers (Koopas, Goomba, Hammer Bro, Spinies, flying Cheep-Cheep).
-        _ => (
+        // Standard horizontal/vertical movers (Koopas, Goomba, Hammer Bro, hopping Paratroopa,
+        // Spinies, flying Cheep-Cheep). Grounded walkers/shells do not run gravity; airborne
+        // states (`$CA77–$CA98`: `state & 0x40 != 0` for falling kicked shells `0xC4`, or
+        // `state & 0x80 == 0 && (state & 7) in {1, 2, 5}` for falling walkers/stationary shells
+        // and bumped enemies) and arcing movers integrate fixed-point `$00A0 + $0434 / 256`.
+        _ => {
+            let vx = f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0);
+            let state = ram[ADDR_ENEMY_STATE + slot];
+            let airborne =
+                (state & 0x40) != 0 || ((state & 0x80) == 0 && matches!(state & 0x07, 1 | 2 | 5));
+            let grounded_walker = matches!(enemy_id, 0x00..=0x03 | 0x06) && !airborne;
+            let vy = if grounded_walker {
+                0.0
+            } else {
+                -(f32::from(ram[ADDR_ENEMY_VY + slot] as i8)
+                    + f32::from(ram[ADDR_ENEMY_VY_FRAC + slot]) / 256.0)
+                    * 60.0
+            };
+            (vx, vy)
+        }
+    }
+}
+
+/// Decodes moving platform / elevator (`0x24..=0x2C`) `(vx, vy)` in world Y-up px/s.
+///
+/// `$28` patrol lifts store unsigned magnitude in `$0058` and direction in `$00A0 & 2`
+/// (`$CB66`); `$2A` shuttles store signed horizontal speed in `$0058`; `$29` drop lifts
+/// (`$D631`) skip gravity while un-ridden (`$03A2+slot & 0x80 != 0`) leaving stale `$00A0`;
+/// other vertical lifts integrate `$00A0 + $0434 / 256`.
+#[inline]
+fn lift_velocity_world_px_s(ram: &[u8], slot: usize, enemy_id: u8) -> (f32, f32) {
+    match enemy_id {
+        0x28 => {
+            let mag = f32::from(ram[ADDR_ENEMY_VX + slot]) * (60.0 / 16.0);
+            let vx = if (ram[ADDR_ENEMY_VY + slot] & 0x02) != 0 {
+                mag
+            } else {
+                -mag
+            };
+            (vx, 0.0)
+        }
+        0x29 => {
+            if (ram[ADDR_LIFT_RIDER + slot] & 0x80) != 0 {
+                (0.0, 0.0)
+            } else {
+                let vy_px_per_frame = f32::from(ram[ADDR_ENEMY_VY + slot] as i8)
+                    + f32::from(ram[ADDR_ENEMY_VY_FRAC + slot]) / 256.0;
+                (0.0, -vy_px_per_frame * 60.0)
+            }
+        }
+        0x2a => (
             f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0),
-            -f32::from(ram[ADDR_ENEMY_VY + slot] as i8) * 60.0,
+            0.0,
         ),
+        _ => {
+            let vy_px_per_frame = f32::from(ram[ADDR_ENEMY_VY + slot] as i8)
+                + f32::from(ram[ADDR_ENEMY_VY_FRAC + slot]) / 256.0;
+            (0.0, -vy_px_per_frame * 60.0)
+        }
     }
 }
 
@@ -1418,29 +1496,7 @@ impl SmbAdapter {
                 }
                 let (west, north, east, south) =
                     lift_box_for_slot(enemy_id, ram[ADDR_ENEMY_BOX_INDEX + slot]);
-                // `$28` patrol lifts hold unsigned magnitude in `$0058` and direction in `$00A0 & 2`
-                // (`$CB66`); `$2A` shuttles hold signed horizontal rate in `$0058`; vertical lifts
-                // hold vertical velocity in `$00A0` + `$0434/256`.
-                let (lvx, lvy) = match enemy_id {
-                    0x28 => {
-                        let mag = f32::from(ram[ADDR_ENEMY_VX + slot]) * (60.0 / 16.0);
-                        let vx = if (ram[ADDR_ENEMY_VY + slot] & 0x02) != 0 {
-                            mag
-                        } else {
-                            -mag
-                        };
-                        (vx, 0.0)
-                    }
-                    0x2a => (
-                        f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0),
-                        0.0,
-                    ),
-                    _ => {
-                        let vy_px_per_frame = f32::from(ram[ADDR_ENEMY_VY + slot] as i8)
-                            + f32::from(ram[ADDR_ENEMY_VY_FRAC + slot]) / 256.0;
-                        (0.0, -vy_px_per_frame * 60.0)
-                    }
-                };
+                let (lvx, lvy) = lift_velocity_world_px_s(ram, slot, enemy_id);
                 // Small looping elevators (`0x2B`/`0x2C`) run two collision passes at `y_lo` and
                 // `y_lo.wrapping_add(0x80)` (`$DB7B–$DBB5`), forming two platforms 128 px apart.
                 if matches!(enemy_id, 0x2b | 0x2c) {
