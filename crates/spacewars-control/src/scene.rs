@@ -46,6 +46,7 @@ fn validate_scene_schema_version(schema_version: u32) -> Result<(), ProtocolErro
 pub enum SceneActorKind {
     Duck,
     Crow,
+    Spider,
     Tank,
     Ship,
     Spaceling,
@@ -57,6 +58,7 @@ impl SceneActorKind {
         match self {
             Self::Duck => "duck",
             Self::Crow => "crow",
+            Self::Spider => "spider",
             Self::Tank => "tank",
             Self::Ship => "ship",
             Self::Spaceling => "spaceling",
@@ -784,8 +786,8 @@ impl DirectorGoal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneActor {
     /// Stable semantic actor ID (e.g. `clock.duck`, `clock.crow:0`,
-    /// `clock.tank:0`, `spacewars.ship:0`, `spacewars.pilot:0`,
-    /// `spaceling_lab.spaceling`).
+    /// `clock.spider`, `clock.tank:0`, `spacewars.ship:0`,
+    /// `spacewars.pilot:0`, `spaceling_lab.spaceling`).
     pub id: String,
     pub kind: SceneActorKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]

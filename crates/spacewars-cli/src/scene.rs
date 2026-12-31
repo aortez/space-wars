@@ -69,8 +69,8 @@ pub enum SceneCommand {
     /// Lease a bounded-TTL high-level executive goal to a live actor.
     Direct {
         /// Stable actor ID (e.g. clock.duck, clock.crow, clock.crow:0,
-        /// clock.tank:0, clock.lamp:left, clock.lamp:right, spacewars.ship:0,
-        /// spacewars.pilot:0, spaceling_lab.spaceling).
+        /// clock.spider, clock.tank:0, clock.lamp:left, clock.lamp:right,
+        /// spacewars.ship:0, spacewars.pilot:0, spaceling_lab.spaceling).
         actor: String,
         /// Executive directive (go_to, follow, hold, engage, land_on, escort,
         /// perch, peck, exit, dwell, grip, board_ship, exit_ship, emote).
@@ -118,7 +118,7 @@ pub enum SceneCommand {
 
     /// Display (or clear) an ephemeral speech or thought bubble above a live actor.
     Say {
-        /// Stable actor ID (e.g. clock.duck, clock.crow:0, spacewars.pilot:0).
+        /// Stable actor ID (e.g. clock.duck, clock.crow:0, clock.spider, spacewars.pilot:0).
         actor: String,
         /// Speech text (up to 120 chars). Omit or pass `--clear` to dismiss the bubble.
         text: Option<String>,
@@ -144,7 +144,7 @@ pub enum SceneCommand {
 
     /// Clear active director lease(s) immediately so actors return to autonomy.
     Clear {
-        /// Optional actor ID or prefix (e.g. clock.duck, clock.crow). Omit to clear all leases.
+        /// Optional actor ID or prefix (e.g. clock.duck, clock.crow, clock.spider). Omit to clear all leases.
         actor: Option<String>,
         /// Reject the clear if the active scenario instance changed.
         #[arg(long)]

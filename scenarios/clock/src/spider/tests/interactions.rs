@@ -997,3 +997,487 @@ fn spider_exits_cleanly_across_384_seeded_duck_course_visits() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn directed_spider_moves_to_digit_holds_dives_and_exits_cleanly() {
+    let mut state = visited(ASPECT, ClockFont::Classic, 19);
+    sync(&mut state, &[ClockAction::set_reading(reading(12, 34, 0))]);
+    preview(&mut state, ClockEventKind::Spider);
+    let visit_id = state.spider_visit_id().expect("spider visit id");
+
+    // 1. Move physically onto digit slot 2 (the '3' in 12:34).
+    let layout = Layout::new(ASPECT);
+    let slot2_perches = crate::crow::digit_perches(layout, &state.segments, None, None, 2);
+    let slot2_target = slot2_perches[slot2_perches.len() / 2];
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+        target: slot2_target,
+        slot: Some(2),
+        arrival_radius: 4.5,
+        require_support: false,
+    })));
+    let mut reached_slot2 = false;
+    for _ in 0..1800 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            let pos = Vec2::new(
+                s.position_milli[0] as f32 / 1000.0,
+                s.position_milli[1] as f32 / 1000.0,
+            );
+            if s.support.is_some() && (pos - slot2_target).length() <= 6.0 {
+                reached_slot2 = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        reached_slot2,
+        "directed spider should reach digit slot 2: {:?}",
+        state.spider_state()
+    );
+
+    // 2. Hold pauses the visit departure timer and keeps the spider pinned on stage.
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::Hold)));
+    let held_before = state.spider_state().expect("spider present");
+    let remaining_before = held_before.remaining_ticks;
+    for _ in 0..240 {
+        tick(&mut state, &[]);
+    }
+    let held_after = state
+        .spider_state()
+        .expect("spider must stay present while held");
+    assert_eq!(
+        held_after.remaining_ticks, remaining_before,
+        "remaining_ticks should pause during Hold"
+    );
+    let drift = Vec2::new(
+        (held_after.position_milli[0] - held_before.position_milli[0]) as f32 / 1000.0,
+        (held_after.position_milli[1] - held_before.position_milli[1]) as f32 / 1000.0,
+    )
+    .length();
+    assert!(
+        drift < 1.5,
+        "held spider should stay near its perch (drift={drift:.2}m)"
+    );
+
+    // 3. Dive emote drops and swings on silk, then hop emote recoils back up onto support.
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::Emote { dive: true })));
+    let mut swung = false;
+    for _ in 0..1200 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state()
+            && s.phase == ClockSpiderPhase::Swinging
+            && s.support.is_none()
+            && s.line_length_milli.is_some()
+        {
+            swung = true;
+            break;
+        }
+    }
+    assert!(
+        swung,
+        "dive emote should drop the spider onto a silk swing: {:?}",
+        state.spider_state()
+    );
+
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::Emote { dive: false })));
+    let mut recoiled = false;
+    for _ in 0..600 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state()
+            && s.support.is_some()
+        {
+            recoiled = true;
+            break;
+        }
+    }
+    assert!(
+        recoiled,
+        "hop emote should reel the spider back onto support: {:?}",
+        state.spider_state()
+    );
+
+    // 4. Exit climbs cleanly out through the ceiling hatch and records physical departure.
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::Exit)));
+    for _ in 0..3600 {
+        tick(&mut state, &[]);
+        if state.spider_state().is_none() {
+            break;
+        }
+    }
+    assert!(
+        state.spider_state().is_none(),
+        "spider should depart on Exit"
+    );
+    assert_eq!(state.spider_accounting().departed, 1);
+    assert_eq!(state.spider_accounting().failed_exits, 0);
+    assert!(state.spider_departed_physically(visit_id));
+}
+
+#[test]
+fn directed_spider_dangles_above_floor_target_and_resumes_autonomy_on_clear() {
+    let mut state = visited(ASPECT, ClockFont::Classic, 23);
+    state.config.events.duck = true;
+    sync(&mut state, &[ClockAction::set_reading(reading(12, 34, 0))]);
+    assert!(state.trigger_staged_event(ClockEventKind::Duck, None, true, None));
+    for _ in 0..80 {
+        tick(&mut state, &[]);
+    }
+    preview(&mut state, ClockEventKind::Spider);
+
+    let layout = Layout::new(ASPECT);
+    let digit_low_y = layout.digit_band()[0];
+    let target = Vec2::new(-18.0, (digit_low_y - 6.0).max(layout.floor_y + 5.0));
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+        target,
+        slot: None,
+        arrival_radius: 3.0,
+        require_support: false,
+    })));
+    let mut dangled_below_digits = false;
+    for _ in 0..1800 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            let pos = Vec2::new(
+                s.position_milli[0] as f32 / 1000.0,
+                s.position_milli[1] as f32 / 1000.0,
+            );
+            if pos.y < digit_low_y - 2.0
+                && pos.y > layout.floor_y + 1.5
+                && (pos.x - target.x).abs() < 12.0
+            {
+                dangled_below_digits = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        dangled_below_digits,
+        "directed spider should dangle below the digit band toward {target:?}: {:?}",
+        state.spider_state()
+    );
+
+    // Clearing the director goal hands control back to autonomous exit cleanly.
+    assert!(state.direct_spider(None));
+    for _ in 0..6000 {
+        tick(&mut state, &[]);
+        if state.spider_state().is_none() {
+            break;
+        }
+    }
+    assert!(
+        state.spider_state().is_none(),
+        "spider should depart autonomously after clear"
+    );
+    assert_eq!(state.spider_accounting().departed, 1);
+    assert_eq!(state.spider_accounting().failed_exits, 0);
+}
+
+#[test]
+fn directed_spider_recovers_floor_to_digit_center_gap_post_hop_and_revocable_exit() {
+    let layout = Layout::new(ASPECT);
+    let r = SpiderFixture::spec(layout).radius;
+    let floor_center = Vec2::new(0.0, layout.floor_y + r);
+
+    // B1 + B3 + B4 + N1: Floor(0) at tick 120 -> digit(2) (climb floor silk) ->
+    // floor(0) (center-gap descent from digit) -> long hold -> hop to beam ->
+    // digit(2) (descend off beam without entering Leaving).
+    let mut state = visited(ASPECT, ClockFont::Classic, 42);
+    sync(&mut state, &[ClockAction::set_reading(reading(12, 34, 0))]);
+    preview(&mut state, ClockEventKind::Spider);
+    for _ in 0..120 {
+        tick(&mut state, &[]);
+    }
+
+    // 1. Go to floor(0) from tick 120 and settle.
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+        target: floor_center,
+        slot: None,
+        arrival_radius: 3.0,
+        require_support: true,
+    })));
+    let mut reached_floor = false;
+    for _ in 0..3600 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            let pos = Vec2::new(
+                s.position_milli[0] as f32 / 1000.0,
+                s.position_milli[1] as f32 / 1000.0,
+            );
+            if s.support.is_some() && (pos - floor_center).length() <= 3.0 {
+                reached_floor = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        reached_floor,
+        "B3: spider should reach floor(0): {:?}",
+        state.spider_state()
+    );
+
+    // 2. B1: From floor(0), climb silk up onto digit(2) (no cut/refire loop).
+    let slot2_perches = crate::crow::digit_perches(layout, &state.segments, None, None, 2);
+    let slot2_target = slot2_perches[slot2_perches.len() / 2];
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+        target: slot2_target,
+        slot: Some(2),
+        arrival_radius: 4.5,
+        require_support: false,
+    })));
+    let mut reached_slot2 = false;
+    for _ in 0..3600 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            let pos = Vec2::new(
+                s.position_milli[0] as f32 / 1000.0,
+                s.position_milli[1] as f32 / 1000.0,
+            );
+            if s.support.is_some() && (pos - slot2_target).length() <= 4.5 {
+                reached_slot2 = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        reached_slot2,
+        "B1: spider gripping floor should climb silk to digit(2): {:?}",
+        state.spider_state()
+    );
+
+    // 3. B3: Redirect from occupied digit(2) back to center-gap floor(0).
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+        target: floor_center,
+        slot: None,
+        arrival_radius: 3.0,
+        require_support: true,
+    })));
+    let mut returned_floor = false;
+    for _ in 0..3600 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            let pos = Vec2::new(
+                s.position_milli[0] as f32 / 1000.0,
+                s.position_milli[1] as f32 / 1000.0,
+            );
+            if s.support.is_some() && (pos - floor_center).length() <= 3.0 {
+                returned_floor = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        returned_floor,
+        "B3: spider on digit(2) should descend to center-gap floor(0): {:?}",
+        state.spider_state()
+    );
+
+    // 4. N1: Hold for 2400 ticks on floor, then hop — must NOT trigger Leaving.
+    for _ in 0..2400 {
+        tick(&mut state, &[]);
+    }
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::Emote { dive: false })));
+    for _ in 0..360 {
+        tick(&mut state, &[]);
+        let s = state
+            .spider_state()
+            .expect("N1: spider must not depart during hop after long directed stay");
+        assert_ne!(
+            s.phase,
+            ClockSpiderPhase::Leaving,
+            "N1: hop after long directed stay must not enter Leaving: {s:?}"
+        );
+    }
+
+    // 5. B4: Hop until reaching a high frame/beam perch (or from tick 120 hop),
+    // then move to digit(2) — must descend cleanly and never enter Leaving.
+    let mut hop_state = visited(ASPECT, ClockFont::Classic, 42);
+    sync(
+        &mut hop_state,
+        &[ClockAction::set_reading(reading(12, 34, 0))],
+    );
+    preview(&mut hop_state, ClockEventKind::Spider);
+    for _ in 0..120 {
+        tick(&mut hop_state, &[]);
+    }
+    assert!(hop_state.direct_spider(Some(crate::ClockSpiderGoal::Emote { dive: false })));
+    for _ in 0..300 {
+        tick(&mut hop_state, &[]);
+        if let Some(s) = hop_state.spider_state()
+            && matches!(
+                s.support,
+                Some(engine_common::ClockSpiderHold::Frame { .. })
+            )
+        {
+            break;
+        }
+    }
+    let slot2_hop = crate::crow::digit_perches(layout, &hop_state.segments, None, None, 2);
+    let slot2_hop_target = slot2_hop[slot2_hop.len() / 2];
+    assert!(
+        hop_state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+            target: slot2_hop_target,
+            slot: Some(2),
+            arrival_radius: 4.5,
+            require_support: false,
+        }))
+    );
+    let mut descended_from_beam = false;
+    for _ in 0..3600 {
+        tick(&mut hop_state, &[]);
+        let s = hop_state
+            .spider_state()
+            .expect("B4: spider must not depart on MoveTo after hop");
+        assert_ne!(
+            s.phase,
+            ClockSpiderPhase::Leaving,
+            "B4: MoveTo after hop must not enter Leaving: {s:?}"
+        );
+        let pos = Vec2::new(
+            s.position_milli[0] as f32 / 1000.0,
+            s.position_milli[1] as f32 / 1000.0,
+        );
+        if s.support.is_some() && (pos - slot2_hop_target).length() <= 4.5 {
+            descended_from_beam = true;
+            break;
+        }
+    }
+    assert!(
+        descended_from_beam,
+        "B4: spider should descend off beam to digit(2): {:?}",
+        hop_state.spider_state()
+    );
+
+    // 6. Revocable early Exit: clearing Exit while remaining_ticks > 0 revokes
+    // Leaving instead of departing immediately.
+    let mut rev_state = visited(ASPECT, ClockFont::Classic, 42);
+    sync(
+        &mut rev_state,
+        &[ClockAction::set_reading(reading(12, 34, 0))],
+    );
+    preview(&mut rev_state, ClockEventKind::Spider);
+    for _ in 0..120 {
+        tick(&mut rev_state, &[]);
+    }
+    assert!(rev_state.direct_spider(Some(crate::ClockSpiderGoal::Exit)));
+    for _ in 0..10 {
+        tick(&mut rev_state, &[]);
+    }
+    assert_eq!(
+        rev_state.spider_state().expect("spider present").phase,
+        ClockSpiderPhase::Leaving
+    );
+    assert!(rev_state.direct_spider(None));
+    for _ in 0..300 {
+        tick(&mut rev_state, &[]);
+    }
+    let after_revoke = rev_state
+        .spider_state()
+        .expect("clearing early Exit should keep spider visiting autonomously");
+    assert_ne!(
+        after_revoke.phase,
+        ClockSpiderPhase::Leaving,
+        "clearing early Exit should revoke Leaving when budget remains"
+    );
+}
+
+#[test]
+fn directed_spider_reaches_60_digit_and_floor_targets_across_timings() {
+    let layout = Layout::new(ASPECT);
+    let r = SpiderFixture::spec(layout).radius;
+    let (room_lo, room_hi) = SpiderFixture::room(layout);
+    let min_x = room_lo.x + 2.5 * r;
+    let max_x = room_hi.x - 2.5 * r;
+
+    // 16 floor targets evenly spanning the full room (including center gap x=0)
+    // plus all 4 digit slots, issued at spawn (0), tick 120, and tick 600.
+    let mut floor_xs = Vec::with_capacity(16);
+    for i in 0..15 {
+        let t = i as f32 / 14.0;
+        floor_xs.push(min_x + t * (max_x - min_x));
+    }
+    floor_xs.push(0.0);
+
+    let mut failures = Vec::new();
+    for &issue_tick in &[0u32, 120, 600] {
+        // 4 digits
+        for slot in 0..4u8 {
+            let mut state = visited(ASPECT, ClockFont::Classic, 42);
+            sync(&mut state, &[ClockAction::set_reading(reading(12, 34, 0))]);
+            preview(&mut state, ClockEventKind::Spider);
+            for _ in 0..issue_tick {
+                tick(&mut state, &[]);
+            }
+            let perches =
+                crate::crow::digit_perches(layout, &state.segments, None, None, usize::from(slot));
+            let target = perches[perches.len() / 2];
+            assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+                target,
+                slot: Some(slot),
+                arrival_radius: 4.5,
+                require_support: false,
+            })));
+            let mut arrived = false;
+            for _ in 0..3600 {
+                tick(&mut state, &[]);
+                if let Some(s) = state.spider_state() {
+                    let pos = Vec2::new(
+                        s.position_milli[0] as f32 / 1000.0,
+                        s.position_milli[1] as f32 / 1000.0,
+                    );
+                    if (pos - target).length() <= 4.5 {
+                        arrived = true;
+                        break;
+                    }
+                }
+            }
+            if !arrived {
+                failures.push(format!(
+                    "tick={issue_tick} digit({slot}) target={target:?} last={:?}",
+                    state.spider_state()
+                ));
+            }
+        }
+        // 16 floor positions
+        for &fx in &floor_xs {
+            let mut state = visited(ASPECT, ClockFont::Classic, 42);
+            sync(&mut state, &[ClockAction::set_reading(reading(12, 34, 0))]);
+            preview(&mut state, ClockEventKind::Spider);
+            for _ in 0..issue_tick {
+                tick(&mut state, &[]);
+            }
+            let target = Vec2::new(fx, layout.floor_y + r);
+            assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+                target,
+                slot: None,
+                arrival_radius: 3.0,
+                require_support: true,
+            })));
+            let mut arrived = false;
+            for _ in 0..3600 {
+                tick(&mut state, &[]);
+                if let Some(s) = state.spider_state() {
+                    let pos = Vec2::new(
+                        s.position_milli[0] as f32 / 1000.0,
+                        s.position_milli[1] as f32 / 1000.0,
+                    );
+                    if s.support.is_some() && (pos - target).length() <= 3.0 {
+                        arrived = true;
+                        break;
+                    }
+                }
+            }
+            if !arrived {
+                failures.push(format!(
+                    "tick={issue_tick} floor({fx:.1}) target={target:?} last={:?}",
+                    state.spider_state()
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} / 60 directed spider moves failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
