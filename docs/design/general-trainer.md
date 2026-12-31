@@ -1102,7 +1102,7 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   through NES controller inputs, disallows warp-pipe skips, and progresses
   through 1-1, 1-2, 1-3, 1-4, the continuous World 1 gauntlet, underwater
   swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and all 32 levels.
-- **`nes-smb-gym`** is a separate 3-tier procedural SMB1 training mode that
+- **`nes-smb-gym`** is a separate 4-tier procedural SMB1 training mode that
   runs inside the same verified NTSC *Super Mario Bros.* engine (preserving
   authentic NES physics, controls, enemy AI, collision, and PPU rendering) and
   binds the exact same `creature_polar_v2` / `creature_controls_v1` genome
@@ -1112,16 +1112,24 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   `CartridgeImage::with_prg_edit` inside scratch spans (`$A1AF..$A68D` and
   `$9D70..$9F00`), keeping original `0x25` intact so underground `$1F` exit
   pipes still jump into the real flagpole room:
-  - **T0 (`smb-gym-basics`)**: 50% 1-screen bidirectional & switchback arenas
-    (exact L↔R mirror via `entrance_right` forcing left/right movement and
-    reversing climbs) and 50% 4-screen randomized scrolling obstacle runs
-    (pipes, pits, walkers, squads at irregular 6–10 tile spacing) ending at a
-    flagpole.
-  - **T1 (`smb-gym-combos`)**: balanced across low brick ceilings + real
+  - **T0 (`smb-gym-rooms`)**: 100% 1-screen mirrored bidirectional rooms (exact
+    L↔R mirror via `entrance_right` so constant-right play scores zero
+    worse-side exits and moving left has an immediate fitness gradient from
+    Gen 1), balanced across four room archetypes with dynamic sequential
+    multi-waypoint goals (`goal` sensor + `ClockExit` beacon flip live upon
+    each capture, matching Clock Duck's target-switching platform rooms):
+    bidirectional pit, bidirectional pipe vault, 2-waypoint switchback climb,
+    and 3-waypoint unbreakable-platform arena (Zig-Zag Tower and Dual-Wing
+    Bridge + Drop variants forcing repeated reversals, climbs, and drops).
+  - **T1 (`smb-gym-scroll`)**: 4-screen randomized scrolling obstacle runs
+    (pipes, pits, Goombas, Koopas, and 2-Goomba squads at irregular 6–10 tile
+    spacing) ending at a flagpole, with T0 bidirectional rooms automatically
+    retained in review.
+  - **T2 (`smb-gym-combos`)**: balanced across low brick ceilings + real
     underground `$1F` sideways exit pipes, staircases over pits, elevated
     islands + horizontal patrol lifts (`0x28`), and tight obstacle combos /
-    overhang switchbacks (~20% Big Mario starts).
-  - **T2 (`smb-gym-real`)**: perturbed 3–4 screen slices drawn from all 19
+    2-waypoint overhang switchbacks (~20% Big Mario starts).
+  - **T3 (`smb-gym-real`)**: perturbed 3–4 screen slices drawn from all 19
     unique dry non-maze Worlds 2–8 SMB1 stages (`2-1..8-3`, holding out World 1
     `1-1..1-4` for genuinely unseen zero-shot transfer, excluding water
     `2-2`/`7-2` and maze loops `4-4`/`7-4`/`8-4`, and skipping windows whose
@@ -1129,11 +1137,12 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
     ~70% sampled standable 2D waypoint targets with ~30% authentic stage endings.
   Graduation exams require both the overall 75% worse-side exit threshold and at
   least one full paired clear in every major obstacle category (`T0`: pit, pipe,
-  switchback, scrolling; `T1`: underground `$1F` pipe, staircases, islands +
-  lift, tight combos, overhang switchback). Both `nes-smb` and `nes-smb-gym`
-  report jump-efficiency and left-movement metrics (`jumps_per_visit`,
-  `jumps_per_clear`, `left_move_fraction`) without penalizing the fitness score,
-  and `engine-agent analyze` automatically appends a held-out zero-shot transfer
+  2-waypoint switchback, 3-waypoint platform arena; `T2`: underground `$1F`
+  pipe, staircases, islands + lift, tight combos, 2-waypoint overhang
+  switchback). Both `nes-smb` and `nes-smb-gym` report jump-efficiency and
+  left-movement metrics (`jumps_per_visit`, `jumps_per_clear`,
+  `left_move_fraction`) without penalizing the fitness score, and
+  `engine-agent analyze` automatically appends a held-out zero-shot transfer
   table on unseen unmodified World 1 (`1-1`..`1-4`) across all 16 distinct start
   delays for every `nes-smb-gym` run.
 - **`nes-contra`** targets user-supplied US NTSC *Contra* (Mapper 2 / UxROM,

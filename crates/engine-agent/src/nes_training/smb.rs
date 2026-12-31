@@ -844,8 +844,8 @@ impl AreaProgressBounds {
 struct GymRuntime {
     pattern: NesSmbGymCoursePattern,
     plan: Arc<gym::GymPlan>,
-    start_pos: Vec2,
-    step_reached: bool,
+    leg_start_pos: Vec2,
+    active_leg: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -925,8 +925,8 @@ impl SmbAdapter {
         adapter.gym = Some(GymRuntime {
             pattern,
             plan,
-            start_pos: Vec2::ZERO,
-            step_reached: false,
+            leg_start_pos: Vec2::ZERO,
+            active_leg: 0,
         });
         adapter
     }
@@ -936,8 +936,8 @@ impl SmbAdapter {
         let x_i32 = i32::from(raw_x);
         let (start_pos, _) = Self::mario_pos_and_vel(ram);
         if let Some(gym_rt) = self.gym.as_mut() {
-            gym_rt.start_pos = start_pos;
-            gym_rt.step_reached = false;
+            gym_rt.leg_start_pos = start_pos;
+            gym_rt.active_leg = 0;
         }
         self.levels_cleared = 0;
         self.current_level_finished = false;
@@ -1026,11 +1026,11 @@ impl SmbAdapter {
                     dead_end_x: None,
                 } => Some(AreaProgressBounds::clamp_only(mx)),
                 gym::GymGoal::NativeExit { .. } => None,
-                gym::GymGoal::Waypoint {
+                gym::GymGoal::Waypoints {
                     max_valid_x: Some(mx),
                     ..
                 } => Some(AreaProgressBounds::clamp_only(mx)),
-                gym::GymGoal::Waypoint {
+                gym::GymGoal::Waypoints {
                     max_valid_x: None, ..
                 } => None,
             };
@@ -1359,12 +1359,10 @@ impl SmbAdapter {
             }
             solid_rows[grid_row] = row_bits;
         }
-        let gym_waypoint = self.gym.as_ref().and_then(|g| match g.plan.goal {
-            gym::GymGoal::Waypoint { x, y, .. } => {
-                let wx_u16 = (x.round() as i32) as u16;
-                Some(Vec2::new(rel_x(wx_u16), y))
-            }
-            gym::GymGoal::NativeExit { .. } => None,
+        let gym_waypoint = self.gym.as_ref().and_then(|g| {
+            let wp = g.plan.goal.active_waypoint(g.active_leg)?;
+            let wx_u16 = (wp.x.round() as i32) as u16;
+            Some(Vec2::new(rel_x(wx_u16), wp.y))
         });
         // Emit `ObjectKind::ClockExit` only once the waypoint falls inside the
         // actual visible tile window, matching native flagpole/axe/pipe visibility.
@@ -1930,58 +1928,66 @@ impl SmbAdapter {
             };
             let mut made_progress = false;
             if let Some(gym_rt) = self.gym.as_mut()
-                && let gym::GymGoal::Waypoint {
-                    x,
-                    y,
+                && let gym::GymGoal::Waypoints {
+                    points,
+                    len,
                     bidirectional,
-                    progress_step,
                     ..
                 } = gym_rt.plan.goal
             {
+                let leg_count = usize::from(len).max(1);
+                let cur_leg = gym_rt.active_leg.min(leg_count - 1);
+                let wp = points[cur_leg];
                 let (player_pos, _) = Self::mario_pos_and_vel(ram);
-                let target = Vec2::new(x, y);
-                let total_progress = if bidirectional {
-                    if let Some(step) = progress_step {
-                        let step_pos = Vec2::new(step.x, step.surface_y + 8.0);
-                        let top_screen_y =
-                            Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
-                        let feet_world_y = screen_to_world_y(top_screen_y + 32.0);
-                        let grounded = ram[ADDR_FLOAT_STATE] == 0;
-                        // Require Mario to actually land grounded on top of the ledge
-                        // (not merely bonk its underside while ascending below it).
-                        if !gym_rt.step_reached
-                            && grounded
-                            && (player_pos.x - step.x).abs() <= step.half_width
-                            && feet_world_y >= step.surface_y - 4.0
-                        {
-                            gym_rt.step_reached = true;
-                        }
-                        if !gym_rt.step_reached {
-                            let d0 = (gym_rt.start_pos - step_pos).length().max(16.0);
-                            let d = (player_pos - step_pos).length();
-                            (((d0 - d).max(0.0) / d0) * 256.0).round() as u32
-                        } else {
-                            let d1 = (step_pos - target).length().max(16.0);
-                            let d = (player_pos - target).length();
-                            256_u32
-                                .saturating_add((((d1 - d).max(0.0) / d1) * 256.0).round() as u32)
-                        }
+                let top_screen_y = Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
+                let feet_world_y = screen_to_world_y(top_screen_y + 32.0);
+                let grounded = ram[ADDR_FLOAT_STATE] == 0;
+
+                // When `require_grounded_y` is set, require Mario to stand grounded
+                // on that exact platform surface (preventing underside ceiling bonks
+                // AND stacked upper-platform false triggers).
+                let reached = if let Some(surface_y) = wp.require_grounded_y {
+                    grounded
+                        && (player_pos.x - wp.x).abs() <= wp.half_width
+                        && (surface_y - 4.0..=surface_y + 12.0).contains(&feet_world_y)
+                } else {
+                    (player_pos.x - wp.x).abs() <= wp.half_width
+                        && (player_pos.y - wp.y).abs() <= 18.0
+                };
+
+                let total_progress = if reached {
+                    let next_leg = gym_rt.active_leg + 1;
+                    if next_leg >= leg_count {
+                        self.cleared = true;
+                        (leg_count as u32).saturating_mul(SMB_CHECKPOINT_PX)
                     } else {
-                        let d0 = (gym_rt.start_pos - target).length().max(16.0);
-                        let d = (player_pos - target).length();
-                        (((d0 - d).max(0.0) / d0) * 512.0).round() as u32
+                        gym_rt.active_leg = next_leg;
+                        gym_rt.leg_start_pos = player_pos;
+                        let base = (next_leg as u32).saturating_mul(SMB_CHECKPOINT_PX);
+                        self.stage_stall_anchor_px = base;
+                        made_progress = true;
+                        base
                     }
+                } else if bidirectional {
+                    let target = Vec2::new(wp.x, wp.y);
+                    let d0 = (gym_rt.leg_start_pos - target).length().max(16.0);
+                    let d = (player_pos - target).length();
+                    let leg_frac = ((d0 - d).max(0.0) / d0).clamp(0.0, 0.99);
+                    let leg_px = (leg_frac * (SMB_CHECKPOINT_PX - 1) as f32).round() as u32;
+                    (cur_leg as u32)
+                        .saturating_mul(SMB_CHECKPOINT_PX)
+                        .saturating_add(leg_px)
                 } else {
                     // Measure scrolling waypoint progress in consistent center-X
                     // coordinates clamped strictly at the waypoint X so running past
                     // the waypoint never farms extra progress or resets stall.
-                    let goal_center_x = x.round() as i32;
+                    let goal_center_x = wp.x.round() as i32;
                     let start_center_x = self.start_x.saturating_add(8);
                     let cur_center_x = self.unwrapped_x.saturating_add(8);
                     let clamped_center_x = cur_center_x.min(goal_center_x);
                     let stage_delta = clamped_center_x.saturating_sub(start_center_x).max(0) as u32;
-                    let vert_bonus = if (player_pos.x - x).abs() <= 32.0 {
-                        (64.0 - (player_pos.y - y).abs().min(64.0)).round() as u32
+                    let vert_bonus = if (player_pos.x - wp.x).abs() <= 32.0 {
+                        (64.0 - (player_pos.y - wp.y).abs().min(64.0)).round() as u32
                     } else {
                         0
                     };
@@ -1989,13 +1995,6 @@ impl SmbAdapter {
                         .saturating_add(stage_delta)
                         .saturating_add(vert_bonus)
                 };
-                // Switchback rooms require reaching the intermediate step ledge
-                // before waypoint arrival can credit a clear (preventing vertical
-                // ceiling-shortcut clears without crossing and reversing).
-                let step_ok = progress_step.is_none() || gym_rt.step_reached;
-                if step_ok && (player_pos.x - x).abs() <= 14.0 && (player_pos.y - y).abs() <= 18.0 {
-                    self.cleared = true;
-                }
                 if total_progress > self.max_progress_px {
                     self.max_progress_px = total_progress;
                 }
@@ -2043,7 +2042,7 @@ impl SmbAdapter {
         let is_waypoint_goal = self
             .gym
             .as_ref()
-            .is_some_and(|g| matches!(g.plan.goal, gym::GymGoal::Waypoint { .. }));
+            .is_some_and(|g| matches!(g.plan.goal, gym::GymGoal::Waypoints { .. }));
         let flagpole_or_castle = !is_waypoint_goal
             && (oper_mode == 2 || (in_running_level && matches!(engine_sub, 0x04 | 0x05)));
         if flagpole_or_castle
@@ -2070,7 +2069,7 @@ impl SmbAdapter {
                 || lives < self.initial_lives);
         let stall_budget = match &self.gym {
             Some(g) => match g.plan.goal {
-                gym::GymGoal::Waypoint {
+                gym::GymGoal::Waypoints {
                     bidirectional: true,
                     ..
                 } => 300,
@@ -2320,9 +2319,9 @@ impl NesGameAdapter for SmbAdapter {
         let ram = machine.bus().ram();
         let (pos, vel) = Self::mario_pos_and_vel(ram);
         let goal = if let Some(gym_rt) = &self.gym
-            && let gym::GymGoal::Waypoint { x, y, .. } = gym_rt.plan.goal
+            && let Some(wp) = gym_rt.plan.goal.active_waypoint(gym_rt.active_leg)
         {
-            Vec2::new(x, y)
+            Vec2::new(wp.x, wp.y)
         } else {
             let (left_col_u16, grid_origin_u16, visible_cols) = Self::visible_tile_window(ram);
             let local_player_x =
@@ -2349,46 +2348,108 @@ impl NesGameAdapter for SmbAdapter {
         let ram = machine.bus().ram();
         let (pos, _) = Self::mario_pos_and_vel(ram);
         let mx = Self::mario_world_x(ram);
-        let (move_dir, want_climb) = if let Some(gym_rt) = &self.gym
-            && let gym::GymGoal::Waypoint {
-                x,
-                y,
-                bidirectional: true,
-                progress_step,
-                ..
-            } = gym_rt.plan.goal
-        {
-            let (tx, ty, jump_early) = match progress_step {
-                Some(step) if !gym_rt.step_reached => {
-                    // Take off just OUTSIDE the ledge's horizontal edge rather than
-                    // running directly underneath and bonking its underside.
-                    let dist_x = (step.x - pos.x).abs();
-                    let approaching_edge =
-                        dist_x > step.half_width + 2.0 && dist_x < step.half_width + 30.0;
-                    (step.x, step.surface_y + 8.0, approaching_edge)
-                }
-                _ => (x, y, y > pos.y + 12.0 && (x - pos.x).abs() < 64.0),
-            };
-            let dir = if tx < pos.x - 6.0 {
-                -1_i32
-            } else if tx > pos.x + 6.0 {
-                1_i32
-            } else {
-                0_i32
-            };
-            (
-                dir,
-                jump_early || (ty > pos.y + 12.0 && (tx - pos.x).abs() < 40.0),
-            )
-        } else {
-            (1_i32, false)
-        };
-
         let top_y = Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
         // Mario's feet sit at `top_y + 32` for both Small and Big Mario, and the
         // 13-row block buffer starts at screen Y = 32 (`ground_row = top_y / 16`).
         let ground_row = (top_y.max(0.0) as usize) / 16;
-        let cur_col = (mx as i32) / 16;
+        let is_bidir = self.gym.as_ref().is_some_and(|g| {
+            matches!(
+                g.plan.goal,
+                gym::GymGoal::Waypoints {
+                    bidirectional: true,
+                    ..
+                }
+            )
+        });
+        let cur_col = if is_bidir {
+            (pos.x.max(0.0) as i32) / 16
+        } else {
+            (mx as i32) / 16
+        };
+        let grounded = ram[ADDR_FLOAT_STATE] == 0;
+
+        let overhead_at = |col: i32| -> bool {
+            if col < 0 || ground_row < 2 {
+                return false;
+            }
+            let r_lo = ground_row.saturating_sub(4);
+            let r_hi = ground_row.saturating_sub(1).min(SMB_GRID_ROWS);
+            (r_lo..r_hi).any(|r| {
+                matches!(
+                    classify_metatile(Self::block_buffer_tile(ram, col as usize, r)),
+                    SmbTileKind::Solid | SmbTileKind::Spring
+                )
+            })
+        };
+
+        let (move_dir, want_climb, needs_climb_higher) = if let Some(gym_rt) = &self.gym
+            && let gym::GymGoal::Waypoints {
+                bidirectional: true,
+                ..
+            } = gym_rt.plan.goal
+            && let Some(wp) = gym_rt.plan.goal.active_waypoint(gym_rt.active_leg)
+        {
+            let dx = wp.x - pos.x;
+            let dist_x = dx.abs();
+            let needs_climb = wp.y > pos.y + 12.0;
+            let mut dir = if dx < -6.0 {
+                -1_i32
+            } else if dx > 6.0 {
+                1_i32
+            } else {
+                0_i32
+            };
+            let ceiling_at = |col: i32| -> bool {
+                if col < 0 || ground_row < 2 {
+                    return false;
+                }
+                let r_lo = ground_row.saturating_sub(5);
+                let r_hi = ground_row.saturating_sub(1).min(SMB_GRID_ROWS);
+                (r_lo..r_hi).any(|r| {
+                    matches!(
+                        classify_metatile(Self::block_buffer_tile(ram, col as usize, r)),
+                        SmbTileKind::Solid | SmbTileKind::Spring
+                    )
+                })
+            };
+            let overhead_here = needs_climb && overhead_at(cur_col);
+            let ceiling_here = needs_climb && ceiling_at(cur_col);
+            let overhead_ahead = needs_climb
+                && dir != 0
+                && (overhead_at(cur_col + dir) || overhead_at(cur_col + dir * 2));
+            if (overhead_here || ceiling_here) && grounded {
+                // Step out from underneath an overhanging platform/ceiling toward
+                // the nearer open sky column so Mario can jump cleanly onto it.
+                let open_left = (1..=6).find(|&d| cur_col - d >= 1 && !ceiling_at(cur_col - d));
+                let open_right = (1..=6).find(|&d| cur_col + d <= 13 && !ceiling_at(cur_col + d));
+                dir = match (open_left, open_right) {
+                    (Some(l), Some(r)) => {
+                        if l <= r {
+                            -1
+                        } else {
+                            1
+                        }
+                    }
+                    (Some(_), None) => -1,
+                    (None, Some(_)) => 1,
+                    (None, None) => dir,
+                };
+            }
+            let jump_for_ledge = if needs_climb && !overhead_here && !ceiling_here {
+                overhead_ahead
+                    || if wp.require_grounded_y.is_some() {
+                        dist_x > wp.half_width + 2.0 && dist_x < wp.half_width + 30.0
+                    } else {
+                        dist_x < 40.0
+                    }
+            } else {
+                false
+            };
+            (dir, jump_for_ledge, needs_climb)
+        } else {
+            (1_i32, false, false)
+        };
+
         let col_ahead = (cur_col + move_dir).max(0) as usize;
         let col_far = (cur_col + move_dir * 2).max(0) as usize;
         let body_row = ground_row.saturating_sub(1);
@@ -2410,10 +2471,17 @@ impl NesGameAdapter for SmbAdapter {
             && (matches!(tile_ahead, SmbTileKind::Solid | SmbTileKind::Spring)
                 || matches!(tile_far, SmbTileKind::Solid | SmbTileKind::Spring));
         let pit_ahead = move_dir != 0
+            && ground_row >= SMB_GRID_ROWS - 2
             && ground_row < SMB_GRID_ROWS
             && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 1))
                 == SmbTileKind::Empty
             && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 2))
+                == SmbTileKind::Empty;
+        let edge_col = ((pos.x + move_dir as f32 * 6.0).max(0.0) as usize) / 16;
+        let ledge_edge_ahead = move_dir != 0
+            && needs_climb_higher
+            && ground_row < SMB_GRID_ROWS
+            && classify_metatile(Self::block_buffer_tile(ram, edge_col, ground_row))
                 == SmbTileKind::Empty;
 
         let mut enemy_ahead = false;
@@ -2433,9 +2501,8 @@ impl NesGameAdapter for SmbAdapter {
             }
         }
 
-        let grounded = ram[ADDR_FLOAT_STATE] == 0;
         let jump = if grounded {
-            wall_ahead || pit_ahead || enemy_ahead || want_climb
+            wall_ahead || pit_ahead || ledge_edge_ahead || enemy_ahead || want_climb
         } else {
             // Hold jump while rising to clear taller pipes and pits.
             (ram[ADDR_PLAYER_VY] as i8) < 0
@@ -2443,7 +2510,7 @@ impl NesGameAdapter for SmbAdapter {
         CreatureAction::Creature(CreatureControls {
             move_milli: (move_dir * 1000) as i16,
             jump,
-            run: true,
+            run: !(needs_climb_higher && ground_row >= 10),
             dive: false,
         })
     }
