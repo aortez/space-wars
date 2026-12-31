@@ -33,11 +33,11 @@ pub(crate) mod gym;
 mod snapshot;
 
 pub use snapshot::{
-    SMB_BODY_LENGTH_PX, SMB_GRID_COLS, SMB_GRID_ROWS, SMB_GRID_TOP_Y, SMB_MAX_HAZARDS,
-    SMB_MAX_MOVING_SOLIDS, SMB_MAX_POWERUPS, SMB_MAX_SPRINGS, SMB_MAX_VISIBLE_COLS, SMB_SCREEN_H,
-    SMB_TILE_PX, SmbHazardSnapshot, SmbPlayerForm, SmbPlayerSnapshot, SmbPowerupSnapshot,
-    SmbTileKind, SmbWorldSnapshot, classify_metatile, encode_world_snapshot_into,
-    screen_to_world_y,
+    SMB_BODY_LENGTH_PX, SMB_GRID_COLS, SMB_GRID_ROWS, SMB_GRID_TOP_Y, SMB_MAX_EXTRA_SPRINGS,
+    SMB_MAX_HAZARDS, SMB_MAX_MOVING_SOLIDS, SMB_MAX_POWERUPS, SMB_MAX_SPRINGS,
+    SMB_MAX_VISIBLE_COLS, SMB_SCREEN_H, SMB_TILE_PX, SmbHazardSnapshot, SmbPlayerForm,
+    SmbPlayerSnapshot, SmbPowerupSnapshot, SmbTileKind, SmbWorldSnapshot, classify_metatile,
+    encode_world_snapshot_into, screen_to_world_y,
 };
 
 use super::{NesGameAdapter, polar::SolidBox};

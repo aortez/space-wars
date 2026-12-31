@@ -28,8 +28,11 @@ pub const SMB_MAX_MOVING_SOLIDS: usize = 12;
 pub const SMB_MAX_HAZARDS: usize = 48;
 /// Stack capacity for active collectible power-ups per frame.
 pub const SMB_MAX_POWERUPS: usize = 4;
-/// Stack capacity for dynamic jumpspring landmarks (`0x32`) per frame.
+/// Stack capacity for emitted deduplicated jumpspring landmarks per frame.
 pub const SMB_MAX_SPRINGS: usize = 4;
+/// Stack capacity for raw dynamic jumpspring candidates (`0x32` across SMB1's 5 enemy slots)
+/// before deduplication against static `$67` tiles.
+pub const SMB_MAX_EXTRA_SPRINGS: usize = 5;
 
 /// SMB1 ROM `$DF96` feet-solidity upper bounds indexed by `metatile >> 6`.
 const FEET_SOLID_BOUNDS: [u8; 4] = [0x24, 0x6d, 0x8a, 0xc6];
@@ -213,9 +216,10 @@ pub struct SmbWorldSnapshot {
     pub hazards_len: usize,
     pub powerups: [SmbPowerupSnapshot; SMB_MAX_POWERUPS],
     pub powerups_len: usize,
-    /// Dynamic jumpspring positions (e.g. compressing `$32`), deduplicated against
-    /// static `$67` tiles during encoding.
-    pub extra_springs: [Vec2; SMB_MAX_SPRINGS],
+    /// Dynamic jumpspring candidates (e.g. compressing `$32` across SMB1's 5 enemy
+    /// slots), deduplicated against static `$67` tiles into at most [`SMB_MAX_SPRINGS`]
+    /// emitted landmarks during encoding.
+    pub extra_springs: [Vec2; SMB_MAX_EXTRA_SPRINGS],
     pub extra_springs_len: usize,
     /// Optional explicit 2D waypoint in local world Y-up pixels (procedural gym or
     /// synthetic simulator objective). Overrides metatile flagpole/axe/exit-pipe
@@ -236,7 +240,7 @@ impl SmbWorldSnapshot {
             hazards_len: 0,
             powerups: [SmbPowerupSnapshot::ZERO; SMB_MAX_POWERUPS],
             powerups_len: 0,
-            extra_springs: [Vec2::ZERO; SMB_MAX_SPRINGS],
+            extra_springs: [Vec2::ZERO; SMB_MAX_EXTRA_SPRINGS],
             extra_springs_len: 0,
             waypoint: None,
         }
@@ -275,7 +279,7 @@ impl SmbWorldSnapshot {
 
     #[inline]
     pub fn push_extra_spring(&mut self, pos: Vec2) {
-        if self.extra_springs_len < SMB_MAX_SPRINGS {
+        if self.extra_springs_len < SMB_MAX_EXTRA_SPRINGS {
             self.extra_springs[self.extra_springs_len] = pos;
             self.extra_springs_len += 1;
         }
@@ -298,17 +302,33 @@ impl SmbWorldSnapshot {
 
     #[inline]
     pub fn extra_springs(&self) -> &[Vec2] {
-        &self.extra_springs[..self.extra_springs_len.min(SMB_MAX_SPRINGS)]
+        &self.extra_springs[..self.extra_springs_len.min(SMB_MAX_EXTRA_SPRINGS)]
     }
 }
 
 /// Projects a simulator-agnostic [`SmbWorldSnapshot`] into the exact `creature_polar_v2`
 /// [`CreatureObservation`] tensor consumed by `C3Genome`.
+///
+/// Every entry in [`SmbWorldSnapshot::moving_solids`] must have finite coordinates and
+/// ordered bounds (`min_x <= max_x`, `min_y <= max_y`); invalid boxes return `Err`.
 pub fn encode_world_snapshot_into(
     snapshot: &SmbWorldSnapshot,
     prev_controls: CreatureControls,
     out: &mut CreatureObservation,
 ) -> Result<(), &'static str> {
+    for solid in snapshot.moving_solids() {
+        if !solid.min_x.is_finite()
+            || !solid.max_x.is_finite()
+            || !solid.min_y.is_finite()
+            || !solid.max_y.is_finite()
+            || !solid.vx.is_finite()
+            || !solid.vy.is_finite()
+            || solid.min_x > solid.max_x
+            || solid.min_y > solid.max_y
+        {
+            return Err("invalid SMB moving solid box");
+        }
+    }
     let visible_cols = snapshot.visible_cols.min(SMB_MAX_VISIBLE_COLS);
     let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
     let mut obj_buf = [NesObject {

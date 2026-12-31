@@ -2546,15 +2546,103 @@ fn smb_world_snapshot_matches_ram_encoder_bit_for_bit() {
         .unwrap();
     encode_world_snapshot_into(&manual, prev, &mut obs_snap).unwrap();
 
-    assert_eq!(obs_ram.self_goal, obs_snap.self_goal);
-    assert_eq!(obs_ram.geometry.cells, obs_snap.geometry.cells);
+    // Bitwise (`f32::to_bits`) equality catches even `-0.0` vs `+0.0` sign drift.
+    let to_bits = |slice: &[f32]| -> Vec<u32> { slice.iter().map(|v| v.to_bits()).collect() };
+    assert_eq!(to_bits(&obs_ram.self_goal), to_bits(&obs_snap.self_goal));
     assert_eq!(
-        obs_ram.geometry.hazard_cells,
-        obs_snap.geometry.hazard_cells
+        obs_ram
+            .geometry
+            .cells
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        obs_snap
+            .geometry
+            .cells
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
     );
-    assert_eq!(obs_ram.geometry.rays, obs_snap.geometry.rays);
-    assert_eq!(obs_ram.geometry.nearest, obs_snap.geometry.nearest);
-    assert_eq!(obs_ram.objects, obs_snap.objects);
+    assert_eq!(
+        to_bits(&obs_ram.geometry.hazard_cells),
+        to_bits(&obs_snap.geometry.hazard_cells)
+    );
+    assert_eq!(
+        obs_ram
+            .geometry
+            .rays
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        obs_snap
+            .geometry
+            .rays
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        to_bits(&obs_ram.geometry.nearest),
+        to_bits(&obs_snap.geometry.nearest)
+    );
+    assert_eq!(
+        obs_ram
+            .objects
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        obs_snap
+            .objects
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    );
+
+    // Independent semantic assertions (guarding against regressions shared by both paths):
+    // Big Mario health = 0.85, height = 30/16, 1 ClockExit flagpole, 1 Goomba hazard,
+    // 1 Mushroom power-up, 1 deduplicated spring landmark, and 1 coin.
+    use engine_rapier::world::polar::policy::ObjectKind;
+    assert!((obs_snap.self_goal[17] - 0.85).abs() < 1e-4);
+    assert!((obs_snap.self_goal[21] - 30.0 / 16.0).abs() < 1e-4);
+    let active_objs: Vec<_> = obs_snap.objects.iter().filter(|o| o[0] > 0.5).collect();
+    assert_eq!(
+        active_objs
+            .iter()
+            .filter(|o| o[ObjectKind::ClockExit as usize] > 0.5)
+            .count(),
+        1,
+        "expected exactly 1 flagpole ClockExit object"
+    );
+    assert_eq!(
+        active_objs
+            .iter()
+            .filter(|o| o[ObjectKind::OtherSolid as usize] > 0.5)
+            .count(),
+        1,
+        "expected exactly 1 Goomba hazard object"
+    );
+    assert_eq!(
+        active_objs
+            .iter()
+            .filter(|o| o[ObjectKind::Planet as usize] > 0.5)
+            .count(),
+        1,
+        "expected exactly 1 mushroom power-up object"
+    );
+    assert_eq!(
+        active_objs
+            .iter()
+            .filter(|o| o[ObjectKind::ClockEntrance as usize] > 0.5)
+            .count(),
+        2,
+        "expected 1 deduplicated spring + 1 coin ClockEntrance objects"
+    );
 }
 
 #[test]
@@ -2638,6 +2726,111 @@ fn smb_world_snapshot_handles_waypoints_underwater_and_bounds_without_nes_ram() 
     assert!((obs_wf.self_goal[22] - 90.0 / speed_norm).abs() < 1e-4);
     assert!((obs_wf.self_goal[17] - 1.0).abs() < 1e-4); // Fire Mario health_fraction = 1.0
     assert!((obs_wf.self_goal[21] - 30.0 / SMB_BODY_LENGTH_PX).abs() < 1e-4); // Fire Mario height = 30 px
+
+    // 6. Invalid moving solids (inverted min_y > max_y or NaN) return Err instead of panicking.
+    use super::polar::SolidBox;
+    let mut inverted_solid = SmbWorldSnapshot::new(base_player, 16);
+    inverted_solid.push_moving_solid(SolidBox {
+        min_x: 32.0,
+        max_x: 64.0,
+        min_y: 64.0,
+        max_y: 48.0, // inverted!
+        vx: 0.0,
+        vy: 0.0,
+    });
+    assert!(
+        encode_world_snapshot_into(&inverted_solid, CreatureControls::default(), &mut obs).is_err()
+    );
+    let mut nan_solid = SmbWorldSnapshot::new(base_player, 16);
+    nan_solid.push_moving_solid(SolidBox {
+        min_x: f32::NAN,
+        max_x: 64.0,
+        min_y: 32.0,
+        max_y: 48.0,
+        vx: 0.0,
+        vy: 0.0,
+    });
+    assert!(encode_world_snapshot_into(&nan_solid, CreatureControls::default(), &mut obs).is_err());
+
+    // 7. Five-slot dynamic `$32` spring candidates with an early duplicate still emit all 4
+    // distinct springs (Codex B1 regression), while 5 distinct springs remain capped at 4.
+    let mut ram = [0_u8; 0x0800];
+    ram[0x00b5] = 1;
+    ram[0x0086] = 64;
+    ram[0x00ce] = 176;
+    for (i, x) in [32_u8, 32, 64, 96, 128].into_iter().enumerate() {
+        ram[0x000f + i] = 1;
+        ram[0x0016 + i] = 0x32;
+        ram[0x00b6 + i] = 1;
+        ram[0x0087 + i] = x;
+        ram[0x00cf + i] = 168;
+    }
+    let adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+    let mut obs_spr = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 0, CreatureControls::default(), &mut obs_spr)
+        .unwrap();
+    let entrance_col = ObjectKind::ClockEntrance as usize;
+    let spring_count = obs_spr
+        .objects
+        .iter()
+        .filter(|o| o[0] > 0.5 && o[entrance_col] > 0.5)
+        .count();
+    assert_eq!(
+        spring_count, 4,
+        "early duplicate $32 spring must not crowd out 4th distinct spring"
+    );
+    // All 5 distinct x positions still cap cleanly at SMB_MAX_SPRINGS = 4.
+    ram[0x0087 + 1] = 160;
+    adapter
+        .encode_ram_into(&ram, 0, CreatureControls::default(), &mut obs_spr)
+        .unwrap();
+    let capped_count = obs_spr
+        .objects
+        .iter()
+        .filter(|o| o[0] > 0.5 && o[entrance_col] > 0.5)
+        .count();
+    assert_eq!(capped_count, 4);
+
+    // 8. Capacity-plus-one pushes saturate cleanly without panic or overflow.
+    use super::smb::{
+        SMB_MAX_EXTRA_SPRINGS, SMB_MAX_HAZARDS, SMB_MAX_MOVING_SOLIDS, SMB_MAX_POWERUPS,
+        SmbHazardSnapshot, SmbPowerupSnapshot,
+    };
+    let mut cap_snap = SmbWorldSnapshot::new(base_player, 16);
+    for _ in 0..=SMB_MAX_HAZARDS {
+        cap_snap.push_hazard(SmbHazardSnapshot {
+            position: Vec2::new(100.0, 48.0),
+            velocity: Vec2::ZERO,
+            radius: 6.0,
+            hazard_radius: 8.0,
+        });
+    }
+    for _ in 0..=SMB_MAX_MOVING_SOLIDS {
+        cap_snap.push_moving_solid(SolidBox {
+            min_x: 32.0,
+            max_x: 64.0,
+            min_y: 32.0,
+            max_y: 44.0,
+            vx: 0.0,
+            vy: 0.0,
+        });
+    }
+    for _ in 0..=SMB_MAX_POWERUPS {
+        cap_snap.push_powerup(SmbPowerupSnapshot {
+            position: Vec2::new(120.0, 48.0),
+            velocity: Vec2::ZERO,
+            radius: 8.0,
+        });
+    }
+    for _ in 0..=SMB_MAX_EXTRA_SPRINGS {
+        cap_snap.push_extra_spring(Vec2::new(80.0, 48.0));
+    }
+    assert_eq!(cap_snap.hazards().len(), SMB_MAX_HAZARDS);
+    assert_eq!(cap_snap.moving_solids().len(), SMB_MAX_MOVING_SOLIDS);
+    assert_eq!(cap_snap.powerups().len(), SMB_MAX_POWERUPS);
+    assert_eq!(cap_snap.extra_springs().len(), SMB_MAX_EXTRA_SPRINGS);
+    assert!(encode_world_snapshot_into(&cap_snap, CreatureControls::default(), &mut obs).is_ok());
 }
 
 #[test]
