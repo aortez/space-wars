@@ -4351,10 +4351,15 @@ fn run_auto_analyze(root: &Path, run_dir: &Path, item: &QueueItem) -> Option<Str
         return None;
     }
     let pool = EpisodePool::new(WorkerConfig::default()).ok();
+    let cases_per_pattern = if item.task == Some(engine_common::CreatureTask::NesSmbGym) {
+        8
+    } else {
+        4
+    };
     let config = AnalysisConfig {
         suite: AnalysisSuite::Auto,
         seed: 1,
-        cases_per_pattern: 4,
+        cases_per_pattern,
         population_sample: 12,
         archive_points: 4,
         untrained_count: 3,

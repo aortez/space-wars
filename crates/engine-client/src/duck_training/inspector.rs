@@ -182,7 +182,13 @@ impl ChallengeState {
             .name("duck-challenge-finder".into())
             .spawn(move || {
                 let pattern = worker_key.pattern;
-                let pairs = creature_task::qualification_cases(pattern.task(), 1, 4, &[pattern]);
+                let count = if pattern.task() == engine_common::CreatureTask::NesSmbGym {
+                    8
+                } else {
+                    4
+                };
+                let pairs =
+                    creature_task::qualification_cases(pattern.task(), 1, count, &[pattern]);
                 let mut hardest: Option<(u64, CreatureCase)> = None;
                 for case in pairs.into_iter().flatten() {
                     if worker_cancel.load(Ordering::Relaxed) {

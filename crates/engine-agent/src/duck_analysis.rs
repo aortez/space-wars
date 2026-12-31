@@ -69,7 +69,7 @@ pub enum AnalysisSuite {
     NesFalling,
     /// Evaluate all ten NES Super Mario Bros. curriculum tiers (`smb-1-1..smb-full-game`).
     NesSmb,
-    /// Evaluate all three procedural NES Super Mario Bros. Gym tiers (`smb-gym-basics..smb-gym-real`).
+    /// Evaluate all four procedural NES Super Mario Bros. Gym tiers (`smb-gym-rooms..smb-gym-real`).
     NesSmbGym,
     /// Evaluate all ten NES Contra curriculum tiers (`contra-1..contra-full-game`).
     NesContra,

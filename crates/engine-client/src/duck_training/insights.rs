@@ -795,7 +795,11 @@ fn analysis_config(suite: AnalysisSuite) -> AnalysisConfig {
         AnalysisConfig {
             suite,
             seed: 1,
-            cases_per_pattern: 4,
+            cases_per_pattern: if suite == AnalysisSuite::NesSmbGym {
+                8
+            } else {
+                4
+            },
             population_sample: 12,
             archive_points: 5,
             untrained_count: 4,
