@@ -6,9 +6,13 @@ use crate::network_policy::{Activity, Clock};
 use crate::network_reconnect::Wifi;
 use crate::network_service::{NetworkServer, SOCKET_PATH, STATE_DIRECTORY};
 use crate::network_watch::Watch;
+use crate::network_wireguard::{
+    RecoveryAction, WireGuardBackend, WireGuardProbe, WireGuardRefresh,
+};
 use crate::{Error, Result, linux, network_radio, network_sessions};
 use engine_ota::install_lock::InstallLock;
 use std::fs;
+use std::net::SocketAddr;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -212,6 +216,38 @@ impl Backend for Native {
         profile: &str,
     ) -> Result<WriteResult> {
         network_radio::activate(expected, wifi, profile)
+    }
+
+    fn wireguard_backend(&self) -> Option<Box<dyn WireGuardBackend>> {
+        Some(Box::new(NativeWireGuard))
+    }
+}
+
+struct NativeWireGuard;
+
+impl WireGuardBackend for NativeWireGuard {
+    fn clock(&mut self) -> Result<Clock> {
+        Ok(Clock {
+            boot_id: linux::boot_id()?,
+            ms: linux::clock_reading()?.boottime_us / 1000,
+        })
+    }
+
+    fn observe(&mut self) -> Result<WireGuardProbe> {
+        network_observation::wireguard()
+    }
+
+    fn resolve(&mut self, endpoint: &str) -> Option<Vec<SocketAddr>> {
+        network_radio::resolve_wireguard_endpoint(endpoint)
+    }
+
+    fn refresh(
+        &mut self,
+        expected: &Observation,
+        action: &RecoveryAction,
+        resolved: &[SocketAddr],
+    ) -> Result<WireGuardRefresh> {
+        network_radio::refresh_wireguard(expected, action, resolved)
     }
 }
 

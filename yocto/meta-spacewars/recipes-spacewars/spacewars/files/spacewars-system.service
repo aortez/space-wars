@@ -28,9 +28,11 @@ PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-# Native install flushes a validated inactive block partition and logind requires
-# CAP_SYS_ADMIN for its fixed trial reboot parameter. No mounts are permitted.
-CapabilityBoundingSet=CAP_SYS_TIME CAP_SYS_ADMIN
+# Native install flushes a validated inactive block partition, logind requires
+# CAP_SYS_ADMIN for its fixed trial reboot parameter, and WireGuard handshake
+# inspection reads kernel Generic Netlink via CAP_NET_ADMIN (#1281). No mounts
+# are permitted.
+CapabilityBoundingSet=CAP_SYS_TIME CAP_SYS_ADMIN CAP_NET_ADMIN
 RestrictNamespaces=yes
 SystemCallFilter=~@mount
 DevicePolicy=closed
@@ -39,7 +41,7 @@ DevicePolicy=closed
 DeviceAllow=block-sd rw
 DeviceAllow=block-mmc rw
 DeviceAllow=/dev/rtc0 rw
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes

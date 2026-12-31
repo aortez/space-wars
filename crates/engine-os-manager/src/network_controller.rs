@@ -7,6 +7,7 @@ use crate::network_policy::{
 };
 use crate::network_radio_state::{Pending, Phase, RadioState, Witness};
 use crate::network_reconnect::{Reconnect, Wifi};
+use crate::network_wireguard::WireGuardBackend;
 use crate::{Error, Result};
 use serde::Serialize;
 use std::path::Path;
@@ -77,6 +78,10 @@ pub trait Backend {
         _profile: &str,
     ) -> Result<WriteResult> {
         Ok(WriteResult::NotSubmitted)
+    }
+    /// Optional off-coordinator WireGuard supervision backend (#1281).
+    fn wireguard_backend(&self) -> Option<Box<dyn WireGuardBackend>> {
+        None
     }
 }
 
@@ -197,6 +202,10 @@ impl<B: Backend> Controller<B> {
 
     pub(crate) fn access(&self) -> crate::network_access::Access {
         self.access.clone()
+    }
+
+    pub(crate) fn wireguard_backend(&self) -> Option<Box<dyn WireGuardBackend>> {
+        self.backend.wireguard_backend()
     }
 
     pub(crate) fn ssh_blocked(&self) -> bool {
@@ -708,6 +717,29 @@ fn may_reconnect(status: &Status) -> bool {
         .iter()
         .any(|hold| hold.kind == HoldKind::Setup && hold.expires_in_ms > 0);
     radio && settled && !setup
+}
+
+/// Primary networking is up and settled, and Settings → Network isn't in use.
+pub(crate) fn may_recover_wireguard(status: &Status) -> bool {
+    let link = status.actual.as_ref().is_some_and(|radio| {
+        radio.networking_enabled
+            && !radio.startup
+            && radio.checkpoint_count == 0
+            && ((radio.wireless_available && radio.wireless_enabled && !status.owned_off)
+                || radio.ethernet_available)
+    });
+    let settled = status.pending.is_none()
+        && match (status.suspended, status.deferred) {
+            (None, None) => true,
+            (Some(suspension), Some(Deferred::Suspended)) => suspension.observed(),
+            _ => false,
+        };
+    let setup = status
+        .policy
+        .holds
+        .iter()
+        .any(|hold| hold.kind == HoldKind::Setup && hold.expires_in_ms > 0);
+    link && settled && !setup
 }
 
 fn any_network(kind: HoldKind) -> bool {
