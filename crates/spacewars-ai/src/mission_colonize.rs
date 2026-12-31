@@ -122,9 +122,9 @@ fn colonize_candidate_for(
             return false;
         }
         match doctrine {
-            PlanetaryDoctrine::Rusher => true,
-            PlanetaryDoctrine::Balanced => !guarded || !raid_on_cooldown,
-            PlanetaryDoctrine::Fortifier => !guarded,
+            PlanetaryDoctrine::Rusher => !raid_on_cooldown,
+            PlanetaryDoctrine::Balanced => !raid_on_cooldown,
+            PlanetaryDoctrine::Fortifier => !guarded && !raid_on_cooldown,
         }
     }) {
         return None;
@@ -191,7 +191,7 @@ impl MaterialMissionPilot {
                 let opp = colonize_candidate_for(
                     o,
                     self.planetary_doctrine,
-                    p.tick < self.next_raid_tick,
+                    p.tick < self.next_raid_tick || !self.has_ready_pre_launch_raid(o),
                 )?;
                 let sortie = ColonizeSortie {
                     planet: opp.planet,

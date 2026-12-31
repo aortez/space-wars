@@ -11,7 +11,7 @@ use crate::{
 use engine_common::CombatBreakSettings;
 use engine_core::Vec2;
 use scenario_spacewars::{
-    PlayerId, ShipForm,
+    MAX_SPACEWARS_SEATS, PlayerId, ShipForm,
     surface_sortie::{
         PilotLocation, SurfaceSortieAction,
         landing_objective::ObjectivePlanning,
@@ -395,6 +395,11 @@ pub struct MaterialMissionPilot {
     /// The first tick after a raid given up or completed that the pilot may
     /// start another orbital raid.
     next_raid_tick: u64,
+    /// Completed raid attempts and per-target-seat next eligible raid ticks so
+    /// orbital bots fly decisive opening rush strikes, then pivot into planet
+    /// capture and match closure instead of looping on one launch pad forever.
+    raid_site_attempts: [u8; MAX_SPACEWARS_SEATS],
+    raid_site_next_tick: [u64; MAX_SPACEWARS_SEATS],
     /// The first tick after a field-repair sortie aborted that the pilot may
     /// start another repair retreat.
     next_repair_tick: u64,
@@ -516,6 +521,8 @@ impl MaterialMissionPilot {
             pod_departure_retry_tick: 0,
             next_assault_tick: 0,
             next_raid_tick: 0,
+            raid_site_attempts: [0; MAX_SPACEWARS_SEATS],
+            raid_site_next_tick: [0; MAX_SPACEWARS_SEATS],
             next_repair_tick: 0,
             next_colonize_tick: 0,
             leaving: None,

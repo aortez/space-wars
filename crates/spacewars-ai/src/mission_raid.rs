@@ -85,6 +85,20 @@ const FORTIFIER_MIN_RAID_HULL: f32 = 55.0;
 const FORTIFIER_FLAK_RAID_MIN_HULL: f32 = 78.0;
 const FORTIFIER_RAID_RETRY_TICKS: u64 = 50 * 60;
 const BALANCED_DISTANT_FLAK_RANGE: f32 = 350.0;
+/// Short global breather after a clean non-flak raid completion so a healthy
+/// orbital bot can sweep a second unguarded rival site without immediately
+/// re-entering the same pad.
+const CLEAN_RAID_BREATHER_TICKS: u64 = 15 * 60;
+/// Escalating per-target-seat raid cooldowns so orbital bots have a full
+/// 45–60 s window to complete interplanetary planet-capture sorties between
+/// repeat strikes on the same launch complex.
+const SITE_RAID_COOLDOWN_1: u64 = 95 * 60;
+const SITE_RAID_COOLDOWN_2: u64 = 165 * 60;
+const SITE_RAID_COOLDOWN_3: u64 = 240 * 60;
+/// Distance from a selected capture target planet inside which a bot that has
+/// already flown an opening raid finishes its landing instead of aborting
+/// final approach to start another raid.
+const COMMIT_CAPTURE_APPROACH_MARGIN: f32 = 260.0;
 
 fn raid_thresholds(doctrine: PlanetaryDoctrine) -> (f32, f32, u64) {
     match doctrine {
@@ -111,6 +125,20 @@ fn nearest_unclaimed_neutral_distance(o: &MissionObservationV1) -> Option<f32> {
         })
         .map(|planet| planet.motion.position.distance_to(ship))
         .min_by(f32::total_cmp)
+}
+
+/// Whether at least one non-owned undefended planet is open for a clean
+/// capture sortie (multi-seat ally holdings are already projected onto
+/// `owner` before `MaterialMissionPilot` observes `o`).
+fn has_captureable_planet(o: &MissionObservationV1) -> bool {
+    let owner = o.local.combat.recovery.flight.pilot.owner;
+    o.planets.iter().any(|planet| {
+        planet
+            .claim
+            .as_ref()
+            .is_some_and(|c| c.owner != Some(owner) && c.opposition.pilots == 0)
+            && !defended(planet)
+    })
 }
 
 /// Active priority target within a rival Planetary Start launch complex.
@@ -214,13 +242,29 @@ fn raid_priority(site: &MissionLaunchSite, aim: RaidAim) -> u8 {
     }
 }
 
+#[cfg(test)]
 fn raid_target(
     o: &MissionObservationV1,
     doctrine: PlanetaryDoctrine,
 ) -> Option<(&MissionLaunchSite, RaidAim)> {
+    raid_target_with_history(
+        o,
+        doctrine,
+        &[0; MAX_SPACEWARS_SEATS],
+        &[0; MAX_SPACEWARS_SEATS],
+    )
+}
+
+fn raid_target_with_history<'a>(
+    o: &'a MissionObservationV1,
+    doctrine: PlanetaryDoctrine,
+    site_attempts: &[u8; MAX_SPACEWARS_SEATS],
+    site_next_tick: &[u64; MAX_SPACEWARS_SEATS],
+) -> Option<(&'a MissionLaunchSite, RaidAim)> {
     let p = &o.local.combat.recovery.flight.pilot;
     let ship = p.ship.position;
     let neutral_dist = nearest_unclaimed_neutral_distance(o);
+    let open_capture = has_captureable_planet(o);
     let fortifier_skip_flak = doctrine == PlanetaryDoctrine::Fortifier
         && (p.ship_health < FORTIFIER_FLAK_RAID_MIN_HULL
             || neutral_dist.is_some()
@@ -234,7 +278,23 @@ fn raid_target(
                         && (site.turret.is_some_and(|t| t.armed) || site.foundry_anchored)))
         })
         .filter_map(|site| {
+            let idx = site.owner.index();
+            if idx < MAX_SPACEWARS_SEATS && p.tick < site_next_tick[idx] {
+                return None;
+            }
             let aim = raid_aim_for(site)?;
+            let attempts = site_attempts.get(idx).copied().unwrap_or(0);
+            if open_capture {
+                let capped = match (doctrine, aim.kind == RaidTargetKind::Turret) {
+                    (PlanetaryDoctrine::Fortifier, _) => attempts >= 1,
+                    (PlanetaryDoctrine::Balanced, _) => attempts >= 1,
+                    (PlanetaryDoctrine::Rusher, true) => attempts >= 1,
+                    (PlanetaryDoctrine::Rusher, false) => attempts >= 2,
+                };
+                if capped {
+                    return None;
+                }
+            }
             if aim.kind == RaidTargetKind::Turret {
                 if fortifier_skip_flak {
                     return None;
@@ -264,14 +324,51 @@ fn raid_target(
         })
 }
 
-pub(super) fn raid_target_owner(
-    o: &MissionObservationV1,
-    doctrine: PlanetaryDoctrine,
-) -> Option<PlayerId> {
-    raid_target(o, doctrine).map(|(site, _)| site.owner)
-}
-
 impl MaterialMissionPilot {
+    fn raid_target_for_pilot<'a>(
+        &self,
+        o: &'a MissionObservationV1,
+    ) -> Option<(&'a MissionLaunchSite, RaidAim)> {
+        if self.telemetry.repair.is_some() {
+            return None;
+        }
+        // Once this pilot has already flown an opening raid, do not yank it off
+        // final approach to a capture target planet just to start a repeat raid.
+        if self.raid_site_attempts.iter().any(|&a| a > 0)
+            && let Some(target_planet) = self.telemetry.target
+            && let Some(planet) = o.planets.iter().find(|pl| pl.index == target_planet)
+        {
+            let ship = o.local.combat.recovery.flight.pilot.ship.position;
+            if ship.distance_to(planet.motion.position)
+                <= planet.radius + COMMIT_CAPTURE_APPROACH_MARGIN
+            {
+                return None;
+            }
+        }
+        raid_target_with_history(
+            o,
+            self.planetary_doctrine,
+            &self.raid_site_attempts,
+            &self.raid_site_next_tick,
+        )
+    }
+
+    /// Whether an eligible pre-launch hostile raid target is currently off
+    /// cooldown for this pilot (used by `mission_colonize` so bots on per-site
+    /// raid cooldown proceed with forward-outpost colonization cleanly).
+    pub(super) fn has_ready_pre_launch_raid(&self, o: &MissionObservationV1) -> bool {
+        let p = &o.local.combat.recovery.flight.pilot;
+        let (min_raid_hull, _, _) = raid_thresholds(self.planetary_doctrine);
+        if p.tick < self.next_raid_tick
+            || !p.ship_health.is_finite()
+            || p.ship_health < min_raid_hull
+        {
+            return false;
+        }
+        self.raid_target_for_pilot(o)
+            .is_some_and(|(site, _)| site.pre_launch)
+    }
+
     /// Owner of a hostile Planetary Start launch site this pilot is actively
     /// raiding (or eligible to start raiding on this tick), so `keep_out`
     /// hands turret suppression to `mission_raid` rather than fleeing first.
@@ -293,7 +390,7 @@ impl MaterialMissionPilot {
         {
             return None;
         }
-        raid_target_owner(o, self.planetary_doctrine)
+        self.raid_target_for_pilot(o).map(|(site, _)| site.owner)
     }
 
     /// Flies an orbital raid against a hostile Planetary Start launch site
@@ -324,7 +421,7 @@ impl MaterialMissionPilot {
                 if !start || p.tick < self.next_raid_tick || p.ship_health < min_raid_hull {
                     return None;
                 }
-                let (site, aim) = raid_target(o, self.planetary_doctrine)?;
+                let (site, aim) = self.raid_target_for_pilot(o)?;
                 let raid = OrbitalRaid {
                     planet: site.planet,
                     target_owner: site.owner,
@@ -402,7 +499,32 @@ impl MaterialMissionPilot {
             self.planet_event(tick, Some(raid.planet), "raid_ended", Some(reason));
             if retry_later {
                 let (_, _, retry_ticks) = raid_thresholds(self.planetary_doctrine);
-                self.next_raid_tick = tick + retry_ticks;
+                let global_cd = if matches!(
+                    reason,
+                    "launch site crippled" | "raid budget elapsed" | "launch site stayed hidden"
+                ) && self.planetary_doctrine != PlanetaryDoctrine::Fortifier
+                {
+                    CLEAN_RAID_BREATHER_TICKS
+                } else {
+                    retry_ticks
+                };
+                self.next_raid_tick = self.next_raid_tick.max(tick + global_cd);
+                let pressed_site = raid.holding
+                    || raid.cannon_shots > 0
+                    || reason == "launch site crippled"
+                    || tick.saturating_sub(raid.started_tick) >= 15 * 60;
+                let idx = raid.target_owner.index();
+                if pressed_site && idx < MAX_SPACEWARS_SEATS {
+                    let attempts = self.raid_site_attempts[idx].saturating_add(1);
+                    self.raid_site_attempts[idx] = attempts;
+                    let site_cd = match attempts {
+                        1 => SITE_RAID_COOLDOWN_1,
+                        2 => SITE_RAID_COOLDOWN_2,
+                        _ => SITE_RAID_COOLDOWN_3,
+                    };
+                    self.raid_site_next_tick[idx] =
+                        self.raid_site_next_tick[idx].max(tick + site_cd);
+                }
             }
         }
     }
