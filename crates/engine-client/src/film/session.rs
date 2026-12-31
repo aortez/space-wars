@@ -3697,4 +3697,189 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn stage_session_co_stages_directs_bookmarks_and_rewinds_spider_duck_and_crow() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Spider Duck Crow Lab","scenario":"clock","seed":42,"width":640,"height":360,"title_card_seconds":0.0,"clock":{"time":"12:34:00","lamps":"lively"}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+
+        // Co-stage Spider, Duck, and a 2-Crow flock in one cue.
+        let (trig, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"trigger","event":"spider"},
+                    {"type":"trigger","event":"duck","flat_stage":true,"entry_side":"left"},
+                    {"type":"trigger","event":"crow","crow_count":2}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(trig.ok, "{:?}", trig.error);
+
+        let (ready, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":2.0}"#).unwrap(),
+        );
+        assert!(ready.ok, "{ready:?}");
+        let actors = &ready.scene.as_ref().unwrap().actors;
+        let spider = actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("clock.spider present");
+        assert_eq!(spider.kind, spacewars_control::SceneActorKind::Spider);
+        assert!(actors.iter().any(|a| a.id == "clock.duck"));
+        assert!(actors.iter().any(|a| a.id == "clock.crow:0"));
+        let bookmarked_pos = spider.pos;
+        let bookmarked_tick = ready.sim_tick;
+
+        // Save a time-travel bookmark with all three actors live.
+        let (bm, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"all_three_live"}"#)
+                .unwrap(),
+        );
+        assert!(bm.ok, "{:?}", bm.error);
+
+        // Take 1: Direct spider to digit(2), aim spotlight & crow & duck & camera at
+        // actor(clock.spider), give spider dialogue, and capture a 4-panel contact strip.
+        let (take1, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.spider","goal":{"directive":"go_to","target":"digit(2)","ttl_ms":20000},"save_lease_as":"spider_d2"},
+                    {"type":"direct","actor":"clock.lamp:left","goal":{"directive":"follow","target":"actor(clock.spider)","narrow":0.85,"brightness":1.1,"ttl_ms":20000},"save_lease_as":"lamp_spider"},
+                    {"type":"direct","actor":"clock.crow:0","goal":{"directive":"perch","target":"digit(1)","face":"actor(clock.spider)","ttl_ms":20000},"save_lease_as":"crow_watch"},
+                    {"type":"direct","actor":"clock.duck","goal":{"directive":"follow","target":"actor(clock.spider)","stand_off":4.0,"ttl_ms":20000},"save_lease_as":"duck_follow"},
+                    {"type":"camera","mode":"follow","target":"actor(clock.spider)","zoom":1.6,"ease_seconds":0.2},
+                    {"type":"say","actor":"clock.spider","text":"Drop in anytime!","ttl_ms":2000,"wait":false},
+                    {"type":"hold","seconds":1.0}
+                ],"snapshot_strip":4}"#,
+            )
+            .unwrap(),
+        );
+        assert!(take1.ok, "{:?}", take1.error);
+        assert!(take1.snapshot_path.is_some());
+        for lease_name in ["spider_d2", "lamp_spider", "crow_watch", "duck_follow"] {
+            let status = take1
+                .leases
+                .get(lease_name)
+                .and_then(|l| l.status.as_deref());
+            assert!(
+                matches!(status, Some("active" | "arrived")),
+                "lease {lease_name} should stay active/arrived, got {status:?}"
+            );
+        }
+        let spider_take1 = take1
+            .scene
+            .as_ref()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("clock.spider after take 1");
+        assert_eq!(spider_take1.saying.as_deref(), Some("Drop in anytime!"));
+
+        // Rewind deterministically to the bookmark and verify exact tick & spider pose.
+        let (rewound, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"rewind","to_bookmark":"all_three_live"}"#,
+            )
+            .unwrap(),
+        );
+        assert!(rewound.ok, "{:?}", rewound.error);
+        assert_eq!(rewound.sim_tick, bookmarked_tick);
+        let spider_rewound = rewound
+            .scene
+            .as_ref()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("clock.spider restored after rewind");
+        assert_eq!(spider_rewound.pos, bookmarked_pos);
+
+        // Take 2: From the exact same bookmark, direct spider to exit on cue,
+        // bookmark mid-directive, run to terminal departure, then rewind to the
+        // active-directive bookmark and assert exact replay of scene, leases,
+        // and departure tick.
+        let (exit_cue, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[
+                    {"type":"direct","actor":"clock.spider","goal":{"directive":"exit","ttl_ms":30000},"save_lease_as":"spider_exit"}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(exit_cue.ok, "{:?}", exit_cue.error);
+        let (mid_exit, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":45}"#).unwrap(),
+        );
+        assert!(mid_exit.ok, "{:?}", mid_exit.error);
+        let (mid_bm, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"mid_spider_exit"}"#)
+                .unwrap(),
+        );
+        assert!(mid_bm.ok, "{:?}", mid_bm.error);
+        let (departed_1, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"all":[{"actor_absent":"clock.spider"},{"lease_ref":"spider_exit","lease_status":"arrived"}]},"timeout_seconds":25.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(
+            departed_1.ok && departed_1.condition_matched == Some(true),
+            "spider exit lease should reach terminal arrived upon hatch departure: {departed_1:?}"
+        );
+
+        let (rewound_mid, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"rewind","to_bookmark":"mid_spider_exit"}"#,
+            )
+            .unwrap(),
+        );
+        assert!(rewound_mid.ok, "{:?}", rewound_mid.error);
+        assert_eq!(rewound_mid.sim_tick, mid_exit.sim_tick);
+        let (departed_2, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"all":[{"actor_absent":"clock.spider"},{"lease_ref":"spider_exit","lease_status":"arrived"}]},"timeout_seconds":25.0}"#,
+            )
+            .unwrap(),
+        );
+        assert!(
+            departed_2.ok && departed_2.condition_matched == Some(true),
+            "replayed spider exit should match: {departed_2:?}"
+        );
+        assert_eq!(departed_2.sim_tick, departed_1.sim_tick);
+        assert_eq!(departed_2.leases, departed_1.leases);
+        assert_eq!(
+            serde_json::to_value(&departed_2.scene).unwrap(),
+            serde_json::to_value(&departed_1.scene).unwrap(),
+            "active-directive rewind replay should reproduce exact scene & completed leases"
+        );
+
+        // B6 protocol check: triggering a fresh spider after visit 1 exited must
+        // NOT satisfy a live status-only wait against the new spider.
+        let (fresh_spider, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[{"type":"trigger","event":"spider"}]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(fresh_spider.ok, "{:?}", fresh_spider.error);
+        let (live_wait, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"step","until":{"actor":"clock.spider","lease_status":"arrived"},"timeout_seconds":0.2}"#,
+            )
+            .unwrap(),
+        );
+        assert!(live_wait.ok, "{:?}", live_wait.error);
+        assert_eq!(
+            live_wait.condition_matched,
+            Some(false),
+            "B6: historical completed Exit must not satisfy status-only wait on new spider"
+        );
+    }
 }

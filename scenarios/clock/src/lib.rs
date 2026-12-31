@@ -31,6 +31,7 @@ pub mod evergreen;
 pub use calendar::ClockDate;
 pub use crow::DirectedCrowEmote as ClockCrowEmote;
 pub use events::duck::{DuckDeparture, DuckTraveler, DuckVisitor};
+pub use spider::visit::DirectedSpiderGoal as ClockSpiderGoal;
 #[cfg(test)]
 mod digit_slide_tests;
 #[cfg(test)]
@@ -796,6 +797,10 @@ pub struct ClockState {
     // The brain of a spider admitted as a visit, which decides the spider's
     // intent each tick. A spider admitted for a test has none.
     spider_visit: Option<spider::visit::SpiderVisit>,
+    /// Physical departure flag `(visit_id, departed_cleanly)` recorded when the
+    /// most recent spider visit finishes, so directors distinguish physical exit
+    /// from timeout/cancellation.
+    last_spider_departure: Option<(u64, bool)>,
     spider_accounting: spider::SpiderAccounting,
     crow_visit: Option<crow::CrowVisit>,
     /// Physical departure flags `(visit_id, departed_per_member)` recorded when
@@ -2087,6 +2092,37 @@ impl ClockState {
         }
     }
 
+    /// Sets or clears a physical director goal on the live spider visit.
+    /// Returns `true` when an active spider visit accepted the command.
+    pub fn direct_spider(&mut self, goal: Option<ClockSpiderGoal>) -> bool {
+        let Some(visit) = self.spider_visit.as_mut() else {
+            return false;
+        };
+        visit.set_director_goal(goal);
+        true
+    }
+
+    /// Visit ID of the currently active spider visit, if any.
+    pub fn spider_visit_id(&self) -> Option<u64> {
+        self.spider_visit.as_ref().map(|visit| visit.visit_id())
+    }
+
+    /// True if spider visit `visit_id` physically exited cleanly through the
+    /// ceiling hatch (as opposed to expiring or being cancelled).
+    pub fn spider_departed_physically(&self, visit_id: u64) -> bool {
+        self.last_spider_departure == Some((visit_id, true))
+    }
+
+    /// Physical spider body radius in meters at the current Clock aspect ratio.
+    pub fn spider_body_radius(&self) -> f32 {
+        spider::SpiderFixture::radius(Layout::new(self.aspect_ratio()))
+    }
+
+    /// Center of the ceiling hatch where the spider enters and exits.
+    pub fn scene_spider_hatch_point(&self) -> engine_core::Vec2 {
+        engine_core::Vec2::new(0.0, Layout::new(self.aspect_ratio()).canopy_y)
+    }
+
     /// What the spider is asked to do on the next moving tick. False when
     /// there is no spider.
     pub fn set_spider_intent(&mut self, intent: engine_rapier::spider::SpiderIntent) -> bool {
@@ -2540,7 +2576,8 @@ impl ClockState {
         };
         spider.remove(&mut self.arena);
         self.spider_accounting.removed += 1;
-        if self.spider_visit.take().is_some() {
+        if let Some(visit) = self.spider_visit.take() {
+            self.last_spider_departure = Some((visit.visit_id(), false));
             self.schedule.retire(ClockEventKind::Spider);
         }
         self.sync_event_schedule();
@@ -2549,12 +2586,13 @@ impl ClockState {
 
     /// A resize ends the spider's stay, because its frame is the old view's.
     fn cancel_spider(&mut self) {
-        let visiting = self.spider_visit.take().is_some();
+        let visit = self.spider_visit.take();
         if let Some(spider) = self.spider.take() {
             spider.remove(&mut self.arena);
             self.spider_accounting.cancelled += 1;
         }
-        if visiting {
+        if let Some(visit) = visit {
+            self.last_spider_departure = Some((visit.visit_id(), false));
             self.schedule.retire(ClockEventKind::Spider);
         }
     }
@@ -2978,6 +3016,8 @@ impl ClockState {
         let Some(visit) = self.spider_visit.take() else {
             return;
         };
+        let departed_cleanly = !visit.failed_exit();
+        self.last_spider_departure = Some((visit.visit_id(), departed_cleanly));
         if visit.failed_exit() {
             self.spider_accounting.failed_exits += 1;
         } else {
@@ -5271,6 +5311,7 @@ impl Scenario for ClockScenario {
             new_year_celebrated_year: None,
             spider: None,
             spider_visit: None,
+            last_spider_departure: None,
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
             last_crow_departures: None,

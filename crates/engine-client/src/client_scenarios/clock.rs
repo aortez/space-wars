@@ -2113,6 +2113,13 @@ impl ClockClientScenario {
                 } else if let Some(rest) = actor.strip_prefix("clock.tank:") {
                     let slot: usize = rest.parse().ok()?;
                     self.state.tank_scene_pose(slot).map(|(p, _, _)| p)
+                } else if actor == "clock.spider" {
+                    self.state.spider_state().map(|s| {
+                        Vec2::new(
+                            s.position_milli[0] as f32 / 1000.0,
+                            s.position_milli[1] as f32 / 1000.0,
+                        )
+                    })
                 } else if actor == "clock.lamp:left" {
                     Some(self.state.scene_lamp_state(0).0)
                 } else if actor == "clock.lamp:right" {
@@ -2188,6 +2195,116 @@ impl ClockClientScenario {
             ))
         } else {
             Some(raw)
+        }
+    }
+
+    /// Resolves the physical world-space target (and optional digit slot) for a
+    /// Clock Spider lease, shared across immediate evaluation, 60 Hz execution,
+    /// and `scene state`.
+    fn resolve_effective_spider_target(
+        &self,
+        lease: &crate::director::ActiveLease,
+        spider_pos: Option<engine_core::Vec2>,
+    ) -> Option<(engine_core::Vec2, Option<u8>)> {
+        use spacewars_control::{DirectorDirective, DirectorTarget};
+        if lease.goal.directive == DirectorDirective::Exit
+            || matches!(lease.goal.target, DirectorTarget::Exit { .. })
+        {
+            return Some((self.state.scene_spider_hatch_point(), None));
+        }
+        let slot = match &lease.goal.target {
+            DirectorTarget::Digit { slot } => Some((*slot).min(3) as u8),
+            _ => None,
+        };
+        let require_perch_support = lease.goal.directive == DirectorDirective::Perch;
+        let raw = match &lease.goal.target {
+            DirectorTarget::Floor { x } => {
+                let ground_y = if require_perch_support {
+                    self.state.scene_ground_y_at(*x)?
+                } else {
+                    self.state.scene_navigation_ground_y_at(*x)?
+                };
+                // Offset by spider body radius so 2D distance checks align with
+                // the spider's resting body center on the floor.
+                engine_core::Vec2::new(*x, ground_y + self.state.spider_body_radius())
+            }
+            _ => self.resolve_clock_target(lease, false, None, require_perch_support)?,
+        };
+        let target = if lease.goal.directive == DirectorDirective::Follow {
+            let floor_y = self.state.scene_floor_y();
+            let digit_low_y = self
+                .state
+                .scene_digit_bounds()
+                .iter()
+                .map(|b| b[1])
+                .min_by(f32::total_cmp)
+                .unwrap_or(floor_y + 12.0);
+            if raw.y < digit_low_y - 2.0 {
+                let hover_y = (raw.y + lease.stand_off(5.0)).clamp(
+                    floor_y + 3.0 * self.state.spider_body_radius(),
+                    digit_low_y - 1.5,
+                );
+                engine_core::Vec2::new(raw.x, hover_y)
+            } else if let Some(pos) = spider_pos {
+                crate::director::standoff_point(pos, raw, lease.stand_off(3.0))
+            } else {
+                raw
+            }
+        } else {
+            raw
+        };
+        Some((target, slot))
+    }
+
+    fn spider_effective_arrival_radius(
+        lease: &crate::director::ActiveLease,
+        slot: Option<u8>,
+    ) -> f32 {
+        let default_r = if slot.is_some() { 4.5 } else { 3.0 };
+        lease.arrival_radius(default_r)
+    }
+
+    fn spider_directive_arrived(
+        &self,
+        lease: &crate::director::ActiveLease,
+        spider: &engine_common::ClockSpiderState,
+        goal_pos: engine_core::Vec2,
+        slot: Option<u8>,
+    ) -> bool {
+        use engine_common::{ClockSpiderHold, ClockSpiderPhase};
+        use spacewars_control::{DirectorDirective, DirectorEmote};
+        let pos = engine_core::Vec2::new(
+            spider.position_milli[0] as f32 / 1000.0,
+            spider.position_milli[1] as f32 / 1000.0,
+        );
+        match lease.goal.directive {
+            DirectorDirective::Hold => {
+                spider.support.is_some() || spider.line_length_milli.is_some()
+            }
+            DirectorDirective::Exit | DirectorDirective::Follow => false,
+            DirectorDirective::Emote => {
+                let dive = lease.goal.emote.unwrap_or(DirectorEmote::Dive) == DirectorEmote::Dive;
+                if dive {
+                    spider.phase == ClockSpiderPhase::Swinging
+                        && spider.support.is_none()
+                        && spider.line_length_milli.is_some()
+                } else {
+                    lease.emote_tick > 0
+                        && spider.support.is_some()
+                        && ((lease.emote_dispatched_mask & 1) != 0
+                            || (matches!(spider.support, Some(ClockSpiderHold::Frame { .. }))
+                                && lease.emote_tick >= 20))
+                }
+            }
+            DirectorDirective::Perch => {
+                spider.support.is_some()
+                    && (goal_pos - pos).length()
+                        <= Self::spider_effective_arrival_radius(lease, slot)
+            }
+            DirectorDirective::GoTo => {
+                (goal_pos - pos).length() <= Self::spider_effective_arrival_radius(lease, slot)
+            }
+            _ => false,
         }
     }
 
@@ -2267,6 +2384,8 @@ impl ClockClientScenario {
                         self.scripted_duck_lease_claimed = false;
                     }
                 }
+            } else if id == "clock.spider" {
+                self.state.direct_spider(None);
             } else if id == "clock.lamp:left" {
                 self.state.clear_lamp_director_look(0);
             } else if id == "clock.lamp:right" {
@@ -2484,6 +2603,95 @@ impl ClockClientScenario {
                     LeaseEvalStatus::Active
                 },
             );
+        } else if canonical_actor == "clock.spider" {
+            let Some(spider) = self.state.spider_state() else {
+                self.leases
+                    .set_status(canonical_actor, LeaseEvalStatus::Blocked);
+                return;
+            };
+            let pos = engine_core::Vec2::new(
+                spider.position_milli[0] as f32 / 1000.0,
+                spider.position_milli[1] as f32 / 1000.0,
+            );
+            if let Some(live) = self.leases.get_mut(canonical_actor) {
+                live.saw_actor_active = true;
+                live.visit_id = Some(spider.visit_id);
+                if lease.goal.directive == DirectorDirective::Emote
+                    && live.latched_self_pos.is_none()
+                {
+                    live.latched_self_pos = Some([pos.x, pos.y]);
+                }
+            }
+            let lease = self.leases.get(canonical_actor).cloned().unwrap_or(lease);
+            match lease.goal.directive {
+                DirectorDirective::Exit => {
+                    self.state
+                        .direct_spider(Some(scenario_clock::ClockSpiderGoal::Exit));
+                    self.leases
+                        .set_status(canonical_actor, LeaseEvalStatus::Active);
+                }
+                DirectorDirective::Hold => {
+                    self.state
+                        .direct_spider(Some(scenario_clock::ClockSpiderGoal::Hold));
+                    let arrived = self.spider_directive_arrived(&lease, &spider, pos, None);
+                    self.leases.set_status(
+                        canonical_actor,
+                        if arrived {
+                            LeaseEvalStatus::Arrived
+                        } else {
+                            LeaseEvalStatus::Active
+                        },
+                    );
+                }
+                DirectorDirective::Emote => {
+                    let dive = lease
+                        .goal
+                        .emote
+                        .unwrap_or(spacewars_control::DirectorEmote::Dive)
+                        == spacewars_control::DirectorEmote::Dive;
+                    self.state
+                        .direct_spider(Some(scenario_clock::ClockSpiderGoal::Emote { dive }));
+                    let arrived = self.spider_directive_arrived(&lease, &spider, pos, None);
+                    self.leases.set_status(
+                        canonical_actor,
+                        if arrived {
+                            LeaseEvalStatus::Arrived
+                        } else {
+                            LeaseEvalStatus::Active
+                        },
+                    );
+                }
+                DirectorDirective::GoTo | DirectorDirective::Perch | DirectorDirective::Follow => {
+                    let Some((goal_pos, slot)) =
+                        self.resolve_effective_spider_target(&lease, Some(pos))
+                    else {
+                        self.state
+                            .direct_spider(Some(scenario_clock::ClockSpiderGoal::Hold));
+                        self.leases
+                            .set_status(canonical_actor, LeaseEvalStatus::TargetLost);
+                        return;
+                    };
+                    let arrival_radius = Self::spider_effective_arrival_radius(&lease, slot);
+                    let require_support = lease.goal.directive == DirectorDirective::Perch;
+                    self.state
+                        .direct_spider(Some(scenario_clock::ClockSpiderGoal::MoveTo {
+                            target: goal_pos,
+                            slot,
+                            arrival_radius,
+                            require_support,
+                        }));
+                    let arrived = self.spider_directive_arrived(&lease, &spider, goal_pos, slot);
+                    self.leases.set_status(
+                        canonical_actor,
+                        if arrived {
+                            LeaseEvalStatus::Arrived
+                        } else {
+                            LeaseEvalStatus::Active
+                        },
+                    );
+                }
+                _ => {}
+            }
         } else if canonical_actor == "clock.lamp:left" || canonical_actor == "clock.lamp:right" {
             let lamp_idx = usize::from(canonical_actor == "clock.lamp:right");
             let Some(target) = self.resolve_clock_target(&lease, false, None, false) else {
@@ -3047,6 +3255,170 @@ impl ClockClientScenario {
             );
         }
 
+        // 2c. Spider (`clock.spider`): active lease > autonomous fallback.
+        if let Some(mut lease) = self
+            .leases
+            .get("clock.spider")
+            .filter(|l| l.is_executing())
+            .cloned()
+        {
+            if let Some(spider) = self.state.spider_state() {
+                if let Some(bound_id) = lease.visit_id
+                    && bound_id != spider.visit_id
+                {
+                    // The spider visit this lease was bound to ended or was
+                    // cancelled and replaced before a moving tick: finalize
+                    // the stale lease without driving the new visit.
+                    let sim_tick = self.state.simulation_tick();
+                    if lease.goal.directive == DirectorDirective::Exit && lease.saw_actor_active {
+                        let exited = self.state.spider_departed_physically(bound_id);
+                        let final_status = if exited {
+                            LeaseEvalStatus::Arrived
+                        } else {
+                            LeaseEvalStatus::Blocked
+                        };
+                        self.leases.set_status("clock.spider", final_status);
+                        self.leases
+                            .record_completed_lease("clock.spider", final_status, sim_tick);
+                    } else {
+                        self.leases
+                            .set_status("clock.spider", LeaseEvalStatus::Blocked);
+                        if let Some(live) = self.leases.get_mut("clock.spider") {
+                            live.terminal_failed = true;
+                        }
+                    }
+                    self.state.direct_spider(None);
+                } else {
+                    let pos = Vec2::new(
+                        spider.position_milli[0] as f32 / 1000.0,
+                        spider.position_milli[1] as f32 / 1000.0,
+                    );
+                    if let Some(live) = self.leases.get_mut("clock.spider") {
+                        live.saw_actor_active = true;
+                        live.visit_id.get_or_insert(spider.visit_id);
+                        if (lease.goal.target == DirectorTarget::SelfPos
+                            || lease.goal.directive == DirectorDirective::Emote)
+                            && live.latched_self_pos.is_none()
+                        {
+                            let p = [pos.x, pos.y];
+                            live.latched_self_pos = Some(p);
+                            lease.latched_self_pos = Some(p);
+                        }
+                        if lease.goal.directive == DirectorDirective::Emote {
+                            live.emote_tick = live.emote_tick.saturating_add(1);
+                            let spider_r = self.state.spider_body_radius();
+                            if spider.support.is_none()
+                                || live
+                                    .latched_self_pos
+                                    .is_some_and(|start| pos.y - start[1] >= 1.2 * spider_r)
+                            {
+                                live.emote_dispatched_mask |= 1;
+                            }
+                            lease.emote_tick = live.emote_tick;
+                            lease.emote_dispatched_mask = live.emote_dispatched_mask;
+                        }
+                    }
+                    match lease.goal.directive {
+                        DirectorDirective::Exit => {
+                            self.state
+                                .direct_spider(Some(scenario_clock::ClockSpiderGoal::Exit));
+                            self.leases
+                                .set_status("clock.spider", LeaseEvalStatus::Active);
+                        }
+                        DirectorDirective::Hold => {
+                            self.state
+                                .direct_spider(Some(scenario_clock::ClockSpiderGoal::Hold));
+                            let arrived = self.spider_directive_arrived(&lease, &spider, pos, None);
+                            self.leases.set_status(
+                                "clock.spider",
+                                if arrived {
+                                    LeaseEvalStatus::Arrived
+                                } else {
+                                    LeaseEvalStatus::Active
+                                },
+                            );
+                        }
+                        DirectorDirective::Emote => {
+                            let dive = lease
+                                .goal
+                                .emote
+                                .unwrap_or(spacewars_control::DirectorEmote::Dive)
+                                == spacewars_control::DirectorEmote::Dive;
+                            self.state.direct_spider(Some(
+                                scenario_clock::ClockSpiderGoal::Emote { dive },
+                            ));
+                            let arrived = self.spider_directive_arrived(&lease, &spider, pos, None);
+                            self.leases.set_status(
+                                "clock.spider",
+                                if arrived {
+                                    LeaseEvalStatus::Arrived
+                                } else {
+                                    LeaseEvalStatus::Active
+                                },
+                            );
+                        }
+                        DirectorDirective::GoTo
+                        | DirectorDirective::Perch
+                        | DirectorDirective::Follow => {
+                            if let Some((goal_pos, slot)) =
+                                self.resolve_effective_spider_target(&lease, Some(pos))
+                            {
+                                let arrival_radius =
+                                    Self::spider_effective_arrival_radius(&lease, slot);
+                                let require_support =
+                                    lease.goal.directive == DirectorDirective::Perch;
+                                self.state.direct_spider(Some(
+                                    scenario_clock::ClockSpiderGoal::MoveTo {
+                                        target: goal_pos,
+                                        slot,
+                                        arrival_radius,
+                                        require_support,
+                                    },
+                                ));
+                                let arrived =
+                                    self.spider_directive_arrived(&lease, &spider, goal_pos, slot);
+                                self.leases.set_status(
+                                    "clock.spider",
+                                    if arrived {
+                                        LeaseEvalStatus::Arrived
+                                    } else {
+                                        LeaseEvalStatus::Active
+                                    },
+                                );
+                            } else {
+                                self.state
+                                    .direct_spider(Some(scenario_clock::ClockSpiderGoal::Hold));
+                                self.leases
+                                    .set_status("clock.spider", LeaseEvalStatus::TargetLost);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                let exited = lease.goal.directive == DirectorDirective::Exit
+                    && lease.saw_actor_active
+                    && lease
+                        .visit_id
+                        .is_some_and(|vid| self.state.spider_departed_physically(vid));
+                let final_status = if exited {
+                    LeaseEvalStatus::Arrived
+                } else {
+                    LeaseEvalStatus::Blocked
+                };
+                self.leases.set_status("clock.spider", final_status);
+                if lease.goal.directive == DirectorDirective::Exit && lease.saw_actor_active {
+                    self.leases.record_completed_lease(
+                        "clock.spider",
+                        final_status,
+                        self.state.simulation_tick(),
+                    );
+                }
+            }
+        } else {
+            self.state.direct_spider(None);
+        }
+
         // 3. Tanks: active lease (C3 or scripted) > autonomous fallback.
         let mut tank_orders: [Option<(Option<Vec2>, bool, Option<Vec2>)>; 2] = [None, None];
         let mut scripted_tank_orders: [Option<ScriptedTankOrder>; 2] = [None, None];
@@ -3342,6 +3714,81 @@ impl ClockClientScenario {
             }
             if let Some(status) = flock_post_status {
                 self.leases.set_status("clock.crow", status);
+            }
+        }
+        if self.state.spider_state().is_none() {
+            let mut record_spider_blocked = false;
+            if let Some(live) = self.leases.get_mut("clock.spider")
+                && live.is_executing()
+                && live.goal.directive == DirectorDirective::Exit
+                && live.saw_actor_active
+            {
+                let exited = live
+                    .visit_id
+                    .is_some_and(|vid| self.state.spider_departed_physically(vid));
+                live.status = if exited {
+                    LeaseEvalStatus::Arrived
+                } else {
+                    record_spider_blocked = true;
+                    LeaseEvalStatus::Blocked
+                };
+            }
+            if record_spider_blocked {
+                self.leases.record_completed_lease(
+                    "clock.spider",
+                    LeaseEvalStatus::Blocked,
+                    sim_tick,
+                );
+            }
+        } else if let Some(spider) = self.state.spider_state()
+            && let Some(mut lease) = self
+                .leases
+                .get("clock.spider")
+                .filter(|l| l.is_executing() && l.visit_id == Some(spider.visit_id))
+                .cloned()
+        {
+            let pos = engine_core::Vec2::new(
+                spider.position_milli[0] as f32 / 1000.0,
+                spider.position_milli[1] as f32 / 1000.0,
+            );
+            if lease.goal.directive == DirectorDirective::Emote {
+                let spider_r = self.state.spider_body_radius();
+                if spider.support.is_none()
+                    || lease
+                        .latched_self_pos
+                        .is_some_and(|start| pos.y - start[1] >= 1.2 * spider_r)
+                {
+                    if let Some(live) = self.leases.get_mut("clock.spider") {
+                        live.emote_dispatched_mask |= 1;
+                    }
+                    lease.emote_dispatched_mask |= 1;
+                }
+            }
+            let post_status = match lease.goal.directive {
+                DirectorDirective::Exit => Some(LeaseEvalStatus::Active),
+                DirectorDirective::Hold | DirectorDirective::Emote => Some(
+                    if self.spider_directive_arrived(&lease, &spider, pos, None) {
+                        LeaseEvalStatus::Arrived
+                    } else {
+                        LeaseEvalStatus::Active
+                    },
+                ),
+                DirectorDirective::GoTo | DirectorDirective::Perch | DirectorDirective::Follow => {
+                    match self.resolve_effective_spider_target(&lease, Some(pos)) {
+                        Some((goal_pos, slot)) => Some(
+                            if self.spider_directive_arrived(&lease, &spider, goal_pos, slot) {
+                                LeaseEvalStatus::Arrived
+                            } else {
+                                LeaseEvalStatus::Active
+                            },
+                        ),
+                        None => Some(LeaseEvalStatus::TargetLost),
+                    }
+                }
+                _ => None,
+            };
+            if let Some(status) = post_status {
+                self.leases.set_status("clock.spider", status);
             }
         }
         if self.state.player_duck_session().is_some() {
@@ -4319,6 +4766,50 @@ impl ClientScenario for ClockClientScenario {
             });
         }
 
+        // Visiting spider (`clock.spider`).
+        if let Some(spider) = self.state.spider_state() {
+            let pos = [
+                spider.position_milli[0] as f32 / 1000.0,
+                spider.position_milli[1] as f32 / 1000.0,
+            ];
+            let vel = [
+                spider.velocity_milli[0] as f32 / 1000.0,
+                spider.velocity_milli[1] as f32 / 1000.0,
+            ];
+            let live_lease = self.leases.get("clock.spider").filter(|l| {
+                l.is_executing() && l.visit_id.is_none_or(|vid| vid == spider.visit_id)
+            });
+            let current_goal = live_lease.map(|lease| {
+                let resolved = self
+                    .resolve_effective_spider_target(
+                        lease,
+                        Some(engine_core::Vec2::new(pos[0], pos[1])),
+                    )
+                    .map(|(p, _)| [p.x, p.y]);
+                spacewars_control::SceneGoalSummary {
+                    kind: lease.goal.directive.as_str().into(),
+                    pos: resolved,
+                    label: Some(lease.goal.target.format_compact()),
+                }
+            });
+            actors.push(spacewars_control::SceneActor {
+                id: "clock.spider".into(),
+                kind: spacewars_control::SceneActorKind::Spider,
+                seat: None,
+                pos,
+                vel,
+                posture: spider.phase.as_str().into(),
+                health: None,
+                energy: None,
+                controller: spacewars_control::SceneActorController::Scripted,
+                brain: Some("spider-visit".into()),
+                facing: None,
+                saying: None,
+                current_goal,
+                lease: live_lease.map(crate::director::ActiveLease::to_status),
+            });
+        }
+
         // Ceiling spotlight lamps (`clock.lamp:left`, `clock.lamp:right`).
         for (lamp_idx, lamp_id) in [(0usize, "clock.lamp:left"), (1usize, "clock.lamp:right")] {
             let (head, target, narrow, brightness, directed) =
@@ -4646,6 +5137,43 @@ impl ClientScenario for ClockClientScenario {
                 .crow_scene_kinematics(member)
                 .map(|(p, _, _, _)| p);
             (format!("clock.crow:{member}"), pos)
+        } else if actor == "clock.spider" {
+            if !matches!(
+                directive,
+                DirectorDirective::GoTo
+                    | DirectorDirective::Perch
+                    | DirectorDirective::Follow
+                    | DirectorDirective::Hold
+                    | DirectorDirective::Emote
+                    | DirectorDirective::Exit
+            ) {
+                return Err(super::SceneBrainError::InvalidRequest(format!(
+                    "directive {:?} is not supported on clock.spider",
+                    directive.as_str()
+                )));
+            }
+            if directive == DirectorDirective::Emote {
+                let emote = request
+                    .goal
+                    .emote
+                    .unwrap_or(spacewars_control::DirectorEmote::Dive);
+                if !matches!(
+                    emote,
+                    spacewars_control::DirectorEmote::Dive | spacewars_control::DirectorEmote::Hop
+                ) {
+                    return Err(super::SceneBrainError::InvalidRequest(format!(
+                        "emote {:?} is not supported on clock.spider; supported emotes: dive, hop",
+                        emote.as_str()
+                    )));
+                }
+            }
+            let pos = self.state.spider_state().map(|s| {
+                [
+                    s.position_milli[0] as f32 / 1000.0,
+                    s.position_milli[1] as f32 / 1000.0,
+                ]
+            });
+            ("clock.spider".to_owned(), pos)
         } else if actor == "clock.lamp:left" || actor == "clock.lamp:right" {
             if !matches!(
                 directive,
@@ -4686,7 +5214,7 @@ impl ClientScenario for ClockClientScenario {
             (format!("clock.tank:{slot}"), pos)
         } else {
             return Err(super::SceneBrainError::InvalidRequest(format!(
-                "unknown Clock actor {actor:?}; expected clock.duck, clock.crow[:<member>], clock.tank:<0|1>, or clock.lamp:<left|right>"
+                "unknown Clock actor {actor:?}; expected clock.duck, clock.crow[:<member>], clock.spider, clock.tank:<0|1>, or clock.lamp:<left|right>"
             )));
         };
 
@@ -4723,6 +5251,7 @@ impl ClientScenario for ClockClientScenario {
         if let Some(raw) = actor {
             let valid = raw == "clock.duck"
                 || raw == "clock.crow"
+                || raw == "clock.spider"
                 || raw == "clock.tank"
                 || raw == "clock.lamp"
                 || raw == "clock.lamp:left"
@@ -4737,7 +5266,7 @@ impl ClientScenario for ClockClientScenario {
                     .is_some_and(|s| s < 2);
             if !valid {
                 return Err(super::SceneBrainError::InvalidRequest(format!(
-                    "unknown Clock actor {raw:?}; expected clock.duck, clock.crow[:<member>], clock.tank[:<slot>], or clock.lamp[:<left|right>]"
+                    "unknown Clock actor {raw:?}; expected clock.duck, clock.crow[:<member>], clock.spider, clock.tank[:<slot>], or clock.lamp[:<left|right>]"
                 )));
             }
         }
@@ -8472,6 +9001,370 @@ mod tests {
                 .iter()
                 .any(|s| s.source == engine_common::ClockSurfaceSource::Rigid),
             "trigger_clock_event_staged must synchronize Falling surfaces immediately"
+        );
+    }
+
+    #[test]
+    fn clock_spider_scene_state_targeting_and_lease_validation() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorEmote,
+            DirectorGoal, DirectorTarget, SceneActorController, SceneActorKind, SceneClearRequest,
+            SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 480.0,
+        };
+        let mut clock = live(
+            606,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 34, 0).unwrap(),
+            )))),
+        );
+        let dt = Duration::from_nanos(16_666_667);
+        clock.step(&[], dt);
+
+        // Trigger Spider + Crow together via staged trigger.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Spider,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for _ in 0..10 {
+            clock.step(&[], dt);
+        }
+
+        // `clock.spider` is emitted in SceneState with Spider kind and scripted controller.
+        let snap = clock.scene_state().expect("clock scene state");
+        let spider_actor = snap
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("clock.spider in SceneState::actors");
+        assert_eq!(spider_actor.kind, SceneActorKind::Spider);
+        assert_eq!(spider_actor.controller, SceneActorController::Scripted);
+        assert_eq!(spider_actor.brain.as_deref(), Some("spider-visit"));
+
+        // Unsupported directive / emote fail with InvalidRequest.
+        assert!(
+            clock
+                .direct_scene(&SceneDirectRequest::new(
+                    "clock.spider",
+                    DirectorGoal::new(
+                        DirectorDirective::Peck,
+                        DirectorTarget::Digit { slot: 1 },
+                        5_000
+                    ),
+                ))
+                .is_err()
+        );
+        let mut bad_emote =
+            DirectorGoal::new(DirectorDirective::Emote, DirectorTarget::SelfPos, 5_000);
+        bad_emote.emote = Some(DirectorEmote::Flap);
+        assert!(
+            clock
+                .direct_scene(&SceneDirectRequest::new("clock.spider", bad_emote))
+                .is_err()
+        );
+
+        // Supported Hold lease + spotlight tracking `actor(clock.spider)` + clear.
+        let hold_res = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 10_000),
+            ))
+            .expect("clock.spider hold succeeds");
+        assert!(matches!(
+            hold_res.lease.status.as_str(),
+            "active" | "arrived"
+        ));
+
+        let lamp_res = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.lamp:left",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Actor {
+                        id: "clock.spider".into(),
+                    },
+                    10_000,
+                ),
+            ))
+            .expect("lamp follow actor(clock.spider) succeeds");
+        assert_eq!(lamp_res.lease.status, "active");
+
+        let cleared = clock
+            .clear_scene_leases(&SceneClearRequest::new(Some("clock.spider".into())))
+            .expect("clear clock.spider lease");
+        assert_eq!(cleared.cleared, vec!["clock.spider".to_owned()]);
+    }
+
+    #[test]
+    fn clock_spider_lease_lifecycle_arrival_tolerances_and_hatch_exit() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorEmote,
+            DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        };
+        let mut clock = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 34, 0).unwrap(),
+            )))),
+        );
+        let dt = Duration::from_nanos(16_666_667);
+        clock.step(&[], dt);
+
+        let trigger_spider = |c: &mut ClockClientScenario| {
+            assert!(c.trigger_clock_event_staged(&ClockTriggerRequest {
+                schema_version: CLOCK_STATE_SCHEMA_VERSION,
+                event: engine_common::ClockEventKind::Spider,
+                expected_scenario_revision: 1,
+                expected_event_id: c.state.event_id(),
+                crow_count: None,
+                flat_stage: None,
+                entry_side: None,
+            }));
+        };
+
+        // B5 + N4: Bind Exit to visit 1, verify hatch goal pos, cancel visit 1
+        // via resize, immediately invite visit 2 before another moving tick,
+        // and verify visit 2 stays autonomous while visit 1 finalizes `blocked`.
+        trigger_spider(&mut clock);
+        for _ in 0..120 {
+            clock.step(&[], dt);
+        }
+        let exit_v1 = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(DirectorDirective::Exit, DirectorTarget::SelfPos, 60_000),
+            ))
+            .expect("exit visit 1");
+        let snap_exit = clock.scene_state().expect("scene state during exit");
+        let spider_exit = snap_exit
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("spider actor during exit");
+        let hatch = clock.state.scene_spider_hatch_point();
+        assert_eq!(
+            spider_exit.current_goal.as_ref().and_then(|g| g.pos),
+            Some([hatch.x, hatch.y]),
+            "N4: Exit goal pos should point to the spider ceiling hatch"
+        );
+
+        // Cancel visit 1 via viewport resize and immediately re-admit visit 2
+        // without an intervening moving tick.
+        clock.set_viewport(Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 480.0,
+        });
+        assert!(clock.state.spider_state().is_none());
+        trigger_spider(&mut clock);
+        assert!(clock.state.spider_state().is_some());
+        for _ in 0..60 {
+            clock.step(&[], dt);
+        }
+        let snap_v2 = clock.scene_state().expect("scene state on visit 2");
+        let spider_v2 = snap_v2
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("B5: replacement visit 2 must remain present");
+        assert_ne!(
+            spider_v2.posture, "leaving",
+            "B5: stale cancelled Exit must not drive visit 2 into Leaving"
+        );
+        assert!(
+            spider_v2.lease.is_none(),
+            "B5/B6: replacement visit 2 must not inherit visit 1's lease: {:?}",
+            spider_v2.lease
+        );
+        assert!(
+            snap_v2
+                .completed_leases
+                .iter()
+                .any(|c| c.lease_id == exit_v1.lease.lease_id && c.status == "blocked"),
+            "B5: cancelled visit 1 Exit lease should record blocked in completed_leases: {:?}",
+            snap_v2.completed_leases
+        );
+
+        // B6: Complete an Exit on visit 2 (`arrived`), immediately trigger
+        // visit 3, and confirm visit 3 publishes `lease: None` while
+        // `completed_leases` preserves visit 2's `arrived`.
+        let exit_v2 = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(DirectorDirective::Exit, DirectorTarget::SelfPos, 60_000),
+            ))
+            .expect("exit visit 2");
+        for _ in 0..3600 {
+            clock.step(&[], dt);
+            if clock.state.spider_state().is_none() {
+                break;
+            }
+        }
+        assert!(clock.state.spider_state().is_none());
+        trigger_spider(&mut clock);
+        let snap_v3 = clock.scene_state().expect("scene state on visit 3");
+        let spider_v3 = snap_v3
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("visit 3 present");
+        assert!(
+            spider_v3.lease.is_none(),
+            "B6: completed Exit from visit 2 must not appear as live lease on visit 3: {:?}",
+            spider_v3.lease
+        );
+        assert!(
+            snap_v3
+                .completed_leases
+                .iter()
+                .any(|c| c.lease_id == exit_v2.lease.lease_id && c.status == "arrived"),
+            "B6: completed Exit should remain in completed_leases"
+        );
+
+        // N3 (perch support) + N2 (tight arrival_radius) + N3 (hop no tick-0 arrival):
+        // 1. `perch floor(15)` must never report arrived without physical support.
+        for _ in 0..120 {
+            clock.step(&[], dt);
+        }
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Floor { x: 15.0 },
+                    60_000,
+                ),
+            ))
+            .expect("perch floor(15)");
+        let mut perched_15 = false;
+        for _ in 0..3600 {
+            clock.step(&[], dt);
+            let status = clock.leases.status("clock.spider").map(|s| s.status);
+            let spider = clock.state.spider_state().expect("spider present");
+            if status.as_deref() == Some("arrived") {
+                assert!(
+                    spider.support.is_some(),
+                    "N3: perch must not report arrived while unsupported: {spider:?}"
+                );
+                perched_15 = true;
+                break;
+            }
+        }
+        assert!(perched_15, "N3: perch floor(15) should arrive supported");
+
+        // 2. N2: `go_to floor(0)` with tight `arrival_radius: 1.5` arrives within 1.5 m.
+        let mut tight_floor = DirectorGoal::new(
+            DirectorDirective::GoTo,
+            DirectorTarget::Floor { x: 0.0 },
+            60_000,
+        );
+        tight_floor.arrival_radius = Some(1.5);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.spider", tight_floor))
+            .expect("go_to floor(0) tight radius");
+        let mut reached_tight = false;
+        for _ in 0..1800 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .status("clock.spider")
+                .is_some_and(|s| s.status == "arrived")
+            {
+                let spider = clock.state.spider_state().expect("spider present");
+                let px = spider.position_milli[0] as f32 / 1000.0;
+                assert!(
+                    px.abs() <= 1.5,
+                    "N2: spider stopped too far from floor(0): x={px:.3}"
+                );
+                reached_tight = true;
+                break;
+            }
+        }
+        assert!(
+            reached_tight,
+            "N2: go_to floor(0) with arrival_radius=1.5 should arrive cleanly"
+        );
+
+        // 3. N3: `emote hop` while gripping floor must NOT report tick-0 arrived.
+        let mut hop = DirectorGoal::new(DirectorDirective::Emote, DirectorTarget::SelfPos, 30_000);
+        hop.emote = Some(DirectorEmote::Hop);
+        let hop_res = clock
+            .direct_scene(&SceneDirectRequest::new("clock.spider", hop))
+            .expect("hop from floor");
+        assert_eq!(
+            hop_res.lease.status, "active",
+            "N3: hop from floor must not report tick-0 arrived"
+        );
+
+        // 4. N3: Empty 12-hour `digit(0)` at 05:15:00 returns `target_lost` for `perch`.
+        let mut settings_12h = Settings::default();
+        settings_12h.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings_12h.clock.time_format = engine_common::ClockTimeFormat::TwelveHour;
+        let mut clock_12h = live(
+            42,
+            &settings_12h,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(5, 15, 0).unwrap(),
+            )))),
+        );
+        clock_12h.step(&[], dt);
+        trigger_spider(&mut clock_12h);
+        for _ in 0..30 {
+            clock_12h.step(&[], dt);
+        }
+        let empty_perch = clock_12h
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 0 },
+                    10_000,
+                ),
+            ))
+            .expect("perch digit(0) request");
+        assert_eq!(
+            empty_perch.lease.status, "target_lost",
+            "N3: perch digit(0) on empty 12-hour leading digit must return target_lost"
         );
     }
 }
