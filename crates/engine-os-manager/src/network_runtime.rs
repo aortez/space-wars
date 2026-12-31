@@ -6,6 +6,7 @@ use crate::network_policy::{Activity, Clock};
 use crate::network_reconnect::Wifi;
 use crate::network_service::{NetworkServer, SOCKET_PATH, STATE_DIRECTORY};
 use crate::network_watch::Watch;
+use crate::network_wireguard::{RecoveryAction, WireGuardRefresh, WireGuardStatus};
 use crate::{Error, Result, linux, network_radio, network_sessions};
 use engine_ota::install_lock::InstallLock;
 use std::fs;
@@ -212,6 +213,18 @@ impl Backend for Native {
         profile: &str,
     ) -> Result<WriteResult> {
         network_radio::activate(expected, wifi, profile)
+    }
+
+    fn wireguard(&mut self) -> Result<Option<WireGuardStatus>> {
+        network_observation::wireguard()
+    }
+
+    fn refresh_wireguard(
+        &mut self,
+        expected: &Observation,
+        action: &RecoveryAction,
+    ) -> Result<WireGuardRefresh> {
+        network_radio::refresh_wireguard(expected, action)
     }
 }
 

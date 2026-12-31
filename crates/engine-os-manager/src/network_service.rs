@@ -288,6 +288,7 @@ fn coordinate<B: Backend>(
                 // Outside the busy bracket, since it never changes the radio.
                 // A failed clock read leaves the next tick to retry.
                 let _ = controller.reconnect_wifi(&status);
+                let _ = controller.recover_wireguard(&status);
             }
             next_tick = Instant::now() + TICK;
         }

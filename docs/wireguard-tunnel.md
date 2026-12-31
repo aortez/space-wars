@@ -97,6 +97,118 @@ tool automatically injects `/data/NetworkManager/system-connections/spacewars-wg
 `/data` backup and restore preserves both files across reflashes and OTA
 updates, and Wi-Fi backup detection ignores WireGuard-only profiles.
 
+## Stale-Handshake and DDNS Endpoint Recovery
+
+Linux kernel WireGuard resolves a DNS endpoint hostname only once when
+NetworkManager activates `spacewars-wg`. If the hub runs behind a dynamic home
+IPv4 address and the ISP rotates its address — or if an upstream NAT router
+drops the UDP mapping — `wg-sw` would otherwise keep sending packets to the
+stale IP or dead NAT tuple until manually reconnected.
+
+`engine-os-manager` monitors `spacewars-wg` automatically inside the existing
+network coordinator without rebooting the device or disturbing Wi-Fi/OTA policy:
+
+- **When it runs:** only while primary networking (`802-11-wireless` or
+  `802-3-ethernet`) is connected, NetworkManager has no active checkpoint, and
+  the in-app **Settings → Network** setup flow is not open.
+- **How it detects a stale tunnel:** every 30 seconds it reads the saved,
+  `ipv4.never-default=true` `spacewars-wg` profile from NetworkManager (without
+  reading private or preshared keys) and queries the kernel `wg-sw` peer
+  handshake timestamp directly via read-only Generic Netlink. With
+  `persistent-keepalive=25`, a healthy peer rekeys every ~2 minutes. If the
+  handshake stays at zero or stops advancing for **5 minutes** of monotonic
+  uptime while primary networking is up, recovery triggers.
+- **How it recovers:** it re-resolves the configured endpoint hostname with a
+  bounded 3-second timeout (if DNS itself is unavailable, it keeps the existing
+  tunnel untouched and backs off rather than churning the interface), then
+  deactivates and reactivates `spacewars-wg` through NetworkManager so kernel
+  WireGuard adopts the refreshed IP and a fresh ephemeral UDP source port.
+- **Bounded backoff:** retries back off exponentially from 2 minutes to 4, 8,
+  16, and a 30-minute ceiling, resetting immediately once a fresh handshake
+  completes or Wi-Fi reconnects. Recovery never reboots the unit, never
+  changes `PrimaryConnectionType`, and never opens a TCP listener
+  (`other_tcp_listeners: 0`).
+
+## Recommended Hub Firewall Isolation
+
+Keep remote gifted units isolated to the tunnel subnet so a compromised remote
+device cannot reach your home LAN, while still allowing Clock-to-Clock peer
+traffic inside `10.77.0.0/24` and outbound admin SSH from your LAN into the
+tunnel.
+
+### RouterOS (MikroTik) Hub Example
+
+Adjust the interface name (`wg-sw`) and subnet (`10.77.0.0/24`) to match your
+local registry:
+
+```routeros
+# Allow incoming WireGuard UDP handshakes on WAN.
+/ip firewall filter add chain=input protocol=udp dst-port=51820 action=accept \
+    comment="Allow WireGuard UDP to hub"
+
+# Allow established/related return traffic across the tunnel (e.g., replies to
+# admin SSH initiated from the home LAN).
+/ip firewall filter add chain=forward in-interface=wg-sw connection-state=established,related \
+    action=accept comment="Allow WireGuard established/related replies"
+
+# Allow peer-to-peer game/Clock traffic inside the tunnel subnet only.
+/ip firewall filter add chain=forward in-interface=wg-sw out-interface=wg-sw \
+    src-address=10.77.0.0/24 dst-address=10.77.0.0/24 action=accept \
+    comment="Allow Space-Wars tunnel peer-to-peer"
+
+# Drop all other new connections initiated from remote tunnel units toward your
+# home LAN or WAN.
+/ip firewall filter add chain=forward in-interface=wg-sw action=drop \
+    comment="Isolate remote Space-Wars tunnel units from home LAN"
+```
+
+### Linux Hub (`nftables`) Example
+
+When hosting the hub on a dedicated Linux box inside your LAN with IPv4
+forwarding enabled (`net.ipv4.ip_forward=1`):
+
+```nft
+table inet spacewars_wg {
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+        iifname "wg0" ct state established,related accept
+        iifname "wg0" oifname "wg0" ip saddr 10.77.0.0/24 ip daddr 10.77.0.0/24 accept
+        iifname "wg0" drop
+    }
+}
+```
+
+## Phone-Hotspot Pre-Ship Rehearsal
+
+Before gifting or shipping an enrolled unit, test it off your home Wi-Fi using a
+mobile phone hotspot (or a second external ISP) so packets genuinely traverse
+your hub's public DDNS endpoint and NAT:
+
+1. **Enroll and sync:** ensure the unit has `spacewars-wg.nmconnection` and the
+   home Clock's tunnel address in `/data/spacewars/config/stations.toml`, and
+   forget your home Wi-Fi on the unit (**Settings → Network → Saved networks… →
+   Forget network…**).
+2. **Connect to the phone hotspot:** join the hotspot using the touchscreen,
+   tap **Keep this network**, and confirm the Clock syncs local time.
+3. **Verify remote SSH diagnostics:** from your workstation on the home LAN (or
+   hub), SSH over the tunnel subnet as `swadmin@10.77.0.<unit>` and verify:
+   - `engine-os-manager network-probe` shows `wireless_available: true` and
+     `PrimaryConnectionType: "802-11-wireless"`.
+   - `engine-os-manager network-session-probe` shows `other_tcp_listeners: 0`.
+   - The remote unit cannot open new connections to unrelated home-LAN hosts
+     (confirming hub firewall isolation).
+4. **Verify Clock-to-Clock traffic:** open **More… → System → Stations** (or
+   trigger a visiting duck between the two Clocks) and confirm both Clocks show
+   **Connected** and exchange a visiting duck cleanly across the external link.
+5. **Rehearse stale-handshake recovery (optional before first release):**
+   temporarily drop or block UDP `51820` on the hub (or rotate the hub's DDNS
+   test record) for >5 minutes, restore it, and check
+   `journalctl -u spacewars-system.service` on the unit for
+   `refreshed WireGuard tunnel after stale handshake` followed by automatic
+   reconnection without rebooting.
+6. **Clean up:** forget the phone hotspot via **Saved networks… → Forget
+   network…** before shutting down and boxing the Clock.
+
 ## Expected Behavior over WAN Latency
 
 - **Chess, Clock visiting ducks, and two-Clock birds' chess:** TCP event-driven;

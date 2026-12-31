@@ -61,27 +61,53 @@ struct Fixture {
     saved: Mutex<Vec<Saved>>,
     deny_activation: AtomicBool,
     activations: Mutex<Vec<(String, String, String)>>,
+    wg_active: AtomicBool,
+    wg_activating: AtomicBool,
+    deny_deactivate: AtomicBool,
+    deactivations: Mutex<Vec<String>>,
 }
 
 /// Settings/1 and Settings/2, in order. A missing entry can't be read.
 #[derive(Clone)]
 struct Saved {
     kind: &'static str,
+    id: &'static str,
+    interface_name: &'static str,
     autoconnect: bool,
     priority: i32,
     timestamp: u64,
     mode: &'static str,
     flags: u32,
+    never_default: bool,
+    endpoint: &'static str,
 }
 impl Saved {
     fn new(priority: i32, timestamp: u64) -> Self {
         Self {
             kind: "802-11-wireless",
+            id: "Space-Wars fixture",
+            interface_name: "",
             autoconnect: true,
             priority,
             timestamp,
             mode: "",
             flags: 0,
+            never_default: false,
+            endpoint: "",
+        }
+    }
+    fn wireguard(id: &'static str, never_default: bool, endpoint: &'static str) -> Self {
+        Self {
+            kind: "wireguard",
+            id,
+            interface_name: "wg-sw",
+            autoconnect: true,
+            priority: 0,
+            timestamp: 500,
+            mode: "",
+            flags: 0,
+            never_default,
+            endpoint,
         }
     }
 }
@@ -174,9 +200,39 @@ impl Manager {
             device.to_string(),
             specific.to_string(),
         ));
+        if connection.as_str() == "/org/freedesktop/NetworkManager/Settings/2" {
+            self.0.wg_active.store(true, Ordering::SeqCst);
+        }
         Ok("/org/freedesktop/NetworkManager/ActiveConnection/1"
             .try_into()
             .unwrap())
+    }
+    #[zbus(property)]
+    fn active_connections(&self) -> Vec<OwnedObjectPath> {
+        if self.0.wg_active.load(Ordering::SeqCst) || self.0.wg_activating.load(Ordering::SeqCst) {
+            vec![
+                "/org/freedesktop/NetworkManager/ActiveConnection/1"
+                    .try_into()
+                    .unwrap(),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+    fn deactivate_connection(&self, active: OwnedObjectPath) -> zbus::fdo::Result<()> {
+        if self.0.deny_deactivate.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::AccessDenied(
+                "private fixture denial".into(),
+            ));
+        }
+        self.0
+            .deactivations
+            .lock()
+            .unwrap()
+            .push(active.to_string());
+        self.0.wg_active.store(false, Ordering::SeqCst);
+        self.0.wg_activating.store(false, Ordering::SeqCst);
+        Ok(())
     }
     #[zbus(property)]
     async fn set_wireless_enabled(&mut self, enabled: bool) -> zbus::fdo::Result<()> {
@@ -233,6 +289,11 @@ async fn server(bus: &PrivateBus, fixture: &Arc<Fixture>) -> zbus::Connection {
         .serve_at(device_path(2), Device(fixture.clone(), 2))
         .unwrap()
         .serve_at(device_path(3), Device(fixture.clone(), 3))
+        .unwrap()
+        .serve_at(
+            "/org/freedesktop/NetworkManager/ActiveConnection/1",
+            ActiveConn(fixture.clone()),
+        )
         .unwrap()
         .build()
         .await
@@ -948,9 +1009,9 @@ impl Profile {
             return Err(zbus::fdo::Error::UnknownObject("gone".into()));
         };
         let text = |value: &str| -> OwnedValue { Value::from(value).try_into().unwrap() };
-        let connection = HashMap::from([
+        let mut connection = HashMap::from([
             ("type".to_string(), text(saved.kind)),
-            ("id".into(), text("Space-Wars fixture")),
+            ("id".into(), text(saved.id)),
             (
                 "uuid".into(),
                 text(&format!("{}0000000-0000-4000-8000-000000000000", self.1)),
@@ -962,6 +1023,9 @@ impl Profile {
             ),
             ("timestamp".into(), OwnedValue::from(saved.timestamp)),
         ]);
+        if !saved.interface_name.is_empty() {
+            connection.insert("interface-name".into(), text(saved.interface_name));
+        }
         let mut map = HashMap::from([("connection".to_string(), connection)]);
         if saved.kind == "802-11-wireless" {
             let mut wireless = HashMap::from([(
@@ -973,9 +1037,23 @@ impl Profile {
             }
             map.insert("802-11-wireless".into(), wireless);
         } else if saved.kind == "wireguard" {
+            let mut wg = HashMap::from([("mtu".to_string(), OwnedValue::from(1420u32))]);
+            if !saved.endpoint.is_empty() {
+                let peer: HashMap<String, OwnedValue> =
+                    HashMap::from([("endpoint".to_string(), text(saved.endpoint))]);
+                let peer_val = OwnedValue::try_from(Value::from(peer)).unwrap();
+                wg.insert(
+                    "peers".into(),
+                    OwnedValue::try_from(Value::from(vec![peer_val])).unwrap(),
+                );
+            }
+            map.insert("wireguard".into(), wg);
             map.insert(
-                "wireguard".into(),
-                HashMap::from([("mtu".to_string(), OwnedValue::from(1420u32))]),
+                "ipv4".into(),
+                HashMap::from([(
+                    "never-default".to_string(),
+                    OwnedValue::from(saved.never_default),
+                )]),
             );
         }
         Ok(map)
@@ -1328,6 +1406,23 @@ fn activation_rechecks_radio_device_and_profile_then_asks_only_for_that_profile(
     });
 }
 
+struct ActiveConn(Arc<Fixture>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
+impl ActiveConn {
+    #[zbus(property)]
+    fn connection(&self) -> OwnedObjectPath {
+        settings_path(2)
+    }
+    #[zbus(property)]
+    fn state(&self) -> u32 {
+        if self.0.wg_activating.load(Ordering::SeqCst) {
+            1
+        } else {
+            2
+        }
+    }
+}
+
 #[test]
 fn wireguard_profile_alongside_wifi_keeps_wireless_available_and_skips_reconnect_candidates() {
     let bus = PrivateBus::new();
@@ -1361,5 +1456,131 @@ fn wireguard_profile_alongside_wifi_keeps_wireless_available_and_skips_reconnect
             .map(|c| c.path.rsplit('/').next().unwrap())
             .collect();
         assert_eq!(ids, ["1"]);
+    });
+}
+
+#[test]
+fn wireguard_observation_and_refresh_re_resolve_endpoint_and_preserve_wifi_primary() {
+    use crate::network_radio::{refresh_wireguard_with, resolve_endpoint_bounded};
+    use crate::network_wireguard::{
+        RecoveryAction, RecoveryReason, WireGuardPeer, WireGuardRefresh,
+    };
+    use std::net::SocketAddr;
+
+    // IP literal resolves immediately without DNS; invalid endpoint fails cleanly.
+    let v4: SocketAddr = "203.0.113.55:51820".parse().unwrap();
+    let v6: SocketAddr = "[2001:db8::5]:51820".parse().unwrap();
+    assert_eq!(
+        resolve_endpoint_bounded("203.0.113.55:51820", Duration::from_secs(1)),
+        Some(vec![v4])
+    );
+    assert_eq!(
+        resolve_endpoint_bounded("[2001:db8::5]:51820", Duration::from_secs(1)),
+        Some(vec![v6])
+    );
+    assert_eq!(
+        resolve_endpoint_bounded("not-a-valid-endpoint", Duration::from_millis(200)),
+        None
+    );
+
+    let bus = PrivateBus::new();
+    futures_lite::future::block_on(async {
+        let fixture = wifi_fixture();
+        // Profile 2 with never-default=false is ignored to protect primary routing.
+        *fixture.saved.lock().unwrap() = vec![
+            Saved::new(0, 300),
+            Saved::wireguard("spacewars-wg", false, "wg.example.invalid:51820"),
+        ];
+        fixture.disconnected.store(false, Ordering::SeqCst);
+        fixture.wireless_primary.store(true, Ordering::SeqCst);
+        fixture.controls.store(true, Ordering::SeqCst);
+        fixture.wg_active.store(true, Ordering::SeqCst);
+        let _server = server(&bus, &fixture).await;
+        let client = bus.connect().await;
+        let uid = unsafe { libc::geteuid() };
+
+        assert_eq!(
+            connection_wireguard(&client, uid, |_| Ok(Some(vec![])))
+                .await
+                .unwrap(),
+            None,
+            "WireGuard profile without ipv4.never-default=true must be ignored"
+        );
+
+        // Switch profile 2 to canonical spacewars-wg with ipv4.never-default=true.
+        *fixture.saved.lock().unwrap() = vec![
+            Saved::new(0, 300),
+            Saved::wireguard("spacewars-wg", true, "wg.example.invalid:51820"),
+        ];
+        let old_ip: SocketAddr = "198.51.100.10:51820".parse().unwrap();
+        let new_ip: SocketAddr = "203.0.113.42:51820".parse().unwrap();
+        let observed_wg = connection_wireguard(&client, uid, |ifname| {
+            assert_eq!(ifname, "wg-sw");
+            Ok(Some(vec![WireGuardPeer {
+                last_handshake_sec: 1_798_680_000,
+                current_endpoint: Some(old_ip),
+            }]))
+        })
+        .await
+        .unwrap()
+        .expect("saved spacewars-wg profile");
+        assert_eq!(
+            observed_wg.profile_path,
+            "/org/freedesktop/NetworkManager/Settings/2"
+        );
+        assert_eq!(
+            observed_wg.active_connection.as_deref(),
+            Some("/org/freedesktop/NetworkManager/ActiveConnection/1")
+        );
+        assert_eq!(
+            observed_wg.configured_endpoint.as_deref(),
+            Some("wg.example.invalid:51820")
+        );
+        assert_eq!(observed_wg.peers[0].last_handshake_sec, 1_798_680_000);
+
+        let radio = connection_observation(&client, uid).await.unwrap();
+        assert!(radio.wireless_available);
+
+        let action = RecoveryAction {
+            profile_path: observed_wg.profile_path.clone(),
+            active_connection: observed_wg.active_connection.clone(),
+            configured_endpoint: observed_wg.configured_endpoint.clone(),
+            current_endpoint: Some(old_ip),
+            reason: RecoveryReason::HandshakeStale,
+        };
+        // DDNS rotated from old_ip -> new_ip.
+        let outcome = refresh_wireguard_with(&client, uid, &radio, &action, Some(&[new_ip]))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            WireGuardRefresh::Refreshed {
+                resolved: Some(new_ip),
+                endpoint_changed: true,
+            }
+        );
+        assert_eq!(
+            *fixture.deactivations.lock().unwrap(),
+            vec!["/org/freedesktop/NetworkManager/ActiveConnection/1".to_string()]
+        );
+        assert_eq!(
+            *fixture.activations.lock().unwrap(),
+            vec![(
+                "/org/freedesktop/NetworkManager/Settings/2".to_string(),
+                "/".to_string(),
+                "/".to_string(),
+            )]
+        );
+        // Primary Wi-Fi remains untouched and zero radio mutations occurred.
+        let after = connection_observation(&client, uid).await.unwrap();
+        assert!(after.wireless_available);
+        assert_eq!(fixture.mutations.load(Ordering::SeqCst), 0);
+
+        // If deactivation succeeds and activation is denied, report DeactivatedThenFailed.
+        fixture.deny_activation.store(true, Ordering::SeqCst);
+        let partial = refresh_wireguard_with(&client, uid, &after, &action, Some(&[old_ip]))
+            .await
+            .unwrap();
+        assert_eq!(partial, WireGuardRefresh::DeactivatedThenFailed);
     });
 }

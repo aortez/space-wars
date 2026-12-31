@@ -70,6 +70,10 @@ pub mod network_ssh;
 #[cfg(target_os = "linux")]
 pub mod network_watch;
 #[cfg(target_os = "linux")]
+pub mod network_wireguard;
+#[cfg(target_os = "linux")]
+pub(crate) mod network_wireguard_netlink;
+#[cfg(target_os = "linux")]
 pub mod recovery_service;
 #[cfg(target_os = "linux")]
 pub mod recovery_status;

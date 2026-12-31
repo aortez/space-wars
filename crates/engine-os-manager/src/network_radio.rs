@@ -6,7 +6,10 @@ use crate::Result;
 use crate::network_controller::WriteResult;
 use crate::network_observation::{self, Observation, bounded, bus_error, connection_observation};
 use crate::network_reconnect::{DISCONNECTED, Wifi};
+use crate::network_wireguard::{RecoveryAction, WireGuardRefresh};
 use std::cell::Cell;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
@@ -178,5 +181,229 @@ async fn activate_attempt(
         // NetworkManager answered, so nothing is left in flight.
         Err(zbus::Error::MethodError(..)) => Ok(WriteResult::Rejected),
         Err(error) => Err(bus_error(error)),
+    }
+}
+
+const DNS_TIMEOUT: Duration = Duration::from_secs(3);
+const WG_REFRESH_DEADLINE: Duration = Duration::from_secs(10);
+static DNS_RESOLVE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Re-resolves the configured WireGuard endpoint hostname (with a bounded
+/// timeout) and reactivates `spacewars-wg` through NetworkManager so kernel
+/// WireGuard picks up rotated DDNS IPs or a fresh UDP NAT mapping (#1281).
+pub fn refresh_wireguard(
+    expected: &Observation,
+    action: &RecoveryAction,
+) -> Result<WireGuardRefresh> {
+    let resolved = match action.configured_endpoint.as_deref() {
+        Some(endpoint) => match resolve_endpoint_bounded(endpoint, DNS_TIMEOUT) {
+            Some(addrs) if !addrs.is_empty() => Some(addrs),
+            _ => return Ok(WireGuardRefresh::DnsUnavailable),
+        },
+        None => None,
+    };
+    let submitted = Cell::new(false);
+    let deactivated = Cell::new(false);
+    let result = futures_lite::future::block_on(bounded(WG_REFRESH_DEADLINE, async {
+        let connection = zbus::connection::Builder::system()
+            .map_err(bus_error)?
+            .method_timeout(DEADLINE)
+            .build()
+            .await
+            .map_err(bus_error)?;
+        refresh_wireguard_attempt(
+            &connection,
+            0,
+            expected,
+            action,
+            resolved.as_deref(),
+            &submitted,
+            &deactivated,
+        )
+        .await
+    }));
+    complete_wireguard_refresh(result, submitted.get(), deactivated.get())
+}
+
+#[cfg(test)]
+pub(crate) async fn refresh_wireguard_with(
+    connection: &zbus::Connection,
+    uid: u32,
+    expected: &Observation,
+    action: &RecoveryAction,
+    resolved: Option<&[SocketAddr]>,
+) -> Result<WireGuardRefresh> {
+    let submitted = Cell::new(false);
+    let deactivated = Cell::new(false);
+    let result = refresh_wireguard_attempt(
+        connection,
+        uid,
+        expected,
+        action,
+        resolved,
+        &submitted,
+        &deactivated,
+    )
+    .await;
+    complete_wireguard_refresh(result, submitted.get(), deactivated.get())
+}
+
+fn complete_wireguard_refresh(
+    result: Result<WireGuardRefresh>,
+    submitted: bool,
+    deactivated: bool,
+) -> Result<WireGuardRefresh> {
+    match result {
+        Err(_) if deactivated => Ok(WireGuardRefresh::DeactivatedThenFailed),
+        Err(_) if !submitted => Ok(WireGuardRefresh::NotSubmitted),
+        result => result,
+    }
+}
+
+/// Resolves an endpoint `"host:port"` or `"[ipv6]:port"` with a bounded timeout.
+/// IP literals return immediately without DNS; at most one background lookup
+/// runs at a time so a stalled resolver can never accumulate threads.
+pub(crate) fn resolve_endpoint_bounded(
+    endpoint: &str,
+    timeout: Duration,
+) -> Option<Vec<SocketAddr>> {
+    if let Ok(addr) = endpoint.parse::<SocketAddr>() {
+        return Some(vec![addr]);
+    }
+    if DNS_RESOLVE_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return None;
+    }
+    struct ReleaseGuard;
+    impl Drop for ReleaseGuard {
+        fn drop(&mut self) {
+            DNS_RESOLVE_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    let endpoint_owned = endpoint.to_string();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let spawn = std::thread::Builder::new()
+        .name("wg-dns-resolve".into())
+        .spawn(move || {
+            let _guard = ReleaseGuard;
+            let addrs = endpoint_owned
+                .to_socket_addrs()
+                .ok()
+                .map(|iter| iter.take(8).collect::<Vec<_>>())
+                .filter(|v| !v.is_empty());
+            let _ = tx.send(addrs);
+        });
+    if spawn.is_err() {
+        DNS_RESOLVE_IN_FLIGHT.store(false, Ordering::Release);
+        return None;
+    }
+    rx.recv_timeout(timeout).ok().flatten()
+}
+
+async fn refresh_wireguard_attempt(
+    connection: &zbus::Connection,
+    uid: u32,
+    expected: &Observation,
+    action: &RecoveryAction,
+    resolved: Option<&[SocketAddr]>,
+    submitted: &Cell<bool>,
+    deactivated: &Cell<bool>,
+) -> Result<WireGuardRefresh> {
+    let actual = connection_observation(connection, uid).await?;
+    if actual != *expected
+        || !actual.networking_enabled
+        || actual.startup
+        || actual.checkpoint_count != 0
+        || !(actual.wireless_available || actual.ethernet_available)
+    {
+        return Ok(WireGuardRefresh::NotSubmitted);
+    }
+    // Re-verify the profile is still the saved, never-default `spacewars-wg`.
+    if network_observation::wireguard_profile(connection, &actual.bus_owner, &action.profile_path)
+        .await
+        .is_none()
+    {
+        return Ok(WireGuardRefresh::NotSubmitted);
+    }
+
+    let proxy = zbus::Proxy::new(connection, actual.bus_owner.as_str(), OBJECT, NAME)
+        .await
+        .map_err(bus_error)?;
+
+    if let Some(active_path) = action.active_connection.as_deref() {
+        let active_obj = ObjectPath::try_from(active_path).map_err(bus_error)?;
+        submitted.set(true);
+        let deactivate: zbus::Result<()> = proxy.call("DeactivateConnection", &(active_obj,)).await;
+        match deactivate {
+            Ok(()) => {
+                deactivated.set(true);
+                wait_for_deactivation(connection, &actual.bus_owner, active_path).await;
+            }
+            Err(zbus::Error::MethodError(name, _, _))
+                if name.as_str() == "org.freedesktop.NetworkManager.ConnectionNotActive" =>
+            {
+                // Already deactivated; continue straight to ActivateConnection.
+            }
+            Err(zbus::Error::MethodError(..)) => return Ok(WireGuardRefresh::Rejected),
+            Err(error) => return Err(bus_error(error)),
+        }
+    }
+
+    let profile_obj = ObjectPath::try_from(action.profile_path.as_str()).map_err(bus_error)?;
+    let root_obj = ObjectPath::from_static_str_unchecked("/");
+    submitted.set(true);
+    let activate: zbus::Result<OwnedObjectPath> = proxy
+        .call(
+            "ActivateConnection",
+            &(profile_obj, root_obj.clone(), root_obj),
+        )
+        .await;
+    match activate {
+        Ok(_) => {
+            let resolved_first = resolved.and_then(|addrs| addrs.first().copied());
+            let endpoint_changed = match (action.current_endpoint, resolved) {
+                (Some(current), Some(addrs)) if !addrs.is_empty() => !addrs.contains(&current),
+                _ => false,
+            };
+            Ok(WireGuardRefresh::Refreshed {
+                resolved: resolved_first,
+                endpoint_changed,
+            })
+        }
+        Err(zbus::Error::MethodError(..)) => {
+            if deactivated.get() {
+                Ok(WireGuardRefresh::DeactivatedThenFailed)
+            } else {
+                Ok(WireGuardRefresh::Rejected)
+            }
+        }
+        Err(error) => Err(bus_error(error)),
+    }
+}
+
+async fn wait_for_deactivation(connection: &zbus::Connection, owner: &str, active_path: &str) {
+    for _ in 0..15 {
+        let proxy =
+            match zbus::Proxy::new(connection, owner, OBJECT, "org.freedesktop.DBus.Properties")
+                .await
+            {
+                Ok(proxy) => proxy,
+                Err(_) => return,
+            };
+        let Ok(reply) = proxy.call_method("Get", &(NAME, "ActiveConnections")).await else {
+            return;
+        };
+        let Ok(value) = reply.body().deserialize::<zbus::zvariant::OwnedValue>() else {
+            return;
+        };
+        let Ok(paths) = Vec::<OwnedObjectPath>::try_from(value) else {
+            return;
+        };
+        if !paths.iter().any(|p| p.as_str() == active_path) {
+            return;
+        }
+        async_io::Timer::after(Duration::from_millis(100)).await;
     }
 }

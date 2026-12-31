@@ -1,6 +1,7 @@
 //! Read-only, uncached NetworkManager observations. This does not establish
 //! session safety or permission to change the radio; it never scans/connects.
 use crate::network_reconnect::{self, Candidate, Wifi};
+use crate::network_wireguard::{self, WireGuardPeer, WireGuardStatus};
 use crate::{Error, Result};
 use engine_ota::Sha256;
 use serde::Serialize;
@@ -497,6 +498,228 @@ pub fn observe() -> Result<Observation> {
             .map_err(bus_error)?;
         connection_observation(&connection, 0).await
     }))
+}
+
+/// Reads the saved `spacewars-wg` WireGuard profile, its NetworkManager active
+/// state, and kernel peer handshake timestamps for `wg-sw`. Reads no secrets
+/// and mutates nothing. Returns `Ok(None)` when no `spacewars-wg` profile exists.
+pub fn wireguard() -> Result<Option<WireGuardStatus>> {
+    futures_lite::future::block_on(bounded(DEADLINE, async {
+        let connection = zbus::connection::Builder::system()
+            .map_err(bus_error)?
+            .method_timeout(DEADLINE)
+            .build()
+            .await
+            .map_err(bus_error)?;
+        connection_wireguard(&connection, 0, |ifname| {
+            crate::network_wireguard_netlink::read_peers(ifname)
+        })
+        .await
+    }))
+}
+
+pub(crate) async fn connection_wireguard(
+    connection: &zbus::Connection,
+    expected_uid: u32,
+    read_peers: impl FnOnce(&str) -> Result<Option<Vec<WireGuardPeer>>>,
+) -> Result<Option<WireGuardStatus>> {
+    let bus = zbus::fdo::DBusProxy::new(connection)
+        .await
+        .map_err(bus_error)?;
+    let (owner, _) = verified_owner(&bus, expected_uid).await?;
+    let owner = owner.as_str();
+    let Some((profile_path, configured_endpoint)) =
+        find_wireguard_profile(connection, owner).await?
+    else {
+        return Ok(None);
+    };
+
+    let active_paths: Vec<OwnedObjectPath> =
+        property(connection, owner, OBJECT, NAME, "ActiveConnections")
+            .await?
+            .try_into()
+            .map_err(|_| invalid("NetworkManager active connection inventory is unavailable"))?;
+    if active_paths.len() > 32
+        || active_paths.iter().any(|path| {
+            !numbered(
+                path.as_str(),
+                "/org/freedesktop/NetworkManager/ActiveConnection/",
+            )
+        })
+    {
+        return Err(invalid(
+            "NetworkManager active connection inventory exceeds bounds",
+        ));
+    }
+
+    let mut active_connection = None;
+    let mut activating = false;
+    for path in active_paths {
+        let Ok(conn_val) = property(
+            connection,
+            owner,
+            path.as_str(),
+            "org.freedesktop.NetworkManager.Connection.Active",
+            "Connection",
+        )
+        .await
+        else {
+            continue;
+        };
+        let Ok(conn_path) = OwnedObjectPath::try_from(conn_val) else {
+            continue;
+        };
+        if conn_path.as_str() != profile_path {
+            continue;
+        }
+        let Ok(state_val) = property(
+            connection,
+            owner,
+            path.as_str(),
+            "org.freedesktop.NetworkManager.Connection.Active",
+            "State",
+        )
+        .await
+        else {
+            continue;
+        };
+        let Ok(state) = u32::try_from(state_val) else {
+            continue;
+        };
+        // NM_ACTIVE_CONNECTION_STATE: 1 = Activating, 2 = Activated, 3 = Deactivating.
+        match state {
+            2 => {
+                active_connection = Some(path.to_string());
+                break;
+            }
+            1 | 3 => {
+                activating = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    let peers = if active_connection.is_some() && !activating {
+        read_peers(network_wireguard::INTERFACE_NAME)?.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let wall_clock_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs());
+
+    Ok(Some(WireGuardStatus {
+        profile_path,
+        active_connection,
+        activating,
+        configured_endpoint,
+        peers,
+        wall_clock_sec,
+    }))
+}
+
+pub(crate) async fn find_wireguard_profile(
+    connection: &zbus::Connection,
+    owner: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    let paths = profile_paths(
+        property(
+            connection,
+            owner,
+            "/org/freedesktop/NetworkManager/Settings",
+            "org.freedesktop.NetworkManager.Settings",
+            "Connections",
+        )
+        .await?,
+    )?;
+    for path in paths {
+        if let Some(endpoint) = wireguard_profile(connection, owner, path.as_str()).await {
+            return Ok(Some((path.to_string(), endpoint)));
+        }
+    }
+    Ok(None)
+}
+
+/// Validates that `path` is the saved, never-default `spacewars-wg` profile and
+/// returns its configured public peer endpoint (never reading or storing secrets).
+pub(crate) async fn wireguard_profile(
+    connection: &zbus::Connection,
+    owner: &str,
+    path: &str,
+) -> Option<Option<String>> {
+    let reply = zbus::Proxy::new(connection, owner, path, PROFILE)
+        .await
+        .ok()?
+        .call_method("GetSettings", &())
+        .await
+        .ok()?;
+    if reply.data().len() > 64 * 1024 {
+        return None;
+    }
+    let settings: Settings = reply.body().deserialize().ok()?;
+    let flags: u32 = property(connection, owner, path, PROFILE, "Flags")
+        .await
+        .ok()?
+        .try_into()
+        .ok()?;
+    parse_wireguard_profile(&settings, flags)
+}
+
+pub(crate) fn parse_wireguard_profile(settings: &Settings, flags: u32) -> Option<Option<String>> {
+    if flags & UNSAVED != 0 {
+        return None;
+    }
+    let connection = settings.get("connection")?;
+    if text(connection, "type")? != "wireguard"
+        || text(connection, "id")? != network_wireguard::PROFILE_ID
+    {
+        return None;
+    }
+    if let Some(iface) = text(connection, "interface-name")
+        && iface != network_wireguard::INTERFACE_NAME
+    {
+        return None;
+    }
+    let autoconnect = match connection.get("autoconnect") {
+        Some(value) => bool::try_from(value).ok()?,
+        None => true,
+    };
+    if !autoconnect {
+        return None;
+    }
+    // Preserve the Wi-Fi primary-route invariant: never touch a default-route tunnel.
+    let never_default = settings
+        .get("ipv4")
+        .and_then(|ipv4| ipv4.get("never-default"))
+        .and_then(|value| bool::try_from(value).ok())
+        .unwrap_or(false);
+    if !never_default {
+        return None;
+    }
+
+    let endpoint = settings
+        .get("wireguard")
+        .and_then(|wg| wg.get("peers"))
+        .and_then(|peers_val| Vec::<OwnedValue>::try_from(peers_val.try_clone().ok()?).ok())
+        .and_then(|peers| {
+            peers.into_iter().take(16).find_map(|peer_val| {
+                let peer: HashMap<String, OwnedValue> = peer_val.try_into().ok()?;
+                let raw = text(&peer, "endpoint")?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty()
+                    || trimmed.len() > 255
+                    || !trimmed
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
+                {
+                    return None;
+                }
+                Some(trimmed.to_string())
+            })
+        });
+    Some(endpoint)
 }
 
 fn invalid(value: &str) -> Error {

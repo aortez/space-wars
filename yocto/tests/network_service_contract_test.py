@@ -10,7 +10,8 @@ class NetworkServiceContractTest(unittest.TestCase):
     def test_native_install_privileges_preserve_rtc_without_mount_authority(self):
         unit = (ROOT / "yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-system.service").read_text()
         self.assertIn("ReadWritePaths=/boot /data/spacewars-system", unit)
-        self.assertIn("CapabilityBoundingSet=CAP_SYS_TIME CAP_SYS_ADMIN", unit)
+        self.assertIn("CapabilityBoundingSet=CAP_SYS_TIME CAP_SYS_ADMIN CAP_NET_ADMIN", unit)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", unit)
         self.assertIn("DevicePolicy=closed", unit)
         self.assertIn("DeviceAllow=block-sd rw", unit)
         # An SD card's slots are MMC block devices, not SCSI disks (#577).

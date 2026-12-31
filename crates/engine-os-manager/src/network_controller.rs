@@ -7,6 +7,9 @@ use crate::network_policy::{
 };
 use crate::network_radio_state::{Pending, Phase, RadioState, Witness};
 use crate::network_reconnect::{Reconnect, Wifi};
+use crate::network_wireguard::{
+    RecoveryAction, WireGuardRecovery, WireGuardRefresh, WireGuardStatus,
+};
 use crate::{Error, Result};
 use serde::Serialize;
 use std::path::Path;
@@ -77,6 +80,20 @@ pub trait Backend {
         _profile: &str,
     ) -> Result<WriteResult> {
         Ok(WriteResult::NotSubmitted)
+    }
+    /// Reads the saved `spacewars-wg` profile, active state, and kernel peer
+    /// handshake timestamps. Reads no secrets and mutates nothing.
+    fn wireguard(&mut self) -> Result<Option<WireGuardStatus>> {
+        Ok(None)
+    }
+    /// Re-resolves the configured WireGuard endpoint and reactivates
+    /// `spacewars-wg` via NetworkManager without disturbing Wi-Fi or routes.
+    fn refresh_wireguard(
+        &mut self,
+        _expected: &Observation,
+        _action: &RecoveryAction,
+    ) -> Result<WireGuardRefresh> {
+        Ok(WireGuardRefresh::NotSubmitted)
     }
 }
 
@@ -164,6 +181,7 @@ pub struct Controller<B: Backend> {
     activity: Option<Activity>,
     deferred: Option<Deferred>,
     reconnect: Reconnect,
+    wireguard: WireGuardRecovery,
 }
 
 impl<B: Backend> Controller<B> {
@@ -182,6 +200,7 @@ impl<B: Backend> Controller<B> {
             activity: None,
             deferred: None,
             reconnect: Reconnect::default(),
+            wireguard: WireGuardRecovery::default(),
         })
     }
 
@@ -541,6 +560,83 @@ impl<B: Backend> Controller<B> {
         Ok(())
     }
 
+    /// Recovers a stale `spacewars-wg` tunnel when the hub's DDNS IP rotates
+    /// or an upstream NAT mapping goes stale (#1281). Never reboots, never
+    /// touches Wi-Fi profiles/radio, and stays idle while Network setup is open.
+    pub fn recover_wireguard(&mut self, status: &Status) -> Result<()> {
+        let clock = self.backend.clock()?;
+        if !self.wireguard.check(&clock) {
+            return Ok(());
+        }
+        let radio = status
+            .actual
+            .as_ref()
+            .filter(|_| may_recover_wireguard(status));
+        let wg = match radio {
+            Some(_) => match self.backend.wireguard() {
+                Ok(wg) => wg,
+                Err(error) => {
+                    tracing::debug!(%error, "could not inspect WireGuard handshake state");
+                    None
+                }
+            },
+            None => None,
+        };
+        let (Some(radio), Some(wg)) = (radio, wg) else {
+            self.wireguard.due(&clock, None);
+            return Ok(());
+        };
+        let Some(action) = self.wireguard.due(&clock, Some(&wg)) else {
+            return Ok(());
+        };
+        let outcome = self.backend.refresh_wireguard(radio, &action);
+        if matches!(outcome, Ok(WireGuardRefresh::NotSubmitted)) {
+            return Ok(());
+        }
+        let expecting_reactivation = matches!(outcome, Ok(WireGuardRefresh::DeactivatedThenFailed));
+        self.wireguard.attempted(&clock, expecting_reactivation);
+        let attempt = self.wireguard.attempts();
+        let reason = action.reason.as_str();
+        match outcome {
+            Ok(WireGuardRefresh::Refreshed {
+                resolved,
+                endpoint_changed,
+            }) => tracing::info!(
+                reason,
+                attempt,
+                endpoint_changed,
+                resolved = resolved
+                    .map(|addr| addr.to_string())
+                    .as_deref()
+                    .unwrap_or("none"),
+                "refreshed WireGuard tunnel after stale handshake"
+            ),
+            Ok(WireGuardRefresh::DnsUnavailable) => tracing::warn!(
+                reason,
+                attempt,
+                "WireGuard endpoint DNS resolution unavailable; keeping tunnel active and backing off"
+            ),
+            Ok(WireGuardRefresh::DeactivatedThenFailed) => tracing::warn!(
+                reason,
+                attempt,
+                "deactivated WireGuard tunnel for refresh, but reactivation failed; will retry"
+            ),
+            Ok(WireGuardRefresh::Rejected) => tracing::warn!(
+                reason,
+                attempt,
+                "NetworkManager refused to refresh WireGuard tunnel"
+            ),
+            Ok(WireGuardRefresh::NotSubmitted) => {}
+            Err(error) => tracing::warn!(
+                reason,
+                attempt,
+                %error,
+                "failed to refresh WireGuard tunnel"
+            ),
+        }
+        Ok(())
+    }
+
     fn snapshot(&mut self) -> Result<Option<Snapshot>> {
         self.actual = None;
         self.observed_clock = None;
@@ -708,6 +804,29 @@ fn may_reconnect(status: &Status) -> bool {
         .iter()
         .any(|hold| hold.kind == HoldKind::Setup && hold.expires_in_ms > 0);
     radio && settled && !setup
+}
+
+/// Primary networking is up and settled, and Settings → Network isn't in use.
+fn may_recover_wireguard(status: &Status) -> bool {
+    let link = status.actual.as_ref().is_some_and(|radio| {
+        radio.networking_enabled
+            && !radio.startup
+            && radio.checkpoint_count == 0
+            && ((radio.wireless_available && radio.wireless_enabled && !status.owned_off)
+                || radio.ethernet_available)
+    });
+    let settled = status.pending.is_none()
+        && match (status.suspended, status.deferred) {
+            (None, None) => true,
+            (Some(suspension), Some(Deferred::Suspended)) => suspension.observed(),
+            _ => false,
+        };
+    let setup = status
+        .policy
+        .holds
+        .iter()
+        .any(|hold| hold.kind == HoldKind::Setup && hold.expires_in_ms > 0);
+    link && settled && !setup
 }
 
 fn any_network(kind: HoldKind) -> bool {
