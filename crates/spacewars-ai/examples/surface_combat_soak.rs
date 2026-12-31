@@ -1,8 +1,6 @@
 //! Physical combat, optionally followed by P1 attempting to land under fire.
 //! Fixed initial health is optional; no runtime hits or recovery are scripted.
-use engine_common::{
-    CombatBreakSettings, DirtMode, MaterialAsteroidSettings, MaterialAsteroidSeverity, Scenario,
-};
+use engine_common::{DirtMode, MaterialAsteroidSettings, MaterialAsteroidSeverity, Scenario};
 use scenario_spacewars::{
     PlayerId,
     surface_sortie::{PilotLocation, SurfaceSortieScenario, pilot::MaterialFlightStart},
@@ -74,19 +72,6 @@ fn main() {
     let subject_health: f32 = arg("--subject-health", "100").parse().unwrap();
     assert!((1.0..=100.0).contains(&subject_health));
     let opponent_fire = arg("--opponent-fire", "true").parse::<bool>().unwrap();
-    let break_config = CombatBreakSettings {
-        interval_seconds: arg("--break-interval", "0")
-            .parse()
-            .expect("--break-interval is seconds; 0 disables breaks"),
-        duration_seconds: arg("--break-seconds", "4")
-            .parse()
-            .expect("--break-seconds is a duration in seconds"),
-    };
-    assert_eq!(
-        break_config,
-        break_config.normalized(),
-        "break interval must be 0..120 and duration 1..15"
-    );
     let save_frames = arg("--frames", "false") == "true";
     let match_rules = arg("--match", "false") == "true";
     let require_finish = arg("--require-finish", "false") == "true";
@@ -138,36 +123,20 @@ fn main() {
         state.enable_dirt_mode(mode);
     }
     let mut brains = [0, 1].map(|seat| {
-        // Keep the landing subject's policy fixed across pressure comparisons;
-        // only its opponent receives the experimental combat pacing.
-        let config = if seat == subject_seat && land_after.is_some() {
-            CombatBreakSettings {
-                interval_seconds: 0,
-                ..break_config
-            }
-        } else {
-            break_config
-        };
-        RulePilotV4::with_combat_breaks(
-            BrainReset {
-                actor: PlayerId::from_index(seat).unwrap(),
-                episode_seed: seed,
-            },
-            config,
-        )
+        RulePilotV4::new(BrainReset {
+            actor: PlayerId::from_index(seat).unwrap(),
+            episode_seed: seed,
+        })
     });
     state.set_asteroid_pressure(asteroid_settings);
     let mut landing = RulePilotV1::new(BrainReset {
         actor: PlayerId::from_index(subject_seat).unwrap(),
         episode_seed: seed,
     });
-    let mut tactical = TacticalCapturePilot::new(
-        BrainReset {
-            actor: PlayerId::from_index(subject_seat).unwrap(),
-            episode_seed: seed,
-        },
-        break_config,
-    );
+    let mut tactical = TacticalCapturePilot::new(BrainReset {
+        actor: PlayerId::from_index(subject_seat).unwrap(),
+        episode_seed: seed,
+    });
     let mut landing_start = None;
     let mut exited_tick = None;
     let mut lost_tick = None;
@@ -176,11 +145,9 @@ fn main() {
     let initial = state.terrain_diagnostics().occupied_cells;
     let mut samples = Vec::new();
     let mut events = Vec::new();
-    let mut break_events = Vec::new();
     let mut damage_events = Vec::new();
     let mut audit_events = Vec::new();
     let mut asteroid_events = Vec::new();
-    let mut previous_breaks = [(0, 0, 0, None); 2];
     let mut previous = ["", ""];
     let mut ground_maps = [None, None];
     let mut rebuild_surveys = [None, None];
@@ -256,17 +223,6 @@ fn main() {
             policies.push(policy_start.elapsed().as_secs_f64() * 1000.0);
             if seat != subject_seat && !opponent_fire {
                 intent.weapons = Default::default();
-            }
-            if !landing_now {
-                let b = &brains[seat].telemetry().breaks;
-                let milestone = (b.started, b.completed, b.interrupted, b.last_reengaged_tick);
-                if milestone != previous_breaks[seat] {
-                    break_events.push(json!({"tick":tick,"seat":seat,"breaks":b,"observation":o}));
-                    previous_breaks[seat] = milestone;
-                }
-                if b.active_until_tick.is_some() && intent.weapons != Default::default() {
-                    failure = Some(format!("P{} fired during a break at tick {tick}", seat + 1));
-                }
             }
             actions.extend(intent.encode(PlayerId::from_index(seat).unwrap()));
             let label = if landing_now && use_tactical {
@@ -469,7 +425,7 @@ fn main() {
             .unwrap();
         }
     }
-    let mut report = json!({"version":6,"capture_combat":tactical.combat_telemetry(),"asteroids":state.asteroid_pressure(),"asteroid_events":asteroid_events,"continue_after_failure":continue_after_failure,"audit_events":audit_events,"phases":phases,"landing_policy":landing_policy,"initial_state":initial_state,"subject_seat":subject_seat,"subject_health":subject_health,"opponent_fire":opponent_fire,"combat_breaks":break_config,"break_events":break_events,"damage_events":damage_events,"seed":seed,"seconds":seconds,"completed_seconds":steps.len()/60,"failure":failure,"mirror":mirror,"separation":separation,"brains":brains.each_ref().map(|b| b.telemetry()),
+    let mut report = json!({"version":6,"capture_combat":tactical.combat_telemetry(),"asteroids":state.asteroid_pressure(),"asteroid_events":asteroid_events,"continue_after_failure":continue_after_failure,"audit_events":audit_events,"phases":phases,"landing_policy":landing_policy,"initial_state":initial_state,"subject_seat":subject_seat,"subject_health":subject_health,"opponent_fire":opponent_fire,"damage_events":damage_events,"seed":seed,"seconds":seconds,"completed_seconds":steps.len()/60,"failure":failure,"mirror":mirror,"separation":separation,"brains":brains.each_ref().map(|b| b.telemetry()),
         "match_rules":match_rules,"round":state.match_observation(),"elapsed_ticks":steps.len(),"final_audit":final_audit,
         "final_players":[state.observation(0),state.observation(1)],
         "termination":if failure.is_some(){"physics_alarm"}else if state.match_outcome().is_some(){"round_finished"}else{"budget_exhausted"},

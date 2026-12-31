@@ -6,7 +6,7 @@ use crate::{
     mission_learned_transfer::LearnedTransferHost,
     mission_policy::{MissionBot, MissionPolicy},
 };
-use engine_common::{Action, CombatBreakSettings, Scenario};
+use engine_common::{Action, Scenario};
 use engine_core::{Vec2, planning::Work};
 use scenario_spacewars::{
     SideId,
@@ -55,7 +55,6 @@ fn two_seat_observations_borrow_unchanged_and_keep_exact_parity() {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            CombatBreakSettings::default(),
         ),
         MissionBot::new(
             MissionPolicy::Legacy,
@@ -63,7 +62,6 @@ fn two_seat_observations_borrow_unchanged_and_keep_exact_parity() {
                 actor: PlayerId::PLAYER_2,
                 episode_seed: 42,
             },
-            CombatBreakSettings::default(),
         ),
     ];
     let mut bots_b = bots_a.clone();
@@ -285,7 +283,6 @@ fn team_projection_treats_teammate_holdings_as_own_even_after_teammate_eliminati
             actor: p1,
             episode_seed: 11,
         },
-        CombatBreakSettings::default(),
     );
     let mut mission = bot.telemetry().clone();
     mission.target = Some(0);
@@ -403,7 +400,6 @@ fn eliminated_multi_seat_bot_stops_acting_while_survivors_continue() {
                     actor: PlayerId::from_index(seat).unwrap(),
                     episode_seed: 19,
                 },
-                CombatBreakSettings::default(),
             )
         })
         .collect();
@@ -468,7 +464,6 @@ fn run_multi_seat_bot_match(
                     actor: PlayerId::from_index(seat).unwrap(),
                     episode_seed: seed,
                 },
-                CombatBreakSettings::default(),
             )
             .with_learned_transfer(use_learned_transfer)
         })
@@ -753,7 +748,6 @@ fn run_planetary_multi_seat_bot_match_inner(
                     actor: PlayerId::from_index(seat).unwrap(),
                     episode_seed: seed,
                 },
-                CombatBreakSettings::default(),
             )
             .with_planetary_doctrine(doctrines[seat])
         })
@@ -1079,7 +1073,7 @@ fn run_planetary_multi_seat_bot_match(
 #[test]
 fn four_seat_five_planet_ffa_planetary_start_bots_launch_raid_and_battle_cleanly() {
     use scenario_spacewars::surface_sortie::PlanetaryDoctrine;
-    let ffa = run_planetary_multi_seat_bot_match(42, MatchRoster::free_for_all(4), 36_000, true);
+    let ffa = run_planetary_multi_seat_bot_match(42, MatchRoster::free_for_all(4), 42_000, true);
     assert!(
         ffa.doctrines.contains(&PlanetaryDoctrine::Rusher)
             && ffa.doctrines.contains(&PlanetaryDoctrine::Balanced)

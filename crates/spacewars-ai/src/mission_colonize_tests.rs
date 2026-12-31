@@ -56,13 +56,10 @@ fn planetary_colonize_fixture() -> (MaterialMissionPilot, MissionObservationV1, 
     p.ship.velocity = spot_vel;
     p.ship.angle = libm::atan2f(-up.x, up.y);
 
-    let bot = MaterialMissionPilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_1,
-            episode_seed: 42,
-        },
-        CombatBreakSettings::default(),
-    );
+    let bot = MaterialMissionPilot::new(BrainReset {
+        actor: PlayerId::PLAYER_1,
+        episode_seed: 42,
+    });
     (bot, o, target_planet)
 }
 
@@ -107,13 +104,10 @@ fn standard_ships_match_never_colonizes_and_unit_colonize_lifecycle_completes_cl
         colonize_candidate(&prelaunch_rival).is_none(),
         "pre-launch rival with anchored foundry must defer starting colonization"
     );
-    let mut bot_prelaunch = MaterialMissionPilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_1,
-            episode_seed: 42,
-        },
-        CombatBreakSettings::default(),
-    );
+    let mut bot_prelaunch = MaterialMissionPilot::new(BrainReset {
+        actor: PlayerId::PLAYER_1,
+        episode_seed: 42,
+    });
     let _ = bot_prelaunch.intent(&prelaunch_rival);
     assert_ne!(bot_prelaunch.telemetry.goal, MissionGoal::Colonize);
 
@@ -146,13 +140,10 @@ fn standard_ships_match_never_colonizes_and_unit_colonize_lifecycle_completes_cl
         landing_spot: p2_pos + Vec2::Y * 50.0,
         pad_up: Vec2::Y,
     });
-    let mut bot_priority = MaterialMissionPilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_1,
-            episode_seed: 42,
-        },
-        CombatBreakSettings::default(),
-    );
+    let mut bot_priority = MaterialMissionPilot::new(BrainReset {
+        actor: PlayerId::PLAYER_1,
+        episode_seed: 42,
+    });
     let _ = bot_priority.intent(&multi);
     assert_eq!(bot_priority.telemetry.goal, MissionGoal::Colonize);
     assert_eq!(
@@ -194,13 +185,10 @@ fn standard_ships_match_never_colonizes_and_unit_colonize_lifecycle_completes_cl
     upgrade_only
         .outpost_opportunities
         .retain(|opp| opp.needs_upgrade);
-    let mut bot_upgrade = MaterialMissionPilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_1,
-            episode_seed: 42,
-        },
-        CombatBreakSettings::default(),
-    );
+    let mut bot_upgrade = MaterialMissionPilot::new(BrainReset {
+        actor: PlayerId::PLAYER_1,
+        episode_seed: 42,
+    });
     let _ = bot_upgrade.intent(&upgrade_only);
     assert_eq!(bot_upgrade.telemetry.goal, MissionGoal::Colonize);
     assert_eq!(
@@ -305,7 +293,6 @@ fn live_planetary_start_orbital_bot_autonomously_claims_colonizes_fortifies_and_
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 7,
             },
-            CombatBreakSettings::default(),
             MissionPolicy::ValuePlanner,
         ),
         MaterialMissionPilot::with_policy(
@@ -313,7 +300,6 @@ fn live_planetary_start_orbital_bot_autonomously_claims_colonizes_fortifies_and_
                 actor: PlayerId::PLAYER_2,
                 episode_seed: 7,
             },
-            CombatBreakSettings::default(),
             MissionPolicy::ValuePlanner,
         ),
     ];

@@ -1,6 +1,6 @@
 //! Phase-offset handoff between the bounded objective job and current landing
 //! scans. The world advances while controls are withheld to isolate delivery.
-use engine_common::{CombatBreakSettings, Scenario};
+use engine_common::Scenario;
 use engine_core::planning::Work;
 use scenario_spacewars::{
     PlayerId,
@@ -47,7 +47,6 @@ fn fixture(
             actor: p.owner,
             episode_seed: 42,
         },
-        CombatBreakSettings::default(),
         planning,
     );
     (state, source, bot)

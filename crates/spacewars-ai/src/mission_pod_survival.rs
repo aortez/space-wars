@@ -845,7 +845,7 @@ mod tests {
             actor: p.owner,
             episode_seed: 42,
         };
-        let bot = MaterialMissionPilot::new(context, CombatBreakSettings::default());
+        let bot = MaterialMissionPilot::new(context);
         (bot, o)
     }
 
@@ -1057,13 +1057,10 @@ mod tests {
         }
         assert!(ejected, "hazard did not eject seat 0 into an escape pod");
 
-        let mut bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut bot = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        });
         let mut used_fast_return = false;
         let mut crossed_40_tick = None;
         let mut handed_off = false;
@@ -1136,13 +1133,10 @@ mod tests {
         }
         assert!(ejected, "hazard did not eject seat 0 into an escape pod");
 
-        let mut bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut bot = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        });
         let mut rescued = false;
         let mut min_clearance = f32::INFINITY;
         let mut stopped = false;

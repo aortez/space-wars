@@ -138,7 +138,6 @@ impl TransferComparisonJob {
             || before.context.episode_seed != actual.context.episode_seed
             || before.policy != actual.policy
             || before.objective_planning() != actual.objective_planning()
-            || before.breaks != actual.breaks
             || before.bounded_acquisition != actual.bounded_acquisition
             || before.cover_response != actual.cover_response
             || before.initial_cover != actual.initial_cover
@@ -925,7 +924,7 @@ mod tests {
     fn current_local_phase_stays_unknown_while_alternatives_run() {
         let (state, before, mut actual, o) = transfer_forecast::tests::source_with_before();
         actual.telemetry.target = before.telemetry.target;
-        actual.capture = Some(TacticalCapturePilot::new(actual.context, actual.breaks));
+        actual.capture = Some(TacticalCapturePilot::new(actual.context));
         actual.telemetry.goal = MissionGoal::Capture;
         let mut job = TransferComparisonJob::new(
             &before,
@@ -946,7 +945,7 @@ mod tests {
     #[test]
     fn final_ranking_is_charged_even_if_no_forecast_can_run() {
         let (state, before, mut actual, o) = transfer_forecast::tests::source_with_before();
-        actual.capture = Some(TacticalCapturePilot::new(actual.context, actual.breaks));
+        actual.capture = Some(TacticalCapturePilot::new(actual.context));
         actual.telemetry.goal = MissionGoal::Capture;
         let mut before = before;
         before.destination_switched = true; // Refuses further nominations.
@@ -992,7 +991,7 @@ mod tests {
             |b| b.selected_tick += 1,
             |b| b.destination_switched = !b.destination_switched,
             |b| b.telemetry.target = Some((b.telemetry.target.unwrap() + 1) % 3),
-            |b| b.capture = Some(TacticalCapturePilot::new(b.context, b.breaks)),
+            |b| b.capture = Some(TacticalCapturePilot::new(b.context)),
             |b| b.telemetry.goal = MissionGoal::Hunt,
         ];
         for change in changes {
@@ -1165,7 +1164,7 @@ mod tests {
         p.ship.velocity = p.planet.motion.velocity;
         bot.telemetry.target = Some(target);
         bot.telemetry.goal = MissionGoal::Capture;
-        bot.capture = Some(TacticalCapturePilot::new(bot.context, bot.breaks));
+        bot.capture = Some(TacticalCapturePilot::new(bot.context));
         bot.telemetry.capture = Some(bot.capture.as_ref().unwrap().telemetry().clone());
         let accepted = Some(DestinationProbeResult {
             destination: target,
@@ -1213,7 +1212,7 @@ mod tests {
             .source_capture
             .is_none()
         );
-        bot.capture = Some(TacticalCapturePilot::new(bot.context, bot.breaks));
+        bot.capture = Some(TacticalCapturePilot::new(bot.context));
         o.local.combat.recovery.flight.pilot.ship.velocity += Vec2::X * 18.0;
         assert!(
             TransferCandidateForecast::source(&bot, &o, &evaluator, target, false, accepted)

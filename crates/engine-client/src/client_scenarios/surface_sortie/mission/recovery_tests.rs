@@ -52,8 +52,6 @@ fn replay_retained(directory: PathBuf, handoff: bool) {
     settings.spacewars.player_1_controller = controllers[0];
     settings.spacewars.player_2_controller = controllers[1];
     settings.spacewars_match.time_limit_seconds = 600;
-    settings.combat_breaks.interval_seconds = 15;
-    settings.combat_breaks.duration_seconds = 4;
     settings.material_combat.asteroids.interval_seconds = case["asteroid_interval_seconds"]
         .as_u64()
         .unwrap()

@@ -259,7 +259,6 @@ mod tests {
                 actor: p.owner,
                 episode_seed: 42,
             },
-            Default::default(),
             MissionPolicy::LandingPlanPlanner,
         );
         let reference = CostedLandingReference::fixture(&p.planet, site.id, p.tick - 10);

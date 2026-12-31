@@ -1667,7 +1667,6 @@ fn rebuilt_ship_boarding_keeps_stall_checks_and_cannot_start_another_replacement
 
 #[test]
 fn both_hosts_resume_after_a_native_rebuild_without_a_new_loss() {
-    use engine_common::CombatBreakSettings;
     use spacewars_ai::mission_pilot::MaterialMissionPilot;
     let (_, mut o) = airborne_pod();
     o.flight.pilot.tick = 3220;
@@ -1679,7 +1678,7 @@ fn both_hosts_resume_after_a_native_rebuild_without_a_new_loss() {
     };
     let state = SurfaceSortieScenario::init_material_travel(42, false);
     let mut mission_o = state.mission_observation(0, None);
-    let mut mission = MaterialMissionPilot::new(context, CombatBreakSettings::default());
+    let mut mission = MaterialMissionPilot::new(context);
     let mut sortie = RulePilotV3::new(context);
     mission_o.local.combat.recovery = o.clone();
     mission.intent(&mission_o);
@@ -2458,7 +2457,6 @@ fn a_replacement_cannot_trigger_another_scuttle_in_the_same_task() {
 
 #[test]
 fn both_host_policies_keep_the_active_recovery_clock_across_a_deliberate_loss() {
-    use engine_common::CombatBreakSettings;
     use spacewars_ai::mission_pilot::MaterialMissionPilot;
     let (_, mut o) = ship_on_other_planet();
     let context = BrainReset {
@@ -2468,7 +2466,7 @@ fn both_host_policies_keep_the_active_recovery_clock_across_a_deliberate_loss() 
     let mut state = SurfaceSortieScenario::init_material_travel(42, false);
     SurfaceSortieScenario::step(&mut state, &[], DT);
     let mut mission_o = state.mission_observation(0, None);
-    let mut mission = MaterialMissionPilot::new(context, CombatBreakSettings::default());
+    let mut mission = MaterialMissionPilot::new(context);
     let mut sortie = RulePilotV3::new(context);
     // A prior loss starts the standalone host's recovery. Both hosts then
     // encounter the same unavailable return and ordinary scuttle observation.

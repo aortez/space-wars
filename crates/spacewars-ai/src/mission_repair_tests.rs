@@ -23,13 +23,10 @@ fn planetary_repair_fixture() -> (MaterialMissionPilot, MissionObservationV1, us
         .find(|s| !s.hostile)
         .expect("seat 0 home launch site")
         .planet;
-    let bot = MaterialMissionPilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_1,
-            episode_seed: 42,
-        },
-        CombatBreakSettings::default(),
-    );
+    let bot = MaterialMissionPilot::new(BrainReset {
+        actor: PlayerId::PLAYER_1,
+        episode_seed: 42,
+    });
     let p = &mut o.local.combat.recovery.flight.pilot;
     p.ship_available = true;
     p.ship_form = ShipForm::Ship;

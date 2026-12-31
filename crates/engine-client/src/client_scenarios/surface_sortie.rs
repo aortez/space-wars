@@ -927,7 +927,7 @@ impl ClientScenario for LearnedFlightClientScenario {
 
 pub(super) const COMBAT_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-terrain-combat",
-    controls_help: "Material combat: P1 human versus P2 combat bot. Set Bot mission to Capture in launcher Settings to intercept P2 as it seeks shelter, lands, captures, boards and departs. After its attempt it fights or recovers. A/Space thrusts; left/right or A/D turns; Down/S brakes; hold RB/J to sweep wings and cruise. RT or LB fires the forward laser; X (west face) launches a missile. Keyboard E laser, K missiles. Two visible rounds share an energy supply: each automatic reload costs 25% and takes 2s, one round at a time. Energy regenerates at 10%/s; laser draws 12%/s and resumes at 10% after depletion. Loaded rounds can fire with an empty battery. Recoil is tuned for this flight scale; shells excavate terrain and solid ground blocks laser shots. Land rear-first, B/X to exit or board. On foot, right stick aims, RT/LB mines, Y changes cut size; E/T on keyboard. Stand still 3s to claim neutral ground. Ship loss leaves a pod; land, exit and stand on owned ground 8s to rebuild, then board normally. Destroying the flag footing neutralizes ownership. Launcher Settings adjust Bot combat breaks (Off, 8s, 15s or 30s of combat on average) and break duration. During a flyby the bot keeps moving with weapons off and remains vulnerable. The bot pursues full occupied ships, routes around the planet and uses the recovery task after losing its ship. Pods and spacelings remain invulnerable. On foot, tap A/Space to jump or get up; hold in the air for jetpack lift and use left/right to steer. With jump released, walking recharges the pack and standing still recharges it faster. Both pilots have the same jetpack. Capture and recovery bots choose measured walking, jumping or flight over their parked ship to reach flags and hatches. Blocked hatches, large gaps and caves can still stop a route. Launcher Settings can enable random asteroids and adjust their arrival interval and strength. In a tipped, grounded pod, hold brake plus thrust for a short recovery lift, then turn upright. Release before another lift. Start/Esc pauses; R restarts.",
+    controls_help: "Material combat: P1 human versus P2 combat bot. Set Bot mission to Capture in launcher Settings to intercept P2 as it seeks shelter, lands, captures, boards and departs. After its attempt it fights or recovers. A/Space thrusts; left/right or A/D turns; Down/S brakes; hold RB/J to sweep wings and cruise. RT or LB fires the forward laser; X (west face) launches a missile. Keyboard E laser, K missiles. Two visible rounds share an energy supply: each automatic reload costs 25% and takes 2s, one round at a time. Energy regenerates at 10%/s; laser draws 12%/s and resumes at 10% after depletion. Loaded rounds can fire with an empty battery. Recoil is tuned for this flight scale; shells excavate terrain and solid ground blocks laser shots. Land rear-first, B/X to exit or board. On foot, right stick aims, RT/LB mines, Y changes cut size; E/T on keyboard. Stand still 3s to claim neutral ground. Ship loss leaves a pod; land, exit and stand on owned ground 8s to rebuild, then board normally. Destroying the flag footing neutralizes ownership. The bot pursues full occupied ships, routes around the planet and uses the recovery task after losing its ship. Pods and spacelings remain invulnerable. On foot, tap A/Space to jump or get up; hold in the air for jetpack lift and use left/right to steer. With jump released, walking recharges the pack and standing still recharges it faster. Both pilots have the same jetpack. Capture and recovery bots choose measured walking, jumping or flight over their parked ship to reach flags and hatches. Blocked hatches, large gaps and caves can still stop a route. Launcher Settings can enable random asteroids and adjust their arrival interval and strength. In a tipped, grounded pod, hold brake plus thrust for a short recovery lift, then turn upright. Release before another lift. Start/Esc pauses; R restarts.",
     create: create_combat_pilot,
     ..TERRAIN_REGISTRATION
 };
@@ -947,13 +947,10 @@ fn create_combat_pilot(
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
     Ok(Box::new(MaterialCombatClientScenario {
         sortie: SurfaceSortieClientScenario::new(material_combat_state(seed, settings)),
-        brain: RulePilotV4::with_combat_breaks(
-            BrainReset {
-                actor: PlayerId::PLAYER_2,
-                episode_seed: seed,
-            },
-            settings.combat_breaks,
-        ),
+        brain: RulePilotV4::new(BrainReset {
+            actor: PlayerId::PLAYER_2,
+            episode_seed: seed,
+        }),
         p1_brain: None,
         tactical: capture_pilot(seed, PlayerId::PLAYER_2, settings),
         bot_enabled: [false, true],
@@ -962,7 +959,7 @@ fn create_combat_pilot(
 
 pub(super) const DUEL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-terrain-duel",
-    controls_help: "Watch two material combat bots use ordinary controls, weapons and recovery. Damage, pod ejection, landing, claims and rebuilding are physical gameplay; no hits or ownership are scripted. Each view shows its bot's current task. Set Bot mission to Capture in launcher Settings for P1 to attempt a sheltered landing, capture and departure while P2 intercepts. After its attempt P1 fights or recovers. Launcher Settings adjust combat breaks and environmental asteroid arrivals and strength. A tipped pod can use brake plus thrust for a brief recovery lift. Start/Esc pauses; R restarts. Select spacewars-terrain-combat to fly P1 against the bot. A three-minute run may end during another recovery; bots can approach flags and hatches over measured ground or jetpack over their parked ship; blocked hatches, large gaps and caves can still stop a route.",
+    controls_help: "Watch two material combat bots use ordinary controls, weapons and recovery. Damage, pod ejection, landing, claims and rebuilding are physical gameplay; no hits or ownership are scripted. Each view shows its bot's current task. Set Bot mission to Capture in launcher Settings for P1 to attempt a sheltered landing, capture and departure while P2 intercepts. After its attempt P1 fights or recovers. Launcher Settings adjust environmental asteroid arrivals and strength. A tipped pod can use brake plus thrust for a brief recovery lift. Start/Esc pauses; R restarts. Select spacewars-terrain-combat to fly P1 against the bot. A three-minute run may end during another recovery; bots can approach flags and hatches over measured ground or jetpack over their parked ship; blocked hatches, large gaps and caves can still stop a route.",
     create: create_combat_duel,
     ..COMBAT_REGISTRATION
 };
@@ -975,20 +972,14 @@ fn create_combat_duel(
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
     Ok(Box::new(MaterialCombatClientScenario {
         sortie: SurfaceSortieClientScenario::new(material_combat_state(seed, settings)),
-        brain: RulePilotV4::with_combat_breaks(
-            BrainReset {
-                actor: PlayerId::PLAYER_2,
-                episode_seed: seed,
-            },
-            settings.combat_breaks,
-        ),
-        p1_brain: Some(RulePilotV4::with_combat_breaks(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: seed,
-            },
-            settings.combat_breaks,
-        )),
+        brain: RulePilotV4::new(BrainReset {
+            actor: PlayerId::PLAYER_2,
+            episode_seed: seed,
+        }),
+        p1_brain: Some(RulePilotV4::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: seed,
+        })),
         tactical: capture_pilot(seed, PlayerId::PLAYER_1, settings),
         bot_enabled: [true, true],
     }))
@@ -1038,13 +1029,10 @@ fn material_combat_state(seed: u64, settings: &Settings) -> SurfaceSortieState {
 
 fn capture_pilot(seed: u64, actor: PlayerId, settings: &Settings) -> Option<TacticalCapturePilot> {
     (settings.material_combat.mission == engine_common::MaterialCombatMission::Capture).then(|| {
-        TacticalCapturePilot::new(
-            BrainReset {
-                actor,
-                episode_seed: seed,
-            },
-            settings.combat_breaks,
-        )
+        TacticalCapturePilot::new(BrainReset {
+            actor,
+            episode_seed: seed,
+        })
     })
 }
 
@@ -4963,37 +4951,6 @@ mod tests {
                 .downcast_ref::<MaterialCombatClientScenario>()
                 .unwrap();
             assert_eq!(reset.tactical.as_ref().unwrap().telemetry(), &initial);
-        }
-    }
-
-    #[test]
-    fn combat_and_duel_hosts_apply_break_settings_to_every_bot() {
-        for registration in [&COMBAT_REGISTRATION, &DUEL_REGISTRATION] {
-            for interval in [0, 8, 15, 30] {
-                let settings = Settings {
-                    combat_breaks: engine_common::CombatBreakSettings {
-                        interval_seconds: interval,
-                        duration_seconds: 6,
-                    },
-                    ..Default::default()
-                };
-                let mut host = registration
-                    .create(
-                        42,
-                        &settings,
-                        Viewport::new(800.0, 480.0),
-                        ScenarioStartMode::Normal,
-                    )
-                    .unwrap();
-                let host = host
-                    .as_any_mut()
-                    .downcast_mut::<MaterialCombatClientScenario>()
-                    .unwrap();
-                assert_eq!(host.brain.telemetry().breaks.config, settings.combat_breaks);
-                if let Some(p1) = &host.p1_brain {
-                    assert_eq!(p1.telemetry().breaks.config, settings.combat_breaks);
-                }
-            }
         }
     }
 

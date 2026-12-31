@@ -17,7 +17,6 @@ pub enum PursuitClimbLaserSource {
 pub enum PursuitClimbLaserDecision {
     Requested,
     Unavailable,
-    ScheduledBreak,
     NoTarget,
     Occluded,
     Unready,
@@ -30,7 +29,6 @@ pub struct PursuitClimbLaserCheck {
     pub tick: u64,
     pub source: PursuitClimbLaserSource,
     pub decision: PursuitClimbLaserDecision,
-    pub break_until_tick: Option<u64>,
     pub distance: Option<f32>,
     pub heading_error: Option<f32>,
     /// Exact same-observation intent before adding the laser request.
@@ -65,7 +63,6 @@ impl MaterialMissionPilot {
         }
         let c = &o.local.combat;
         let p = &c.recovery.flight.pilot;
-        let break_until_tick = self.patrol.telemetry().breaks.active_until_tick;
         let mut distance = None;
         let mut heading_error = None;
         let decision = if !o.match_rules
@@ -82,8 +79,6 @@ impl MaterialMissionPilot {
             || !matches!(p.location, PilotLocation::Aboard(_))
         {
             PursuitClimbLaserDecision::Unavailable
-        } else if break_until_tick.is_some_and(|until| p.tick < until) {
-            PursuitClimbLaserDecision::ScheduledBreak
         } else if let Some(target) = c.target {
             if !target.visible || target.ground_occluded {
                 PursuitClimbLaserDecision::Occluded
@@ -100,8 +95,8 @@ impl MaterialMissionPilot {
                 {
                     PursuitClimbLaserDecision::InvalidMotion
                 } else {
-                    // Reuse the material combat firing window. Guidance and
-                    // break clocks already ran; this never asks them to aim again.
+                    // Reuse the material combat firing window. Guidance already
+                    // ran; this never asks it to aim again.
                     let solution = combat_solution(
                         position,
                         velocity,
@@ -136,7 +131,6 @@ impl MaterialMissionPilot {
             tick: p.tick,
             source,
             decision,
-            break_until_tick,
             distance,
             heading_error,
             native_actions: intent.encode(p.owner),

@@ -39,7 +39,6 @@ fn fixture() -> (MaterialMissionPilot, MissionObservationV1) {
             actor: p.owner,
             episode_seed: 42,
         },
-        Default::default(),
         MissionPolicy::ValuePlanner,
     );
     bot.enable_destination_retry(true);
@@ -476,7 +475,6 @@ fn experiment_requires_the_value_policy() {
             actor: PlayerId::PLAYER_1,
             episode_seed: 1,
         },
-        Default::default(),
     )
     .with_destination_retry(true);
 }

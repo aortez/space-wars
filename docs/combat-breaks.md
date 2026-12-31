@@ -1,5 +1,9 @@
 # Combat breaks experiment
 
+> Historical experiment note: the combat breaks UI setting and pilot flyby
+> pacing were later removed so bots fight continuously; gentler opponent
+> difficulty will be handled via separate bot presets instead.
+
 The material combat and duel presets can periodically disengage, fly a short
 arc with weapons off, then return to combat. The pilot turns along the local
 horizon away from its opponent and aims for 110 units above the planet's routing

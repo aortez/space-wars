@@ -2346,8 +2346,6 @@ fn ui_state(
             match_wildlife: window.get_launcher_match_wildlife(),
             match_climate: window.get_launcher_match_climate().to_string(),
             match_start: window.get_launcher_match_start().to_string(),
-            combat_break_interval: window.get_launcher_combat_break_interval().to_string(),
-            combat_break_duration: window.get_launcher_combat_break_duration().to_string(),
             combat_mission: window.get_launcher_combat_mission().to_string(),
             combat_asteroid_interval: window.get_launcher_combat_asteroid_interval().to_string(),
             loose_dirt: window.get_launcher_loose_dirt(),

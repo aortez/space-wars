@@ -365,14 +365,12 @@ mod tests {
         claim.claimant = None;
         let site = p.sites[0].id;
         o.planets[p.planet.index] = p.planet.clone();
-        let mut m = MissionBot::new(MissionPolicy::Planner, context, Default::default())
+        let mut m = MissionBot::new(MissionPolicy::Planner, context)
             .telemetry()
             .clone();
         m.goal = MissionGoal::Capture;
         m.target = Some(p.planet.index);
-        let mut c = TacticalCapturePilot::new(context, Default::default())
-            .telemetry()
-            .clone();
+        let mut c = TacticalCapturePilot::new(context).telemetry().clone();
         c.sortie.started_tick = Some(100);
         c.sortie.site = Some(site);
         m.capture = Some(c);

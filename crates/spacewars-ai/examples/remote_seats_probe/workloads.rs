@@ -1,8 +1,8 @@
 use crate::codec::{CodecHarness, Method, RetainedStats, verify_roundtrip};
 use engine_common::{
-    Camera2, CombatBreakSettings, DirtMode, Fill, MaterialAsteroidSettings,
-    MaterialAsteroidSeverity, RenderColor, RenderFrame, RenderPoint, RenderPointPool,
-    RenderPolygon, RenderPrimitive, RenderText, Scenario, TextAnchor,
+    Camera2, DirtMode, Fill, MaterialAsteroidSettings, MaterialAsteroidSeverity, RenderColor,
+    RenderFrame, RenderPoint, RenderPointPool, RenderPolygon, RenderPrimitive, RenderText,
+    Scenario, TextAnchor,
 };
 use engine_core::planning::Work;
 use engine_rapier::terrain::GrainShape;
@@ -888,10 +888,6 @@ pub fn run_spacewars_fixture(
             BrainReset {
                 actor: PlayerId::from_index(seat).unwrap(),
                 episode_seed: fixture.seed,
-            },
-            CombatBreakSettings {
-                interval_seconds: 15,
-                duration_seconds: 4,
             },
         )
     });

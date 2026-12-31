@@ -421,13 +421,10 @@ mod tests {
             kind: "selected",
             reason: None,
         });
-        let mut capture = TacticalCapturePilot::new(
-            BrainReset {
-                actor: p.owner,
-                episode_seed: 42,
-            },
-            Default::default(),
-        )
+        let mut capture = TacticalCapturePilot::new(BrainReset {
+            actor: p.owner,
+            episode_seed: 42,
+        })
         .telemetry()
         .clone();
         capture.sortie.site = Some(site);

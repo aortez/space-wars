@@ -34,7 +34,7 @@ fn choosing(policy: MissionPolicy) -> (MaterialMissionPilot, MissionObservationV
         actor: p.owner,
         episode_seed: 42,
     };
-    let bot = MaterialMissionPilot::with_policy(context, Default::default(), policy);
+    let bot = MaterialMissionPilot::with_policy(context, policy);
     (bot, o)
 }
 
@@ -124,7 +124,7 @@ fn a_pilot_capturing_on_foot_leaves_a_planet_once_it_is_defended() {
     let (mut bot, mut o) = choosing(MissionPolicy::Legacy);
     bot.intent(&o);
     assert_eq!(bot.telemetry.target, Some(chosen));
-    bot.capture = Some(TacticalCapturePilot::new(bot.context, bot.breaks));
+    bot.capture = Some(TacticalCapturePilot::new(bot.context));
     let planet = o
         .planets
         .iter()
@@ -219,7 +219,7 @@ fn in_pod() -> (MaterialMissionPilot, MissionObservationV1) {
         actor: o.local.combat.recovery.flight.pilot.owner,
         episode_seed: 42,
     };
-    (MaterialMissionPilot::new(context, Default::default()), o)
+    (MaterialMissionPilot::new(context), o)
 }
 
 /// The planets other than the one below the pilot, nearest first.

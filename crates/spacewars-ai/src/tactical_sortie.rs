@@ -8,7 +8,6 @@ use crate::{
     pilot::{PilotBrain, PilotGoal, PilotTelemetry, RulePilotV1},
     shortest_heading_error,
 };
-use engine_common::CombatBreakSettings;
 use engine_core::Vec2;
 use scenario_spacewars::{
     ShipForm,
@@ -156,11 +155,11 @@ impl TacticalSortiePilot {
         }
     }
 
-    pub fn new(context: BrainReset, breaks: CombatBreakSettings) -> Self {
+    pub fn new(context: BrainReset) -> Self {
         let landing = RulePilotV1::new(context);
         Self {
             context,
-            combat: RulePilotV4::with_combat_breaks(context, breaks),
+            combat: RulePilotV4::new(context),
             telemetry: TacticalTelemetry {
                 policy: "tactical_sortie_v1",
                 goal: TacticalGoal::Survey,
@@ -216,8 +215,8 @@ impl TacticalSortiePilot {
     }
     /// Current capture missions tolerate transient cover/clearance changes and
     /// budget cover searches separately. Historical V1 retains its old policy.
-    pub(crate) fn with_committed_descent(context: BrainReset, breaks: CombatBreakSettings) -> Self {
-        let mut pilot = Self::new(context, breaks);
+    pub(crate) fn with_committed_descent(context: BrainReset) -> Self {
+        let mut pilot = Self::new(context);
         pilot.commit_descent = true;
         pilot
     }
@@ -229,7 +228,7 @@ impl TacticalSortiePilot {
         let cover_response = self.telemetry.cover_response.is_some();
         let initial_cover = self.telemetry.initial_cover.is_some();
         let actual_route_recovery = self.telemetry.actual_route_recovery.is_some();
-        *self = Self::new(context, self.combat.telemetry().breaks.config);
+        *self = Self::new(context);
         self.commit_descent = commit;
         self.required_site = required;
         self.bounded_acquisition = bounded_acquisition;
@@ -1017,8 +1016,7 @@ mod tests {
         use scenario_spacewars::surface_sortie::pilot::LandingSiteQuery;
         let mut o = observation();
         let sites = o.combat.recovery.flight.pilot.sites.clone();
-        let mut pilot =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default());
+        let mut pilot = TacticalSortiePilot::with_committed_descent(context());
         let mut waiting = pilot.clone();
         for tick in 1..15 {
             let p = &mut o.combat.recovery.flight.pilot;
@@ -1067,8 +1065,7 @@ mod tests {
             radius: 10_000.0,
             heat_radius: 10_024.0,
         });
-        let mut pilot =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default());
+        let mut pilot = TacticalSortiePilot::with_committed_descent(context());
         let action = pilot.intent(&o);
         let evidence = pilot.telemetry().acquisition.unwrap();
         assert_eq!(evidence.reason, "candidates_rejected");
@@ -1112,10 +1109,7 @@ mod tests {
             let target = o.combat.target.as_mut().unwrap();
             target.motion.position = o.combat.recovery.flight.pilot.ship.position + up * 100.0;
             target.ground_occluded = !exposed;
-            let mut pilot = TacticalSortiePilot::with_committed_descent(
-                context(),
-                CombatBreakSettings::default(),
-            );
+            let mut pilot = TacticalSortiePilot::with_committed_descent(context());
             pilot.intent(&o);
             assert_eq!(
                 pilot.site_request(),
@@ -1127,8 +1121,7 @@ mod tests {
     fn solar_escape_rejects_the_interrupted_site_temporarily_and_preserves_departures() {
         let mut o = observation();
         let site = o.combat.recovery.flight.pilot.sites[0];
-        let mut pilot =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default());
+        let mut pilot = TacticalSortiePilot::with_committed_descent(context());
         pilot.site = Some(site);
         pilot.reject_solar_approach(1);
         let p = &mut o.combat.recovery.flight.pilot;
@@ -1163,8 +1156,7 @@ mod tests {
         let sites = o.combat.recovery.flight.pilot.sites.clone();
         assert!(sites.len() > 1);
         let site = sites[0];
-        let mut pilot =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default());
+        let mut pilot = TacticalSortiePilot::with_committed_descent(context());
         pilot.site = Some(site);
         pilot.retry_landing(1);
         let p = &mut o.combat.recovery.flight.pilot;
@@ -1214,13 +1206,7 @@ mod tests {
     }
     #[test]
     fn tactical_policy_validates_repeats_and_resets_without_changing_configuration() {
-        let mut brain = TacticalSortiePilot::new(
-            context(),
-            CombatBreakSettings {
-                interval_seconds: 8,
-                duration_seconds: 4,
-            },
-        );
+        let mut brain = TacticalSortiePilot::new(context());
         let initial = brain.clone();
         let mut o = observation();
         o.version += 1;
@@ -1241,7 +1227,7 @@ mod tests {
     }
     #[test]
     fn dirty_queries_wait_and_destroyed_sites_trigger_a_fresh_survey() {
-        let mut brain = TacticalSortiePilot::new(context(), CombatBreakSettings::default());
+        let mut brain = TacticalSortiePilot::new(context());
         let mut o = observation();
         brain.intent(&o);
         let site = brain.site_request().unwrap();
@@ -1275,7 +1261,7 @@ mod tests {
         let mut o = observation();
         let site = o.combat.recovery.flight.pilot.sites[0];
         for (height, grounded, replan) in [(20.0, true, false), (80.0, false, true)] {
-            let mut brain = TacticalSortiePilot::new(context(), CombatBreakSettings::default());
+            let mut brain = TacticalSortiePilot::new(context());
             brain.site = Some(site);
             brain.landing = RulePilotV1::with_site(context(), site);
             brain.telemetry.goal = TacticalGoal::Approach;
@@ -1301,8 +1287,7 @@ mod tests {
     fn committed_descent_tolerates_cover_changes_but_replans_for_stalls_and_lost_ground() {
         let mut o = observation();
         let site = o.combat.recovery.flight.pilot.sites[0];
-        let mut brain =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default());
+        let mut brain = TacticalSortiePilot::with_committed_descent(context());
         brain.site = Some(site);
         brain.telemetry.goal = TacticalGoal::Approach;
         let p = &mut o.combat.recovery.flight.pilot;
@@ -1366,7 +1351,7 @@ mod tests {
 
     #[test]
     fn a_restart_gives_the_landing_its_full_times_again() {
-        let mut brain = TacticalSortiePilot::new(context(), Default::default());
+        let mut brain = TacticalSortiePilot::new(context());
         brain.approach_progress = Some((50.0, 100, 100));
         brain.circling_progress = Some((80.0, 100));
         brain.telemetry.circling_remaining = Some(80.0);
@@ -1389,8 +1374,7 @@ mod tests {
         let center = o.combat.recovery.flight.pilot.planet.motion.position;
         let radius = o.combat.recovery.flight.pilot.planet.radius + 60.0;
         let site_up = (site.vehicle_position - center).normalized();
-        let mut brain =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default());
+        let mut brain = TacticalSortiePilot::with_committed_descent(context());
         brain.site = Some(site);
         brain.telemetry.goal = TacticalGoal::SeekCover;
         let mut advancing = brain.clone();
@@ -1439,7 +1423,7 @@ mod tests {
     #[test]
     fn ship_loss_hands_off_to_recovery_even_when_full_ship_flight_is_disabled() {
         let mut o = observation();
-        let mut brain = TacticalSortiePilot::new(context(), CombatBreakSettings::default());
+        let mut brain = TacticalSortiePilot::new(context());
         o.combat.recovery.flight.pilot.ship_form = ShipForm::EscapePod;
         o.combat.recovery.flight.flight.enabled = false;
         assert_eq!(brain.intent(&o).weapons, SurfaceWeaponAction::default());
@@ -1450,7 +1434,7 @@ mod tests {
     #[test]
     fn departure_requires_continuous_clear_flight_and_later_combat_loss_preserves_success() {
         let mut o = observation();
-        let mut brain = TacticalSortiePilot::new(context(), CombatBreakSettings::default());
+        let mut brain = TacticalSortiePilot::new(context());
         let aboard = o.combat.recovery.flight.pilot.location;
         let p = &mut o.combat.recovery.flight.pilot;
         p.location = PilotLocation::OnFoot;
@@ -1491,18 +1475,11 @@ mod tests {
     fn physical_capture_and_departure_complete_with_and_without_interceptor_fire() {
         for fire in [false, true] {
             let mut state = SurfaceSortieScenario::init_material_combat(42);
-            let breaks = CombatBreakSettings {
-                interval_seconds: 8,
-                duration_seconds: 4,
-            };
-            let mut pilot = TacticalSortiePilot::new(context(), breaks);
-            let mut opponent = RulePilotV4::with_combat_breaks(
-                BrainReset {
-                    actor: PlayerId::PLAYER_2,
-                    ..context()
-                },
-                breaks,
-            );
+            let mut pilot = TacticalSortiePilot::new(context());
+            let mut opponent = RulePilotV4::new(BrainReset {
+                actor: PlayerId::PLAYER_2,
+                ..context()
+            });
             for _ in 0..60 * 60 {
                 let intent =
                     pilot.intent(&state.tactical_sortie_observation(0, pilot.site_request()));
@@ -1551,8 +1528,7 @@ mod tests {
         p.controls_armed = true;
         p.sites = vec![other, stale];
         let mut pilot =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default())
-                .requiring_site(required.id);
+            TacticalSortiePilot::with_committed_descent(context()).requiring_site(required.id);
         pilot.intent(&o);
         assert!(pilot.site.is_none());
         assert_eq!(pilot.site_request(), Some(required.id));
@@ -1583,8 +1559,7 @@ mod tests {
         p.controls_armed = true;
         p.sites = vec![other];
         let mut pilot =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default())
-                .requiring_site(required.id);
+            TacticalSortiePilot::with_committed_descent(context()).requiring_site(required.id);
         pilot.intent(&o);
         assert!(pilot.site.is_none());
         let started = pilot.telemetry.started_tick;
@@ -1616,9 +1591,7 @@ mod tests {
             })
             .unwrap()
             .id;
-        let mut pilot =
-            TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default())
-                .requiring_site(site);
+        let mut pilot = TacticalSortiePilot::with_committed_descent(context()).requiring_site(site);
         let mut opposed_ticks = 0;
         for _ in 0..60 * 60 {
             let o = state.tactical_sortie_observation(0, pilot.site_request());

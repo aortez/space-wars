@@ -449,13 +449,10 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let mut state = SurfaceSortieScenario::init_material_travel(42, false);
         SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
-        let bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::from_index(0).unwrap(),
-                episode_seed: 42,
-            },
-            Default::default(),
-        );
+        let bot = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::from_index(0).unwrap(),
+            episode_seed: 42,
+        });
         (
             ArrivalComparisonRun::new(&out, 42, measured),
             state,
@@ -871,7 +868,6 @@ mod tests {
                     actor: PlayerId::from_index(seat).unwrap(),
                     episode_seed: seed,
                 },
-                Default::default(),
             )
         });
         let evaluator = MissionEvaluator::new(2);

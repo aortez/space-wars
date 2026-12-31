@@ -61,9 +61,7 @@ mod transfer_probe;
 mod transfer_schedule;
 #[path = "support/transfer_sources.rs"]
 mod transfer_sources;
-use engine_common::{
-    CombatBreakSettings, MaterialAsteroidSettings, MaterialAsteroidSeverity, Scenario,
-};
+use engine_common::{MaterialAsteroidSettings, MaterialAsteroidSeverity, Scenario};
 use scenario_spacewars::{
     PlayerId,
     surface_sortie::{
@@ -180,16 +178,6 @@ fn main() {
         surface == "default" || world_kind == "generated",
         "--surface needs --world generated"
     );
-    let defaults = CombatBreakSettings::default();
-    let breaks = CombatBreakSettings {
-        interval_seconds: arg("--break-interval", &defaults.interval_seconds.to_string())
-            .parse()
-            .unwrap(),
-        duration_seconds: arg("--break-duration", &defaults.duration_seconds.to_string())
-            .parse()
-            .unwrap(),
-    }
-    .normalized();
     // Manual profiling may cover a full ten-minute match. Existing mission
     // fixtures still pass their explicit, unchanged three-minute budgets.
     assert!(seat < 2 && (1..=600).contains(&seconds));
@@ -491,7 +479,6 @@ fn main() {
                 actor: PlayerId::from_index(i).unwrap(),
                 episode_seed: seed,
             },
-            breaks,
         )
         .with_powered_capture(powered_capture_seats[i])
         .with_active_flight_checks(active_flight_checks && powered_capture_seats[i])
@@ -518,13 +505,10 @@ fn main() {
     // Independent policy state consumes the original observations and must
     // emit identical encoded controls on every tick. This work is not timed.
     let mut reference_pilots = verify_on_foot_surveys.then(|| pilots.clone());
-    let mut interceptor = RulePilotV4::with_combat_breaks(
-        BrainReset {
-            actor: PlayerId::from_index(1 - seat).unwrap(),
-            episode_seed: seed,
-        },
-        breaks,
-    );
+    let mut interceptor = RulePilotV4::new(BrainReset {
+        actor: PlayerId::from_index(1 - seat).unwrap(),
+        episode_seed: seed,
+    });
     let initial_audit = state.terrain_diagnostics();
     let initial = initial_audit.occupied_cells;
     let mut sensors = Vec::new();
@@ -885,7 +869,6 @@ fn main() {
                         &o,
                         capture_execution::Settings {
                             seed,
-                            breaks,
                             cadence,
                             bounded_acquisition: acquisition_seats[i],
                             cover_retry: cover_retry_seats[i],
@@ -1171,7 +1154,6 @@ fn main() {
         "final_pilots":std::array::from_fn::<_, 2, _>(|i| state.pilot_observation(i, pilots[i].site_request())),
         "final_planets":state.mission_observation(seat, None).planets,
         "pilot_damage_events":pilot_damage_events,
-        "combat_breaks":breaks,
         "pursuit_trial":(mode=="pursuit").then(|| json!({"prepare_limit_seconds":prepare_seconds,
             "started_tick":pursuit_started_tick,"measured_ticks":pursuit_started_tick.map(|start|elapsed_ticks-start),
             "preparation_ok":pursuit_started_tick.is_some()})),
@@ -1271,7 +1253,7 @@ fn main() {
         report["pursuit_climb_laser"] = json!({
             "profile": spacewars_ai::mission_pilot::PURSUIT_CLIMB_LASER_PROFILE,
             "enabled_seats": pursuit_climb_laser_seats,
-            "scope": "Opt-in laser-only requests during required pursuit climbs, using existing observations and native firing gates; flight controls, cannon, scheduled weapons-off breaks and pursuit clocks are unchanged.",
+            "scope": "Opt-in laser-only requests during required pursuit climbs, using existing observations and native firing gates; flight controls, cannon and pursuit clocks are unchanged.",
         });
         for (seat, enabled) in pursuit_climb_laser_seats.into_iter().enumerate() {
             if enabled {

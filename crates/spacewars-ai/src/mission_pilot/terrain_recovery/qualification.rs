@@ -94,10 +94,6 @@ impl Case {
                     actor: PlayerId::from_index(seat).unwrap(),
                     episode_seed: self.seed,
                 },
-                CombatBreakSettings {
-                    interval_seconds: 15,
-                    duration_seconds: 4,
-                },
             )
             .with_recovery_profile(if self.candidate_seat == Some(seat) {
                 profile

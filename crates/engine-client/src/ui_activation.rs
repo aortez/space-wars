@@ -337,23 +337,22 @@ fn launcher_setting_target(
         "launcher.settings.nes.cartridge"
         | "launcher.settings.spacewars.preset"
         | "launcher.settings.travel.asteroid-interval"
-        | "launcher.settings.combat.break-interval"
+        | "launcher.settings.combat.mission"
         | "launcher.settings.expedition.players"
         | "launcher.settings.pizza.desired-balls" => 0,
         "launcher.settings.nes.peer"
         | "launcher.settings.spacewars.planets"
         | "launcher.settings.travel.asteroid-strength"
-        | "launcher.settings.combat.break-duration"
+        | "launcher.settings.combat.asteroid-interval"
         | "launcher.settings.pizza.spawn-rate" => 1,
         "launcher.settings.pizza.automatic-events"
         | "launcher.settings.travel.loose-dirt"
         | "launcher.settings.spacewars.asteroids"
-        | "launcher.settings.combat.mission" => 2,
+        | "launcher.settings.combat.asteroid-strength" => 2,
         "launcher.settings.pizza.live-ball-limit"
         | "launcher.settings.spacewars.player-health"
-        | "launcher.settings.combat.asteroid-interval" => 3,
-        "launcher.settings.spacewars.player-2" | "launcher.settings.combat.asteroid-strength" => 4,
-        "launcher.settings.combat.loose-dirt" => 5,
+        | "launcher.settings.combat.loose-dirt" => 3,
+        "launcher.settings.spacewars.player-2" => 4,
         _ => return None,
     };
     Some(launcher_settings(Some(focus_index), action))

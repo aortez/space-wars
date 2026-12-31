@@ -449,7 +449,6 @@ mod tests {
                 actor: p.owner,
                 episode_seed: 42,
             },
-            Default::default(),
         );
         bot.intent(&o);
         o.local.combat.recovery.flight.pilot.tick += 1;

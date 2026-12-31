@@ -47,7 +47,6 @@ fn fixture(enabled: bool) -> (MissionBot, MissionObservationV1) {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        Default::default(),
     )
     .with_pursuit_health(enabled);
     (bot, o)

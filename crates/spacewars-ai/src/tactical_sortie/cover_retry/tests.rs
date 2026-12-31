@@ -34,7 +34,7 @@ fn rejected() -> (TacticalSortiePilot, TacticalSortieObservationV1) {
             departure: false,
         })
         .collect();
-    let mut pilot = TacticalSortiePilot::with_committed_descent(context(), Default::default());
+    let mut pilot = TacticalSortiePilot::with_committed_descent(context());
     pilot.enable_cover_retry_cooldown(true);
     pilot.site = Some(site);
     pilot.telemetry.goal = TacticalGoal::SeekCover;

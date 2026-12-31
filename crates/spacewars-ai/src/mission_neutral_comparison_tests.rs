@@ -16,7 +16,6 @@ fn fixture() -> (
             actor: PlayerId::from_index(0).unwrap(),
             episode_seed: 42,
         },
-        Default::default(),
         crate::mission_policy::MissionPolicy::ValuePlanner,
     );
     for _ in 0..120 {
@@ -58,7 +57,6 @@ fn physical_orbit_refreshes_selected_geometry_and_solar_without_retiming() {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: seed,
             },
-            Default::default(),
             crate::mission_policy::MissionPolicy::ValuePlanner,
         );
         let mut checked = false;

@@ -8,7 +8,6 @@ use crate::{
     shortest_heading_error,
     tactical_capture::{CaptureTelemetry, TacticalCapturePilot},
 };
-use engine_common::CombatBreakSettings;
 use engine_core::Vec2;
 use scenario_spacewars::{
     MAX_SPACEWARS_SEATS, PlayerId, ShipForm,
@@ -349,7 +348,6 @@ pub struct MaterialMissionPilot {
     active_flight_checks: bool,
     policy: crate::mission_policy::MissionPolicy,
     context: BrainReset,
-    breaks: CombatBreakSettings,
     telemetry: MissionTelemetry,
     capture: Option<TacticalCapturePilot>,
     recovery: Option<RecoverShipTask>,
@@ -422,16 +420,11 @@ pub struct MaterialMissionPilot {
 }
 
 impl MaterialMissionPilot {
-    pub fn new(context: BrainReset, breaks: CombatBreakSettings) -> Self {
-        Self::with_policy(
-            context,
-            breaks,
-            crate::mission_policy::MissionPolicy::Legacy,
-        )
+    pub fn new(context: BrainReset) -> Self {
+        Self::with_policy(context, crate::mission_policy::MissionPolicy::Legacy)
     }
     pub(crate) fn with_policy(
         context: BrainReset,
-        breaks: CombatBreakSettings,
         policy: crate::mission_policy::MissionPolicy,
     ) -> Self {
         Self {
@@ -439,7 +432,6 @@ impl MaterialMissionPilot {
             active_flight_checks: false,
             policy,
             context,
-            breaks,
             telemetry: MissionTelemetry {
                 policy: policy.id(),
                 powered_capture: false,
@@ -489,7 +481,7 @@ impl MaterialMissionPilot {
             native_rebuild_refinement: false,
             #[cfg(feature = "terrain-recovery")]
             hatch_supported_arrival: false,
-            patrol: RulePilotV4::with_combat_breaks(context, breaks),
+            patrol: RulePilotV4::new(context),
             deferred: Vec::new(),
             selected_tick: 0,
             best_distance: f32::INFINITY,
@@ -568,7 +560,7 @@ impl MaterialMissionPilot {
             .disengagement
             .as_ref()
             .map(|d| (d.handoff_probe, d.boundary_aware, d.cover_probe));
-        *self = Self::with_policy(context, self.breaks, self.policy);
+        *self = Self::with_policy(context, self.policy);
         #[cfg(feature = "terrain-recovery")]
         self.configure_terrain_recovery(terrain_recovery);
         #[cfg(feature = "terrain-recovery")]
@@ -836,18 +828,15 @@ impl MaterialMissionPilot {
         self.actual_route_recovery = enabled;
     }
     fn new_capture_task(&self, o: &MissionObservationV1) -> TacticalCapturePilot {
-        let mut capture = TacticalCapturePilot::with_planning(
-            self.context,
-            self.breaks,
-            self.objective_planning(),
-        )
-        .with_bounded_acquisition(self.bounded_acquisition)
-        .with_active_flight_checks(self.active_flight_checks)
-        .with_live_claim_stopping(!self.telemetry.live_claim_stopping_disabled)
-        .with_cover_retry_cooldown(self.cover_retry_cooldown)
-        .with_cover_response(self.cover_response)
-        .with_initial_cover(self.initial_cover)
-        .with_actual_route_recovery(self.actual_route_recovery);
+        let mut capture =
+            TacticalCapturePilot::with_planning(self.context, self.objective_planning())
+                .with_bounded_acquisition(self.bounded_acquisition)
+                .with_active_flight_checks(self.active_flight_checks)
+                .with_live_claim_stopping(!self.telemetry.live_claim_stopping_disabled)
+                .with_cover_retry_cooldown(self.cover_retry_cooldown)
+                .with_cover_response(self.cover_response)
+                .with_initial_cover(self.initial_cover)
+                .with_actual_route_recovery(self.actual_route_recovery);
         if let Some(reference) = self.landing_reference {
             capture = capture.requiring_site(reference.site);
         }
@@ -2335,7 +2324,7 @@ mod acquisition_tests {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         };
-        let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default());
+        let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context);
         assert!(bot.patrol.telemetry().laser_window_profile.is_none());
         bot = bot.with_direct_laser_window(true);
         let profile = Some(crate::combat_pilot::DIRECT_LASER_WINDOW_PROFILE);
@@ -2352,8 +2341,8 @@ mod acquisition_tests {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         };
-        let baseline = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
-            .with_powered_capture(true);
+        let baseline =
+            MissionBot::new(MissionPolicy::ValuePlanner, context).with_powered_capture(true);
         assert!(!baseline.active_flight_checks);
         let mut bot = baseline.with_active_flight_checks(true);
         for _ in 0..2 {
@@ -2373,8 +2362,8 @@ mod acquisition_tests {
             episode_seed: 42,
         };
         for enabled in [false, true] {
-            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
-                .with_powered_capture(enabled);
+            let mut bot =
+                MissionBot::new(MissionPolicy::ValuePlanner, context).with_powered_capture(enabled);
             for _ in 0..2 {
                 let planning = if enabled {
                     ObjectivePlanning::JetpackRoundTrip
@@ -2424,7 +2413,6 @@ mod acquisition_tests {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            Default::default(),
         );
         bot.intent(&state.mission_observation(0, None));
         let _ = bot.with_powered_capture(true);
@@ -2441,7 +2429,7 @@ mod acquisition_tests {
             episode_seed: 42,
         };
         for enabled in [false, true] {
-            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
+            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context)
                 .with_cover_retry_cooldown(enabled);
             for _ in 0..2 {
                 let capture = bot.new_capture_task(&o);
@@ -2467,8 +2455,8 @@ mod acquisition_tests {
             episode_seed: 42,
         };
         for enabled in [false, true] {
-            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
-                .with_cover_response(enabled);
+            let mut bot =
+                MissionBot::new(MissionPolicy::ValuePlanner, context).with_cover_response(enabled);
             for _ in 0..2 {
                 let capture = bot.new_capture_task(&o);
                 assert_eq!(capture.telemetry().cover_response.is_some(), enabled);
@@ -2493,7 +2481,7 @@ mod acquisition_tests {
             episode_seed: 42,
         };
         for enabled in [false, true] {
-            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
+            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context)
                 .with_cover_response(true)
                 .with_initial_cover(enabled);
             for _ in 0..2 {
@@ -2521,7 +2509,7 @@ mod acquisition_tests {
             episode_seed: 42,
         };
         for enabled in [false, true] {
-            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
+            let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context)
                 .with_actual_route_recovery(enabled);
             for _ in 0..2 {
                 let mut capture = bot.new_capture_task(&o);
@@ -2548,7 +2536,6 @@ mod acquisition_tests {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            Default::default(),
         )
         .with_initial_cover(true);
     }
@@ -2576,7 +2563,7 @@ mod acquisition_tests {
             actor: p.owner,
             episode_seed: 42,
         };
-        let mut bot = MaterialMissionPilot::new(context, Default::default());
+        let mut bot = MaterialMissionPilot::new(context);
         bot.bounded_acquisition = true;
         bot.telemetry.target = Some(planet);
         bot.selected_tick = p.tick;
@@ -2665,13 +2652,10 @@ mod solar_route_tests {
         };
         let sun = o.sun.unwrap();
         assert!(clearance(sun.position, entry) > sun.radius + 65.0);
-        let mut brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut brain = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        });
         brain.telemetry.goal = MissionGoal::Transfer;
         let (unchecked, _) = brain.obstacle_waypoint(
             &o,
@@ -2723,7 +2707,7 @@ mod solar_route_tests {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         };
-        let mut brain = MaterialMissionPilot::new(context, CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context);
         brain.configure_learned_transfer(true);
         assert!(matches!(
             o.local.combat.recovery.flight.pilot.location,
@@ -2791,13 +2775,10 @@ mod solar_route_tests {
             planet.radius = 60.0;
         }
         o.local.combat.recovery.flight.pilot.ship.position = Vec2::ZERO;
-        let brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let brain = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        });
         for side in [-1.0, 1.0] {
             o.local.combat.recovery.flight.pilot.ship.velocity = Vec2::Y * side;
             assert_eq!(brain.pursuit_climb_velocity(&o, 0), Vec2::Y * (18.0 * side));
@@ -2831,13 +2812,10 @@ mod solar_route_tests {
             } else {
                 MissionObstacleId::Planet(1)
             };
-            let mut brain = MaterialMissionPilot::new(
-                BrainReset {
-                    actor: PlayerId::PLAYER_1,
-                    episode_seed: 42,
-                },
-                CombatBreakSettings::default(),
-            );
+            let mut brain = MaterialMissionPilot::new(BrainReset {
+                actor: PlayerId::PLAYER_1,
+                episode_seed: 42,
+            });
             brain.telemetry.goal = goal;
             let entry = Vec2::new(1000.0, 0.0);
             let waypoint = brain.route_waypoint(&o, entry, None);
@@ -2874,7 +2852,7 @@ mod solar_route_tests {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         };
-        let mut brain = MaterialMissionPilot::new(context, CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context);
         let first = brain.route_waypoint(&o, center - Vec2::X * 20.0, Some(1));
         assert_eq!(brain.solar_detour, Some((0, -1.0)));
         assert!(

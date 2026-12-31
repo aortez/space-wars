@@ -1,6 +1,6 @@
 //! Tick-level replay of ordinary combat or generated-world missions. Optional
 //! pod controls start at a specified tick; no hits, motion or damage are injected.
-use engine_common::{CombatBreakSettings, Scenario};
+use engine_common::Scenario;
 use scenario_spacewars::{
     PlayerId, ShipForm,
     surface_sortie::{SurfaceSortieAction, SurfaceSortieScenario, pilot::MaterialFlightStart},
@@ -36,11 +36,6 @@ fn main() {
     let control = arg("--pod-control", "bot");
     assert!(seat < 2 && (1..=180).contains(&seconds) && from <= until);
     assert!(["bot", "brake", "coast"].contains(&control.as_str()));
-    let breaks = CombatBreakSettings {
-        interval_seconds: arg("--break-interval", "8").parse().unwrap(),
-        duration_seconds: 4,
-    };
-    assert_eq!(breaks, breaks.normalized());
     let mut state = if generated {
         SurfaceSortieScenario::init_material_arena_trial(seed, mirror, 0.0)
     } else {
@@ -66,8 +61,8 @@ fn main() {
         actor: PlayerId::from_index(i).unwrap(),
         episode_seed: seed,
     });
-    let mut combat = resets.map(|r| RulePilotV4::with_combat_breaks(r, breaks));
-    let mut missions = resets.map(|r| MaterialMissionPilot::new(r, breaks));
+    let mut combat = resets.map(RulePilotV4::new);
+    let mut missions = resets.map(MaterialMissionPilot::new);
     let out = PathBuf::from(arg("--out", "/tmp/surface-impact-probe"));
     fs::create_dir_all(&out).unwrap();
     let mut trace = BufWriter::new(fs::File::create(out.join("trace.jsonl")).unwrap());
@@ -138,7 +133,7 @@ fn main() {
     }
     trace.flush().unwrap();
     let report = json!({"seed":seed,"mirror":mirror,"generated":generated,"seconds":seconds,
-        "control":control,"control_from_tick":control_from,"seat":seat,"breaks":breaks,
+        "control":control,"control_from_tick":control_from,"seat":seat,
         "elapsed_ticks":elapsed,"round":state.match_observation(),"damage":damage,"alarms":alarms,
         "audit":state.terrain_diagnostics(),"final_motion":[state.impact_motion(0),state.impact_motion(1)]});
     fs::write(

@@ -56,7 +56,6 @@ fn fixture(enabled: bool) -> (MaterialMissionPilot, MissionObservationV1) {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        Default::default(),
         MissionPolicy::ValuePlanner,
     );
     bot.configure_acquisition_defense(enabled);
@@ -282,29 +281,6 @@ fn weapon_requests_are_exactly_the_existing_combat_controller() {
 }
 
 #[test]
-fn defensive_flight_keeps_scheduled_combat_breaks_weapons_free() {
-    let (mut bot, mut o) = fixture(true);
-    bot.patrol = RulePilotV4::with_combat_breaks(
-        bot.context,
-        CombatBreakSettings {
-            interval_seconds: 1,
-            duration_seconds: 2,
-        },
-    );
-    let mut breaking = 0;
-    for tick in 100..500 {
-        o.local.combat.recovery.flight.pilot.tick = tick;
-        let action = bot.intent(&o);
-        assert!(bot.acquisition_defending());
-        if bot.patrol.telemetry().breaks.active_until_tick.is_some() {
-            breaking += 1;
-            assert!(!action.weapons.laser && !action.weapons.cannon);
-        }
-    }
-    assert!(breaking >= 120);
-}
-
-#[test]
 fn enabled_configuration_is_v13_only_and_cannot_change_mid_episode() {
     for policy in [MissionPolicy::Legacy, MissionPolicy::JetpackPlanner] {
         let result = std::panic::catch_unwind(|| {
@@ -314,7 +290,6 @@ fn enabled_configuration_is_v13_only_and_cannot_change_mid_episode() {
                     actor: PlayerId::PLAYER_1,
                     episode_seed: 42,
                 },
-                Default::default(),
             )
             .with_acquisition_defense(true)
         });

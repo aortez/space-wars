@@ -1139,26 +1139,17 @@ enabled = true
     }
 
     #[test]
-    fn combat_breaks_default_in_old_settings_and_roundtrip_off_and_custom_values() {
+    fn legacy_combat_breaks_table_in_old_settings_is_ignored_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        fs::write(&path, "[launch]\nseed = 42\n").unwrap();
-        let mut loaded = load_settings(&path).unwrap();
-        assert_eq!(
-            loaded.settings.combat_breaks,
-            engine_common::CombatBreakSettings::default()
-        );
-        for interval in [0, 8, 30] {
-            loaded.settings.combat_breaks = engine_common::CombatBreakSettings {
-                interval_seconds: interval,
-                duration_seconds: 6,
-            };
-            save_settings(&loaded.settings, &path).unwrap();
-            assert_eq!(
-                load_settings(&path).unwrap().settings.combat_breaks,
-                loaded.settings.combat_breaks
-            );
-        }
+        fs::write(
+            &path,
+            "[launch]\nseed = 42\n\n[combat_breaks]\ninterval_seconds = 8\nduration_seconds = 6\n",
+        )
+        .unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert_eq!(loaded.settings.launch.seed, 42);
+        assert!(!path.with_file_name("settings.toml.bad").exists());
     }
 
     #[test]

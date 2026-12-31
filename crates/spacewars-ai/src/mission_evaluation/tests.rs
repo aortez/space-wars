@@ -16,7 +16,6 @@ pub(super) fn fixture() -> (SurfaceSortieState, MissionObservationV1, MissionBot
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        Default::default(),
     );
     let o = state.mission_observation(0, None);
     (state, o, bot)
@@ -90,13 +89,10 @@ fn farther_complete_trip_beats_nearest_and_current_elapsed_time_is_not_sunk_cost
         kind: "selected",
         reason: None,
     });
-    let mut capture = crate::tactical_capture::TacticalCapturePilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_1,
-            episode_seed: 42,
-        },
-        Default::default(),
-    )
+    let mut capture = crate::tactical_capture::TacticalCapturePilot::new(BrainReset {
+        actor: PlayerId::PLAYER_1,
+        episode_seed: 42,
+    })
     .telemetry()
     .clone();
     capture.sortie.site = Some(aged[0].site);
@@ -528,7 +524,6 @@ fn physical_controls_sensor_requests_and_bot_memory_match_with_evaluation_enable
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            Default::default(),
         );
         let mut reference = bot.clone();
         let mut evaluator = MissionEvaluator::new(2);

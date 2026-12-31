@@ -1,4 +1,4 @@
-use engine_common::{CombatBreakSettings, Scenario};
+use engine_common::Scenario;
 use scenario_spacewars::{
     PlayerId, ShipForm,
     surface_sortie::{
@@ -64,7 +64,7 @@ fn world_observation_is_read_only_and_destination_never_changes_physical_support
 fn mission_identity_replay_clone_reset_and_ownership_replanning() {
     let mut state = SurfaceSortieScenario::init_material_travel(42, false);
     SurfaceSortieScenario::step(&mut state, &[], DT);
-    let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+    let mut brain = MaterialMissionPilot::new(context(0));
     let mut o = state.mission_observation(0, brain.site_request());
     let first = brain.intent(&o);
     assert_eq!(brain.telemetry().target, Some(1));
@@ -97,7 +97,7 @@ fn mission_identity_replay_clone_reset_and_ownership_replanning() {
     brain.reset(context(0));
     assert_eq!(
         brain.telemetry(),
-        MaterialMissionPilot::new(context(0), CombatBreakSettings::default()).telemetry()
+        MaterialMissionPilot::new(context(0)).telemetry()
     );
 }
 
@@ -105,7 +105,7 @@ fn mission_identity_replay_clone_reset_and_ownership_replanning() {
 fn loss_during_transfer_enters_recovery_and_transfer_timeout_defers_destination() {
     let mut state = SurfaceSortieScenario::init_material_travel(42, false);
     SurfaceSortieScenario::step(&mut state, &[], DT);
-    let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+    let mut brain = MaterialMissionPilot::new(context(0));
     let mut o = state.mission_observation(0, brain.site_request());
     brain.intent(&o);
     o.local.combat.recovery.flight.pilot.tick += 61 * 60;
@@ -153,7 +153,7 @@ fn both_seats_physically_capture_board_and_depart_from_both_planets() {
         })
     {
         let mut state = SurfaceSortieScenario::init_material_travel_trial(42, mirror, bearing);
-        let mut brain = MissionBot::new(policy, context(seat), CombatBreakSettings::default());
+        let mut brain = MissionBot::new(policy, context(seat));
         let initial = state.terrain_diagnostics().occupied_cells;
         // Match the three-minute acceptance window: a local landing can fail,
         // defer for thirty seconds and still complete on the next attempt.
@@ -225,7 +225,7 @@ fn sun_and_intervening_owned_planet_are_flight_obstacles_not_destinations() {
             o.planets.push(planet);
         }
         let before = o.clone();
-        let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context(0));
         let intent = brain.intent(&o);
         assert_eq!(brain.intent(&o), intent);
         assert_eq!(o, before);
@@ -250,7 +250,7 @@ fn secured_planets_trigger_pursuit_combat_recovery_tracking_and_recapture() {
     use spacewars_ai::mission_pilot::MissionObstacleId;
     let mut state = SurfaceSortieScenario::init_material_travel(42, false);
     SurfaceSortieScenario::step(&mut state, &[], DT);
-    let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+    let mut brain = MaterialMissionPilot::new(context(0));
     let mut o = state.mission_observation(0, None);
     for planet in &mut o.planets {
         planet.claim.as_mut().unwrap().owner = Some(context(0).actor);
@@ -317,7 +317,7 @@ fn solar_escape_takes_priority_over_hunting_and_does_not_fire() {
     use scenario_spacewars::surface_sortie::mission::MissionObstacle;
     let mut state = SurfaceSortieScenario::init_material_travel(42, false);
     SurfaceSortieScenario::step(&mut state, &[], DT);
-    let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+    let mut brain = MaterialMissionPilot::new(context(0));
     let mut o = state.mission_observation(0, None);
     for planet in &mut o.planets {
         planet.claim.as_mut().unwrap().owner = Some(context(0).actor);
@@ -364,13 +364,10 @@ fn physical_mission_captures_then_finds_and_hits_the_opponent() {
     for (seed, seat, mirror) in [(0, 0, false), (7, 0, false), (7, 0, true)] {
         let actor = PlayerId::from_index(seat).unwrap();
         let mut state = SurfaceSortieScenario::init_material_arena_trial(seed, mirror, 0.0);
-        let mut brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor,
-                episode_seed: seed,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut brain = MaterialMissionPilot::new(BrainReset {
+            actor,
+            episode_seed: seed,
+        });
         let mut hunted = false;
         for _ in 0..180 * 60 {
             let o = state.mission_observation(seat, brain.site_request());
@@ -423,13 +420,10 @@ fn pursuit_reaches_weapon_contact_after_physical_capture_preparation() {
         let actor = PlayerId::from_index(seat).unwrap();
         let mut state = SurfaceSortieScenario::init_material_arena_trial(seed, mirror, 0.0);
         let initial = state.terrain_diagnostics().occupied_cells;
-        let mut brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor,
-                episode_seed: seed,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut brain = MaterialMissionPilot::new(BrainReset {
+            actor,
+            episode_seed: seed,
+        });
         let mut pursuit = None;
         let mut hit = false;
         for tick in 0..270 * 60 {
@@ -471,13 +465,10 @@ fn pursuit_reaches_weapon_contact_after_physical_capture_preparation() {
 fn inner_planet_solar_approach_completes_a_real_capture_and_departure() {
     use scenario_spacewars::surface_sortie::{PilotLocation, TransferResult};
     let mut state = SurfaceSortieScenario::init_material_arena_trial(7, false, 0.0);
-    let mut brain = MaterialMissionPilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_2,
-            episode_seed: 7,
-        },
-        CombatBreakSettings::default(),
-    );
+    let mut brain = MaterialMissionPilot::new(BrainReset {
+        actor: PlayerId::PLAYER_2,
+        episode_seed: 7,
+    });
     let initial = state.terrain_diagnostics().occupied_cells;
     let mut claimed = None;
     let mut boarded = None;
@@ -545,13 +536,10 @@ fn generated_orbiting_ground_supports_real_claims_boarding_and_departure() {
     for (seed, seat, required) in [(0, 0, 3), (1, 1, 3), (2, 1, 3), (3, 1, 2), (7, 0, 3)] {
         let owner = PlayerId::from_index(seat).unwrap();
         let mut state = SurfaceSortieScenario::init_material_arena(seed);
-        let mut brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor: owner,
-                episode_seed: seed,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut brain = MaterialMissionPilot::new(BrainReset {
+            actor: owner,
+            episode_seed: seed,
+        });
         let initial = state.terrain_diagnostics().occupied_cells;
         for _ in 0..180 * 60 {
             let o = state.mission_observation(seat, brain.site_request());
@@ -588,13 +576,10 @@ fn large_moving_planets_land_exit_claim_and_depart_in_both_reflections() {
     for mirror in [false, true] {
         let owner = PlayerId::PLAYER_2;
         let mut state = SurfaceSortieScenario::init_material_arena_trial(0, mirror, 0.0);
-        let mut pilot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: owner,
-                episode_seed: 0,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut pilot = MaterialMissionPilot::new(BrainReset {
+            actor: owner,
+            episode_seed: 0,
+        });
         let initial = state.terrain_diagnostics().occupied_cells;
         let mut landed = None;
         let mut exited = None;
@@ -670,13 +655,10 @@ fn generated_asteroid_duels_keep_live_debris_physical_for_three_minutes() {
         });
         let initial = state.terrain_diagnostics().occupied_cells;
         let mut pilots = std::array::from_fn::<_, 2, _>(|seat| {
-            MaterialMissionPilot::new(
-                BrainReset {
-                    episode_seed: seed,
-                    ..context(seat)
-                },
-                CombatBreakSettings::default(),
-            )
+            MaterialMissionPilot::new(BrainReset {
+                episode_seed: seed,
+                ..context(seat)
+            })
         });
         for tick in 0..180 * 60 {
             let mut actions = Vec::new();
@@ -728,13 +710,10 @@ fn generated_corner_return_boards_the_original_ship_and_departs() {
     use scenario_spacewars::surface_sortie::PilotLocation;
     for mirror in [false, true] {
         let mut state = SurfaceSortieScenario::init_material_arena_trial(0, mirror, 0.0);
-        let mut pilot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 0,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut pilot = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 0,
+        });
         let initial = state.terrain_diagnostics().occupied_cells;
         let mut claimed = None;
         let mut boarded = None;
@@ -833,7 +812,7 @@ fn match_opportunities_use_visible_vulnerability_or_secured_ground_and_keep_lab_
             o.match_rules = false;
         }
         let before = o.clone();
-        let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context(0));
         let intent = brain.intent(&o);
         assert_eq!(
             brain.telemetry().pursuit.is_some(),
@@ -858,7 +837,7 @@ fn pursuit_survives_a_brief_occlusion_but_returns_to_capture_after_its_budget() 
     for lose_sight in [false, true] {
         let mut o = opportunity_observation();
         o.planets[0].claim.as_mut().unwrap().owner = Some(context(0).actor);
-        let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context(0));
         brain.intent(&o);
         let start = o.local.combat.recovery.flight.pilot.tick;
         o.local.combat.recovery.flight.pilot.tick = start + 60;
@@ -890,7 +869,7 @@ fn pursuit_survives_a_brief_occlusion_but_returns_to_capture_after_its_budget() 
 fn losing_the_ship_interrupts_pursuit_and_uses_unarmed_recovery_controls() {
     let mut o = opportunity_observation();
     o.planets[0].claim.as_mut().unwrap().owner = Some(context(0).actor);
-    let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+    let mut brain = MaterialMissionPilot::new(context(0));
     brain.intent(&o);
     assert!(brain.telemetry().pursuit.is_some());
     o.local.combat.recovery.flight.pilot.tick += 1;
@@ -915,7 +894,7 @@ fn visible_opponent_does_not_cancel_a_committed_capture() {
     use engine_core::Vec2;
     let mut o = opportunity_observation();
     o.local.combat.target.as_mut().unwrap().visible = false;
-    let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+    let mut brain = MaterialMissionPilot::new(context(0));
     brain.intent(&o);
     let destination = brain.telemetry().target.unwrap();
     let planet = o
@@ -950,8 +929,7 @@ fn generated_match_captures_and_engages() {
     // `bots_keep_off_a_garrisoned_planet` covers bots claiming beside one.
     let mut state = SurfaceSortieScenario::init_material_match_without_garrison(42);
     let initial = state.terrain_diagnostics().occupied_cells;
-    let mut brains =
-        [0, 1].map(|seat| MaterialMissionPilot::new(context(seat), CombatBreakSettings::default()));
+    let mut brains = [0, 1].map(|seat| MaterialMissionPilot::new(context(seat)));
     let mut claimed = false;
     let mut pursuit = false;
     for _ in 0..180 * 60 {
@@ -1013,8 +991,7 @@ fn bots_keep_off_a_garrisoned_planet() {
     for seed in GARRISON_SEEDS {
         let mut state = SurfaceSortieScenario::init_material_match(seed);
         let garrison = state.garrison().unwrap().planet.unwrap();
-        let mut brains = [0, 1]
-            .map(|seat| MaterialMissionPilot::new(context(seat), CombatBreakSettings::default()));
+        let mut brains = [0, 1].map(|seat| MaterialMissionPilot::new(context(seat)));
         let mut touching = [0; 2];
         let mut claimed = false;
         for _ in 0..120 * 60 {
@@ -1077,7 +1054,7 @@ fn a_bot_destroys_a_garrison_from_beyond_its_reach_and_claims_its_planet() {
     for seed in GARRISON_SEEDS {
         let mut state = SurfaceSortieScenario::init_material_match(seed);
         let garrison = state.garrison().unwrap().planet.unwrap();
-        let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context(0));
         let mut tank = None;
         let mut clear = false;
         let mut destroyed = None;
@@ -1171,7 +1148,7 @@ fn a_pod_over_a_garrisoned_planet_leaves_for_one_it_can_take() {
     for seed in POD_SEEDS {
         let mut state = SurfaceSortieScenario::init_material_match(seed);
         let garrison = state.garrison().unwrap().planet.unwrap();
-        let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context(0));
         let mut struck = false;
         let mut next_strike = 0;
         let mut ejected_over = None;
@@ -1313,7 +1290,7 @@ fn match_mission_survives_ship_loss_and_enters_unarmed_recovery() {
 
         // The living pilot must keep the round active and the mission policy
         // must issue real recovery controls after the shared damage pipeline.
-        let mut brain = MaterialMissionPilot::new(context(seat), CombatBreakSettings::default());
+        let mut brain = MaterialMissionPilot::new(context(seat));
         for _ in 0..30 {
             assert!(
                 state.match_outcome().is_none(),
