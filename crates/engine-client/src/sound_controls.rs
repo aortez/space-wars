@@ -135,9 +135,9 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
         UiAction::Up | UiAction::Down => {
             // Preserve the existing Back/Retry indices and stable CLI IDs.
             let order: &[i32] = if count == 7 {
-                &[0, 1, 2, 3, 4, 11, 7, 8, 10, 9, 5, 6]
+                &[0, 1, 2, 3, 4, 11, 7, 8, 10, 9, 12, 5, 6]
             } else {
-                &[0, 1, 2, 3, 4, 11, 7, 8, 10, 9, 5]
+                &[0, 1, 2, 3, 4, 11, 7, 8, 10, 9, 12, 5]
             };
             let position = order
                 .iter()
@@ -164,6 +164,7 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
         UiAction::Confirm if index == 8 => window.invoke_network_open(),
         UiAction::Confirm if index == 10 => window.invoke_stations_open(),
         UiAction::Confirm if index == 9 => window.invoke_updates_open(),
+        UiAction::Confirm if index == 12 => window.invoke_power_open(),
         UiAction::Confirm if index == 6 && count == 7 => window.invoke_sound_retry(),
         UiAction::Back | UiAction::Controls | UiAction::Confirm
             if action != UiAction::Confirm || index == 5 =>

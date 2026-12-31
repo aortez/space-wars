@@ -62,6 +62,30 @@ pub fn clock_snapshot(path: &Path, timeout: Duration) -> io::Result<DeviceClockS
     )?)
 }
 
+/// User-confirmed device power actions exposed over the device service socket (#1282).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevicePowerAction {
+    Restart,
+    ShutDown,
+}
+
+impl DevicePowerAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::ShutDown => "shut-down",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "restart" => Some(Self::Restart),
+            "shut-down" => Some(Self::ShutDown),
+            _ => None,
+        }
+    }
+}
+
 /// Persists a validated IANA time zone through the root-owned device service.
 pub fn set_timezone(path: &Path, timeout: Duration, zone: &str) -> io::Result<DeviceTimezone> {
     set_timezone_for_owner(path, Some(0), timeout, zone)
@@ -83,6 +107,33 @@ pub fn set_timezone_for_owner(
     payload.push(b'\n');
     let reply = exchange_line(path, &payload, timeout, expected_uid)?;
     parse_timezone_saved(&reply)
+}
+
+/// Requests a clean device Restart or Shut Down through the root-owned device service.
+pub fn request_power(
+    path: &Path,
+    timeout: Duration,
+    action: DevicePowerAction,
+) -> io::Result<DevicePowerAction> {
+    request_power_for_owner(path, Some(0), timeout, action)
+}
+
+/// Variant that allows tests to assert a specific socket peer UID.
+pub fn request_power_for_owner(
+    path: &Path,
+    expected_uid: Option<u32>,
+    timeout: Duration,
+    action: DevicePowerAction,
+) -> io::Result<DevicePowerAction> {
+    let mut payload = serde_json::to_vec(&json!({
+        "schema": 1,
+        "command": "power",
+        "action": action.as_str(),
+    }))
+    .map_err(|_| invalid("could not encode power request"))?;
+    payload.push(b'\n');
+    let reply = exchange_line(path, &payload, timeout, expected_uid)?;
+    parse_power_reply(&reply)
 }
 
 /// Sends one newline-delimited request and reads one newline-delimited response
@@ -236,6 +287,23 @@ fn parse_timezone_saved(answer: &[u8]) -> io::Result<DeviceTimezone> {
         .get("timezone")
         .and_then(parse_timezone_object)
         .ok_or_else(|| invalid("the time zone reply omitted the saved zone"))
+}
+
+fn parse_power_reply(answer: &[u8]) -> io::Result<DevicePowerAction> {
+    let reply: Value =
+        serde_json::from_slice(answer).map_err(|_| invalid("the power reply is not JSON"))?;
+    if reply.get("schema").and_then(Value::as_u64) != Some(1) {
+        return Err(invalid("the power reply has an unsupported schema"));
+    }
+    if let Some(error) = reply.get("error").and_then(Value::as_str) {
+        return Err(io::Error::other(error.to_owned()));
+    }
+    reply
+        .get("power")
+        .and_then(|power| power.get("action"))
+        .and_then(Value::as_str)
+        .and_then(DevicePowerAction::parse)
+        .ok_or_else(|| invalid("the power reply omitted the accepted action"))
 }
 
 fn invalid(why: &'static str) -> io::Error {
@@ -564,6 +632,80 @@ mod tests {
                 request
             });
             let err = set_timezone(&owner_path, Duration::from_secs(2), "UTC").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert!(owner_service.join().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn request_power_sends_command_validates_reply_and_checks_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "linux")]
+        let current_uid = Some(unsafe { libc::geteuid() });
+        #[cfg(not(target_os = "linux"))]
+        let current_uid = None;
+
+        for action in [DevicePowerAction::Restart, DevicePowerAction::ShutDown] {
+            let path = dir.path().join(format!("{}.sock", action.as_str()));
+            let listener = UnixListener::bind(&path).unwrap();
+            let reply = format!(
+                "{{\"schema\":1,\"power\":{{\"action\":\"{}\"}}}}\n",
+                action.as_str()
+            );
+            let service = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let _ = (&stream).write_all(reply.as_bytes());
+                request
+            });
+            let accepted =
+                request_power_for_owner(&path, current_uid, Duration::from_secs(2), action)
+                    .unwrap();
+            assert_eq!(accepted, action);
+            let sent: Value = serde_json::from_str(&service.join().unwrap()).unwrap();
+            assert_eq!(
+                sent,
+                json!({"schema": 1, "command": "power", "action": action.as_str()})
+            );
+        }
+
+        let err_path = dir.path().join("busy.sock");
+        let err_listener = UnixListener::bind(&err_path).unwrap();
+        let err_service = thread::spawn(move || {
+            let (stream, _) = err_listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            let _ = (&stream).write_all(
+                b"{\"schema\":1,\"error\":\"an update or recovery operation is in progress\"}\n",
+            );
+        });
+        let err = request_power_for_owner(
+            &err_path,
+            current_uid,
+            Duration::from_secs(2),
+            DevicePowerAction::Restart,
+        )
+        .unwrap_err();
+        err_service.join().unwrap();
+        assert!(err.to_string().contains("update or recovery"));
+
+        #[cfg(target_os = "linux")]
+        if unsafe { libc::geteuid() } != 0 {
+            let owner_path = dir.path().join("owner-power.sock");
+            let owner_listener = UnixListener::bind(&owner_path).unwrap();
+            let owner_service = thread::spawn(move || {
+                let (stream, _) = owner_listener.accept().unwrap();
+                let mut request = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut request);
+                request
+            });
+            let err = request_power(
+                &owner_path,
+                Duration::from_secs(2),
+                DevicePowerAction::ShutDown,
+            )
+            .unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
             assert!(owner_service.join().unwrap().is_empty());
         }

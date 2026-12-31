@@ -89,6 +89,14 @@ enum Command {
         /// IANA time zone identifier to save; omit to print the active zone.
         zone: Option<String>,
     },
+    /// Request a clean device restart or shut down through the device service.
+    Power {
+        #[arg(value_parser = ["restart", "shut-down"])]
+        action: String,
+    },
+    /// Bounded crash-loop reboot escalation invoked by systemd OnFailure on normal boots.
+    #[command(hide = true)]
+    KioskEscalate,
     /// Inspect the current time provider without changing clocks or state.
     Probe,
     /// Read NetworkManager radio/checkpoint state without changing connectivity.
@@ -356,6 +364,18 @@ fn run(args: Args) -> engine_os_manager::Result<()> {
                 println!("{}", serde_json::to_string(&status.timezone)?);
             }
         },
+        Command::Power { action } => {
+            let action = engine_os_manager::power::PowerAction::parse(&action)
+                .ok_or_else(|| engine_os_manager::Error::Invalid("unknown power action".into()))?;
+            println!(
+                "{}",
+                serde_json::to_string(&service::request_power(SOCKET_PATH.as_ref(), action)?)?
+            );
+        }
+        Command::KioskEscalate => {
+            daemon::require_root()?;
+            let _ = engine_os_manager::power::run_kiosk_escalation()?;
+        }
         Command::SyncNow => println!(
             "{}",
             serde_json::to_string(&service::sync_now(SOCKET_PATH.as_ref())?)?
@@ -805,7 +825,8 @@ mod daemon {
         let retry_timezone = timezone.clone();
         let network_watch = network.watch();
         let network_boot_id = boot_id.clone();
-        let _server = StatusServer::bind_with_device_actions(
+        let power_controller = Arc::new(engine_os_manager::power::PowerController::new());
+        let _server = StatusServer::bind_with_all_actions(
             SOCKET_PATH.as_ref(),
             1000,
             Arc::new(move || {
@@ -850,6 +871,7 @@ mod daemon {
             })),
             Some(Arc::new(move |change| install_policy.change(change))),
             Some(Arc::new(move |zone| timezone.change(zone))),
+            Some(Arc::new(move |action| power_controller.request(action))),
         )?;
         let mut rtc_worker: Option<RtcWorker> = None;
         let mut save_retry = Instant::now();

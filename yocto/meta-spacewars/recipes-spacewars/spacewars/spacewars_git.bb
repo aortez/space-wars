@@ -179,6 +179,8 @@ python () {
         f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-install.conf:True",
         f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-rtc-capture.service:True",
         f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-kiosk.service:True",
+        f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-kiosk-escalate.service:True",
+        f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-kiosk-watchdog-generator:True",
         f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-seatd.service:True",
         f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-fast-update.sh:True",
         f"{srcroot}/yocto/meta-spacewars/recipes-spacewars/spacewars/files/spacewars-fast-update-wrapper.sh:True",
@@ -240,6 +242,9 @@ do_install() {
     install -m 0644 ${WORKDIR}/spacewars-install.conf ${D}${nonarch_libdir}/tmpfiles.d/spacewars-install.conf
     install -m 0644 ${WORKDIR}/spacewars-rtc-capture.service ${D}${systemd_system_unitdir}/spacewars-rtc-capture.service
     install -m 0644 ${WORKDIR}/spacewars-kiosk.service ${D}${systemd_system_unitdir}/spacewars-kiosk.service
+    install -m 0644 ${WORKDIR}/spacewars-kiosk-escalate.service ${D}${systemd_system_unitdir}/spacewars-kiosk-escalate.service
+    install -d ${D}${nonarch_libdir}/systemd/system-generators
+    install -m 0755 ${WORKDIR}/spacewars-kiosk-watchdog-generator ${D}${nonarch_libdir}/systemd/system-generators/spacewars-kiosk-watchdog-generator
     install -m 0644 ${WORKDIR}/spacewars-seatd.service ${D}${systemd_system_unitdir}/spacewars-seatd.service
 
     if [ "${SPACEWARS_GPU}" = "1" ]; then
@@ -267,6 +272,8 @@ SRC_URI += " \
     file://spacewars-install.conf \
     file://spacewars-rtc-capture.service \
     file://spacewars-kiosk.service \
+    file://spacewars-kiosk-escalate.service \
+    file://spacewars-kiosk-watchdog-generator \
     file://spacewars-seatd.service \
     file://spacewars-fast-update.sh \
     file://spacewars-fast-update-wrapper.sh \
@@ -290,7 +297,8 @@ python write_spacewars_fast_compatibility() {
         "spacewars-system.service", "spacewars-rtc-capture.service",
         "spacewars-recovery.service", "bootstrap-runtime.json", "development-runtime.json",
         "spacewars-install.conf",
-        "spacewars-kiosk.service", "spacewars-seatd.service", "spacewars-fast-update.sh",
+        "spacewars-kiosk.service", "spacewars-kiosk-escalate.service",
+        "spacewars-kiosk-watchdog-generator", "spacewars-seatd.service", "spacewars-fast-update.sh",
         "spacewars-fast-update-wrapper.sh",
         "spacewars-logs.sh", "spacewars-logs.sudoers",
     )]
@@ -376,6 +384,8 @@ FILES:${PN} = " \
     ${nonarch_libdir}/tmpfiles.d/spacewars-install.conf \
     ${systemd_system_unitdir}/spacewars-rtc-capture.service \
     ${systemd_system_unitdir}/spacewars-kiosk.service \
+    ${systemd_system_unitdir}/spacewars-kiosk-escalate.service \
+    ${nonarch_libdir}/systemd/system-generators/spacewars-kiosk-watchdog-generator \
     ${systemd_system_unitdir}/spacewars-seatd.service \
     /var/lib \
 "

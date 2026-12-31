@@ -70,6 +70,8 @@ pub mod network_ssh;
 #[cfg(target_os = "linux")]
 pub mod network_watch;
 #[cfg(target_os = "linux")]
+pub mod power;
+#[cfg(target_os = "linux")]
 pub mod recovery_service;
 #[cfg(target_os = "linux")]
 pub mod recovery_status;
