@@ -26,6 +26,7 @@ use engine_rapier::{
 };
 
 mod capture;
+mod interactions;
 mod qualify;
 mod visit;
 

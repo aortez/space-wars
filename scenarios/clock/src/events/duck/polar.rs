@@ -142,10 +142,11 @@ impl crate::ClockState {
                 landmark_count += 1;
             }
         }
-        body.observe_with_landmarks_into(
+        body.observe_with_landmarks_filtered_into(
             world,
             sensor,
             context,
+            crate::arena::DUCK_COLLISION,
             &landmarks[..landmark_count],
             |id| {
                 if id == flaps::body(0) {

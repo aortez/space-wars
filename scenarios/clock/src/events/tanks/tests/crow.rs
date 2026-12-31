@@ -379,6 +379,7 @@ fn real_nearby_shell_blast_knocks_perched_crow_while_out_of_range_blast_does_not
             treetops: [None; crate::evergreen::MAX_TREES],
             ground_available: false,
             claimed: crate::crow::Claimed::default(),
+            spider: None,
         };
         let standing = state.active_tanks_standing();
         let kind = state.event_kind();
@@ -432,6 +433,7 @@ fn real_nearby_shell_blast_knocks_perched_crow_while_out_of_range_blast_does_not
             treetops: [None; crate::evergreen::MAX_TREES],
             ground_available: false,
             claimed: crate::crow::Claimed::default(),
+            spider: None,
         };
         let finished = crow_visit
             .as_mut()
@@ -595,6 +597,7 @@ fn knock_across_leave_deadline_transitions_to_leaving_without_losing_momentum() 
             treetops: [None; crate::evergreen::MAX_TREES],
             ground_available: true,
             claimed: crate::crow::Claimed::default(),
+            spider: None,
         };
         let finished = crow_visit
             .as_mut()

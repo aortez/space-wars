@@ -367,6 +367,28 @@ impl CreatureBody {
         classify: impl Fn(BodyId) -> ObjectKind,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
+        self.observe_with_landmarks_filtered_into(
+            world,
+            sensor,
+            context,
+            crate::world::CollisionGroups::ALL,
+            landmarks,
+            classify,
+            out,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_with_landmarks_filtered_into(
+        &self,
+        world: &PhysicsWorld,
+        sensor: &PolarSensor,
+        context: CreatureContext,
+        groups: crate::world::CollisionGroups,
+        landmarks: &[CreatureLandmark],
+        classify: impl Fn(BodyId) -> ObjectKind,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
         if !(0.0..=1.0).contains(&self.health_fraction)
             || !(0.0..=1.0).contains(&self.energy_fraction)
             || !(-1.0..=1.0).contains(&context.previous_move)
@@ -433,6 +455,7 @@ impl CreatureBody {
             sensor,
             PolarFilter {
                 excluded: &[self.id.entity],
+                groups,
                 ..Default::default()
             },
             &mut out.geometry,
@@ -443,7 +466,8 @@ impl CreatureBody {
             Landmark(usize, CreatureLandmark),
         }
         let mut candidates = Vec::with_capacity(landmarks.len() + 16);
-        for (record, radius, is_fixed) in world.solid_body_motions(self.id.entity) {
+        for (record, radius, is_fixed) in world.solid_body_motions_filtered(self.id.entity, groups)
+        {
             let kind = classify(record.id);
             let clearance = (record.motion.position - observer.origin).length() - radius;
             candidates.push((

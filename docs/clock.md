@@ -3731,10 +3731,10 @@ Actual device captures: [flight](screenshots/clock/picade-crow-flight-device.png
 Set **Spider** on or off in Clock settings, or press Spider's **Play** in
 **Pause → Settings → Events**. Next Event includes it in the normal enabled-event
 cycle. Previewing a spider adds one visitor; previewing it again, or asking
-for one while a duck, a crow or an event the spider would not keep live is
-running, reports why and changes nothing. Choosing **Off** prevents future
-automatic admissions, not the current visit. The switch is saved with the
-other event switches, and older settings files default it to On.
+for one while an event the spider would not keep live is running, reports why
+and changes nothing. Choosing **Off** prevents future automatic admissions, not
+the current visit. The switch is saved with the other event switches, and older
+settings files default it to On.
 
 The spider comes in on a line from a beam above the hatch in the canopy,
 lets itself down past the digits to just under them, shoots a line to the
@@ -3763,13 +3763,17 @@ is within reach, or lands on the floor, walks under the nearest digit and
 climbs it on a line. Flung onto a rail, it shoots a line to the digit beside
 the rail and climbs that, once; from the ceiling it simply leaves.
 
-The visit is solo. Only Digit Slide and Color Cycle run beside it; every
-other event waits for it, a player's duck summoned meanwhile is refused with
-the same notice, and the spider itself waits for a duck visit, a player's
-duck, a crow and any event it does not keep live, taking nothing over. Those
-rules are in one place, `spider::visit::compatible_event`, an exhaustive
-match, so a new event kind has to say whether it may run beside the spider
-before Clock compiles. The scheduler resumes after departure through the
+The spider shares the arena with ducks (automatic, player, neural, and
+visiting), crows (scripted flocks and Joust crows), Digit Slide, and Color
+Cycle; every other event waits for it, and the spider itself waits for any
+event it does not keep live, taking nothing over. While sharing the room, the
+spider recoils up its silk when a duck or crow comes close while dangling,
+skitters away along digits or course surfaces, and recovers cleanly off duck
+courses; perched crows avoid landing directly on the spider, turn to eye it
+nearby, and startle to another perch when it creeps too close. Those
+compatibility rules live in one place, `spider::visit::compatible_event`, an
+exhaustive match, so a new event kind has to say whether it may run beside the
+spider before Clock compiles. The scheduler resumes after departure through the
 ordinary 30-second reuse delay, with no backlog.
 
 The visit's budget is **65 seconds** on the cabinet, entrance and exit

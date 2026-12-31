@@ -883,11 +883,14 @@ impl DuckEvent {
         let mut wall = ColliderSpec::cuboid(collider_id, half_extents.x, half_extents.y);
         wall.local_position = local_offset;
         wall.friction = 0.0;
-        // Let birds and Tank shells cross the frame edge without bursting on
-        // the Duck's side containment walls while still bounding the Duck.
+        // Let birds, the spider body, and Tank shells cross the frame edge
+        // without snagging on the Duck's side containment walls while still
+        // bounding the Duck.
         wall.collision_groups = engine_rapier::world::CollisionGroups::new(
             u32::MAX,
-            !(crate::arena::BIRDS | scenario_scorched_earth::host::SHELL),
+            !(crate::arena::BIRDS
+                | crate::arena::SPIDER_BODY
+                | scenario_scorched_earth::host::SHELL),
         );
         assert!(world.insert_body(
             id,
@@ -952,6 +955,7 @@ impl DuckEvent {
             )
             .expect("one bounded duck hull"),
         );
+        assert!(world.set_collision_groups(DUCK_COLLIDER, crate::arena::DUCK_COLLISION));
     }
 
     // Physics always uses screen/world coordinates, regardless of who supplies
@@ -1397,6 +1401,7 @@ impl DuckEvent {
                         collision_groups: engine_rapier::world::CollisionGroups::new(
                             u32::MAX,
                             !(crate::arena::BIRDS
+                                | crate::arena::SPIDER_SURFACE
                                 | scenario_scorched_earth::host::SHELL
                                 | scenario_scorched_earth::host::SCENERY),
                         ),

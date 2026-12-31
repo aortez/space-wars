@@ -96,10 +96,11 @@ pub(crate) fn observe_joust_crow_into(
         velocity: Vec2::ZERO,
         radius: radius * 1.6,
     };
-    body.observe_with_landmarks_into(
+    body.observe_with_landmarks_filtered_into(
         world,
         sensor,
         context,
+        crate::arena::DUCK_COLLISION,
         &[landmark],
         |_| ObjectKind::OtherSolid,
         out,

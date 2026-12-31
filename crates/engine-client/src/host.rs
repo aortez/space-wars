@@ -543,7 +543,9 @@ impl ScenarioControls {
         let event = trigger.event;
         if !self.clock_state().is_some_and(|state| {
             let co_staged_ok = match event {
-                engine_common::ClockEventKind::Crow => !state.paused && self.request.is_none(),
+                engine_common::ClockEventKind::Crow | engine_common::ClockEventKind::Spider => {
+                    !state.paused && self.request.is_none()
+                }
                 engine_common::ClockEventKind::Duck => {
                     !state.paused
                         && self.request.is_none()
@@ -3910,7 +3912,8 @@ mod tests {
             planting.blocked_by_arena,
             Some(engine_common::ClockArenaUnavailable::Placement)
         );
-        // The spider waits for the player's duck, as a second duck does.
+        // The spider, crow, tanks, and shared events can run beside the
+        // player's duck; private arena events and a second duck wait.
         for event in ClockEventKind::ALL {
             let expected = matches!(
                 event,
@@ -3923,6 +3926,7 @@ mod tests {
                     | ClockEventKind::Rain
                     | ClockEventKind::Snow
                     | ClockEventKind::Crow
+                    | ClockEventKind::Spider
                     | ClockEventKind::Explosion
                     | ClockEventKind::Aquarium
                     | ClockEventKind::Grass
@@ -3941,6 +3945,16 @@ mod tests {
                 controls.request = None;
             }
         }
+        // Duck-first admission leaves Clock in `cooldown` (`can_trigger == false`);
+        // `ScenarioControls::request_clock_event(Spider)` must still accept Spider
+        // immediately alongside Duck, matching Crow's co-staging exception.
+        let mut cooldown_clock = controls.clock_state().unwrap();
+        cooldown_clock.lifecycle = "cooldown".into();
+        cooldown_clock.can_trigger = false;
+        cooldown_clock.event_kind = None;
+        controls.clock_state = Some(cooldown_clock);
+        assert!(controls.request_clock_event(ClockEventKind::Spider));
+        controls.request = None;
         controls.publish_clock_state(&scenario, 7, true);
         assert!(!controls.request_clock_event(ClockEventKind::Marquee));
         assert!(

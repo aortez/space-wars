@@ -29,6 +29,7 @@ fn ready(aspect: f32, seed: u64) -> ClockState {
                 tanks: false,
                 chess: false,
                 snow: false,
+                spider: false,
                 evergreen: false,
                 cocoa: false,
                 life: false,
@@ -492,9 +493,16 @@ fn replacing_events_and_player_visits_resize_and_repeated_cleanup_are_bounded() 
             let event_id = state.event_id();
             let active_at_spawn = state.event_kind();
             if event == ClockEventKind::Spider {
-                // A player's duck waits for the spider's visit.
+                // A player's duck shares the arena beside the spider's visit.
                 toggle(&mut state, 1);
-                assert_eq!(state.event_notice.unwrap().0, "Spider is visiting");
+                assert_eq!(state.event_notice.unwrap().0, "Player 1 duck");
+                assert!(state.player_duck_state().is_some());
+                assert!(state.spider_state().is_some());
+                ticks(&mut state, 60);
+                assert!(state.player_duck_state().is_some());
+                assert!(state.spider_state().is_some());
+                toggle(&mut state, 1);
+                ticks(&mut state, 30);
                 assert!(state.player_duck_state().is_none());
                 assert!(state.spider_state().is_some());
                 state.finish_spider_visit();

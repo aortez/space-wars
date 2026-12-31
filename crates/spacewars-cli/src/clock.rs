@@ -37,7 +37,7 @@ pub enum ClockCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Preview an event from idle (or co-stage `crow`/`duck`), including with Off or that event disabled.
+    /// Preview an event from idle (or co-stage `crow`/`duck`/`spider`), including with Off or that event disabled.
     Trigger {
         #[arg(value_parser = parse_event, help = format!("Event ID ({})", event_names()))]
         event: ClockEventKind,
