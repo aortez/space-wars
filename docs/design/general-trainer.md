@@ -1113,9 +1113,9 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   `$9D70..$9F00`), keeping original `0x25` intact so underground `$1F` exit
   pipes still jump into the real flagpole room:
   - **T0 (`smb-gym-rooms`)**: 100% 1-screen mirrored bidirectional rooms (exact
-    L↔R mirror via `entrance_right` so constant-right play scores zero
-    worse-side exits and moving left has an immediate fitness gradient from
-    Gen 1), balanced across four room archetypes with dynamic sequential
+    interior-layout L↔R mirror via `entrance_right` so constant-right play
+    scores zero worse-side exits and moving left has an immediate fitness
+    gradient from Gen 1), balanced across four room archetypes with dynamic sequential
     multi-waypoint goals (`goal` sensor + `ClockExit` beacon flip live upon
     each capture, matching Clock Duck's target-switching platform rooms):
     bidirectional pit, bidirectional pipe vault, 2-waypoint switchback climb,

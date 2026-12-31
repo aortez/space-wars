@@ -1955,32 +1955,37 @@ impl SmbAdapter {
                         && (player_pos.y - wp.y).abs() <= 18.0
                 };
 
-                let total_progress = if reached {
-                    let next_leg = gym_rt.active_leg + 1;
-                    if next_leg >= leg_count {
-                        self.cleared = true;
-                        (leg_count as u32).saturating_mul(SMB_CHECKPOINT_PX)
+                let total_progress = if bidirectional {
+                    if reached {
+                        let next_leg = gym_rt.active_leg + 1;
+                        if next_leg >= leg_count {
+                            self.cleared = true;
+                            (leg_count as u32).saturating_mul(SMB_CHECKPOINT_PX)
+                        } else {
+                            gym_rt.active_leg = next_leg;
+                            gym_rt.leg_start_pos = player_pos;
+                            let base = (next_leg as u32).saturating_mul(SMB_CHECKPOINT_PX);
+                            self.stage_stall_anchor_px = base;
+                            made_progress = true;
+                            base
+                        }
                     } else {
-                        gym_rt.active_leg = next_leg;
-                        gym_rt.leg_start_pos = player_pos;
-                        let base = (next_leg as u32).saturating_mul(SMB_CHECKPOINT_PX);
-                        self.stage_stall_anchor_px = base;
-                        made_progress = true;
-                        base
+                        let target = Vec2::new(wp.x, wp.y);
+                        let d0 = (gym_rt.leg_start_pos - target).length().max(16.0);
+                        let d = (player_pos - target).length();
+                        let leg_frac = ((d0 - d).max(0.0) / d0).clamp(0.0, 0.99);
+                        let leg_px = (leg_frac * (SMB_CHECKPOINT_PX - 1) as f32).round() as u32;
+                        (cur_leg as u32)
+                            .saturating_mul(SMB_CHECKPOINT_PX)
+                            .saturating_add(leg_px)
                     }
-                } else if bidirectional {
-                    let target = Vec2::new(wp.x, wp.y);
-                    let d0 = (gym_rt.leg_start_pos - target).length().max(16.0);
-                    let d = (player_pos - target).length();
-                    let leg_frac = ((d0 - d).max(0.0) / d0).clamp(0.0, 0.99);
-                    let leg_px = (leg_frac * (SMB_CHECKPOINT_PX - 1) as f32).round() as u32;
-                    (cur_leg as u32)
-                        .saturating_mul(SMB_CHECKPOINT_PX)
-                        .saturating_add(leg_px)
                 } else {
                     // Measure scrolling waypoint progress in consistent center-X
                     // coordinates clamped strictly at the waypoint X so running past
                     // the waypoint never farms extra progress or resets stall.
+                    if reached {
+                        self.cleared = true;
+                    }
                     let goal_center_x = wp.x.round() as i32;
                     let start_center_x = self.start_x.saturating_add(8);
                     let cur_center_x = self.unwrapped_x.saturating_add(8);
@@ -2382,7 +2387,8 @@ impl NesGameAdapter for SmbAdapter {
             })
         };
 
-        let (move_dir, want_climb, needs_climb_higher) = if let Some(gym_rt) = &self.gym
+        let (move_dir, want_climb, needs_climb_higher, under_long_roof) = if let Some(gym_rt) =
+            &self.gym
             && let gym::GymGoal::Waypoints {
                 bidirectional: true,
                 ..
@@ -2412,14 +2418,22 @@ impl NesGameAdapter for SmbAdapter {
                     )
                 })
             };
-            let overhead_here = needs_climb && overhead_at(cur_col);
-            let ceiling_here = needs_climb && ceiling_at(cur_col);
+            let left_col = ((pos.x - 6.0).max(0.0) as i32) / 16;
+            let right_col = ((pos.x + 5.0).max(0.0) as i32) / 16;
+            let overhead_here = needs_climb && (overhead_at(left_col) || overhead_at(right_col));
+            let ceiling_here = needs_climb && (ceiling_at(left_col) || ceiling_at(right_col));
+            // On the floor (`ground_row >= 10`), take off 1–2 tiles before an
+            // overhanging ledge; on elevated platforms, wait for `ledge_edge_ahead`
+            // so Mario uses the full platform runway before jumping across gaps.
             let overhead_ahead = needs_climb
+                && ground_row >= 10
                 && dir != 0
                 && (overhead_at(cur_col + dir) || overhead_at(cur_col + dir * 2));
-            if (overhead_here || ceiling_here) && grounded {
-                // Step out from underneath an overhanging platform/ceiling toward
-                // the nearer open sky column so Mario can jump cleanly onto it.
+            // Only back out from a high roof (`ceiling_here`) when the climbing
+            // target is actually right overhead (`dist_x < 48`), not while
+            // traversing underneath a long overhang toward a distant step ledge.
+            let escape_ceiling = overhead_here || (ceiling_here && dist_x < 48.0);
+            if escape_ceiling && grounded {
                 let open_left = (1..=6).find(|&d| cur_col - d >= 1 && !ceiling_at(cur_col - d));
                 let open_right = (1..=6).find(|&d| cur_col + d <= 13 && !ceiling_at(cur_col + d));
                 dir = match (open_left, open_right) {
@@ -2435,19 +2449,25 @@ impl NesGameAdapter for SmbAdapter {
                     (None, None) => dir,
                 };
             }
-            let jump_for_ledge = if needs_climb && !overhead_here && !ceiling_here {
-                overhead_ahead
-                    || if wp.require_grounded_y.is_some() {
-                        dist_x > wp.half_width + 2.0 && dist_x < wp.half_width + 30.0
-                    } else {
-                        dist_x < 40.0
-                    }
-            } else {
-                false
-            };
-            (dir, jump_for_ledge, needs_climb)
+            let jump_for_ledge =
+                if needs_climb && ground_row >= 10 && !overhead_here && !ceiling_here {
+                    overhead_ahead
+                        || if wp.require_grounded_y.is_some() {
+                            dist_x > wp.half_width + 2.0 && dist_x < wp.half_width + 30.0
+                        } else {
+                            dist_x < 40.0
+                        }
+                } else {
+                    false
+                };
+            (
+                dir,
+                jump_for_ledge,
+                needs_climb,
+                ceiling_here && dist_x >= 48.0,
+            )
         } else {
-            (1_i32, false, false)
+            (1_i32, false, false, false)
         };
 
         let col_ahead = (cur_col + move_dir).max(0) as usize;
@@ -2471,7 +2491,7 @@ impl NesGameAdapter for SmbAdapter {
             && (matches!(tile_ahead, SmbTileKind::Solid | SmbTileKind::Spring)
                 || matches!(tile_far, SmbTileKind::Solid | SmbTileKind::Spring));
         let pit_ahead = move_dir != 0
-            && ground_row >= SMB_GRID_ROWS - 2
+            && (!is_bidir || ground_row >= SMB_GRID_ROWS - 2)
             && ground_row < SMB_GRID_ROWS
             && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 1))
                 == SmbTileKind::Empty
@@ -2507,10 +2527,11 @@ impl NesGameAdapter for SmbAdapter {
             // Hold jump while rising to clear taller pipes and pits.
             (ram[ADDR_PLAYER_VY] as i8) < 0
         };
+        let is_big = ram[ADDR_PLAYER_STATUS] > 0;
         CreatureAction::Creature(CreatureControls {
             move_milli: (move_dir * 1000) as i16,
             jump,
-            run: !(needs_climb_higher && ground_row >= 10),
+            run: is_big || under_long_roof || !(needs_climb_higher && ground_row >= 10),
             dive: false,
         })
     }
