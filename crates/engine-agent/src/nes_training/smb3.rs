@@ -73,7 +73,7 @@ use super::{
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
-    ClockDuckOutcome, NativeVideoCrop, NesSmb3CoursePattern,
+    ClockDuckOutcome, NativeVideoCrop, NesSmb3CoursePattern, ViewerGoalMarker, ViewerGoalOverlay,
     brain_controls::{CreatureControls, Smb3Controls},
 };
 use engine_core::Vec2;
@@ -2642,6 +2642,101 @@ impl NesGameAdapter for Smb3Adapter {
             wall_sliding: false,
             blast_knocks: 0,
         })
+    }
+
+    fn viewer_goal_overlay(&self, machine: &NesMachine) -> ViewerGoalOverlay {
+        let mut overlay = ViewerGoalOverlay::empty_native();
+        if !is_smb3_gameplay_active(machine) {
+            return overlay;
+        }
+        let ram = machine.bus().ram();
+        let prg_ram = machine.bus().cartridge().prg_ram();
+        let prg_rom = machine.bus().cartridge().image().prg_rom();
+        let (origin, world_h, vertical) = player_center_yup(ram);
+        let (_, wy) = player_world_xy(ram);
+        let descending = vertical && self.current_vertical_descending().unwrap_or(wy < 512);
+
+        let mut target = bowser_princess_door_pos(ram, prg_ram, world_h);
+        if target.is_none() {
+            let mut boss_pos = None;
+            for slot in 0..OBJECT_SLOTS {
+                if ram[ADDR_OBJ_STATE + slot] != 2 {
+                    continue;
+                }
+                let id = ram[ADDR_OBJ_ID + slot];
+                if id == 0 || is_boss_defeated_or_dying(id, slot, ram) {
+                    continue;
+                }
+                let ox = (i32::from(ram[ADDR_OBJ_X_HI + slot]) << 8)
+                    | i32::from(ram[ADDR_OBJ_X_LO + slot]);
+                let oy = (i32::from(ram[ADDR_OBJ_Y_HI + slot] as i8) << 8)
+                    | i32::from(ram[ADDR_OBJ_Y_LO + slot]);
+                let pos = Vec2::new(ox as f32 + 8.0, world_h - (oy as f32 + 16.0));
+                if is_goal_object(id) {
+                    target = Some(pos);
+                } else if is_boss_object(id) {
+                    boss_pos = Some(pos);
+                }
+            }
+            let cam_x = (i32::from(ram[ADDR_CAM_X_HI]) << 8) | i32::from(ram[ADDR_CAM_X_LO]);
+            for slot in 0..SPECIAL_SLOTS {
+                if prg_ram[WRAM_SPECIAL_ID_OFF + slot] == SPECIAL_ID_MAGIC_WAND {
+                    let sx = cam_x
+                        + i32::from(ram[ADDR_SPECIAL_X_LO + slot].wrapping_sub(ram[ADDR_CAM_X_LO]));
+                    let sy = (i32::from(prg_ram[WRAM_SPECIAL_Y_HI_OFF + slot] as i8) << 8)
+                        | i32::from(ram[ADDR_SPECIAL_Y_LO + slot]);
+                    target = Some(Vec2::new(sx as f32 + 4.0, world_h - (sy as f32 + 4.0)));
+                }
+            }
+            target = target.or(boss_pos);
+        }
+        if target.is_none() && (horz_end_screen_x(ram).is_some() || vertical) {
+            let (min_col, grid_cols, max_row_down) = smb3_viewport_bounds(ram, vertical);
+            let mut end_portal_pos = None;
+            for gr in 0..SMB3_GRID_ROWS {
+                let row_down = max_row_down - gr as i32;
+                for gc in 0..grid_cols {
+                    let col = min_col + gc as i32;
+                    let tile = read_smb3_tile(ram, prg_ram, col, row_down);
+                    if tile == 0 {
+                        continue;
+                    }
+                    if let Some(ppos) =
+                        canonical_portal_pos(ram, prg_ram, prg_rom, col, row_down, tile, world_h)
+                    {
+                        update_end_portal_candidate(
+                            ram,
+                            descending,
+                            origin,
+                            col,
+                            row_down,
+                            ppos,
+                            &mut end_portal_pos,
+                        );
+                    }
+                }
+            }
+            target = end_portal_pos;
+        }
+
+        if let Some(gp) = target {
+            let cam_x = (i32::from(ram[ADDR_CAM_X_HI]) << 8) | i32::from(ram[ADDR_CAM_X_LO]);
+            let cam_y = if vertical {
+                i32::from(ram[0x0013]) * 240 + i32::from(ram[0x00fc])
+            } else {
+                i32::from(ram[0x00fc])
+            };
+            let sx = gp.x - cam_x as f32;
+            let sy = (world_h - gp.y) - cam_y as f32;
+            let crop = self.visible_crop();
+            let max_y = (crop.y + crop.height).min(192) as f32;
+            if (crop.x as f32..=(crop.x + crop.width) as f32).contains(&sx)
+                && (crop.y as f32..=max_y).contains(&sy)
+            {
+                overlay.markers.push(ViewerGoalMarker::active(sx, sy));
+            }
+        }
+        overlay
     }
 
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {

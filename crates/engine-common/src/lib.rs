@@ -3286,6 +3286,13 @@ impl CreatureTask {
         )
     }
 
+    /// Whether the training playback viewer renders live goal markers for this
+    /// task when the global `Goals` overlay toggle is enabled. Pure survival
+    /// tasks with no spatial navigation target opt out here.
+    pub const fn shows_viewer_goal_overlay(self) -> bool {
+        !matches!(self, Self::NesFalling)
+    }
+
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "clock-duck" | "clock_duck" | "duck" | "clock" => Some(Self::ClockDuck),
@@ -3424,6 +3431,101 @@ impl CreatureTask {
             Self::NesSmb3 => CoursePattern::NesSmb3(NesSmb3CoursePattern::Smb3_1_1),
             Self::NesLifeForce => CoursePattern::NesLifeForce(NesLifeForceCoursePattern::LfStage1),
         }
+    }
+}
+
+/// Coordinate space of a purely viewer-side [`ViewerGoalOverlay`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerGoalSpace {
+    /// Uncropped native video pixels `(x, y)` (Y-down, e.g. NES `0..256 × 0..240`).
+    NativeScreenPx,
+    /// Scenario world coordinates `(x, y)` (Y-up meters/units, matching `RenderFrame.camera`).
+    World,
+}
+
+/// Visual priority of a viewer-only goal marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerGoalKind {
+    /// Live target the brain's `goal` sensor is currently chasing.
+    Active,
+    /// Upcoming sequential waypoint (rendered muted so the planned route is
+    /// readable without competing with the active target).
+    Upcoming,
+}
+
+/// Purely viewer-side goal marker (never fed into physics, RAM, or neural senses).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewerGoalMarker {
+    pub x: f32,
+    pub y: f32,
+    pub kind: ViewerGoalKind,
+    /// Optional 1-based sequence badge (`1`, `2`, `3`, …) for multi-leg routes.
+    pub step: Option<u8>,
+    /// Optional horizontal landing/capture half-width in overlay coordinates.
+    pub span_half_width: Option<f32>,
+    /// Optional landing surface coordinate (`screen_y` for native, `world_y` for world)
+    /// used to draw grounded capture-zone bars on ledge waypoints.
+    pub surface_y: Option<f32>,
+    /// True when the target lies outside the current visible viewport (rendered
+    /// as a directional border chevron).
+    pub offscreen: bool,
+}
+
+impl ViewerGoalMarker {
+    #[inline]
+    pub const fn active(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            kind: ViewerGoalKind::Active,
+            step: None,
+            span_half_width: None,
+            surface_y: None,
+            offscreen: false,
+        }
+    }
+
+    #[inline]
+    pub const fn upcoming(x: f32, y: f32, step: Option<u8>) -> Self {
+        Self {
+            x,
+            y,
+            kind: ViewerGoalKind::Upcoming,
+            step,
+            span_half_width: None,
+            surface_y: None,
+            offscreen: false,
+        }
+    }
+}
+
+/// Purely viewer-side goal markers emitted for a single playback frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewerGoalOverlay {
+    pub space: ViewerGoalSpace,
+    pub markers: Vec<ViewerGoalMarker>,
+}
+
+impl ViewerGoalOverlay {
+    #[inline]
+    pub const fn empty_native() -> Self {
+        Self {
+            space: ViewerGoalSpace::NativeScreenPx,
+            markers: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub const fn empty_world() -> Self {
+        Self {
+            space: ViewerGoalSpace::World,
+            markers: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.markers.is_empty()
     }
 }
 

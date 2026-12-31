@@ -3785,4 +3785,135 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn viewer_goal_overlay_emits_world_marker_for_duck_and_skips_falling() {
+        use crate::creature_task::{CreatureCase, CreatureEpisode, EpisodeDriver};
+        use engine_common::{
+            CreatureTask, NesFallingCoursePattern, ViewerGoalKind, ViewerGoalSpace,
+        };
+
+        assert!(CreatureTask::ClockDuck.shows_viewer_goal_overlay());
+        assert!(CreatureTask::NesSmbGym.shows_viewer_goal_overlay());
+        assert!(!CreatureTask::NesFalling.shows_viewer_goal_overlay());
+
+        let duck_case = CreatureCase::default_for_task(CreatureTask::ClockDuck, 1);
+        let mut duck_ep = CreatureEpisode::new(duck_case, EpisodeDriver::External).unwrap();
+        let neutral = engine_common::brain_controls::CreatureControls::default();
+        for _ in 0..180 {
+            if duck_ep.tick_sample().is_some() {
+                break;
+            }
+            duck_ep.step(neutral);
+        }
+        let duck_ov = duck_ep.viewer_goal_overlay();
+        assert_eq!(duck_ov.space, ViewerGoalSpace::World);
+        assert_eq!(duck_ov.markers.len(), 1);
+        assert_eq!(duck_ov.markers[0].kind, ViewerGoalKind::Active);
+        let sample = duck_ep.tick_sample().unwrap();
+        assert!((duck_ov.markers[0].x - sample.goal.x).abs() < 1e-4);
+        assert!((duck_ov.markers[0].y - sample.goal.y).abs() < 1e-4);
+
+        let falling_case = CreatureCase::NesFalling(crate::nes_training::NesFallingCase::seeded(
+            1,
+            NesFallingCoursePattern::FallingSurvive,
+            false,
+        ));
+        let falling_ep = CreatureEpisode::new(falling_case, EpisodeDriver::External).unwrap();
+        assert!(falling_ep.viewer_goal_overlay().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_viewer_goal_overlay_snaps_across_waypoints_and_stays_clean_while_scrolling() {
+        use crate::creature_task::EpisodeDriver;
+        use crate::nes_training::{NesEpisode, NesSmbGymCase, smb};
+        use engine_common::{ViewerGoalKind, ViewerGoalSpace, brain_controls::CreatureControls};
+        use engine_nes::VideoOutput;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+
+        // 1. Arena A (3-WP): Leg 0 emits Active(step=1, ledge bar) + Upcoming(step=2, step=3),
+        //    and capturing Leg 0 snaps Active live to step=2 with only step=3 remaining!
+        let arena_case = NesSmbGymCase::seeded(3, NesSmbGymCoursePattern::GymRooms, false);
+        let mut arena_ep = NesEpisode::new_smb_gym_with_rom(
+            arena_case,
+            EpisodeDriver::Scripted,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        let ov0 = arena_ep.viewer_goal_overlay();
+        assert_eq!(ov0.space, ViewerGoalSpace::NativeScreenPx);
+        assert_eq!(ov0.markers.len(), 3);
+        assert_eq!(ov0.markers[0].kind, ViewerGoalKind::Active);
+        assert_eq!(ov0.markers[0].step, Some(1));
+        assert!(ov0.markers[0].span_half_width.is_some());
+        assert!(ov0.markers[0].surface_y.is_some());
+        assert!(!ov0.markers[0].offscreen);
+        assert_eq!(ov0.markers[1].kind, ViewerGoalKind::Upcoming);
+        assert_eq!(ov0.markers[1].step, Some(2));
+        assert_eq!(ov0.markers[2].kind, ViewerGoalKind::Upcoming);
+        assert_eq!(ov0.markers[2].step, Some(3));
+
+        let mut saw_leg1_snap = false;
+        for _ in 0..arena_case.visit_ticks() {
+            let p = arena_ep.step_headless(CreatureControls::default());
+            if p.crossings == 1 && p.outcome.is_none() {
+                let ov1 = arena_ep.viewer_goal_overlay();
+                assert_eq!(ov1.markers.len(), 2);
+                assert_eq!(ov1.markers[0].kind, ViewerGoalKind::Active);
+                assert_eq!(ov1.markers[0].step, Some(2));
+                assert_eq!(ov1.markers[1].kind, ViewerGoalKind::Upcoming);
+                assert_eq!(ov1.markers[1].step, Some(3));
+                saw_leg1_snap = true;
+                break;
+            }
+            if p.outcome.is_some() {
+                break;
+            }
+        }
+        assert!(
+            saw_leg1_snap,
+            "expected Arena A overlay to snap live to Leg 1"
+        );
+
+        // 2. T1 scrolling run at spawn (flagpole 4 screens ahead): clean empty overlay!
+        let scroll_case = NesSmbGymCase::seeded(1, NesSmbGymCoursePattern::GymScroll, false);
+        let scroll_ep = NesEpisode::new_smb_gym_with_rom(
+            scroll_case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        assert!(
+            scroll_ep.viewer_goal_overlay().is_empty(),
+            "scrolling run should stay clean before flagpole scrolls into view"
+        );
+
+        // 3. T3 off-screen scrolling waypoint at spawn: emits single offscreen Active chevron!
+        let way_seed = (1..200_u64)
+            .find(|&s| {
+                !gym_t3_include_ending(s)
+                    && gym_plan(&rom, NesSmbGymCoursePattern::GymRealSlices, s, false)
+                        .ok()
+                        .and_then(|p| p.goal.active_waypoint(0))
+                        .is_some_and(|wp| wp.x > 320.0)
+            })
+            .expect("expected an off-screen T3 waypoint seed");
+        let way_case =
+            NesSmbGymCase::seeded(way_seed, NesSmbGymCoursePattern::GymRealSlices, false);
+        let way_ep = NesEpisode::new_smb_gym_with_rom(
+            way_case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        let way_ov = way_ep.viewer_goal_overlay();
+        assert_eq!(way_ov.markers.len(), 1);
+        assert_eq!(way_ov.markers[0].kind, ViewerGoalKind::Active);
+        assert!(way_ov.markers[0].offscreen);
+    }
 }

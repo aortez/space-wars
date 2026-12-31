@@ -65,7 +65,8 @@ use super::{
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
-    ClockDuckOutcome, NativeVideoCrop, NesLifeForceCoursePattern,
+    ClockDuckOutcome, NativeVideoCrop, NesLifeForceCoursePattern, ViewerGoalMarker,
+    ViewerGoalOverlay,
     brain_controls::{CreatureControls, LifeForceControls},
 };
 use engine_core::Vec2;
@@ -1841,6 +1842,25 @@ impl NesGameAdapter for LifeForceAdapter {
             wall_sliding: false,
             blast_knocks: 0,
         })
+    }
+
+    fn viewer_goal_overlay(&self, machine: &NesMachine) -> ViewerGoalOverlay {
+        let mut overlay = ViewerGoalOverlay::empty_native();
+        let ram = machine.bus().ram();
+        if ram.len() < 0x0800 || !is_ram_gameplay_active(ram) {
+            return overlay;
+        }
+        if let Some(boss) = read_boss_state(ram) {
+            let sx = boss.world_pos.x;
+            let sy = 240.0 - boss.world_pos.y;
+            let crop = self.visible_crop();
+            if (crop.x as f32..=(crop.x + crop.width) as f32).contains(&sx)
+                && (crop.y as f32..=(crop.y + crop.height) as f32).contains(&sy)
+            {
+                overlay.markers.push(ViewerGoalMarker::active(sx, sy));
+            }
+        }
+        overlay
     }
 
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {

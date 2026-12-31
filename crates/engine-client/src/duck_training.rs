@@ -1363,6 +1363,11 @@ impl Client {
             }
             return Ok(());
         }
+        if id == "training.preview.goals" {
+            w.set_training_preview_goals(!w.get_training_preview_goals());
+            view.play(w);
+            return Ok(());
+        }
         if id == "training.preview.speed" {
             let cur = w.get_training_preview_speed();
             let next = (cur + 1).rem_euclid(4);

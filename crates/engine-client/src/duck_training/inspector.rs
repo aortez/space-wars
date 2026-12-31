@@ -2252,7 +2252,8 @@ impl View {
                 clear_empty_pane(w, i, self.config.task);
                 continue;
             };
-            let (id, details, image) = player.frame(width, height);
+            let show_goals = w.get_training_preview_goals();
+            let (id, details, image) = player.frame_with_goals(width, height, show_goals);
             let decision = player.decision();
             let outputs = ModelRc::new(VecModel::from(match decision {
                 Some(d) => d.ui_outputs(),

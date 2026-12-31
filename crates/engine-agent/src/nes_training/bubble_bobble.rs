@@ -51,7 +51,8 @@ use super::{
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
-    ClockDuckOutcome, NativeVideoCrop, NesBubbleBobbleCoursePattern,
+    ClockDuckOutcome, NativeVideoCrop, NesBubbleBobbleCoursePattern, ViewerGoalMarker,
+    ViewerGoalOverlay,
     brain_controls::{BubbleBobbleControls, CreatureControls},
 };
 use engine_core::Vec2;
@@ -2077,6 +2078,24 @@ impl NesGameAdapter for BubbleBobbleAdapter {
             wall_sliding: false,
             blast_knocks: 0,
         })
+    }
+
+    fn viewer_goal_overlay(&self, machine: &NesMachine) -> ViewerGoalOverlay {
+        let mut overlay = ViewerGoalOverlay::empty_native();
+        let ram = machine.bus().ram();
+        if !is_ram_gameplay_active(ram) || !is_player_present(ram, 0) {
+            return overlay;
+        }
+        let goal = compute_dynamic_goal(ram, 0);
+        let sx = goal.world_pos.x;
+        let sy = 240.0 - goal.world_pos.y;
+        let crop = self.visible_crop();
+        if (crop.x as f32..=(crop.x + crop.width) as f32).contains(&sx)
+            && (crop.y as f32..=(crop.y + crop.height) as f32).contains(&sy)
+        {
+            overlay.markers.push(ViewerGoalMarker::active(sx, sy));
+        }
+        overlay
     }
 
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {

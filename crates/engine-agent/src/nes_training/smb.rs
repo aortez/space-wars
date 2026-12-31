@@ -40,8 +40,8 @@ use super::{
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
-    ClockDuckOutcome, NativeVideoCrop, NesSmbCoursePattern, NesSmbGymCoursePattern,
-    brain_controls::CreatureControls,
+    ClockDuckOutcome, NativeVideoCrop, NesSmbCoursePattern, NesSmbGymCoursePattern, ViewerGoalKind,
+    ViewerGoalMarker, ViewerGoalOverlay, brain_controls::CreatureControls,
 };
 use engine_core::Vec2;
 use engine_nes::{
@@ -2347,6 +2347,92 @@ impl NesGameAdapter for SmbAdapter {
             wall_sliding: false,
             blast_knocks: 0,
         })
+    }
+
+    fn viewer_goal_overlay(&self, machine: &NesMachine) -> ViewerGoalOverlay {
+        let mut overlay = ViewerGoalOverlay::empty_native();
+        let ram = machine.bus().ram();
+        if !Self::is_ram_gameplay_active(ram) {
+            return overlay;
+        }
+        let crop = self.visible_crop();
+        let min_x = crop.x as f32;
+        let max_x = (crop.x + crop.width) as f32;
+        let min_y = crop.y as f32;
+        let max_y = (crop.y + crop.height) as f32;
+        let cam_x_u16 = (u16::from(ram[ADDR_CAM_PAGE]) << 8) | u16::from(ram[ADDR_CAM_X]);
+
+        if let Some(gym_rt) = &self.gym
+            && let gym::GymGoal::Waypoints {
+                points,
+                len,
+                bidirectional,
+                ..
+            } = gym_rt.plan.goal
+        {
+            let leg_count = usize::from(len);
+            if leg_count == 0 {
+                return overlay;
+            }
+            let active_leg = gym_rt.active_leg.min(leg_count - 1);
+            let (player_pos, _) = Self::mario_pos_and_vel(ram);
+            for (idx, wp) in points[..leg_count].iter().enumerate().skip(active_leg) {
+                let wp_x_u16 = (wp.x.round() as i32) as u16;
+                let sx = f32::from(wp_x_u16.wrapping_sub(cam_x_u16) as i16);
+                let sy = 240.0 - wp.y;
+                let in_view = (min_x..=max_x).contains(&sx) && (min_y..=max_y).contains(&sy);
+                let step = if leg_count > 1 {
+                    Some((idx + 1) as u8)
+                } else {
+                    None
+                };
+                if idx == active_leg {
+                    // For off-screen scrolling waypoints (T3), show a neutral-height
+                    // edge chevron until the waypoint scrolls into view, matching the
+                    // honest off-screen sensor behavior.
+                    let marker_y = if in_view || bidirectional {
+                        sy
+                    } else {
+                        (240.0 - player_pos.y).clamp(min_y + 20.0, max_y - 20.0)
+                    };
+                    overlay.markers.push(ViewerGoalMarker {
+                        x: sx,
+                        y: marker_y,
+                        kind: ViewerGoalKind::Active,
+                        step,
+                        span_half_width: if in_view {
+                            wp.require_grounded_y.map(|_| wp.half_width)
+                        } else {
+                            None
+                        },
+                        surface_y: if in_view {
+                            wp.require_grounded_y.map(|wy| 240.0 - wy)
+                        } else {
+                            None
+                        },
+                        offscreen: !in_view,
+                    });
+                } else if in_view {
+                    overlay
+                        .markers
+                        .push(ViewerGoalMarker::upcoming(sx, sy, step));
+                }
+            }
+            return overlay;
+        }
+
+        // Native SMB1 / Gym scrolling exits: stay clean while scrolling, and highlight
+        // the flagpole, castle axe, or sideways `$1F` exit pipe once visible on screen.
+        let (left_col_u16, grid_origin_u16, visible_cols) = Self::visible_tile_window(ram);
+        if let Some(gp) = Self::visible_goal_local_pos(ram, left_col_u16, visible_cols) {
+            let origin_off = f32::from(grid_origin_u16.wrapping_sub(cam_x_u16) as i16);
+            let sx = gp.x + origin_off;
+            let sy = 240.0 - gp.y;
+            if (min_x..=max_x).contains(&sx) && (min_y..=max_y).contains(&sy) {
+                overlay.markers.push(ViewerGoalMarker::active(sx, sy));
+            }
+        }
+        overlay
     }
 
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {

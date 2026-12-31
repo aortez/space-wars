@@ -13,7 +13,7 @@ pub mod smb3;
 use crate::creature_task::{CreatureAction, CreatureTickSample, EpisodeDriver};
 use engine_common::{
     NativePixelFormat, NativeVideoCrop, NativeVideoFrame, NativeVideoTiming, RenderFrame,
-    brain_controls::CreatureControls,
+    ViewerGoalOverlay, brain_controls::CreatureControls,
 };
 use engine_nes::{
     AudioOutput, CartridgeImage, ControllerButtons, FRAME_HEIGHT, FRAME_WIDTH, FrameInput,
@@ -119,6 +119,11 @@ pub trait NesGameAdapter: Send + Sync {
         false
     }
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample>;
+    /// Purely viewer-side screen-space goal markers for playback rendering
+    /// (never called during headless training or exposed to neural observations).
+    fn viewer_goal_overlay(&self, _machine: &NesMachine) -> ViewerGoalOverlay {
+        ViewerGoalOverlay::empty_native()
+    }
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction;
     fn scripted_controls_for_seat(&self, machine: &NesMachine, seat: usize) -> CreatureAction {
         if seat == 0 {
@@ -637,6 +642,10 @@ impl NesEpisode {
 
     pub fn tick_sample(&self) -> Option<CreatureTickSample> {
         self.adapter.tick_sample(self.machine())
+    }
+
+    pub fn viewer_goal_overlay(&self) -> ViewerGoalOverlay {
+        self.adapter.viewer_goal_overlay(self.machine())
     }
 
     pub fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {

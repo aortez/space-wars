@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use engine_common::{NativePixelFormat, NativeVideoCrop, NativeVideoFrame, NativeVideoTiming};
+use engine_common::{
+    NativePixelFormat, NativeVideoCrop, NativeVideoFrame, NativeVideoTiming, ViewerGoalOverlay,
+};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 
 const BUFFER_COUNT: usize = 3;
@@ -95,9 +97,21 @@ impl NativeVideoRenderer {
 
     /// Expands only `frame.visible_crop` into a triple-buffered `slint::Image`,
     /// suited to single-image viewports such as Training replay panes.
+    #[cfg(test)]
     pub fn present_cropped(
         &mut self,
         frame: NativeVideoFrame<'_>,
+    ) -> Result<Image, NativeVideoError> {
+        self.present_cropped_with_overlay(frame, None, 0)
+    }
+
+    /// Expands `frame.visible_crop` into a triple-buffered `slint::Image` and
+    /// optionally stamps purely viewer-side goal markers onto the RGB8 pixels.
+    pub fn present_cropped_with_overlay(
+        &mut self,
+        frame: NativeVideoFrame<'_>,
+        overlay: Option<&ViewerGoalOverlay>,
+        tick: u64,
     ) -> Result<Image, NativeVideoError> {
         if !frame.has_valid_layout() {
             return Err(NativeVideoError::InvalidLayout);
@@ -119,6 +133,11 @@ impl NativeVideoRenderer {
                     let src_slice = &frame.pixels[src_start..src_start + crop_w];
                     let dst_slice = &mut dst[row * crop_w..(row + 1) * crop_w];
                     expand_indexed_rgb565(src_slice, frame.palette_rgb565, dst_slice)?;
+                }
+                if let Some(ov) = overlay {
+                    crate::goal_overlay::stamp_native_goal_overlay(
+                        dst, crop_w, crop_h, crop, ov, tick,
+                    );
                 }
             }
         }

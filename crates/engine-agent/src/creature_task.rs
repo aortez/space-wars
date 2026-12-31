@@ -18,7 +18,7 @@ use engine_common::{
     CreatureTask, NativeVideoFrame, NesBubbleBobbleCoursePattern, NesContraCoursePattern,
     NesFallingCoursePattern, NesLifeForceCoursePattern, NesSmb2CoursePattern, NesSmb3CoursePattern,
     NesSmbCoursePattern, NesSmbGymCoursePattern, RenderFrame, SpacelingCoursePattern,
-    SpacewarsShipCoursePattern,
+    SpacewarsShipCoursePattern, ViewerGoalMarker, ViewerGoalOverlay,
     brain_controls::{
         BUBBLE_BOBBLE_PROFILE, BodyProfile, BrainBinding, BubbleBobbleControls, CONTRA_PROFILE,
         CROW_PROFILE, ContraControls, CreatureControls, CrowControls, LIFE_FORCE_PROFILE,
@@ -1430,6 +1430,59 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.tick_sample(),
+        }
+    }
+
+    /// Purely viewer-side goal markers for playback rendering (never called
+    /// during headless training or fed into neural observations).
+    pub fn viewer_goal_overlay(&self) -> ViewerGoalOverlay {
+        let task = match self {
+            Self::ClockDuck(_) => CreatureTask::ClockDuck,
+            Self::ClockCrow(_) => CreatureTask::ClockCrow,
+            Self::ClockTank(_) => CreatureTask::ClockTank,
+            Self::Spaceling(_) => CreatureTask::Spaceling,
+            Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
+            Self::NesFalling(_) => CreatureTask::NesFalling,
+            Self::NesSmb(_) => CreatureTask::NesSmb,
+            Self::NesSmbGym(_) => CreatureTask::NesSmbGym,
+            Self::NesContra(_) => CreatureTask::NesContra,
+            Self::NesSmb2(_) => CreatureTask::NesSmb2,
+            Self::NesBubbleBobble(_) => CreatureTask::NesBubbleBobble,
+            Self::NesSmb3(_) => CreatureTask::NesSmb3,
+            Self::NesLifeForce(_) => CreatureTask::NesLifeForce,
+        };
+        if !task.shows_viewer_goal_overlay() {
+            return if task.is_nes() {
+                ViewerGoalOverlay::empty_native()
+            } else {
+                ViewerGoalOverlay::empty_world()
+            };
+        }
+        match self {
+            Self::NesFalling(ep)
+            | Self::NesSmb(ep)
+            | Self::NesSmbGym(ep)
+            | Self::NesContra(ep)
+            | Self::NesSmb2(ep)
+            | Self::NesBubbleBobble(ep)
+            | Self::NesSmb3(ep)
+            | Self::NesLifeForce(ep) => ep.viewer_goal_overlay(),
+            Self::ClockDuck(_)
+            | Self::ClockCrow(_)
+            | Self::ClockTank(_)
+            | Self::Spaceling(_)
+            | Self::SpacewarsShip(_) => {
+                let mut overlay = ViewerGoalOverlay::empty_world();
+                if let Some(sample) = self.tick_sample()
+                    && sample.goal.x.is_finite()
+                    && sample.goal.y.is_finite()
+                {
+                    overlay
+                        .markers
+                        .push(ViewerGoalMarker::active(sample.goal.x, sample.goal.y));
+                }
+                overlay
+            }
         }
     }
 }
