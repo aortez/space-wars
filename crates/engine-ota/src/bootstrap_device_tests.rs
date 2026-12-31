@@ -57,6 +57,7 @@ fn only_safe_pre_ota_service_stores_are_preserved_during_bootstrap() {
     fs::set_permissions(&system, fs::Permissions::from_mode(0o700)).unwrap();
     for name in [
         "install-policy",
+        "kiosk-recovery",
         "time",
         "network",
         "time-check",

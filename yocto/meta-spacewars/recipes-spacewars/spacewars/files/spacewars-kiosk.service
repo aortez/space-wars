@@ -3,13 +3,13 @@ Description=Space-Wars kiosk
 Requires=spacewars-data-init.service spacewars-hardware.service
 Wants=spacewars-seatd.service
 After=spacewars-data-init.service spacewars-hardware.service spacewars-seatd.service systemd-user-sessions.service
-StartLimitIntervalSec=300
-StartLimitBurst=5
-OnFailure=spacewars-kiosk-escalate.service
+# Keep the base unit trial-safe; spacewars-kiosk-watchdog-generator enables
+# WatchdogSec, StartLimitBurst, and OnFailure only on positively identified
+# normal boots (firmware tryboot == 00000000).
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-WatchdogSec=60s
 User=spacewars
 Group=spacewars
 SupplementaryGroups=input video audio
@@ -25,6 +25,7 @@ WorkingDirectory=/data/spacewars
 ExecStart=/usr/bin/engine-client --fullscreen --config-dir /var/lib/spacewars
 Restart=always
 RestartSec=2
+RestartMode=direct
 NoNewPrivileges=true
 
 [Install]

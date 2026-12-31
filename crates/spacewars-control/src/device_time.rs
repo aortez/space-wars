@@ -136,6 +136,146 @@ pub fn request_power_for_owner(
     parse_power_reply(&reply)
 }
 
+/// Connects a local Unix stream socket without blocking past `deadline`,
+/// including when the peer's listen backlog is temporarily full (`EAGAIN`).
+#[cfg(unix)]
+fn connect_unix_with_deadline(path: &Path, deadline: Instant) -> io::Result<UnixStream> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let raw_bytes = path.as_os_str().as_bytes();
+    if raw_bytes.is_empty() || raw_bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid device service socket path",
+        ));
+    }
+    // SAFETY: sockaddr_un is a plain C struct initialized with zeros.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if raw_bytes.len() >= addr.sun_path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "device service socket path is too long",
+        ));
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (idx, &byte) in raw_bytes.iter().enumerate() {
+        addr.sun_path[idx] = byte as libc::c_char;
+    }
+    let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + raw_bytes.len() + 1)
+        as libc::socklen_t;
+
+    let fd_raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd_raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd_raw is a freshly opened socket descriptor owned exclusively here.
+    let owned = unsafe { OwnedFd::from_raw_fd(fd_raw) };
+    let fd = owned.as_raw_fd();
+
+    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if fd_flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if file_flags < 0
+        || unsafe { libc::fcntl(fd, libc::F_SETFL, file_flags | libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    loop {
+        let rc = unsafe {
+            libc::connect(
+                fd,
+                (&addr as *const libc::sockaddr_un).cast::<libc::sockaddr>(),
+                addr_len,
+            )
+        };
+        if rc == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EINPROGRESS) => {
+                loop {
+                    let Some(rem) = deadline
+                        .checked_duration_since(Instant::now())
+                        .filter(|d| !d.is_zero())
+                    else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "device service timed out",
+                        ));
+                    };
+                    let timeout_ms = rem.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+                    let mut pfd = libc::pollfd {
+                        fd,
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    };
+                    let polled = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+                    if polled == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "device service timed out",
+                        ));
+                    }
+                    if polled < 0 {
+                        let poll_err = io::Error::last_os_error();
+                        if poll_err.raw_os_error() == Some(libc::EINTR) {
+                            continue;
+                        }
+                        return Err(poll_err);
+                    }
+                    let mut so_error: libc::c_int = 0;
+                    let mut len = std::mem::size_of_val(&so_error) as libc::socklen_t;
+                    if unsafe {
+                        libc::getsockopt(
+                            fd,
+                            libc::SOL_SOCKET,
+                            libc::SO_ERROR,
+                            (&mut so_error as *mut libc::c_int).cast(),
+                            &mut len,
+                        )
+                    } != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if so_error != 0 {
+                        return Err(io::Error::from_raw_os_error(so_error));
+                    }
+                    break;
+                }
+                break;
+            }
+            Some(libc::EAGAIN) => {
+                // On Linux AF_UNIX, a saturated listen backlog returns EAGAIN
+                // immediately without queuing the socket; wait briefly and retry
+                // until the overall deadline expires.
+                let Some(rem) = deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "device service timed out",
+                    ));
+                };
+                std::thread::sleep(rem.min(Duration::from_millis(10)));
+            }
+            _ => return Err(err),
+        }
+    }
+
+    // Restore blocking mode so subsequent read/write calls honor SO_RCVTIMEO/SO_SNDTIMEO.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, file_flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(UnixStream::from(owned))
+}
+
 /// Sends one newline-delimited request and reads one newline-delimited response
 /// within an absolute total deadline of `timeout`.
 #[cfg(unix)]
@@ -152,7 +292,7 @@ fn exchange_line(
             .filter(|d| !d.is_zero())
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "device service timed out"))
     };
-    let mut stream = UnixStream::connect(path)?;
+    let mut stream = connect_unix_with_deadline(path, deadline)?;
     #[cfg(target_os = "linux")]
     if let Some(expected) = expected_uid {
         use std::os::fd::AsRawFd;
@@ -709,5 +849,46 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
             assert!(owner_service.join().unwrap().is_empty());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connect_honors_deadline_when_unix_listen_backlog_is_full() {
+        use std::os::fd::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("full-backlog.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        // Shrink the listen backlog to 1 and fill it without calling accept().
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+        let mut fillers = Vec::new();
+        for _ in 0..8 {
+            match connect_unix_with_deadline(&path, Instant::now() + Duration::from_millis(25)) {
+                Ok(stream) => fillers.push(stream),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => break,
+                Err(error) => panic!("unexpected connect error while filling backlog: {error}"),
+            }
+        }
+        assert!(
+            !fillers.is_empty(),
+            "expected at least one queued connection before backlog saturated"
+        );
+
+        let started = Instant::now();
+        let err = request_power_for_owner(
+            &path,
+            None,
+            Duration::from_millis(180),
+            DevicePowerAction::Restart,
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "connect blocked past deadline: {elapsed:?}"
+        );
+        drop(fillers);
+        drop(listener);
     }
 }

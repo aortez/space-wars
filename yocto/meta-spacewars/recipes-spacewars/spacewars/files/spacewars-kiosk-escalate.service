@@ -18,9 +18,9 @@ PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-# logind requires CAP_SYS_ADMIN to clear any stale tryboot parameter before
-# requesting a normal reboot. Never touches /boot or /dev/watchdog0.
-CapabilityBoundingSet=CAP_SYS_ADMIN
+# Inspects logind/systemd over D-Bus and queues a normal reboot.target job as
+# UID 0 without modifying RebootParameter, /boot, or /dev/watchdog0.
+CapabilityBoundingSet=
 RestrictNamespaces=yes
 SystemCallFilter=~@mount
 DevicePolicy=closed

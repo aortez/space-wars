@@ -1,13 +1,15 @@
 //! Layer 1 systemd `sd_notify` readiness and main-loop liveness watchdog (#1282).
 //!
 //! When `spacewars-kiosk.service` runs with `Type=notify` and `WatchdogSec=60s`:
-//! - Sends `READY=1` on the first turn of Slint's main event loop.
+//! - Sends `READY=1` on the first turn of Slint's main event loop, retrying on
+//!   a bounded 100 ms timer if the notify socket temporarily returns an error
+//!   (such as `EAGAIN` under socket backpressure) until readiness is delivered.
 //! - Sends `WATCHDOG=1` from a main-thread Slint timer only while frames are
 //!   actually advancing (on static screens such as Launcher or Pause, triggers
 //!   a non-user redraw and waits for `presented_frames` to advance before
 //!   pinging, so a wedged KMS/DRM loop or hung UI thread lets systemd abort
 //!   the process, capture a coredump, and restart cleanly).
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,13 +18,15 @@ use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::MainWindow;
 
+const READY_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 const MIN_WATCHDOG_POLL: Duration = Duration::from_millis(250);
 const MAX_WATCHDOG_POLL: Duration = Duration::from_secs(5);
 
 /// Keeps the startup readiness and periodic watchdog timers alive for the
 /// lifetime of the main window.
 pub(crate) struct WatchdogGuard {
-    _ready_timer: Timer,
+    _ready_initial_timer: Timer,
+    _ready_retry_timer: Rc<Timer>,
     _watchdog_timer: Option<Timer>,
 }
 
@@ -152,13 +156,60 @@ pub(crate) fn install(window: &MainWindow) -> Option<WatchdogGuard> {
         watchdog_pid.as_deref(),
         std::process::id(),
     );
+    Some(install_with_target(window, target, poll))
+}
 
-    let ready_timer = Timer::default();
-    {
+fn install_with_target(
+    window: &MainWindow,
+    target: NotifyTarget,
+    poll: Option<Duration>,
+) -> WatchdogGuard {
+    let ready_sent = Rc::new(Cell::new(false));
+    let logged_ready_failure = Rc::new(Cell::new(false));
+    let ready_retry_timer = Rc::new(Timer::default());
+    let ready_initial_timer = Timer::default();
+
+    let attempt_ready: Rc<dyn Fn()> = {
         let ready_target = target.clone();
-        ready_timer.start(TimerMode::SingleShot, Duration::ZERO, move || {
-            if let Err(error) = ready_target.send("READY=1") {
-                tracing::warn!(%error, "failed to send systemd READY=1 notification");
+        let ready_sent = Rc::clone(&ready_sent);
+        let logged = Rc::clone(&logged_ready_failure);
+        let retry_timer = Rc::clone(&ready_retry_timer);
+        Rc::new(move || {
+            if ready_sent.get() {
+                retry_timer.stop();
+                return;
+            }
+            match ready_target.send("READY=1") {
+                Ok(()) => {
+                    if logged.get() {
+                        tracing::info!("systemd READY=1 notification succeeded on retry");
+                    }
+                    ready_sent.set(true);
+                    retry_timer.stop();
+                }
+                Err(error) => {
+                    if !logged.replace(true) {
+                        tracing::warn!(
+                            %error,
+                            "failed to send systemd READY=1 notification; will retry"
+                        );
+                    }
+                }
+            }
+        })
+    };
+
+    {
+        let attempt = Rc::clone(&attempt_ready);
+        let ready_sent = Rc::clone(&ready_sent);
+        let retry_timer = Rc::clone(&ready_retry_timer);
+        ready_initial_timer.start(TimerMode::SingleShot, Duration::ZERO, move || {
+            attempt();
+            if !ready_sent.get() {
+                let retry_attempt = Rc::clone(&attempt);
+                retry_timer.start(TimerMode::Repeated, READY_RETRY_INTERVAL, move || {
+                    retry_attempt();
+                });
             }
         });
     }
@@ -181,10 +232,11 @@ pub(crate) fn install(window: &MainWindow) -> Option<WatchdogGuard> {
         timer
     });
 
-    Some(WatchdogGuard {
-        _ready_timer: ready_timer,
+    WatchdogGuard {
+        _ready_initial_timer: ready_initial_timer,
+        _ready_retry_timer: ready_retry_timer,
         _watchdog_timer: watchdog_timer,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -264,5 +316,100 @@ mod tests {
 
         assert_eq!(NotifyTarget::parse(""), None);
         assert_eq!(NotifyTarget::parse("relative.sock"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ready_notification_retries_after_transient_socket_backpressure() {
+        use nix::sys::socket::{setsockopt, sockopt::RcvBuf};
+        use std::os::unix::net::UnixDatagram;
+        use std::time::Instant;
+
+        struct TestPlatform(Instant);
+        impl slint::platform::Platform for TestPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(
+                    slint::platform::software_renderer::MinimalSoftwareWindow::new(
+                        slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+                    ),
+                )
+            }
+            fn duration_since_start(&self) -> Duration {
+                self.0.elapsed()
+            }
+        }
+        let _ = slint::platform::set_platform(Box::new(TestPlatform(Instant::now())));
+        let window = MainWindow::new().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notify-full.sock");
+        let receiver = UnixDatagram::bind(&path).unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        setsockopt(&receiver, RcvBuf, &4096).unwrap();
+
+        // Fill the receiver's dgram queue (across multiple senders so we do not
+        // merely exhaust one sender's SO_SNDBUF) until a fresh sender receives
+        // WouldBlock (EAGAIN) just like NotifyTarget::send under backpressure.
+        let mut fillers = Vec::new();
+        let target = NotifyTarget::parse(path.to_str().unwrap()).unwrap();
+        while fillers.len() < 128 {
+            let filler = UnixDatagram::unbound().unwrap();
+            filler.set_nonblocking(true).unwrap();
+            let mut sent_any = false;
+            while filler.send_to(b"filler!", &path).is_ok() {
+                sent_any = true;
+            }
+            fillers.push(filler);
+            if !sent_any {
+                break;
+            }
+        }
+        assert_eq!(
+            target.send("probe").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "notify socket should reject fresh senders with WouldBlock when saturated"
+        );
+        let _guard = install_with_target(&window, target, None);
+
+        // Initial SingleShot fires while queue is full -> READY=1 fails transiently.
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(10));
+        slint::platform::update_timers_and_animations();
+
+        // Drain the filler datagrams so retries can succeed.
+        let mut buf = [0u8; 2048];
+        let mut saw_ready = false;
+        while let Ok(n) = receiver.recv(&mut buf) {
+            if &buf[..n] == b"READY=1" {
+                saw_ready = true;
+            }
+        }
+        assert!(
+            !saw_ready,
+            "READY=1 should have been delayed while the notify socket was saturated"
+        );
+
+        // Pump Slint timers past READY_RETRY_INTERVAL and verify READY=1 arrives.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            slint::platform::update_timers_and_animations();
+            match receiver.recv(&mut buf) {
+                Ok(n) if &buf[..n] == b"READY=1" => {
+                    saw_ready = true;
+                    break;
+                }
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(error) => panic!("unexpected recv error: {error}"),
+            }
+        }
+        assert!(
+            saw_ready,
+            "READY=1 must be delivered once backpressure clears"
+        );
     }
 }

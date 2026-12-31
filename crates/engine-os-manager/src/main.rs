@@ -876,8 +876,14 @@ mod daemon {
         let mut rtc_worker: Option<RtcWorker> = None;
         let mut save_retry = Instant::now();
         let mut save_delay = Duration::from_secs(15);
+        let mut breaker_pruned = false;
         loop {
             retry_timezone.retry_runtime_localtime();
+            if !breaker_pruned && let Ok(reading) = linux::clock_reading() {
+                breaker_pruned = engine_os_manager::power::prune_breaker_after_healthy_uptime(
+                    reading.boottime_us / 1000,
+                );
+            }
             let new_sync = match linux::observe_sync() {
                 Ok(observation) => {
                     provider_error = None;

@@ -1,25 +1,32 @@
 #!/bin/sh
-# Disable normal-boot kiosk watchdog restarts and crash-loop escalation during
-# an OTA tryboot trial so spacewars-recovery.service and /dev/watchdog0 remain
-# sole owners of trial health observation (kiosk-hang / kiosk-crash).
+# Enable normal-boot kiosk watchdog restarts and bounded crash-loop escalation
+# ONLY when firmware devicetree positively identifies a normal boot (exact 4
+# zero bytes in tryboot). On OTA tryboot trials or missing/malformed firmware
+# evidence, the base spacewars-kiosk.service stays trial-safe so
+# spacewars-recovery.service and /dev/watchdog0 remain sole owners of trial
+# health observation (kiosk-hang / kiosk-crash).
 set -eu
 
 normal_dir="${1:-}"
 [ -n "$normal_dir" ] || exit 0
 
 tryboot_path="${SPACEWARS_TRYBOOT_PATH:-/sys/firmware/devicetree/base/chosen/bootloader/tryboot}"
-[ -r "$tryboot_path" ] || exit 0
+[ -f "$tryboot_path" ] && [ -r "$tryboot_path" ] || exit 0
 
-hex="$(od -An -tx1 -N4 "$tryboot_path" 2>/dev/null | tr -d ' \t\r\n')"
-if [ "$hex" = "00000001" ]; then
+# Require exact 4-byte normal-boot value 00000000 (reject truncated or longer data).
+hex="$(od -An -tx1 -N5 "$tryboot_path" 2>/dev/null | tr -d ' \t\r\n')"
+if [ "$hex" = "00000000" ]; then
     dropin_dir="$normal_dir/spacewars-kiosk.service.d"
     mkdir -p "$dropin_dir"
-    cat > "$dropin_dir/10-trial-boot.conf" <<'EOF'
+    cat > "$dropin_dir/10-normal-watchdog.conf" <<'EOF'
 [Unit]
-StartLimitIntervalSec=0
-OnFailure=
+# 5 * (60s watchdog + 2s RestartSec) = ~310s, comfortably inside the 600s window
+# so repeated hangs exhaust StartLimitBurst while isolated crashes do not.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+OnFailure=spacewars-kiosk-escalate.service
 
 [Service]
-WatchdogSec=0
+WatchdogSec=60s
 EOF
 fi

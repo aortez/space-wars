@@ -5599,14 +5599,17 @@ export component MainWindow inherits Window {
             }
 
             if root.power-confirm-action != "": Rectangle {
-                x: 24px; y: 96px; width: parent.width - 48px; height: 184px;
+                // Keep the Confirm/Cancel buttons strictly below both initial
+                // Restart (96..154) and Shut Down (168..226) hit areas so an
+                // accidental double-tap at either position never confirms.
+                x: 24px; y: 96px; width: parent.width - 48px; height: 222px;
                 border-radius: 10px;
                 background: #0f1b30;
                 border-width: 1px;
                 border-color: #365070;
 
                 Text {
-                    x: 18px; y: 18px; width: parent.width - 36px; height: 76px;
+                    x: 18px; y: 18px; width: parent.width - 36px; height: 118px;
                     text: root.power-prompt;
                     color: #edf5ff;
                     font-size: 16px; font-weight: 700;
@@ -5616,7 +5619,7 @@ export component MainWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    x: 18px; y: 112px; width: parent.width - 36px; height: 52px; spacing: 12px;
+                    x: 18px; y: 158px; width: parent.width - 36px; height: 52px; spacing: 12px;
                     MenuButton {
                         text: "Cancel";
                         quiet: true;
@@ -5635,7 +5638,7 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                x: 24px; y: parent.height - 134px; width: parent.width - 48px; height: 42px;
+                x: 24px; y: parent.height - 130px; width: parent.width - 48px; height: 38px;
                 text: root.power-status;
                 color: root.power-error ? #ffb0a0 : #9fb4cc;
                 font-size: 14px; wrap: word-wrap; overflow: elide;
