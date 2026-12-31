@@ -54,7 +54,7 @@ mod time_source;
 #[cfg(test)]
 mod unknown_time_tests;
 
-pub(crate) use time_source::TimeSource;
+pub(crate) use time_source::{DeviceTime, TimeSource};
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "clock",
@@ -1962,13 +1962,20 @@ enum ClockTime {
 }
 
 impl ClockTime {
-    /// The host's time, if its source vouches for it.
+    /// The host's time (converted into the device service's active IANA time
+    /// zone when present), if its source vouches for it.
     fn now(source: &TimeSource) -> Self {
         if let TimeSource::Scripted(reading) = source {
             let reading = *reading.lock().unwrap();
             return reading.map_or(Self::Unknown, Self::Reading);
         }
-        if source.usable() {
+        let (usable, timezone) = source.reading_context();
+        if usable {
+            if let Some(zone) = timezone
+                && let Some(reading) = clock_reading_for_zone(jiff::Timestamp::now(), &zone)
+            {
+                return Self::Reading(reading);
+            }
             Self::Reading(local_clock_reading())
         } else {
             Self::Unknown
@@ -5379,6 +5386,20 @@ fn local_clock_reading() -> ClockReading {
     clock_reading_from_local(Local::now())
 }
 
+pub(crate) fn clock_reading_for_zone(now: jiff::Timestamp, zone: &str) -> Option<ClockReading> {
+    let tz = jiff::tz::TimeZone::get(zone).ok()?;
+    let zoned = now.to_zoned(tz);
+    let reading = ClockReading::new(
+        zoned.hour() as u8,
+        zoned.minute() as u8,
+        zoned.second() as u8,
+    )?;
+    let date = u16::try_from(zoned.year())
+        .ok()
+        .and_then(|year| ClockDate::new(year, zoned.month() as u8, zoned.day() as u8));
+    Some(date.map_or(reading, |date| reading.with_date(date)))
+}
+
 fn clock_reading_from_local<T: chrono::TimeZone>(now: chrono::DateTime<T>) -> ClockReading {
     let reading = ClockReading::new(now.hour() as u8, now.minute() as u8, now.second() as u8)
         .expect("chrono always returns a valid local clock reading");
@@ -5395,6 +5416,73 @@ mod tests {
     use engine_common::ClockTimeFormat;
 
     use super::*;
+
+    #[test]
+    fn clock_reading_for_zone_applies_dst_non_dst_and_date_boundaries() {
+        // 2026-07-04 02:30:45 UTC:
+        // - America/Los_Angeles (PDT, UTC-7) -> 2026-07-03 19:30:45
+        // - America/Phoenix (MST, UTC-7, no DST) -> 2026-07-03 19:30:45
+        // - America/Denver (MDT, UTC-6) -> 2026-07-03 20:30:45
+        // - America/New_York (EDT, UTC-4) -> 2026-07-03 22:30:45
+        // - Asia/Tokyo (JST, UTC+9) -> 2026-07-04 11:30:45
+        let summer: jiff::Timestamp = "2026-07-04T02:30:45Z".parse().unwrap();
+        let la = clock_reading_for_zone(summer, "America/Los_Angeles").unwrap();
+        assert_eq!(
+            la,
+            ClockReading::new(19, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
+        let phx = clock_reading_for_zone(summer, "America/Phoenix").unwrap();
+        assert_eq!(
+            phx,
+            ClockReading::new(19, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
+        let den = clock_reading_for_zone(summer, "America/Denver").unwrap();
+        assert_eq!(
+            den,
+            ClockReading::new(20, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
+        let ny = clock_reading_for_zone(summer, "America/New_York").unwrap();
+        assert_eq!(
+            ny,
+            ClockReading::new(22, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
+        let tokyo = clock_reading_for_zone(summer, "Asia/Tokyo").unwrap();
+        assert_eq!(
+            tokyo,
+            ClockReading::new(11, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 4).unwrap())
+        );
+
+        // In winter (2026-01-15 02:30:45 UTC):
+        // - America/Los_Angeles (PST, UTC-8) -> 2026-01-14 18:30:45
+        // - America/Phoenix (MST, UTC-7) -> 2026-01-14 19:30:45
+        let winter: jiff::Timestamp = "2026-01-15T02:30:45Z".parse().unwrap();
+        let la_w = clock_reading_for_zone(winter, "America/Los_Angeles").unwrap();
+        assert_eq!(
+            la_w,
+            ClockReading::new(18, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 1, 14).unwrap())
+        );
+        let phx_w = clock_reading_for_zone(winter, "America/Phoenix").unwrap();
+        assert_eq!(
+            phx_w,
+            ClockReading::new(19, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 1, 14).unwrap())
+        );
+
+        assert_eq!(clock_reading_for_zone(summer, "Mars/Phobos"), None);
+    }
 
     #[test]
     fn local_date_and_time_share_one_sample_across_offsets_and_dst_corrections() {

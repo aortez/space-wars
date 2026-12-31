@@ -83,6 +83,9 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         window.invoke_controllers_command(control_id.into());
         return true;
     }
+    if window.get_timezone_visible() {
+        return crate::timezone_controls::activate(window, control_id);
+    }
     // The Clock's pages, in its pause menu and in its Scenario Settings, name
     // their controls from the page's rows: focus the row, then press there as
     // a key would.
@@ -228,6 +231,7 @@ fn activation_target(
         "settings.fps-counter" => sound(2, UiAction::Confirm),
         "settings.device-info" => sound(3, UiAction::Confirm),
         "settings.autostart" => sound(4, UiAction::Confirm),
+        "settings.timezone" => sound(11, UiAction::Confirm),
         "settings.controllers" => sound(7, UiAction::Confirm),
         "settings.stations" => sound(10, UiAction::Confirm),
         "settings.network" => sound(8, UiAction::Confirm),

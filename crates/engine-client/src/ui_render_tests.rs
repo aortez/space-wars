@@ -1,5 +1,5 @@
 //! Real menu trees must repaint correctly as panels are created and removed.
-use crate::MainWindow;
+use crate::{MainWindow, TimezoneRow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
 use slint::{ComponentHandle, Image, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
@@ -1834,6 +1834,7 @@ fn reset_panels(ui: &MainWindow) {
     ui.set_game_over_visible(false);
     ui.set_scoreboard_visible(false);
     ui.set_autostart_settings_visible(false);
+    ui.set_timezone_visible(false);
     ui.set_autostart_running(false);
     ui.set_autostart_caption("".into());
     ui.set_controller_disconnected_visible(false);
@@ -2064,6 +2065,40 @@ fn menu_lifecycles_match_full_repaints_and_preserve_root_state() {
             ui.set_sound_visible(true);
             ui.set_device_info_visible(true);
         }),
+        ("launcher-timezone", |ui| {
+            ui.set_launcher_visible(true);
+            ui.set_sound_visible(true);
+            ui.set_timezone_visible(true);
+            ui.set_timezone_region("US & Canada".into());
+            ui.set_timezone_subtitle("Current: Pacific (Los Angeles) · 6:42 PM PST".into());
+            ui.set_timezone_preview_title("Eastern (New York) · America/New_York".into());
+            ui.set_timezone_preview_time("9:42 PM EST · Wed Dec 30".into());
+            ui.set_timezone_status("Tap or press A on a time zone to save immediately".into());
+            ui.set_timezone_focus_index(2);
+            ui.set_timezone_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+                TimezoneRow {
+                    id: "timezone.zone.America/Los_Angeles".into(),
+                    zone: "America/Los_Angeles".into(),
+                    label: "Pacific (Los Angeles)".into(),
+                    offset: "PST · UTC-8".into(),
+                    active: true,
+                },
+                TimezoneRow {
+                    id: "timezone.zone.America/New_York".into(),
+                    zone: "America/New_York".into(),
+                    label: "Eastern (New York)".into(),
+                    offset: "EST · UTC-5".into(),
+                    active: false,
+                },
+                TimezoneRow {
+                    id: "timezone.zone.America/Phoenix".into(),
+                    zone: "America/Phoenix".into(),
+                    label: "Arizona (Phoenix, no DST)".into(),
+                    offset: "MST · UTC-7".into(),
+                    active: false,
+                },
+            ])));
+        }),
         ("launcher-sound-save-error", |ui| {
             ui.set_launcher_visible(true);
             ui.set_sound_visible(true);
@@ -2103,6 +2138,26 @@ fn menu_lifecycles_match_full_repaints_and_preserve_root_state() {
             ui.set_ingame_menu_visible(true);
             ui.set_sound_visible(true);
             ui.set_autostart_settings_visible(true);
+        }),
+        ("pause-timezone", |ui| {
+            ui.set_ingame_menu_visible(true);
+            ui.set_sound_visible(true);
+            ui.set_timezone_visible(true);
+            ui.set_timezone_region("US & Canada".into());
+            ui.set_timezone_subtitle("Current: Pacific (Los Angeles) · 6:42 PM PST".into());
+            ui.set_timezone_preview_title("Pacific (Los Angeles) · America/Los_Angeles".into());
+            ui.set_timezone_preview_time("6:42 PM PST · Wed Dec 30".into());
+            ui.set_timezone_status("Saved · Pacific (Los Angeles)".into());
+            ui.set_timezone_focus_index(1);
+            ui.set_timezone_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+                TimezoneRow {
+                    id: "timezone.zone.America/Los_Angeles".into(),
+                    zone: "America/Los_Angeles".into(),
+                    label: "Pacific (Los Angeles)".into(),
+                    offset: "PST · UTC-8".into(),
+                    active: true,
+                },
+            ])));
         }),
         ("disconnected", |ui| {
             ui.set_controller_disconnected_visible(true)

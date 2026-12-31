@@ -23,6 +23,7 @@ fn snapshot() -> DeviceStatus {
         install_policy: None,
         install_admission: None,
         install_automatic: None,
+        timezone: None,
         time: TimeStatus {
             usable: false,
             source: None,
@@ -275,6 +276,98 @@ fn install_policy_changes_are_validated_before_the_handler_and_shown_in_status()
     }
     let older = serde_json::from_value::<DeviceStatus>(older).unwrap();
     assert!(older.install_policy.is_none() && older.install_admission.is_none());
+}
+
+#[test]
+fn timezone_changes_are_validated_before_the_handler_and_shown_in_status() {
+    use engine_os_manager::service::set_timezone;
+    use engine_os_manager::timezone::Status as TimezoneStatus;
+    use serde_json::json;
+    use std::sync::Mutex;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("timezone.sock");
+    let uid = unsafe { libc::geteuid() };
+    let initial = TimezoneStatus {
+        generation: 0,
+        zone: "America/Los_Angeles".into(),
+        runtime_error: None,
+    };
+    let saved = Arc::new(Mutex::new(initial.clone()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (shown, changed, received) = (saved.clone(), saved.clone(), calls.clone());
+    let _server = StatusServer::bind_with_device_actions(
+        &path,
+        uid,
+        Arc::new(move || {
+            let mut status = snapshot();
+            status.timezone = Some(shown.lock().unwrap().clone());
+            Ok(status)
+        }),
+        None,
+        None,
+        None,
+        Some(Arc::new(move |zone: &str| {
+            received.lock().unwrap().push(zone.to_owned());
+            let mut status = changed.lock().unwrap();
+            status.generation += 1;
+            status.zone = zone.to_owned();
+            Ok(status.clone())
+        })),
+    )
+    .unwrap();
+    let request = |socket: &std::path::Path, body: &str| {
+        let mut socket = UnixStream::connect(socket).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        writeln!(socket, "{body}").unwrap();
+        let mut text = String::new();
+        BufReader::new(socket).read_line(&mut text).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    assert_eq!(read_status(&path).unwrap().timezone, Some(initial));
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(
+        request(
+            &path,
+            r#"{"schema":1,"command":"timezone","zone":"America/New_York"}"#
+        ),
+        json!({"schema": 1, "timezone": {"generation": 1, "zone": "America/New_York"}})
+    );
+    assert_eq!(
+        read_status(&path).unwrap().timezone,
+        Some(TimezoneStatus {
+            generation: 1,
+            zone: "America/New_York".into(),
+            runtime_error: None,
+        })
+    );
+    for bad in [
+        r#"{"schema":1,"command":"timezone"}"#,
+        r#"{"schema":1,"command":"timezone","zone":""}"#,
+        r#"{"schema":1,"command":"timezone","zone":"../etc/passwd"}"#,
+        r#"{"schema":1,"command":"timezone","zone":"/America/New_York"}"#,
+        r#"{"schema":1,"command":"timezone","zone":"America/New_York","generation":2}"#,
+        r#"{"schema":2,"command":"timezone","zone":"UTC"}"#,
+    ] {
+        assert!(request(&path, bad)["error"].is_string(), "{bad}");
+    }
+    assert_eq!(*calls.lock().unwrap(), ["America/New_York"]);
+    if uid != 0 {
+        assert!(set_timezone(&path, "UTC").is_err());
+        assert_eq!(*calls.lock().unwrap(), ["America/New_York"]);
+    }
+
+    let bare = temp.path().join("bare-tz.sock");
+    let _bare = StatusServer::bind(&bare, uid, Arc::new(|| Ok(snapshot()))).unwrap();
+    assert_eq!(
+        request(&bare, r#"{"schema":1,"command":"timezone","zone":"UTC"}"#),
+        json!({"schema": 1, "error": "unavailable"})
+    );
+    let mut older = serde_json::to_value(snapshot()).unwrap();
+    older.as_object_mut().unwrap().remove("timezone").unwrap();
+    let older = serde_json::from_value::<DeviceStatus>(older).unwrap();
+    assert!(older.timezone.is_none());
 }
 
 #[test]

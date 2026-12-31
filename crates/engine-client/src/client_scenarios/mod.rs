@@ -34,7 +34,10 @@ mod terrain_lab;
 
 pub(crate) use chess::{ChessControls, ChessStatus};
 pub use clock::benchmark::{ClockBenchmarkCase, ClockBenchmarkConfig, ClockBenchmarkTheme};
-pub(crate) use clock::{TimeSource as ClockTimeSource, create_for_film as create_clock_for_film};
+pub(crate) use clock::{
+    DeviceTime as ClockDeviceTime, TimeSource as ClockTimeSource,
+    create_for_film as create_clock_for_film,
+};
 pub use spacewars::SpacewarsBenchmarkCase;
 
 #[cfg(test)]

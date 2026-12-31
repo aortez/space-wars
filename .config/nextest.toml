@@ -112,5 +112,6 @@ default-filter = '''
         | test(=terrain_lab::scorched_earth_loads_a_clock_pilot_from_the_selected_config_directory)
         | test(=terrain_lab::terrain_grains_launch_pause_restart_and_both_renderers)
         | test(=terrain_lab::terrain_lab_launch_pause_restart_and_both_renderers)
+        | test(=timezone::timezone_is_reachable_from_launcher_and_pause_without_resuming)
     )
 '''

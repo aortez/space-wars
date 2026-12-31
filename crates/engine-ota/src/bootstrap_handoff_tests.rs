@@ -54,6 +54,7 @@ fn fresh_image_reaches_one_canonical_baseline_and_preserves_existing_service_sto
         "network",
         "time",
         "time-check",
+        "timezone",
         "update-check",
     ] {
         let directory = system.join(name);
@@ -91,6 +92,7 @@ fn fresh_image_reaches_one_canonical_baseline_and_preserves_existing_service_sto
         "network",
         "time",
         "time-check",
+        "timezone",
         "update-check",
     ] {
         assert_eq!(

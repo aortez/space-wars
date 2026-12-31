@@ -19,12 +19,13 @@ use std::os::unix::fs::MetadataExt;
 pub(super) const DIRECTORY: &str = "spacewars-retired";
 /// Fresh images run these services before OTA is provisioned. Bootstrap keeps
 /// their stores; none grants recovery or signed-feed authority. The install
-/// policy is the owner's saved preference and exists only once it is changed.
+/// policy and time zone are saved preferences and exist only once changed.
 pub(super) const PRESERVED: &[&str] = &[
     "install-policy",
     "network",
     "time",
     "time-check",
+    "timezone",
     "update-check",
 ];
 const SYSTEM_DIRECTORY: &str = "spacewars-system";

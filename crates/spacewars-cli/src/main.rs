@@ -196,6 +196,8 @@ enum UiScreenArg {
     LauncherInfo,
     #[value(name = "launcher.autostart")]
     LauncherAutostart,
+    #[value(name = "launcher.timezone")]
+    LauncherTimezone,
     #[value(name = "launcher.controllers")]
     LauncherControllers,
     #[value(name = "launcher.network")]
@@ -226,6 +228,8 @@ enum UiScreenArg {
     PauseInfo,
     #[value(name = "pause.autostart")]
     PauseAutostart,
+    #[value(name = "pause.timezone")]
+    PauseTimezone,
     #[value(name = "pause.controllers")]
     PauseControllers,
     #[value(name = "pause.network")]
@@ -270,6 +274,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::LauncherSound => Self::LauncherSound,
             UiScreenArg::LauncherInfo => Self::LauncherInfo,
             UiScreenArg::LauncherAutostart => Self::LauncherAutostart,
+            UiScreenArg::LauncherTimezone => Self::LauncherTimezone,
             UiScreenArg::LauncherControllers => Self::LauncherControllers,
             UiScreenArg::LauncherNetwork => Self::LauncherNetwork,
             UiScreenArg::LauncherStations => Self::LauncherStations,
@@ -285,6 +290,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::PauseSound => Self::PauseSound,
             UiScreenArg::PauseInfo => Self::PauseInfo,
             UiScreenArg::PauseAutostart => Self::PauseAutostart,
+            UiScreenArg::PauseTimezone => Self::PauseTimezone,
             UiScreenArg::PauseControllers => Self::PauseControllers,
             UiScreenArg::PauseNetwork => Self::PauseNetwork,
             UiScreenArg::PauseStations => Self::PauseStations,
@@ -1698,6 +1704,8 @@ mod tests {
         for (name, expected) in [
             ("launcher.updates", UiScreen::LauncherUpdates),
             ("pause.updates", UiScreen::PauseUpdates),
+            ("launcher.timezone", UiScreen::LauncherTimezone),
+            ("pause.timezone", UiScreen::PauseTimezone),
         ] {
             for command in [
                 vec!["ui", "press", "back", "--expect-screen", name],

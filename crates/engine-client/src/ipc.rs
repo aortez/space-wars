@@ -1914,6 +1914,7 @@ fn handle_host_launch(
     window.set_network_visible(false);
     window.set_stations_visible(false);
     window.set_autostart_settings_visible(false);
+    window.set_timezone_visible(false);
     window.set_launcher_controls_visible(false);
     window.set_launcher_settings_visible(false);
     window.set_touch_test_visible(false);
@@ -1981,6 +1982,7 @@ fn handle_host_training(
     window.set_network_visible(false);
     window.set_stations_visible(false);
     window.set_autostart_settings_visible(false);
+    window.set_timezone_visible(false);
     window.set_launcher_controls_visible(false);
     window.set_launcher_settings_visible(false);
     window.set_touch_test_visible(false);
@@ -2183,6 +2185,7 @@ fn ui_state(
         network: window.get_network_visible(),
         stations: window.get_stations_visible(),
         autostart: window.get_autostart_settings_visible(),
+        timezone: window.get_timezone_visible(),
         launcher: window.get_launcher_visible(),
         training: window.get_training_visible(),
         art_studio: window.get_art_visible(),
@@ -2245,6 +2248,21 @@ fn ui_state(
             automatic: window.get_autostart_running(),
             autostart_controls: crate::autostart::controls(window),
             autostart_focus: window.get_autostart_focus_index(),
+            timezone_controls: if window.get_timezone_visible() {
+                crate::timezone_controls::inventory(window)
+            } else {
+                Vec::new()
+            },
+            timezone_selected: if window.get_timezone_visible() {
+                crate::timezone_controls::selected_control(window)
+            } else {
+                None
+            },
+            timezone_error: if window.get_timezone_visible() && window.get_timezone_error() {
+                non_empty(window.get_timezone_status().as_str())
+            } else {
+                None
+            },
             controller_controls: if window.get_controllers_visible() {
                 crate::controller_controls::inventory(window)
             } else {

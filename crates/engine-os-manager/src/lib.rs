@@ -26,6 +26,8 @@ pub mod time_query;
 pub mod time_runtime;
 #[cfg(target_os = "linux")]
 pub mod time_schedule;
+#[cfg(target_os = "linux")]
+pub mod timezone;
 
 #[cfg(target_os = "linux")]
 pub mod install_admission;
