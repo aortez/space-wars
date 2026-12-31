@@ -863,6 +863,9 @@ struct GymRuntime {
     pattern: NesSmbGymCoursePattern,
     plan: Arc<gym::GymPlan>,
     leg_start_pos: Vec2,
+    leg_start_dist_px: f32,
+    leg_geodesic: Option<gym::RoomGeodesicField>,
+    last_ground_row: usize,
     active_leg: usize,
 }
 
@@ -944,9 +947,65 @@ impl SmbAdapter {
             pattern,
             plan,
             leg_start_pos: Vec2::ZERO,
+            leg_start_dist_px: 16.0,
+            leg_geodesic: None,
+            last_ground_row: 10,
             active_leg: 0,
         });
         adapter
+    }
+
+    fn build_room_geodesic(
+        ram: &[u8],
+        pattern: NesSmbGymCoursePattern,
+        wp: gym::GymWaypoint,
+    ) -> gym::RoomGeodesicField {
+        let mut solid = [[false; gym::RoomGeodesicField::ROWS]; gym::RoomGeodesicField::COLS];
+        for (c, col_solid) in solid.iter_mut().enumerate() {
+            for (r, cell) in col_solid.iter_mut().enumerate() {
+                *cell = matches!(
+                    classify_metatile(Self::block_buffer_tile(ram, c, r)),
+                    SmbTileKind::Solid | SmbTileKind::Spring
+                );
+            }
+        }
+        // T0 `GymBasics` includes running-required `h=5` pipes; T1/T3
+        // multi-waypoint rooms climb `2–3` tiles per step and have 5-tile
+        // floor-to-wing cliffs that must route via the intermediate ledge/bridge.
+        let max_climb = if pattern == NesSmbGymCoursePattern::GymBasics {
+            5
+        } else {
+            4
+        };
+        gym::RoomGeodesicField::build(&solid, wp, max_climb)
+    }
+
+    fn init_bidir_leg_geodesic(ram: &[u8], gym_rt: &mut GymRuntime, start_pos: Vec2) {
+        let top_screen_y = Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
+        let foot_center_screen_y = top_screen_y + 24.0;
+        let cur_row = ((foot_center_screen_y - SMB_GRID_TOP_Y) / SMB_TILE_PX)
+            .floor()
+            .clamp(0.0, (SMB_GRID_ROWS - 1) as f32) as usize;
+        gym_rt.leg_start_pos = start_pos;
+        gym_rt.last_ground_row = cur_row;
+        if let gym::GymGoal::Waypoints {
+            bidirectional: true,
+            ..
+        } = gym_rt.plan.goal
+            && let Some(wp) = gym_rt.plan.goal.active_waypoint(gym_rt.active_leg)
+        {
+            let field = Self::build_room_geodesic(ram, gym_rt.pattern, wp);
+            let max_climb = field.max_climb();
+            let euclid = (start_pos - Vec2::new(wp.x, wp.y)).length().max(16.0);
+            gym_rt.leg_start_dist_px = field
+                .distance_px(start_pos.x, foot_center_screen_y, max_climb)
+                .unwrap_or(euclid)
+                .max(16.0);
+            gym_rt.leg_geodesic = Some(field);
+        } else {
+            gym_rt.leg_geodesic = None;
+            gym_rt.leg_start_dist_px = 16.0;
+        }
     }
 
     pub fn reset_from_ram(&mut self, ram: &[u8]) {
@@ -954,8 +1013,8 @@ impl SmbAdapter {
         let x_i32 = i32::from(raw_x);
         let (start_pos, _) = Self::mario_pos_and_vel(ram);
         if let Some(gym_rt) = self.gym.as_mut() {
-            gym_rt.leg_start_pos = start_pos;
             gym_rt.active_leg = 0;
+            Self::init_bidir_leg_geodesic(ram, gym_rt, start_pos);
         }
         self.levels_cleared = 0;
         self.current_level_finished = false;
@@ -1751,16 +1810,44 @@ impl SmbAdapter {
                             (leg_count as u32).saturating_mul(SMB_CHECKPOINT_PX)
                         } else {
                             gym_rt.active_leg = next_leg;
-                            gym_rt.leg_start_pos = player_pos;
+                            Self::init_bidir_leg_geodesic(ram, gym_rt, player_pos);
                             let base = (next_leg as u32).saturating_mul(SMB_CHECKPOINT_PX);
                             self.stage_stall_anchor_px = base;
                             made_progress = true;
                             base
                         }
                     } else {
+                        let foot_center_screen_y = top_screen_y + 24.0;
+                        let cur_row = ((foot_center_screen_y - SMB_GRID_TOP_Y) / SMB_TILE_PX)
+                            .floor()
+                            .clamp(0.0, (SMB_GRID_ROWS - 1) as f32)
+                            as usize;
+                        if grounded {
+                            gym_rt.last_ground_row = cur_row;
+                        }
                         let target = Vec2::new(wp.x, wp.y);
-                        let d0 = (gym_rt.leg_start_pos - target).length().max(16.0);
-                        let d = (player_pos - target).length();
+                        let euclid_d = (player_pos - target).length();
+                        let (d0, d) = if let Some(field) = gym_rt.leg_geodesic.as_ref() {
+                            let max_climb = field.max_climb();
+                            let cur_j = if grounded {
+                                max_climb
+                            } else if (ram[ADDR_PLAYER_VY] as i8) > 0
+                                || cur_row > gym_rt.last_ground_row
+                            {
+                                0
+                            } else {
+                                let risen = gym_rt.last_ground_row.saturating_sub(cur_row) as u8;
+                                max_climb.saturating_sub(risen)
+                            };
+                            match field.distance_px(player_pos.x, foot_center_screen_y, cur_j) {
+                                Some(geo_d) => (gym_rt.leg_start_dist_px.max(16.0), geo_d),
+                                None => {
+                                    ((gym_rt.leg_start_pos - target).length().max(16.0), euclid_d)
+                                }
+                            }
+                        } else {
+                            ((gym_rt.leg_start_pos - target).length().max(16.0), euclid_d)
+                        };
                         let leg_frac = ((d0 - d).max(0.0) / d0).clamp(0.0, 0.99);
                         let leg_px = (leg_frac * (SMB_CHECKPOINT_PX - 1) as f32).round() as u32;
                         (cur_leg as u32)
@@ -2364,13 +2451,24 @@ impl NesGameAdapter for SmbAdapter {
             && !exit_pipe_ahead
             && (matches!(tile_ahead, SmbTileKind::Solid | SmbTileKind::Spring)
                 || matches!(tile_far, SmbTileKind::Solid | SmbTileKind::Spring));
+        let pit_check_col = if is_bidir {
+            ((pos.x + move_dir as f32 * 9.0).max(0.0) as usize) / 16
+        } else {
+            col_ahead
+        };
         let pit_ahead = move_dir != 0
             && (!is_bidir || ground_row >= SMB_GRID_ROWS - 2)
             && ground_row < SMB_GRID_ROWS
-            && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 1))
-                == SmbTileKind::Empty
-            && classify_metatile(Self::block_buffer_tile(ram, col_ahead, SMB_GRID_ROWS - 2))
-                == SmbTileKind::Empty;
+            && classify_metatile(Self::block_buffer_tile(
+                ram,
+                pit_check_col,
+                SMB_GRID_ROWS - 1,
+            )) == SmbTileKind::Empty
+            && classify_metatile(Self::block_buffer_tile(
+                ram,
+                pit_check_col,
+                SMB_GRID_ROWS - 2,
+            )) == SmbTileKind::Empty;
         let edge_col = ((pos.x + move_dir as f32 * 6.0).max(0.0) as usize) / 16;
         let ledge_edge_ahead = move_dir != 0
             && needs_climb_higher

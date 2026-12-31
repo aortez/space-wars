@@ -53,7 +53,7 @@ pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v5";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v3";
-pub const NES_SMB_GYM_RECIPE: &str = "nes_smb_gym_v2";
+pub const NES_SMB_GYM_RECIPE: &str = "nes_smb_gym_v3";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
 pub const NES_SMB2_RECIPE: &str = "nes_smb2_clear_v2";
 pub const NES_BUBBLE_BOBBLE_RECIPE: &str = "nes_bubble_bobble_coop_v1";
@@ -429,7 +429,7 @@ impl CreatureCase {
             }
             CreatureTask::NesSmbGym => Self::NesSmbGym(NesSmbGymCase::seeded(
                 seed,
-                NesSmbGymCoursePattern::GymRooms,
+                NesSmbGymCoursePattern::GymBasics,
                 false,
             )),
             CreatureTask::NesContra => Self::NesContra(NesContraCase::seeded(
@@ -1986,7 +1986,7 @@ fn case_seed(task: CreatureTask, run: u64, generation: u64, index: usize, set: u
         CreatureTask::SpacewarsShip => hash.update(b"spacewars.spacewars_ship_cases.v1\0"),
         CreatureTask::NesFalling => hash.update(b"spacewars.nes_falling_cases.v1\0"),
         CreatureTask::NesSmb => hash.update(b"spacewars.nes_smb_cases.v1\0"),
-        CreatureTask::NesSmbGym => hash.update(b"spacewars.nes_smb_gym_cases.v2\0"),
+        CreatureTask::NesSmbGym => hash.update(b"spacewars.nes_smb_gym_cases.v3\0"),
         CreatureTask::NesContra => hash.update(b"spacewars.nes_contra_cases.v1\0"),
         CreatureTask::NesSmb2 => hash.update(b"spacewars.nes_smb2_cases.v1\0"),
         CreatureTask::NesBubbleBobble => hash.update(b"spacewars.nes_bubble_bobble_cases.v1\0"),
@@ -2157,21 +2157,27 @@ pub const fn is_left_move_active(task: CreatureTask, move_milli: i16) -> bool {
 /// Returns the major obstacle category index for an SMB Gym case so the
 /// graduation exam can require at least one paired clear per category in
 /// addition to the overall 75% worse-side exit threshold:
-/// - T0 (`GymRooms`): `0` = 1-Screen Pit, `1` = 1-Screen Pipe,
-///   `2` = 2-Waypoint Switchback, `3` = 3-Waypoint Platform Arena.
-/// - T1 (`GymScroll`): `None` (pure 4-screen scrolling runs).
-/// - T2 (`GymCombos`): `0` = Underground Ceiling & `$1F` Pipe,
+/// - T0 (`GymBasics`): `0` = Narrow–Medium Pit (2–4t), `1` = Wide Sprint Pit
+///   (7t, requires `Run/B`), `2` = Pipe Vault (h=2–4), `3` = Tall Sprint Pipe
+///   (h=5, requires `Run/B`).
+/// - T1 (`GymRooms`): `0` = Low-Ceiling Pit, `1` = 2-Waypoint Switchback,
+///   `2` = 3-Waypoint Zig-Zag Arena, `3` = 3-Waypoint Dual-Wing Arena.
+/// - T2 (`GymScroll`): `None` (pure 4-screen scrolling runs).
+/// - T3 (`GymCombos`): `0` = Underground Ceiling & `$1F` Pipe,
 ///   `1` = Staircases, `2` = Islands & Patrol Lift, `3` = Tight Combos,
 ///   `4` = 2-Waypoint Overhang Switchback.
 pub(crate) const fn smb_gym_exam_category(case: CreatureCase) -> Option<u8> {
     match case {
         CreatureCase::NesSmbGym(c) => match c.pattern {
+            NesSmbGymCoursePattern::GymBasics => Some(
+                crate::nes_training::smb::gym::gym_t0_basics_archetype(c.seed),
+            ),
             NesSmbGymCoursePattern::GymRooms => {
-                Some(crate::nes_training::smb::gym::gym_t0_room_archetype(c.seed))
+                Some(crate::nes_training::smb::gym::gym_t1_room_archetype(c.seed))
             }
             NesSmbGymCoursePattern::GymScroll | NesSmbGymCoursePattern::GymRealSlices => None,
             NesSmbGymCoursePattern::GymCombos => {
-                let (motif, overhang) = crate::nes_training::smb::gym::gym_t2_motif(c.seed);
+                let (motif, overhang) = crate::nes_training::smb::gym::gym_t3_motif(c.seed);
                 Some(if motif == 3 && overhang { 4 } else { motif })
             }
         },
@@ -2179,11 +2185,10 @@ pub(crate) const fn smb_gym_exam_category(case: CreatureCase) -> Option<u8> {
     }
 }
 
-/// Balances `NesSmbGym` subtypes within each tier (`GymRooms` rotated cleanly
-/// across all 4 bidirectional room archetypes in bits `0..=1` plus Platform
-/// Arena variant rotation in bit 2; `GymCombos` balanced across all 4 motifs
-/// with uncorrelated motif-3 subvariant rotation in bit 2) while preserving
-/// upper domain bits.
+/// Balances `NesSmbGym` subtypes within each tier (`GymBasics` & `GymRooms`
+/// rotated cleanly across all 4 bidirectional archetypes in bits `0..=1`;
+/// `GymCombos` balanced across all 4 motifs with uncorrelated motif-3
+/// subvariant rotation in bit 2) while preserving upper domain bits.
 fn balance_smb_gym_seed(
     seed: u64,
     pattern: NesSmbGymCoursePattern,
@@ -2191,14 +2196,10 @@ fn balance_smb_gym_seed(
     phase: u64,
 ) -> u64 {
     match pattern {
-        NesSmbGymCoursePattern::GymRooms => {
-            // 8-state cycle `(arch 0..=3, sub 0..=1)` so every 8-pair exam hits
-            // both 3-WP Platform Arena variants (A & B) and singleton T0 review
-            // slots rotate cleanly across all room archetypes and variants.
+        NesSmbGymCoursePattern::GymBasics | NesSmbGymCoursePattern::GymRooms => {
             let cycle = phase.wrapping_add(slot as u64);
             let arch = cycle & 3;
-            let sub = ((cycle >> 2) & 1) << 2;
-            (seed & !0x07) | arch | sub
+            (seed & !0x03) | arch
         }
         NesSmbGymCoursePattern::GymScroll | NesSmbGymCoursePattern::GymRealSlices => seed,
         NesSmbGymCoursePattern::GymCombos => {

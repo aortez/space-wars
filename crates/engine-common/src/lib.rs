@@ -3542,7 +3542,7 @@ impl CreatureTask {
             }
             Self::NesFalling => CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive),
             Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
-            Self::NesSmbGym => CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymRooms),
+            Self::NesSmbGym => CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics),
             Self::NesContra => CoursePattern::NesContra(NesContraCoursePattern::ContraStage1),
             Self::NesSmb2 => CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_1),
             Self::NesBubbleBobble => {
@@ -4324,30 +4324,35 @@ impl NesSmbCoursePattern {
     }
 }
 
-/// 4-tier procedural SMB1 Gym curriculum built inside the authentic SMB1 NES
+/// 5-tier procedural SMB1 Gym curriculum built inside the authentic SMB1 NES
 /// engine (`creature_controls_v1` / `creature_polar_v2` — directly transferable
 /// to unmodified `nes-smb` stages).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NesSmbGymCoursePattern {
-    /// Tier 0: 100% 1-screen mirrored bidirectional rooms (pit, pipe,
-    /// 2-waypoint switchback, and 3-waypoint Duck-style platform arena) so
-    /// constant-right play scores 0 worse-side exits and bilateral control
-    /// plus mid-episode target reversals are learned first.
+    /// Tier 0: 100% 1-screen mirrored bidirectional 1-waypoint rooms focused on
+    /// decisive L↔R traversal, running (`B`) for wide pits and tall `h=5` pipes,
+    /// and clean jump timing (no low ceilings or multi-waypoint switchbacks).
     #[default]
+    #[serde(rename = "smb-gym-basics")]
+    GymBasics,
+    /// Tier 1: 100% 1-screen mirrored bidirectional rooms for short-hop ceiling
+    /// clearance, 2-waypoint switchbacks, and 3-waypoint Duck-style platform
+    /// arenas (with T0 wide sprint pits & tall pipes retained in review so
+    /// Mario learns when to slow down without losing `Run/B`).
     #[serde(rename = "smb-gym-rooms")]
     GymRooms,
-    /// Tier 1: 4-screen randomized scrolling obstacle runs (pipes, pits,
-    /// Goombas, Koopas, and 2-Goomba squads at irregular 6–10 tile spacing)
-    /// ending at a flagpole, with T0 bidirectional rooms retained in review.
+    /// Tier 2: 4-screen randomized scrolling obstacle runs (pipes, 2–6 tile
+    /// pits, Goombas, Koopas, and 2-Goomba squads at irregular 6–10 tile
+    /// spacing) ending at a flagpole, with earlier 1-screen tiers in review.
     #[serde(rename = "smb-gym-scroll")]
     GymScroll,
-    /// Tier 2: low brick ceilings & underground sideways exit pipes, staircases
+    /// Tier 3: low brick ceilings & underground sideways exit pipes, staircases
     /// over pits, elevated islands with moving lifts, and tight obstacle combos
     /// / 2-waypoint overhang switchbacks (~20% Big Mario starts).
     #[serde(rename = "smb-gym-combos")]
     GymCombos,
-    /// Tier 3: perturbed 3–4 screen slices drawn from all 19 unique dry non-maze
+    /// Tier 4: perturbed 3–4 screen slices drawn from all 19 unique dry non-maze
     /// Worlds 2–8 SMB1 stages (holding out World 1 for zero-shot transfer) with
     /// random reachable 2D waypoints and authentic endings.
     #[serde(rename = "smb-gym-real")]
@@ -4355,36 +4360,40 @@ pub enum NesSmbGymCoursePattern {
 }
 
 impl NesSmbGymCoursePattern {
-    pub const CURRICULUM: [Self; 4] = [
+    pub const CURRICULUM: [Self; 5] = [
+        Self::GymBasics,
         Self::GymRooms,
         Self::GymScroll,
         Self::GymCombos,
         Self::GymRealSlices,
     ];
 
-    pub const ALL: [Self; 4] = Self::CURRICULUM;
+    pub const ALL: [Self; 5] = Self::CURRICULUM;
 
     pub const fn tier(self) -> u8 {
         match self {
-            Self::GymRooms => 0,
-            Self::GymScroll => 1,
-            Self::GymCombos => 2,
-            Self::GymRealSlices => 3,
+            Self::GymBasics => 0,
+            Self::GymRooms => 1,
+            Self::GymScroll => 2,
+            Self::GymCombos => 3,
+            Self::GymRealSlices => 4,
         }
     }
 
     pub const fn from_tier(tier: u8) -> Option<Self> {
         match tier {
-            0 => Some(Self::GymRooms),
-            1 => Some(Self::GymScroll),
-            2 => Some(Self::GymCombos),
-            3 => Some(Self::GymRealSlices),
+            0 => Some(Self::GymBasics),
+            1 => Some(Self::GymRooms),
+            2 => Some(Self::GymScroll),
+            3 => Some(Self::GymCombos),
+            4 => Some(Self::GymRealSlices),
             _ => None,
         }
     }
 
     pub const fn visit_ticks(self) -> u64 {
         match self {
+            Self::GymBasics => 1_200,     // 20 s
             Self::GymRooms => 1_200,      // 20 s
             Self::GymScroll => 1_200,     // 20 s
             Self::GymCombos => 1_500,     // 25 s
@@ -4398,6 +4407,7 @@ impl NesSmbGymCoursePattern {
 
     pub const fn slug(self) -> &'static str {
         match self {
+            Self::GymBasics => "smb-gym-basics",
             Self::GymRooms => "smb-gym-rooms",
             Self::GymScroll => "smb-gym-scroll",
             Self::GymCombos => "smb-gym-combos",
@@ -4407,15 +4417,17 @@ impl NesSmbGymCoursePattern {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::GymRooms => "SMB Gym Rooms (T0)",
-            Self::GymScroll => "SMB Gym Scroll (T1)",
-            Self::GymCombos => "SMB Gym Combos (T2)",
-            Self::GymRealSlices => "SMB Gym Real Slices (T3)",
+            Self::GymBasics => "SMB Gym Basics (T0)",
+            Self::GymRooms => "SMB Gym Rooms (T1)",
+            Self::GymScroll => "SMB Gym Scroll (T2)",
+            Self::GymCombos => "SMB Gym Combos (T3)",
+            Self::GymRealSlices => "SMB Gym Real Slices (T4)",
         }
     }
 
     pub const fn short_label(self) -> &'static str {
         match self {
+            Self::GymBasics => "Basics",
             Self::GymRooms => "Rooms",
             Self::GymScroll => "Scroll",
             Self::GymCombos => "Combos",
@@ -4425,6 +4437,9 @@ impl NesSmbGymCoursePattern {
 
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "smb-gym-basics" | "smb_gym_basics" | "gym-basics" | "gym_basics" => {
+                Some(Self::GymBasics)
+            }
             "smb-gym-rooms" | "smb_gym_rooms" | "gym-rooms" | "gym_rooms" => Some(Self::GymRooms),
             "smb-gym-scroll" | "smb_gym_scroll" | "gym-scroll" | "gym_scroll" => {
                 Some(Self::GymScroll)
@@ -5812,6 +5827,7 @@ impl CoursePattern {
             }
             CreatureTask::NesSmb => NesSmbCoursePattern::parse_slug(&lower).map(Self::NesSmb),
             CreatureTask::NesSmbGym => match lower.as_str() {
+                "basics" => Some(Self::NesSmbGym(NesSmbGymCoursePattern::GymBasics)),
                 "rooms" => Some(Self::NesSmbGym(NesSmbGymCoursePattern::GymRooms)),
                 "scroll" => Some(Self::NesSmbGym(NesSmbGymCoursePattern::GymScroll)),
                 "combos" => Some(Self::NesSmbGym(NesSmbGymCoursePattern::GymCombos)),

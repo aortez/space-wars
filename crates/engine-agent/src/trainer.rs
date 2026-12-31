@@ -258,18 +258,18 @@ impl TrainerConfig {
         }
     }
 
-    /// Preset starting a procedural 4-tier SMB1 Gym curriculum run at Tier 0
-    /// (`GymRooms`: 100% 1-screen mirrored bidirectional rooms including pit,
-    /// pipe, 2-waypoint switchback, and 3-waypoint platform arena), advancing
-    /// through `GymScroll` (T1), `GymCombos` (T2), and `GymRealSlices` (T3)
-    /// inside the authentic NTSC SMB1 engine with identical sensors and controls
-    /// to unmodified `nes-smb`.
+    /// Preset starting a procedural 5-tier SMB1 Gym curriculum run at Tier 0
+    /// (`GymBasics`: 100% 1-screen mirrored bidirectional 1-waypoint sprint
+    /// rooms with narrow/wide pits and standard/`h=5` pipes), advancing through
+    /// `GymRooms` (T1), `GymScroll` (T2), `GymCombos` (T3), and `GymRealSlices`
+    /// (T4) inside the authentic NTSC SMB1 engine with identical sensors and
+    /// controls to unmodified `nes-smb`.
     pub fn nes_smb_gym(rom_path: Option<PathBuf>) -> Self {
         Self {
             task: CreatureTask::NesSmbGym,
             population: 100,
             islands: 4,
-            case_mix: vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymRooms)],
+            case_mix: vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)],
             cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
