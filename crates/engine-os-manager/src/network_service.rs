@@ -4,6 +4,7 @@ use crate::network_access::Access;
 use crate::network_controller::{Availability, Backend, Controller, Status};
 use crate::network_policy::{Caller, Clock, DownloadReservation, HoldKind, HoldToken, Policy};
 use crate::network_watch::Watch;
+use crate::network_wireguard::WireGuardWorker;
 use crate::{Error, Result, kiosk_health, service};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -148,6 +149,7 @@ pub struct NetworkServer {
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     coordinator: Option<JoinHandle<()>>,
+    wg_worker: Option<WireGuardWorker>,
 }
 
 impl NetworkServer {
@@ -185,10 +187,14 @@ impl NetworkServer {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::sync_channel(CLIENTS);
         let access = controller.access();
+        let wg_worker = controller.wireguard_backend().map(WireGuardWorker::spawn);
+        let wg_notify = wg_worker.as_ref().map(|w| w.notifier());
         let waiting = Arc::new(AtomicUsize::new(0));
         let stopped = stop.clone();
         watch.reset();
-        let coordinator = thread::spawn(move || coordinate(controller, rx, &stopped, watch));
+        let coordinator = thread::spawn(move || {
+            coordinate(controller, rx, &stopped, watch, wg_notify);
+        });
         let stopped = stop.clone();
         let accept = thread::spawn(move || {
             let mut workers: Vec<JoinHandle<()>> = Vec::new();
@@ -230,6 +236,7 @@ impl NetworkServer {
             stop,
             accept: Some(accept),
             coordinator: Some(coordinator),
+            wg_worker,
         })
     }
 }
@@ -237,6 +244,9 @@ impl NetworkServer {
 impl Drop for NetworkServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // Drop the off-coordinator WireGuard worker first so it stops before
+        // tearing down the coordinator and socket accept threads.
+        drop(self.wg_worker.take());
         // Drop queued reply senders before joining socket workers.
         if let Some(coordinator) = self.coordinator.take() {
             let _ = coordinator.join();
@@ -272,6 +282,7 @@ fn coordinate<B: Backend>(
     rx: Receiver<Work>,
     stop: &AtomicBool,
     watch: Watch,
+    wg_notify: Option<crate::network_wireguard::WireGuardNotifier>,
 ) {
     let access = controller.access();
     let _owner = CoordinatorGuard(access.clone());
@@ -284,11 +295,15 @@ fn coordinate<B: Backend>(
             let status = controller.tick().ok();
             access.finish(status.clone(), controller.ssh_blocked());
             watch.publish(status.clone());
+            if let Some(wg) = &wg_notify {
+                // Non-blocking notification to the dedicated WireGuard worker;
+                // never delays Watch publication or OTA route checks.
+                wg.notify(status.as_ref());
+            }
             if let Some(status) = status {
                 // Outside the busy bracket, since it never changes the radio.
                 // A failed clock read leaves the next tick to retry.
                 let _ = controller.reconnect_wifi(&status);
-                let _ = controller.recover_wireguard(&status);
             }
             next_tick = Instant::now() + TICK;
         }
@@ -311,12 +326,18 @@ fn coordinate<B: Backend>(
                         // An old snapshot cannot authorize work while a policy
                         // mutation is in flight, including off/on toggle races.
                         watch.publish(None);
+                        if let Some(wg) = &wg_notify {
+                            wg.notify(None);
+                        }
                     }
                     perform(&mut controller, work.caller, work.request)
                 };
                 access.finish(reply.status.clone(), controller.ssh_blocked());
                 if let Some(status) = &reply.status {
                     watch.publish(Some(status.clone()));
+                    if let Some(wg) = &wg_notify {
+                        wg.notify(Some(status));
+                    }
                 }
                 let _ = work.reply.try_send(reply);
             }

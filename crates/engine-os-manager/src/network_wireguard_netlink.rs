@@ -1,11 +1,16 @@
 //! Read-only Linux Generic Netlink client for kernel WireGuard (`WG_CMD_GET_DEVICE`).
 //!
 //! Queries peer latest-handshake timestamps and active kernel endpoints directly
-//! from `wireguard.ko` without spawning external binaries or reading secret keys.
+//! from `wireguard.ko` without spawning external binaries. Kernel `GET_DEVICE`
+//! replies include key attributes; this client parses peer metadata in place,
+//! discards secret attributes without copying, logging, or persisting them, and
+//! zeroizes its receive buffer on every exit path.
 use crate::network_wireguard::WireGuardPeer;
 use crate::{Error, Result};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{Ordering, compiler_fence};
+use std::time::{Duration, Instant};
 
 const GENL_ID_CTRL: u16 = 0x10;
 const CTRL_CMD_GETFAMILY: u8 = 3;
@@ -19,6 +24,7 @@ const WG_CMD_GET_DEVICE: u8 = 0;
 const WGDEVICE_A_IFNAME: u16 = 2;
 const WGDEVICE_A_PEERS: u16 = 8;
 
+const WGPEER_A_PUBLIC_KEY: u16 = 1;
 const WGPEER_A_ENDPOINT: u16 = 4;
 const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
 
@@ -26,7 +32,27 @@ const NLA_TYPE_MASK: u16 = 0x3fff;
 
 const MAX_REPLY_FRAMES: usize = 16;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
-const SOCKET_TIMEOUT_SECS: libc::time_t = 2;
+const MAX_PEERS: usize = 32;
+const TOTAL_DEADLINE: Duration = Duration::from_secs(2);
+
+struct ZeroizeBuf(Vec<u8>);
+
+impl ZeroizeBuf {
+    fn new(len: usize) -> Self {
+        Self(vec![0u8; len])
+    }
+}
+
+impl Drop for ZeroizeBuf {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // SAFETY: Valid mutable reference to owned Vec element; volatile
+            // write prevents dead-store elimination of secret-bearing bytes.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
 
 /// Reads peer handshake timestamps and active endpoints for WireGuard interface
 /// `ifname` (e.g. `"wg-sw"`). Returns `Ok(None)` when the kernel WireGuard
@@ -35,11 +61,12 @@ pub(crate) fn read_peers(ifname: &str) -> Result<Option<Vec<WireGuardPeer>>> {
     if ifname.is_empty() || ifname.len() >= libc::IFNAMSIZ || ifname.bytes().any(|b| b == 0) {
         return Err(Error::Invalid("invalid WireGuard interface name".into()));
     }
+    let deadline = Instant::now() + TOTAL_DEADLINE;
     let fd = open_genl_socket()?;
-    let Some(family_id) = resolve_family_id(fd.as_raw_fd())? else {
+    let Some(family_id) = resolve_family_id(fd.as_raw_fd(), deadline)? else {
         return Ok(None);
     };
-    query_device_peers(fd.as_raw_fd(), family_id, ifname)
+    query_device_peers(fd.as_raw_fd(), family_id, ifname, deadline)
 }
 
 fn open_genl_socket() -> Result<OwnedFd> {
@@ -56,26 +83,8 @@ fn open_genl_socket() -> Result<OwnedFd> {
     }
     // SAFETY: `raw` is a valid newly opened file descriptor owned exclusively here.
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-
-    let timeout = libc::timeval {
-        tv_sec: SOCKET_TIMEOUT_SECS,
-        tv_usec: 0,
-    };
-    for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-        // SAFETY: Valid fd and `timeval` pointer of matching size.
-        let rc = unsafe {
-            libc::setsockopt(
-                fd.as_raw_fd(),
-                libc::SOL_SOCKET,
-                opt,
-                (&timeout as *const libc::timeval).cast(),
-                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-    }
+    set_socket_timeout(fd.as_raw_fd(), libc::SO_SNDTIMEO, TOTAL_DEADLINE)?;
+    set_socket_timeout(fd.as_raw_fd(), libc::SO_RCVTIMEO, TOTAL_DEADLINE)?;
 
     let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     addr.nl_family = libc::AF_NETLINK as u16;
@@ -93,7 +102,29 @@ fn open_genl_socket() -> Result<OwnedFd> {
     Ok(fd)
 }
 
-fn resolve_family_id(fd: i32) -> Result<Option<u16>> {
+fn set_socket_timeout(fd: i32, opt: libc::c_int, remaining: Duration) -> Result<()> {
+    let clamped = remaining.max(Duration::from_millis(1));
+    let timeout = libc::timeval {
+        tv_sec: clamped.as_secs() as libc::time_t,
+        tv_usec: clamped.subsec_micros() as libc::suseconds_t,
+    };
+    // SAFETY: Valid fd and `timeval` pointer of matching size.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            opt,
+            (&timeout as *const libc::timeval).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+fn resolve_family_id(fd: i32, deadline: Instant) -> Result<Option<u16>> {
     let mut payload = Vec::with_capacity(64);
     append_nla(&mut payload, CTRL_ATTR_FAMILY_NAME, WG_GENL_NAME);
     let request = build_genl_message(
@@ -105,21 +136,27 @@ fn resolve_family_id(fd: i32) -> Result<Option<u16>> {
         &payload,
     );
     send_netlink(fd, &request)?;
-    let frames = recv_netlink_reply(fd, 1)?;
-    match frames {
-        NetlinkReply::Missing => Ok(None),
-        NetlinkReply::Payloads(payloads) => {
-            for body in payloads {
-                if let Some(id) = parse_genl_family_id(&body) {
-                    return Ok(Some(id));
-                }
-            }
-            Ok(None)
+
+    let mut buf = ZeroizeBuf::new(4 * 1024);
+    for _ in 0..MAX_REPLY_FRAMES {
+        let n = recv_kernel_frame(fd, &mut buf.0, deadline)?;
+        match parse_single_family_frame(&buf.0[..n], 1)? {
+            SingleFrameOutcome::Ignore => continue,
+            SingleFrameOutcome::Missing => return Ok(None),
+            SingleFrameOutcome::Family(id) => return Ok(Some(id)),
         }
     }
+    Err(Error::Invalid(
+        "WireGuard netlink family lookup exceeded frame bound".into(),
+    ))
 }
 
-fn query_device_peers(fd: i32, family_id: u16, ifname: &str) -> Result<Option<Vec<WireGuardPeer>>> {
+fn query_device_peers(
+    fd: i32,
+    family_id: u16,
+    ifname: &str,
+    deadline: Instant,
+) -> Result<Option<Vec<WireGuardPeer>>> {
     let mut ifname_nul = Vec::with_capacity(ifname.len() + 1);
     ifname_nul.extend_from_slice(ifname.as_bytes());
     ifname_nul.push(0);
@@ -134,15 +171,278 @@ fn query_device_peers(fd: i32, family_id: u16, ifname: &str) -> Result<Option<Ve
         &payload,
     );
     send_netlink(fd, &request)?;
-    match recv_netlink_reply(fd, 2)? {
-        NetlinkReply::Missing => Ok(None),
-        NetlinkReply::Payloads(payloads) => {
-            let mut peers = Vec::new();
-            for body in payloads {
-                peers.extend(parse_wg_device_peers(&body));
-            }
-            Ok(Some(peers))
+
+    // Single receive buffer wiped on Drop; parse peer metadata in place so
+    // key attributes are never copied into extra heap allocations.
+    let mut buf = ZeroizeBuf::new(16 * 1024);
+    let mut acc = DumpAccumulator::default();
+    let mut total_bytes = 0usize;
+
+    for _ in 0..MAX_REPLY_FRAMES {
+        let n = recv_kernel_frame(fd, &mut buf.0, deadline)?;
+        total_bytes = total_bytes.saturating_add(n);
+        if total_bytes > MAX_REPLY_BYTES {
+            return Err(Error::Invalid(
+                "WireGuard netlink reply exceeded size bound".into(),
+            ));
         }
+        match acc.process_frame(&buf.0[..n], 2)? {
+            DumpFrameOutcome::Continue => {}
+            DumpFrameOutcome::Missing => return Ok(None),
+            DumpFrameOutcome::Done => return Ok(Some(acc.finish())),
+        }
+    }
+    Err(Error::Invalid(
+        "WireGuard netlink dump exceeded frame bound".into(),
+    ))
+}
+
+fn recv_kernel_frame(fd: i32, buf: &mut [u8], deadline: Instant) -> Result<usize> {
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(Error::Invalid("WireGuard netlink query timed out".into()));
+        };
+        set_socket_timeout(fd, libc::SO_RCVTIMEO, remaining)?;
+        let mut sender: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        let mut sender_len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+        // SAFETY: Valid netlink socket and buffer with matching length.
+        let n = unsafe {
+            libc::recvfrom(
+                fd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                (&mut sender as *mut libc::sockaddr_nl).cast(),
+                &mut sender_len,
+            )
+        };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err.into());
+        }
+        if sender.nl_pid != 0 {
+            continue;
+        }
+        return Ok(n as usize);
+    }
+}
+
+enum SingleFrameOutcome {
+    Ignore,
+    Missing,
+    Family(u16),
+}
+
+fn parse_single_family_frame(frame: &[u8], expected_seq: u32) -> Result<SingleFrameOutcome> {
+    let mut offset = 0usize;
+    while offset + 16 <= frame.len() {
+        let nlmsg_len = u32::from_ne_bytes(frame[offset..offset + 4].try_into().unwrap()) as usize;
+        let nlmsg_type = u16::from_ne_bytes(frame[offset + 4..offset + 6].try_into().unwrap());
+        let nlmsg_seq = u32::from_ne_bytes(frame[offset + 8..offset + 12].try_into().unwrap());
+        if nlmsg_len < 16 || offset + nlmsg_len > frame.len() {
+            return Err(Error::Invalid("malformed netlink message length".into()));
+        }
+        let body = &frame[offset + 16..offset + nlmsg_len];
+        offset += align4(nlmsg_len);
+        if nlmsg_seq != expected_seq {
+            continue;
+        }
+        if nlmsg_type == libc::NLMSG_ERROR as u16 {
+            if body.len() < 4 {
+                return Err(Error::Invalid("truncated netlink error".into()));
+            }
+            let code = i32::from_ne_bytes(body[0..4].try_into().unwrap());
+            if code == 0 {
+                return Err(Error::Invalid(
+                    "unexpected empty ACK during family lookup".into(),
+                ));
+            }
+            let errno = -code;
+            if errno == libc::ENOENT || errno == libc::ENODEV {
+                return Ok(SingleFrameOutcome::Missing);
+            }
+            return Err(std::io::Error::from_raw_os_error(errno).into());
+        }
+        if body.len() < 4 {
+            return Err(Error::Invalid("truncated genl reply header".into()));
+        }
+        let Some(id) = parse_genl_family_id(&body[4..])? else {
+            return Err(Error::Invalid("WireGuard family reply omitted ID".into()));
+        };
+        return Ok(SingleFrameOutcome::Family(id));
+    }
+    if offset < frame.len() {
+        return Err(Error::Invalid("trailing truncated netlink header".into()));
+    }
+    Ok(SingleFrameOutcome::Ignore)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DumpFrameOutcome {
+    Continue,
+    Missing,
+    Done,
+}
+
+#[derive(Default)]
+pub(crate) struct DumpAccumulator {
+    /// Peers indexed in first-seen order alongside their public key (when
+    /// present) so multi-frame continuation peer entries merge cleanly without
+    /// duplicating peers or clobbering handshake metadata with `0`.
+    peers: Vec<(Option<[u8; 32]>, WireGuardPeer)>,
+}
+
+impl DumpAccumulator {
+    pub(crate) fn process_frame(
+        &mut self,
+        frame: &[u8],
+        expected_seq: u32,
+    ) -> Result<DumpFrameOutcome> {
+        let mut offset = 0usize;
+        while offset + 16 <= frame.len() {
+            let nlmsg_len =
+                u32::from_ne_bytes(frame[offset..offset + 4].try_into().unwrap()) as usize;
+            let nlmsg_type = u16::from_ne_bytes(frame[offset + 4..offset + 6].try_into().unwrap());
+            let nlmsg_flags = u16::from_ne_bytes(frame[offset + 6..offset + 8].try_into().unwrap());
+            let nlmsg_seq = u32::from_ne_bytes(frame[offset + 8..offset + 12].try_into().unwrap());
+            if nlmsg_len < 16 || offset + nlmsg_len > frame.len() {
+                return Err(Error::Invalid("malformed netlink message length".into()));
+            }
+            let body = &frame[offset + 16..offset + nlmsg_len];
+            offset += align4(nlmsg_len);
+            if nlmsg_seq != expected_seq {
+                continue;
+            }
+            if (nlmsg_flags & libc::NLM_F_DUMP_INTR as u16) != 0 {
+                return Err(Error::Invalid("WireGuard netlink dump interrupted".into()));
+            }
+            if nlmsg_type == libc::NLMSG_ERROR as u16 {
+                if body.len() < 4 {
+                    return Err(Error::Invalid("truncated netlink error".into()));
+                }
+                let code = i32::from_ne_bytes(body[0..4].try_into().unwrap());
+                if code == 0 {
+                    return Err(Error::Invalid(
+                        "unexpected ACK frame inside WireGuard dump".into(),
+                    ));
+                }
+                let errno = -code;
+                if errno == libc::ENOENT || errno == libc::ENODEV {
+                    return Ok(DumpFrameOutcome::Missing);
+                }
+                return Err(std::io::Error::from_raw_os_error(errno).into());
+            }
+            if nlmsg_type == libc::NLMSG_DONE as u16 {
+                // Linux `wireguard.h` / netlink dump completion carries a signed
+                // status word in `NLMSG_DONE`. Reject negative completion codes.
+                if body.len() >= 4 {
+                    let status = i32::from_ne_bytes(body[0..4].try_into().unwrap());
+                    if status < 0 {
+                        let errno = -status;
+                        if errno == libc::ENOENT || errno == libc::ENODEV {
+                            return Ok(DumpFrameOutcome::Missing);
+                        }
+                        return Err(std::io::Error::from_raw_os_error(errno).into());
+                    }
+                }
+                return Ok(DumpFrameOutcome::Done);
+            }
+            if body.len() < 4 {
+                return Err(Error::Invalid("truncated genl dump header".into()));
+            }
+            self.merge_device_attrs(&body[4..])?;
+        }
+        if offset < frame.len() {
+            return Err(Error::Invalid("trailing truncated netlink header".into()));
+        }
+        Ok(DumpFrameOutcome::Continue)
+    }
+
+    pub(crate) fn merge_device_attrs(&mut self, attrs: &[u8]) -> Result<()> {
+        for (attr_type, value) in parse_nlas(attrs)? {
+            if attr_type != WGDEVICE_A_PEERS {
+                continue;
+            }
+            for (_, peer_attrs) in parse_nlas(value)? {
+                let mut pubkey: Option<[u8; 32]> = None;
+                let mut last_handshake_sec: Option<u64> = None;
+                let mut current_endpoint: Option<SocketAddr> = None;
+                for (peer_attr, peer_val) in parse_nlas(peer_attrs)? {
+                    match peer_attr {
+                        WGPEER_A_PUBLIC_KEY => {
+                            if peer_val.len() != 32 {
+                                return Err(Error::Invalid(
+                                    "malformed WireGuard peer public key".into(),
+                                ));
+                            }
+                            let mut key = [0u8; 32];
+                            key.copy_from_slice(peer_val);
+                            pubkey = Some(key);
+                        }
+                        WGPEER_A_LAST_HANDSHAKE_TIME => {
+                            if peer_val.len() < 16 {
+                                return Err(Error::Invalid(
+                                    "truncated WireGuard handshake timestamp".into(),
+                                ));
+                            }
+                            let tv_sec = i64::from_ne_bytes(peer_val[0..8].try_into().unwrap());
+                            last_handshake_sec = Some(tv_sec.max(0) as u64);
+                        }
+                        WGPEER_A_ENDPOINT => {
+                            current_endpoint = parse_sockaddr(peer_val);
+                        }
+                        // Explicitly discard WGPEER_A_PRESHARED_KEY and all other attrs.
+                        _ => {}
+                    }
+                }
+
+                // Multi-frame continuation fragments for an existing peer repeat
+                // `WGPEER_A_PUBLIC_KEY` with only remaining `ALLOWEDIPS`. Merge
+                // into the existing peer entry instead of duplicating it as zero.
+                if let Some(key) = pubkey
+                    && let Some((_, existing)) = self
+                        .peers
+                        .iter_mut()
+                        .find(|(k, _)| k.as_ref() == Some(&key))
+                {
+                    if let Some(hs) = last_handshake_sec {
+                        existing.last_handshake_sec = hs;
+                    }
+                    if let Some(ep) = current_endpoint {
+                        existing.current_endpoint = Some(ep);
+                    }
+                    continue;
+                }
+
+                // Ignore continuation-only fragments that carry neither a handshake
+                // attribute nor an endpoint when we already saw peers.
+                if last_handshake_sec.is_none()
+                    && current_endpoint.is_none()
+                    && !self.peers.is_empty()
+                {
+                    continue;
+                }
+
+                if self.peers.len() >= MAX_PEERS {
+                    break;
+                }
+                self.peers.push((
+                    pubkey,
+                    WireGuardPeer {
+                        last_handshake_sec: last_handshake_sec.unwrap_or(0),
+                        current_endpoint,
+                    },
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Vec<WireGuardPeer> {
+        self.peers.into_iter().map(|(_, peer)| peer).collect()
     }
 }
 
@@ -161,7 +461,7 @@ fn build_genl_message(
     buf.extend_from_slice(&nlmsg_type.to_ne_bytes());
     buf.extend_from_slice(&nlmsg_flags.to_ne_bytes());
     buf.extend_from_slice(&seq.to_ne_bytes());
-    buf.extend_from_slice(&0u32.to_ne_bytes()); // pid = 0 (kernel)
+    buf.extend_from_slice(&0u32.to_ne_bytes());
     // genlmsghdr (4 bytes)
     buf.push(genl_cmd);
     buf.push(genl_version);
@@ -202,173 +502,41 @@ fn send_netlink(fd: i32, packet: &[u8]) -> Result<()> {
     Ok(())
 }
 
-enum NetlinkReply {
-    Missing,
-    Payloads(Vec<Vec<u8>>),
-}
-
-fn recv_netlink_reply(fd: i32, expected_seq: u32) -> Result<NetlinkReply> {
-    let mut payloads = Vec::new();
-    let mut total_bytes = 0usize;
-    let mut buf = vec![0u8; 16 * 1024];
-
-    for _ in 0..MAX_REPLY_FRAMES {
-        let mut sender: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        let mut sender_len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
-        // SAFETY: Valid netlink socket and buffer with matching length.
-        let n = unsafe {
-            libc::recvfrom(
-                fd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                0,
-                (&mut sender as *mut libc::sockaddr_nl).cast(),
-                &mut sender_len,
-            )
-        };
-        if n < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err.into());
-        }
-        // Only accept responses originating from the kernel (nl_pid == 0).
-        if sender.nl_pid != 0 {
-            continue;
-        }
-        let n = n as usize;
-        total_bytes = total_bytes.saturating_add(n);
-        if total_bytes > MAX_REPLY_BYTES {
-            return Err(Error::Invalid(
-                "WireGuard netlink reply exceeded size bound".into(),
-            ));
-        }
-
-        let mut offset = 0usize;
-        let mut finished = false;
-        while offset + 16 <= n {
-            let nlmsg_len =
-                u32::from_ne_bytes(buf[offset..offset + 4].try_into().unwrap()) as usize;
-            let nlmsg_type = u16::from_ne_bytes(buf[offset + 4..offset + 6].try_into().unwrap());
-            let nlmsg_flags = u16::from_ne_bytes(buf[offset + 6..offset + 8].try_into().unwrap());
-            let nlmsg_seq = u32::from_ne_bytes(buf[offset + 8..offset + 12].try_into().unwrap());
-            if nlmsg_len < 16 || offset + nlmsg_len > n {
-                return Err(Error::Invalid("malformed netlink message length".into()));
-            }
-            if nlmsg_seq != expected_seq {
-                offset += align4(nlmsg_len);
-                continue;
-            }
-            let body = &buf[offset + 16..offset + nlmsg_len];
-            if nlmsg_type == libc::NLMSG_ERROR as u16 {
-                if body.len() < 4 {
-                    return Err(Error::Invalid("truncated netlink error".into()));
-                }
-                let code = i32::from_ne_bytes(body[0..4].try_into().unwrap());
-                if code == 0 {
-                    finished = true;
-                    break;
-                }
-                let errno = -code;
-                if errno == libc::ENOENT || errno == libc::ENODEV {
-                    return Ok(NetlinkReply::Missing);
-                }
-                return Err(std::io::Error::from_raw_os_error(errno).into());
-            }
-            if nlmsg_type == libc::NLMSG_DONE as u16 {
-                finished = true;
-                break;
-            }
-            // Strip 4-byte genlmsghdr before storing attribute bytes.
-            if body.len() >= 4 {
-                payloads.push(body[4..].to_vec());
-            }
-            if (nlmsg_flags & libc::NLM_F_MULTI as u16) == 0 {
-                finished = true;
-            }
-            offset += align4(nlmsg_len);
-        }
-        if finished {
-            return Ok(NetlinkReply::Payloads(payloads));
-        }
-    }
-    Err(Error::Invalid(
-        "WireGuard netlink reply exceeded frame bound".into(),
-    ))
-}
-
 fn align4(len: usize) -> usize {
     (len + 3) & !3
 }
 
-struct NlaIter<'a>(&'a [u8]);
-
-impl<'a> Iterator for NlaIter<'a> {
-    type Item = (u16, &'a [u8]);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.0.len() < 4 {
-            return None;
+/// Strictly parses a sequence of Netlink attributes, returning `Err` on any
+/// truncated header, zero/undersized length, or out-of-bounds payload length.
+fn parse_nlas(mut bytes: &[u8]) -> Result<Vec<(u16, &[u8])>> {
+    let mut out = Vec::new();
+    while !bytes.is_empty() {
+        if bytes.len() < 4 {
+            return Err(Error::Invalid("truncated netlink attribute header".into()));
         }
-        let nla_len = u16::from_ne_bytes(self.0[0..2].try_into().ok()?) as usize;
-        let nla_type = u16::from_ne_bytes(self.0[2..4].try_into().ok()?) & NLA_TYPE_MASK;
-        if nla_len < 4 || nla_len > self.0.len() {
-            self.0 = &[];
-            return None;
+        let nla_len = u16::from_ne_bytes([bytes[0], bytes[1]]) as usize;
+        let nla_type = u16::from_ne_bytes([bytes[2], bytes[3]]) & NLA_TYPE_MASK;
+        if nla_len < 4 || nla_len > bytes.len() {
+            return Err(Error::Invalid("malformed netlink attribute length".into()));
         }
-        let payload = &self.0[4..nla_len];
-        let step = align4(nla_len).min(self.0.len());
-        self.0 = &self.0[step..];
-        Some((nla_type, payload))
+        let payload = &bytes[4..nla_len];
+        out.push((nla_type, payload));
+        let step = align4(nla_len);
+        if step >= bytes.len() {
+            break;
+        }
+        bytes = &bytes[step..];
     }
+    Ok(out)
 }
 
-pub(crate) fn parse_genl_family_id(attrs: &[u8]) -> Option<u16> {
-    for (attr_type, value) in NlaIter(attrs) {
+pub(crate) fn parse_genl_family_id(attrs: &[u8]) -> Result<Option<u16>> {
+    for (attr_type, value) in parse_nlas(attrs)? {
         if attr_type == CTRL_ATTR_FAMILY_ID && value.len() == 2 {
-            return Some(u16::from_ne_bytes([value[0], value[1]]));
+            return Ok(Some(u16::from_ne_bytes([value[0], value[1]])));
         }
     }
-    None
-}
-
-/// Parses `WG_CMD_GET_DEVICE` attributes into peer snapshots. Secret attributes
-/// (`WGDEVICE_A_PRIVATE_KEY`, `WGPEER_A_PRESHARED_KEY`) are explicitly ignored.
-pub(crate) fn parse_wg_device_peers(attrs: &[u8]) -> Vec<WireGuardPeer> {
-    let mut peers = Vec::new();
-    for (attr_type, value) in NlaIter(attrs) {
-        if attr_type != WGDEVICE_A_PEERS {
-            continue;
-        }
-        for (_, peer_attrs) in NlaIter(value) {
-            if peers.len() >= 32 {
-                break;
-            }
-            let mut last_handshake_sec = 0u64;
-            let mut current_endpoint = None;
-            for (peer_attr, peer_val) in NlaIter(peer_attrs) {
-                match peer_attr {
-                    WGPEER_A_LAST_HANDSHAKE_TIME if peer_val.len() >= 16 => {
-                        let tv_sec = i64::from_ne_bytes(peer_val[0..8].try_into().unwrap());
-                        if tv_sec > 0 {
-                            last_handshake_sec = tv_sec as u64;
-                        }
-                    }
-                    WGPEER_A_ENDPOINT => {
-                        current_endpoint = parse_sockaddr(peer_val);
-                    }
-                    // Explicitly ignore WGPEER_A_PRESHARED_KEY and all other attrs.
-                    _ => {}
-                }
-            }
-            peers.push(WireGuardPeer {
-                last_handshake_sec,
-                current_endpoint,
-            });
-        }
-    }
-    peers
+    Ok(None)
 }
 
 fn parse_sockaddr(bytes: &[u8]) -> Option<SocketAddr> {
@@ -402,19 +570,43 @@ mod tests {
         out
     }
 
-    #[test]
-    fn parses_genl_family_id_and_ignores_other_attrs() {
-        let mut attrs = Vec::new();
-        append_nla(&mut attrs, CTRL_ATTR_FAMILY_NAME, WG_GENL_NAME);
-        append_nla(&mut attrs, CTRL_ATTR_FAMILY_ID, &37u16.to_ne_bytes());
-        assert_eq!(parse_genl_family_id(&attrs), Some(37));
-        assert_eq!(parse_genl_family_id(&[]), None);
+    fn nlmsg(nlmsg_type: u16, flags: u16, seq: u32, body: &[u8]) -> Vec<u8> {
+        let len = (16 + body.len()) as u32;
+        let mut out = Vec::with_capacity(align4(len as usize));
+        out.extend_from_slice(&len.to_ne_bytes());
+        out.extend_from_slice(&nlmsg_type.to_ne_bytes());
+        out.extend_from_slice(&flags.to_ne_bytes());
+        out.extend_from_slice(&seq.to_ne_bytes());
+        out.extend_from_slice(&0u32.to_ne_bytes());
+        out.extend_from_slice(body);
+        out.resize(align4(out.len()), 0);
+        out
+    }
+
+    fn genl_dump_msg(flags: u16, seq: u32, attrs: &[u8]) -> Vec<u8> {
+        let mut body = vec![WG_CMD_GET_DEVICE, WG_GENL_VERSION, 0, 0];
+        body.extend_from_slice(attrs);
+        nlmsg(37, flags, seq, &body)
     }
 
     #[test]
-    fn parses_ipv4_ipv6_endpoints_and_handshakes_while_ignoring_secrets() {
-        // Peer 1: IPv4 endpoint + non-zero handshake + private/preshared noise.
+    fn parses_genl_family_id_and_rejects_malformed_attrs() {
+        let mut attrs = Vec::new();
+        append_nla(&mut attrs, CTRL_ATTR_FAMILY_NAME, WG_GENL_NAME);
+        append_nla(&mut attrs, CTRL_ATTR_FAMILY_ID, &37u16.to_ne_bytes());
+        assert_eq!(parse_genl_family_id(&attrs).unwrap(), Some(37));
+        assert_eq!(parse_genl_family_id(&[]).unwrap(), None);
+        assert!(parse_genl_family_id(&[0xff, 0xff, 0x01, 0x00]).is_err());
+    }
+
+    #[test]
+    fn parses_ipv4_ipv6_endpoints_handshakes_and_merges_continuation_fragments() {
+        let key1 = [0x11u8; 32];
+        let key2 = [0x22u8; 32];
+
+        // Frame 1: Peer 1 (IPv4 + handshake + secret noise) + Peer 2 (IPv6 + zero handshake).
         let mut peer1 = Vec::new();
+        append_nla(&mut peer1, WGPEER_A_PUBLIC_KEY, &key1);
         append_nla(&mut peer1, 2 /* WGPEER_A_PRESHARED_KEY */, &[0xAA; 32]);
         let mut ts = Vec::new();
         ts.extend_from_slice(&1_798_681_234i64.to_ne_bytes());
@@ -426,8 +618,8 @@ mod tests {
         sa4[4..8].copy_from_slice(&[203, 0, 113, 42]);
         append_nla(&mut peer1, WGPEER_A_ENDPOINT, &sa4);
 
-        // Peer 2: IPv6 endpoint + zero handshake.
         let mut peer2 = Vec::new();
+        append_nla(&mut peer2, WGPEER_A_PUBLIC_KEY, &key2);
         append_nla(&mut peer2, WGPEER_A_LAST_HANDSHAKE_TIME, &[0u8; 16]);
         let mut sa6 = [0u8; 28];
         sa6[0..2].copy_from_slice(&(libc::AF_INET6 as u16).to_ne_bytes());
@@ -439,17 +631,49 @@ mod tests {
         peers_list.extend(pack_nested(0, &peer1));
         peers_list.extend(pack_nested(1, &peer2));
 
-        let mut device = Vec::new();
+        let mut device1 = Vec::new();
         append_nla(
-            &mut device,
+            &mut device1,
             3, /* WGDEVICE_A_PRIVATE_KEY */
             &[0xBB; 32],
         );
-        append_nla(&mut device, WGDEVICE_A_IFNAME, b"wg-sw\0");
-        device.extend(pack_nested(WGDEVICE_A_PEERS, &peers_list));
+        append_nla(&mut device1, WGDEVICE_A_IFNAME, b"wg-sw\0");
+        device1.extend(pack_nested(WGDEVICE_A_PEERS, &peers_list));
 
-        let parsed = parse_wg_device_peers(&device);
-        assert_eq!(parsed.len(), 2);
+        // Frame 2: Continuation fragment for peer 1 carrying ONLY pubkey + allowedips.
+        let mut peer1_cont = Vec::new();
+        append_nla(&mut peer1_cont, WGPEER_A_PUBLIC_KEY, &key1);
+        append_nla(&mut peer1_cont, 9 /* WGPEER_A_ALLOWEDIPS */, &[]);
+        let mut device2 = Vec::new();
+        device2.extend(pack_nested(WGDEVICE_A_PEERS, &pack_nested(0, &peer1_cont)));
+
+        let mut acc = DumpAccumulator::default();
+        assert_eq!(
+            acc.process_frame(&genl_dump_msg(libc::NLM_F_MULTI as u16, 2, &device1), 2)
+                .unwrap(),
+            DumpFrameOutcome::Continue
+        );
+        assert_eq!(
+            acc.process_frame(&genl_dump_msg(libc::NLM_F_MULTI as u16, 2, &device2), 2)
+                .unwrap(),
+            DumpFrameOutcome::Continue
+        );
+        assert_eq!(
+            acc.process_frame(
+                &nlmsg(
+                    libc::NLMSG_DONE as u16,
+                    libc::NLM_F_MULTI as u16,
+                    2,
+                    &0i32.to_ne_bytes()
+                ),
+                2
+            )
+            .unwrap(),
+            DumpFrameOutcome::Done
+        );
+
+        let parsed = acc.finish();
+        assert_eq!(parsed.len(), 2, "continuation must not duplicate peer");
         assert_eq!(parsed[0].last_handshake_sec, 1_798_681_234);
         assert_eq!(
             parsed[0].current_endpoint,
@@ -463,9 +687,51 @@ mod tests {
     }
 
     #[test]
-    fn truncated_or_corrupt_netlink_attributes_never_panic() {
-        assert!(parse_wg_device_peers(&[0xff, 0xff, 0x08, 0x00]).is_empty());
-        assert!(parse_wg_device_peers(&[0x00, 0x00, 0x08, 0x00]).is_empty());
+    fn rejects_failed_done_interrupted_dump_unexpected_ack_and_malformed_attrs() {
+        // 1. NLMSG_DONE(-EIO) fails.
+        let mut acc = DumpAccumulator::default();
+        let done_err = nlmsg(
+            libc::NLMSG_DONE as u16,
+            libc::NLM_F_MULTI as u16,
+            2,
+            &(-libc::EIO).to_ne_bytes(),
+        );
+        assert!(acc.process_frame(&done_err, 2).is_err());
+
+        // 2. Data followed by NLMSG_DONE(-EIO) fails and discards partial data.
+        let mut acc = DumpAccumulator::default();
+        let mut valid_dev = Vec::new();
+        append_nla(&mut valid_dev, WGDEVICE_A_IFNAME, b"wg-sw\0");
+        let mut combined = genl_dump_msg(libc::NLM_F_MULTI as u16, 2, &valid_dev);
+        combined.extend_from_slice(&done_err);
+        assert!(acc.process_frame(&combined, 2).is_err());
+
+        // 3. NLM_F_DUMP_INTR on data or completion fails.
+        let mut acc = DumpAccumulator::default();
+        let intr_data = genl_dump_msg(
+            (libc::NLM_F_MULTI | libc::NLM_F_DUMP_INTR) as u16,
+            2,
+            &valid_dev,
+        );
+        assert!(acc.process_frame(&intr_data, 2).is_err());
+        let mut acc = DumpAccumulator::default();
+        let intr_done = nlmsg(
+            libc::NLMSG_DONE as u16,
+            (libc::NLM_F_MULTI | libc::NLM_F_DUMP_INTR) as u16,
+            2,
+            &0i32.to_ne_bytes(),
+        );
+        assert!(acc.process_frame(&intr_done, 2).is_err());
+
+        // 4. Unexpected NLMSG_ERROR(0) ACK during dump fails instead of returning empty.
+        let mut acc = DumpAccumulator::default();
+        let ack = nlmsg(libc::NLMSG_ERROR as u16, 0, 2, &0i32.to_ne_bytes());
+        assert!(acc.process_frame(&ack, 2).is_err());
+
+        // 5. Malformed nested attributes fail instead of silently producing zero handshakes.
+        let mut acc = DumpAccumulator::default();
+        assert!(acc.merge_device_attrs(&[0xff, 0xff, 0x08, 0x00]).is_err());
+        assert!(acc.merge_device_attrs(&[0x00, 0x00, 0x08, 0x00]).is_err());
         assert_eq!(parse_sockaddr(&[0x02, 0x00, 0x00]), None);
     }
 }

@@ -188,22 +188,21 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const WG_REFRESH_DEADLINE: Duration = Duration::from_secs(10);
 static DNS_RESOLVE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Re-resolves the configured WireGuard endpoint hostname (with a bounded
-/// timeout) and reactivates `spacewars-wg` through NetworkManager so kernel
-/// WireGuard picks up rotated DDNS IPs or a fresh UDP NAT mapping (#1281).
+/// Resolves the configured WireGuard endpoint hostname with a bounded 3 s timeout.
+pub fn resolve_wireguard_endpoint(endpoint: &str) -> Option<Vec<SocketAddr>> {
+    resolve_endpoint_bounded(endpoint, DNS_TIMEOUT)
+}
+
+/// Reactivates `spacewars-wg` through NetworkManager after endpoint DNS has
+/// already resolved so kernel WireGuard picks up rotated DDNS IPs or a fresh
+/// UDP NAT mapping (#1281).
 pub fn refresh_wireguard(
     expected: &Observation,
     action: &RecoveryAction,
+    resolved: &[SocketAddr],
 ) -> Result<WireGuardRefresh> {
-    let resolved = match action.configured_endpoint.as_deref() {
-        Some(endpoint) => match resolve_endpoint_bounded(endpoint, DNS_TIMEOUT) {
-            Some(addrs) if !addrs.is_empty() => Some(addrs),
-            _ => return Ok(WireGuardRefresh::DnsUnavailable),
-        },
-        None => None,
-    };
     let submitted = Cell::new(false);
-    let deactivated = Cell::new(false);
+    let deactivation_dispatched = Cell::new(false);
     let result = futures_lite::future::block_on(bounded(WG_REFRESH_DEADLINE, async {
         let connection = zbus::connection::Builder::system()
             .map_err(bus_error)?
@@ -216,13 +215,13 @@ pub fn refresh_wireguard(
             0,
             expected,
             action,
-            resolved.as_deref(),
+            resolved,
             &submitted,
-            &deactivated,
+            &deactivation_dispatched,
         )
         .await
     }));
-    complete_wireguard_refresh(result, submitted.get(), deactivated.get())
+    complete_wireguard_refresh(result, submitted.get(), deactivation_dispatched.get())
 }
 
 #[cfg(test)]
@@ -231,10 +230,10 @@ pub(crate) async fn refresh_wireguard_with(
     uid: u32,
     expected: &Observation,
     action: &RecoveryAction,
-    resolved: Option<&[SocketAddr]>,
+    resolved: &[SocketAddr],
 ) -> Result<WireGuardRefresh> {
     let submitted = Cell::new(false);
-    let deactivated = Cell::new(false);
+    let deactivation_dispatched = Cell::new(false);
     let result = refresh_wireguard_attempt(
         connection,
         uid,
@@ -242,19 +241,19 @@ pub(crate) async fn refresh_wireguard_with(
         action,
         resolved,
         &submitted,
-        &deactivated,
+        &deactivation_dispatched,
     )
     .await;
-    complete_wireguard_refresh(result, submitted.get(), deactivated.get())
+    complete_wireguard_refresh(result, submitted.get(), deactivation_dispatched.get())
 }
 
 fn complete_wireguard_refresh(
     result: Result<WireGuardRefresh>,
     submitted: bool,
-    deactivated: bool,
+    deactivation_dispatched: bool,
 ) -> Result<WireGuardRefresh> {
     match result {
-        Err(_) if deactivated => Ok(WireGuardRefresh::DeactivatedThenFailed),
+        Err(_) if deactivation_dispatched => Ok(WireGuardRefresh::DeactivatedThenFailed),
         Err(_) if !submitted => Ok(WireGuardRefresh::NotSubmitted),
         result => result,
     }
@@ -307,9 +306,9 @@ async fn refresh_wireguard_attempt(
     uid: u32,
     expected: &Observation,
     action: &RecoveryAction,
-    resolved: Option<&[SocketAddr]>,
+    resolved: &[SocketAddr],
     submitted: &Cell<bool>,
-    deactivated: &Cell<bool>,
+    deactivation_dispatched: &Cell<bool>,
 ) -> Result<WireGuardRefresh> {
     let actual = connection_observation(connection, uid).await?;
     if actual != *expected
@@ -320,11 +319,15 @@ async fn refresh_wireguard_attempt(
     {
         return Ok(WireGuardRefresh::NotSubmitted);
     }
-    // Re-verify the profile is still the saved, never-default `spacewars-wg`.
-    if network_observation::wireguard_profile(connection, &actual.bus_owner, &action.profile_path)
-        .await
-        .is_none()
-    {
+    // Re-verify the exact profile path and UUID still belong to the eligible
+    // saved, never-default IPv4 / IPv6-disabled `spacewars-wg` profile.
+    let Some(info) =
+        network_observation::wireguard_profile(connection, &actual.bus_owner, &action.profile.path)
+            .await
+    else {
+        return Ok(WireGuardRefresh::NotSubmitted);
+    };
+    if info.identity != action.profile {
         return Ok(WireGuardRefresh::NotSubmitted);
     }
 
@@ -335,10 +338,10 @@ async fn refresh_wireguard_attempt(
     if let Some(active_path) = action.active_connection.as_deref() {
         let active_obj = ObjectPath::try_from(active_path).map_err(bus_error)?;
         submitted.set(true);
+        deactivation_dispatched.set(true);
         let deactivate: zbus::Result<()> = proxy.call("DeactivateConnection", &(active_obj,)).await;
         match deactivate {
             Ok(()) => {
-                deactivated.set(true);
                 wait_for_deactivation(connection, &actual.bus_owner, active_path).await;
             }
             Err(zbus::Error::MethodError(name, _, _))
@@ -346,12 +349,15 @@ async fn refresh_wireguard_attempt(
             {
                 // Already deactivated; continue straight to ActivateConnection.
             }
-            Err(zbus::Error::MethodError(..)) => return Ok(WireGuardRefresh::Rejected),
+            Err(zbus::Error::MethodError(..)) => {
+                deactivation_dispatched.set(false);
+                return Ok(WireGuardRefresh::Rejected);
+            }
             Err(error) => return Err(bus_error(error)),
         }
     }
 
-    let profile_obj = ObjectPath::try_from(action.profile_path.as_str()).map_err(bus_error)?;
+    let profile_obj = ObjectPath::try_from(action.profile.path.as_str()).map_err(bus_error)?;
     let root_obj = ObjectPath::from_static_str_unchecked("/");
     submitted.set(true);
     let activate: zbus::Result<OwnedObjectPath> = proxy
@@ -362,9 +368,9 @@ async fn refresh_wireguard_attempt(
         .await;
     match activate {
         Ok(_) => {
-            let resolved_first = resolved.and_then(|addrs| addrs.first().copied());
-            let endpoint_changed = match (action.current_endpoint, resolved) {
-                (Some(current), Some(addrs)) if !addrs.is_empty() => !addrs.contains(&current),
+            let resolved_first = resolved.first().copied();
+            let endpoint_changed = match action.current_endpoint {
+                Some(current) if !resolved.is_empty() => !resolved.contains(&current),
                 _ => false,
             };
             Ok(WireGuardRefresh::Refreshed {
@@ -373,7 +379,7 @@ async fn refresh_wireguard_attempt(
             })
         }
         Err(zbus::Error::MethodError(..)) => {
-            if deactivated.get() {
+            if deactivation_dispatched.get() {
                 Ok(WireGuardRefresh::DeactivatedThenFailed)
             } else {
                 Ok(WireGuardRefresh::Rejected)

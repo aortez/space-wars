@@ -1,7 +1,8 @@
 use super::*;
 use crate::network_reconnect::{ACTIVATED, Candidate, DISCONNECTED};
 use crate::network_wireguard::{
-    RecoveryAction, RecoveryReason, WireGuardPeer, WireGuardRefresh, WireGuardStatus,
+    ProfileIdentity, RecoveryAction, RecoveryReason, WireGuardBackend, WireGuardPeer,
+    WireGuardProbe, WireGuardRefresh, WireGuardRunner, WireGuardStatus,
 };
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, mpsc};
@@ -45,7 +46,8 @@ struct World {
     activation: WriteResult,
     /// Each activation's time in seconds and profile number.
     activations: Vec<(u64, String)>,
-    wireguard: Option<WireGuardStatus>,
+    wg_probe: WireGuardProbe,
+    wg_resolved: Option<Vec<SocketAddr>>,
     wg_refresh: WireGuardRefresh,
     wg_refreshes: Vec<(u64, RecoveryReason, Option<String>)>,
 }
@@ -107,7 +109,11 @@ impl Fake {
             wifi: None,
             activation: WriteResult::Returned,
             activations: Vec::new(),
-            wireguard: None,
+            wg_probe: WireGuardProbe::Absent,
+            wg_resolved: Some(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(203, 0, 113, 99)),
+                51820,
+            )]),
             wg_refresh: WireGuardRefresh::Refreshed {
                 resolved: Some(SocketAddr::new(
                     IpAddr::V4(Ipv4Addr::new(203, 0, 113, 99)),
@@ -238,15 +244,27 @@ impl Backend for Fake {
         world.activations.push((seconds, number));
         Ok(world.activation)
     }
-    fn wireguard(&mut self) -> Result<Option<WireGuardStatus>> {
-        Ok(self.0.lock().unwrap().wireguard.clone())
+}
+
+struct FakeWireGuard(Fake);
+
+impl WireGuardBackend for FakeWireGuard {
+    fn clock(&mut self) -> Result<Clock> {
+        Ok(self.0.0.lock().unwrap().clock.clone())
     }
-    fn refresh_wireguard(
+    fn observe(&mut self) -> Result<WireGuardProbe> {
+        Ok(self.0.0.lock().unwrap().wg_probe.clone())
+    }
+    fn resolve(&mut self, _endpoint: &str) -> Option<Vec<SocketAddr>> {
+        self.0.0.lock().unwrap().wg_resolved.clone()
+    }
+    fn refresh(
         &mut self,
         expected: &Observation,
         action: &RecoveryAction,
+        _resolved: &[SocketAddr],
     ) -> Result<WireGuardRefresh> {
-        let mut world = self.0.lock().unwrap();
+        let mut world = self.0.0.lock().unwrap();
         assert_eq!(*expected, world.radio);
         let seconds = world.clock.ms / 1000;
         world
@@ -1758,21 +1776,35 @@ fn durable_failures_revoke_fast_admission_until_the_owner_is_reopened() {
     }
 }
 
-fn run_wg(controller: &mut Controller<Fake>, fake: &Fake, seconds: std::ops::RangeInclusive<u64>) {
+fn run_wg(
+    controller: &mut Controller<Fake>,
+    runner: &mut WireGuardRunner<FakeWireGuard>,
+    ineligible_seq: &mut u64,
+    fake: &Fake,
+    seconds: std::ops::RangeInclusive<u64>,
+) {
     for second in seconds.step_by(2) {
         fake.edit(|w| w.clock.ms = second * 1000);
         let status = controller.tick().unwrap();
         controller.reconnect_wifi(&status).unwrap();
-        controller.recover_wireguard(&status).unwrap();
+        if !may_recover_wireguard(&status) {
+            *ineligible_seq += 1;
+        }
+        runner
+            .step(&status, *ineligible_seq, || status.actual.clone())
+            .unwrap();
     }
 }
 
-fn sample_wg(last_handshake_sec: u64, wall_clock_sec: Option<u64>) -> WireGuardStatus {
+fn sample_wg(last_handshake_sec: u64) -> WireGuardStatus {
     WireGuardStatus {
-        profile_path: "/org/freedesktop/NetworkManager/Settings/2".into(),
+        profile: ProfileIdentity {
+            path: "/org/freedesktop/NetworkManager/Settings/2".into(),
+            uuid: "20000000-0000-4000-8000-000000000000".into(),
+        },
         active_connection: Some("/org/freedesktop/NetworkManager/ActiveConnection/1".into()),
         activating: false,
-        configured_endpoint: Some("wg.example.invalid:51820".into()),
+        configured_endpoint: "wg.example.invalid:51820".into(),
         peers: vec![WireGuardPeer {
             last_handshake_sec,
             current_endpoint: Some(SocketAddr::new(
@@ -1780,7 +1812,6 @@ fn sample_wg(last_handshake_sec: u64, wall_clock_sec: Option<u64>) -> WireGuardS
                 51820,
             )),
         }],
-        wall_clock_sec,
     }
 }
 
@@ -1789,11 +1820,13 @@ fn wireguard_stale_handshake_recovers_with_backoff_and_leaves_wifi_untouched() {
     let temp = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    let mut runner = WireGuardRunner::new(FakeWireGuard(fake.clone()));
+    let mut seq = 0;
     let base_wall = 1_798_680_000u64;
-    fake.edit(|w| w.wireguard = Some(sample_wg(base_wall, Some(base_wall))));
+    fake.edit(|w| w.wg_probe = WireGuardProbe::Present(sample_wg(base_wall)));
 
     // Stale handshake triggers at 300s, then backs off 120s, 240s, 480s.
-    run_wg(&mut controller, &fake, 0..=1200);
+    run_wg(&mut controller, &mut runner, &mut seq, &fake, 0..=1200);
     let times: Vec<_> = fake
         .wg_refreshes()
         .into_iter()
@@ -1815,8 +1848,8 @@ fn wireguard_stale_handshake_recovers_with_backoff_and_leaves_wifi_untouched() {
     );
 
     // Once a new handshake completes, recovery resets and stops firing.
-    fake.edit(|w| w.wireguard = Some(sample_wg(base_wall + 1180, Some(base_wall + 1200))));
-    run_wg(&mut controller, &fake, 1202..=1460);
+    fake.edit(|w| w.wg_probe = WireGuardProbe::Present(sample_wg(base_wall + 1180)));
+    run_wg(&mut controller, &mut runner, &mut seq, &fake, 1202..=1460);
     assert_eq!(fake.wg_refreshes().len(), 4);
 }
 
@@ -1826,7 +1859,9 @@ fn wireguard_recovery_waits_for_setup_offline_link_and_checkpoints() {
         let temp = tempfile::tempdir().unwrap();
         let fake = Fake::new();
         let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
-        fake.edit(|w| w.wireguard = Some(sample_wg(0, None)));
+        let mut runner = WireGuardRunner::new(FakeWireGuard(fake.clone()));
+        let mut seq = 0;
+        fake.edit(|w| w.wg_probe = WireGuardProbe::Present(sample_wg(0)));
         match case {
             "setup" => {
                 controller
@@ -1845,13 +1880,12 @@ fn wireguard_recovery_waits_for_setup_offline_link_and_checkpoints() {
             _ => unreachable!(),
         }
         let start = fake.0.lock().unwrap().clock.ms / 1000;
-        // For "setup", hold expires at 120s; check inside the hold + first 290s after.
         let end = if case == "setup" {
             start + 410
         } else {
             start + 600
         };
-        run_wg(&mut controller, &fake, start..=end);
+        run_wg(&mut controller, &mut runner, &mut seq, &fake, start..=end);
         assert!(fake.wg_refreshes().is_empty(), "{case}");
     }
 
@@ -1859,11 +1893,13 @@ fn wireguard_recovery_waits_for_setup_offline_link_and_checkpoints() {
     let temp = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    let mut runner = WireGuardRunner::new(FakeWireGuard(fake.clone()));
+    let mut seq = 0;
     controller
         .admit(&token(), caller(), HoldKind::Setup)
         .unwrap();
-    fake.edit(|w| w.wireguard = Some(sample_wg(0, None)));
-    run_wg(&mut controller, &fake, 0..=450);
+    fake.edit(|w| w.wg_probe = WireGuardProbe::Present(sample_wg(0)));
+    run_wg(&mut controller, &mut runner, &mut seq, &fake, 0..=450);
     assert_eq!(
         fake.wg_refreshes()
             .into_iter()
@@ -1874,43 +1910,63 @@ fn wireguard_recovery_waits_for_setup_offline_link_and_checkpoints() {
 }
 
 #[test]
-fn wireguard_dns_unavailable_backs_off_and_deactivated_failure_reactivates() {
+fn wireguard_failed_reactivation_survives_dns_outage_and_unavailable_probe_keeps_backoff() {
     let temp = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    let mut runner = WireGuardRunner::new(FakeWireGuard(fake.clone()));
+    let mut seq = 0;
     fake.edit(|w| {
-        w.wireguard = Some(sample_wg(0, None));
-        w.wg_refresh = WireGuardRefresh::NotSubmitted;
+        w.wg_probe = WireGuardProbe::Present(sample_wg(0));
+        w.wg_refresh = WireGuardRefresh::DeactivatedThenFailed;
     });
-    // NotSubmitted retries at the very next 30s check without backing off.
-    run_wg(&mut controller, &fake, 0..=300);
+
+    // At 300s: deactivation succeeds, activation fails -> pending reactivation set.
+    run_wg(&mut controller, &mut runner, &mut seq, &fake, 0..=300);
     assert_eq!(fake.wg_refreshes().len(), 1);
-    fake.edit(|w| w.wg_refresh = WireGuardRefresh::DnsUnavailable);
-    run_wg(&mut controller, &fake, 302..=340);
-    assert_eq!(fake.wg_refreshes().len(), 2);
-    assert_eq!(fake.wg_refreshes()[1].0, 330);
 
-    // DnsUnavailable backs off 120s -> next attempt at 450s, which simulates DeactivatedThenFailed.
-    fake.edit(|w| w.wg_refresh = WireGuardRefresh::DeactivatedThenFailed);
-    run_wg(&mut controller, &fake, 342..=460);
-    assert_eq!(fake.wg_refreshes().len(), 3);
-    assert_eq!(fake.wg_refreshes()[2].0, 450);
-
-    // Even though active_connection is now None, next backoff (450 + 240 = 690s)
-    // reactivates the profile instead of leaving it stranded down.
+    // Profile is now inactive and DNS fails at 420s -> must NOT lose obligation!
     fake.edit(|w| {
-        let wg = w.wireguard.as_mut().unwrap();
-        wg.active_connection = None;
-        wg.peers.clear();
+        let mut inactive = sample_wg(0);
+        inactive.active_connection = None;
+        inactive.peers.clear();
+        w.wg_probe = WireGuardProbe::Present(inactive);
+        w.wg_resolved = None;
+    });
+    run_wg(&mut controller, &mut runner, &mut seq, &fake, 302..=450);
+    assert_eq!(fake.wg_refreshes().len(), 1, "DNS outage skips NM refresh");
+    assert!(
+        runner.recovery().pending_reactivation().is_some(),
+        "DNS outage must retain reactivation obligation"
+    );
+
+    // Transient unavailable observation at 480s keeps both backoff and obligation.
+    fake.edit(|w| w.wg_probe = WireGuardProbe::Unavailable);
+    run_wg(&mut controller, &mut runner, &mut seq, &fake, 452..=480);
+    assert_eq!(runner.recovery().attempts(), 2);
+
+    // DNS recovers before 660s (420 + 240) -> ReactivateMissing executes cleanly!
+    fake.edit(|w| {
+        let mut inactive = sample_wg(0);
+        inactive.active_connection = None;
+        inactive.peers.clear();
+        w.wg_probe = WireGuardProbe::Present(inactive);
+        w.wg_resolved = Some(vec![SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 99)),
+            51820,
+        )]);
         w.wg_refresh = WireGuardRefresh::Refreshed {
-            resolved: None,
-            endpoint_changed: false,
+            resolved: Some(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(203, 0, 113, 99)),
+                51820,
+            )),
+            endpoint_changed: true,
         };
     });
-    run_wg(&mut controller, &fake, 462..=700);
-    assert_eq!(fake.wg_refreshes().len(), 4);
+    run_wg(&mut controller, &mut runner, &mut seq, &fake, 482..=690);
+    assert_eq!(fake.wg_refreshes().len(), 2);
     assert_eq!(
-        fake.wg_refreshes()[3],
-        (690, RecoveryReason::ReactivateMissing, None)
+        fake.wg_refreshes()[1],
+        (660, RecoveryReason::ReactivateMissing, None)
     );
 }

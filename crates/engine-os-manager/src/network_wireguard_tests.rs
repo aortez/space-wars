@@ -11,12 +11,19 @@ fn at(seconds: u64) -> Clock {
     }
 }
 
-fn active_wg(last_handshake_sec: u64, wall_clock_sec: Option<u64>) -> WireGuardStatus {
+fn profile(num: u32) -> ProfileIdentity {
+    ProfileIdentity {
+        path: format!("/org/freedesktop/NetworkManager/Settings/{num}"),
+        uuid: format!("{num}0000000-0000-4000-8000-000000000000"),
+    }
+}
+
+fn active_wg(last_handshake_sec: u64) -> WireGuardStatus {
     WireGuardStatus {
-        profile_path: "/org/freedesktop/NetworkManager/Settings/7".into(),
+        profile: profile(7),
         active_connection: Some("/org/freedesktop/NetworkManager/ActiveConnection/9".into()),
         activating: false,
-        configured_endpoint: Some("wg.example.invalid:51820".into()),
+        configured_endpoint: "wg.example.invalid:51820".into(),
         peers: vec![WireGuardPeer {
             last_handshake_sec,
             current_endpoint: Some(SocketAddr::new(
@@ -24,21 +31,25 @@ fn active_wg(last_handshake_sec: u64, wall_clock_sec: Option<u64>) -> WireGuardS
                 51820,
             )),
         }],
-        wall_clock_sec,
     }
 }
 
 fn step(
     recovery: &mut WireGuardRecovery,
     seconds: u64,
-    status: Option<&WireGuardStatus>,
+    probe: &WireGuardProbe,
 ) -> Option<RecoveryReason> {
     let clock = at(seconds);
+    recovery.observe_link(&clock, true, 0);
     if !recovery.check(&clock) {
         return None;
     }
-    let action = recovery.due(&clock, status)?;
-    recovery.attempted(&clock, false);
+    let action = recovery.due(&clock, probe)?;
+    let outcome = Ok(WireGuardRefresh::Refreshed {
+        resolved: None,
+        endpoint_changed: false,
+    });
+    recovery.attempted(&clock, &action, &outcome);
     Some(action.reason)
 }
 
@@ -47,11 +58,10 @@ fn healthy_rekeying_tunnel_never_triggers_recovery() {
     let mut recovery = WireGuardRecovery::default();
     let base_wall = 1_798_680_000u64;
     for seconds in (0..=1800).step_by(30) {
-        // WireGuard rekeys every 120 seconds with persistent-keepalive=25.
         let latest = base_wall + (seconds / 120) * 120;
-        let status = active_wg(latest, Some(base_wall + seconds));
+        let probe = WireGuardProbe::Present(active_wg(latest));
         assert_eq!(
-            step(&mut recovery, seconds, Some(&status)),
+            step(&mut recovery, seconds, &probe),
             None,
             "healthy rekeying tunnel must stay untouched at t={seconds}s"
         );
@@ -63,26 +73,15 @@ fn healthy_rekeying_tunnel_never_triggers_recovery() {
 fn stale_handshake_recovers_after_five_minutes_with_bounded_exponential_backoff() {
     let mut recovery = WireGuardRecovery::default();
     let base_wall = 1_798_680_000u64;
-    // Initial fresh handshake at t=0.
-    assert_eq!(
-        step(
-            &mut recovery,
-            0,
-            Some(&active_wg(base_wall, Some(base_wall)))
-        ),
-        None
-    );
+    let stale = WireGuardProbe::Present(active_wg(base_wall));
+    assert_eq!(step(&mut recovery, 0, &stale), None);
 
-    // Hub IP changes at t=30s; handshake stops advancing while tunnel stays active.
     let mut attempts = Vec::new();
     for seconds in (30..=5000).step_by(30) {
-        let status = active_wg(base_wall, Some(base_wall + seconds));
-        if let Some(reason) = step(&mut recovery, seconds, Some(&status)) {
+        if let Some(reason) = step(&mut recovery, seconds, &stale) {
             attempts.push((seconds, reason));
         }
     }
-    // 300s stale threshold -> +120s (420) -> +240s (660) -> +480s (1140) -> +960s (2100)
-    // -> +1800s cap (3900).
     assert_eq!(
         attempts,
         vec![
@@ -97,115 +96,161 @@ fn stale_handshake_recovers_after_five_minutes_with_bounded_exponential_backoff(
     assert_eq!(recovery.attempts(), 6);
 
     // Once a new handshake completes, attempts and backoff reset cleanly.
-    let healed = active_wg(base_wall + 5000, Some(base_wall + 5010));
-    assert_eq!(step(&mut recovery, 5010, Some(&healed)), None);
+    let healed = WireGuardProbe::Present(active_wg(base_wall + 5000));
+    assert_eq!(step(&mut recovery, 5010, &healed), None);
     assert_eq!(recovery.attempts(), 0);
 }
 
 #[test]
-fn never_handshaked_tunnel_recovers_after_five_minutes_and_resets_when_handshake_arrives() {
+fn first_sample_is_purely_monotonic_and_immune_to_prior_ntp_clock_jumps() {
     let mut recovery = WireGuardRecovery::default();
-    let never = active_wg(0, Some(1_798_680_000));
-    let mut attempts = Vec::new();
-    for seconds in (0..=1200).step_by(30) {
-        if let Some(reason) = step(&mut recovery, seconds, Some(&never)) {
-            attempts.push((seconds, reason));
-        }
-    }
+    // Even at 900s uptime with an old wall-clock handshake timestamp (e.g., after
+    // a 1-hour forward NTP jump before the first observation), the first sample
+    // starts a clean 5-minute monotonic grace rather than firing immediately.
+    let old_handshake = WireGuardProbe::Present(active_wg(1_700_000_000));
+    assert_eq!(step(&mut recovery, 900, &old_handshake), None);
+    assert_eq!(step(&mut recovery, 1170, &old_handshake), None);
     assert_eq!(
-        attempts,
-        vec![
-            (300, RecoveryReason::NeverHandshaked),
-            (420, RecoveryReason::NeverHandshaked),
-            (660, RecoveryReason::NeverHandshaked),
-            (1140, RecoveryReason::NeverHandshaked),
-        ]
-    );
-
-    // Even if wall clock is skewed/unsynced, moving from 0 -> non-zero resets backoff.
-    let healed_skewed = active_wg(1_798_685_000, Some(1_700_000_000));
-    assert_eq!(step(&mut recovery, 1230, Some(&healed_skewed)), None);
-    assert_eq!(recovery.attempts(), 0);
-}
-
-#[test]
-fn ntp_clock_jump_does_not_cause_false_positive_recovery() {
-    let mut recovery = WireGuardRecovery::default();
-    let base_wall = 1_798_680_000u64;
-    assert_eq!(
-        step(
-            &mut recovery,
-            0,
-            Some(&active_wg(base_wall, Some(base_wall)))
-        ),
-        None
-    );
-    // Wall clock jumps forward by 1 hour at t=60s (e.g. NTP sync after boot);
-    // monotonic age since handshake observation is only 60s, so no false recovery.
-    let jumped = active_wg(base_wall, Some(base_wall + 3600));
-    assert_eq!(step(&mut recovery, 60, Some(&jumped)), None);
-    assert_eq!(step(&mut recovery, 270, Some(&jumped)), None);
-    // Once monotonic 300s passes without a new handshake, it recovers.
-    assert_eq!(
-        step(&mut recovery, 300, Some(&jumped)),
+        step(&mut recovery, 1200, &old_handshake),
         Some(RecoveryReason::HandshakeStale)
     );
 }
 
 #[test]
-fn deactivated_recovery_failure_reactivates_missing_connection_on_next_backoff() {
+fn brief_link_drop_between_sampling_intervals_restarts_monotonic_grace() {
     let mut recovery = WireGuardRecovery::default();
-    let never = active_wg(0, None);
-    assert_eq!(recovery.due(&at(0), Some(&never)), None);
-    let action = recovery
-        .due(&at(300), Some(&never))
-        .expect("stale recovery due");
-    assert_eq!(action.reason, RecoveryReason::NeverHandshaked);
-    recovery.attempted(&at(300), true);
+    let never = WireGuardProbe::Present(active_wg(0));
+    assert_eq!(step(&mut recovery, 0, &never), None);
+    assert_eq!(step(&mut recovery, 270, &never), None);
 
-    let mut inactive = active_wg(0, None);
-    inactive.active_connection = None;
-    inactive.peers.clear();
-    // Respects backoff before reactivating.
-    assert_eq!(recovery.due(&at(390), Some(&inactive)), None);
-    let reactivate = recovery
-        .due(&at(420), Some(&inactive))
-        .expect("must reactivate profile left inactive after failed refresh");
-    assert_eq!(reactivate.reason, RecoveryReason::ReactivateMissing);
-    assert_eq!(reactivate.active_connection, None);
-
-    // Manually inactive profile without prior failed recovery is left alone.
-    let mut fresh = WireGuardRecovery::default();
-    assert_eq!(fresh.due(&at(600), Some(&inactive)), None);
+    // Wi-Fi disconnects at t=272s and reconnects at t=298s (between the 270s
+    // and 300s sampling ticks); ineligible_seq increments on the drop.
+    recovery.observe_link(&at(272), false, 1);
+    recovery.observe_link(&at(298), true, 1);
+    assert!(recovery.check(&at(300)));
+    assert_eq!(
+        recovery.due(&at(300), &never),
+        None,
+        "reconnection at 298s must start a fresh 300s grace window"
+    );
+    assert_eq!(recovery.due(&at(570), &never), None);
+    assert_eq!(
+        recovery.due(&at(600), &never).map(|a| a.reason),
+        Some(RecoveryReason::NeverHandshaked)
+    );
 }
 
 #[test]
-fn link_drop_or_new_boot_resets_stale_timer_and_backoff() {
+fn transient_unavailable_observation_preserves_established_backoff() {
     let mut recovery = WireGuardRecovery::default();
-    let never = active_wg(0, None);
-    assert_eq!(step(&mut recovery, 0, Some(&never)), None);
+    let never = WireGuardProbe::Present(active_wg(0));
+    for seconds in (0..=2100).step_by(30) {
+        let _ = step(&mut recovery, seconds, &never);
+    }
+    // 300, 420, 660, 1140, 2100 -> 5 attempts, next backoff at 2100 + 1800 = 3900.
+    assert_eq!(recovery.attempts(), 5);
+
+    // A single unavailable observation at t=2130s must NOT reset the 30-min backoff.
     assert_eq!(
-        step(&mut recovery, 300, Some(&never)),
+        step(&mut recovery, 2130, &WireGuardProbe::Unavailable),
+        None
+    );
+    assert_eq!(recovery.attempts(), 5);
+
+    for seconds in (2160..=3870).step_by(30) {
+        assert_eq!(
+            step(&mut recovery, seconds, &never),
+            None,
+            "backoff must remain intact until 3900s (failed at {seconds}s)"
+        );
+    }
+    assert_eq!(
+        step(&mut recovery, 3900, &never),
+        Some(RecoveryReason::NeverHandshaked)
+    );
+}
+
+#[test]
+fn failed_reactivation_retains_obligation_across_dns_and_async_failures_until_activated_or_replaced()
+ {
+    let mut recovery = WireGuardRecovery::default();
+    let never = WireGuardProbe::Present(active_wg(0));
+    assert_eq!(recovery.due(&at(0), &never), None);
+    let action = recovery.due(&at(300), &never).expect("stale recovery due");
+    recovery.attempted(
+        &at(300),
+        &action,
+        &Ok(WireGuardRefresh::DeactivatedThenFailed),
+    );
+    assert_eq!(recovery.pending_reactivation(), Some(&profile(7)));
+
+    let mut inactive = active_wg(0);
+    inactive.active_connection = None;
+    inactive.peers.clear();
+    let inactive_probe = WireGuardProbe::Present(inactive.clone());
+
+    // At 420s, ReactivateMissing hits DnsUnavailable -> obligation MUST remain!
+    let retry1 = recovery
+        .due(&at(420), &inactive_probe)
+        .expect("first missing reactivation due");
+    assert_eq!(retry1.reason, RecoveryReason::ReactivateMissing);
+    recovery.attempted(&at(420), &retry1, &Ok(WireGuardRefresh::DnsUnavailable));
+    assert_eq!(
+        recovery.pending_reactivation(),
+        Some(&profile(7)),
+        "DNS failure must not drop reactivation obligation"
+    );
+
+    // At 660s (420 + 240), NM accepts ActivateConnection (Refreshed), then async
+    // activation fails leaving active_connection = None -> obligation MUST remain!
+    let retry2 = recovery
+        .due(&at(660), &inactive_probe)
+        .expect("second missing reactivation due after DNS recovery");
+    assert_eq!(retry2.reason, RecoveryReason::ReactivateMissing);
+    recovery.attempted(
+        &at(660),
+        &retry2,
+        &Ok(WireGuardRefresh::Refreshed {
+            resolved: None,
+            endpoint_changed: false,
+        }),
+    );
+    assert_eq!(recovery.pending_reactivation(), Some(&profile(7)));
+
+    // Still inactive at 1140s (660 + 480) -> retries again!
+    let retry3 = recovery
+        .due(&at(1140), &inactive_probe)
+        .expect("must retry after asynchronous activation failure");
+    assert_eq!(retry3.reason, RecoveryReason::ReactivateMissing);
+
+    // Replacing profile 7 with a new inactive profile 8 clears the old obligation
+    // and never activates the unrelated replacement profile.
+    let mut replaced = inactive;
+    replaced.profile = profile(8);
+    assert_eq!(
+        recovery.due(&at(1170), &WireGuardProbe::Present(replaced)),
+        None
+    );
+    assert_eq!(recovery.pending_reactivation(), None);
+}
+
+#[test]
+fn new_boot_resets_everything_cleanly() {
+    let mut recovery = WireGuardRecovery::default();
+    let never = WireGuardProbe::Present(active_wg(0));
+    assert_eq!(step(&mut recovery, 0, &never), None);
+    assert_eq!(
+        step(&mut recovery, 300, &never),
         Some(RecoveryReason::NeverHandshaked)
     );
     assert_eq!(recovery.attempts(), 1);
 
-    // Wi-Fi drops (or Setup hold starts) -> resets timer and backoff.
-    assert_eq!(step(&mut recovery, 330, None), None);
-    assert_eq!(recovery.attempts(), 0);
-    // Reconnecting starts a fresh 5-minute window.
-    assert_eq!(step(&mut recovery, 360, Some(&never)), None);
-    assert_eq!(step(&mut recovery, 630, Some(&never)), None);
-    assert_eq!(
-        step(&mut recovery, 660, Some(&never)),
-        Some(RecoveryReason::NeverHandshaked)
-    );
-
-    // New boot resets everything cleanly.
     let next = Clock {
         boot_id: NEXT_BOOT.into(),
         ms: 30_000,
     };
+    recovery.observe_link(&next, true, 0);
     assert!(recovery.check(&next));
     assert_eq!(recovery.attempts(), 0);
+    assert_eq!(recovery.pending_reactivation(), None);
 }

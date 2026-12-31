@@ -14,6 +14,7 @@ struct World {
     barrier: Option<(SyncSender<()>, Receiver<()>)>,
     snapshot_delay: Duration,
     snapshots: usize,
+    wg_factory: Option<Box<dyn Fn() -> Box<dyn crate::network_wireguard::WireGuardBackend> + Send>>,
 }
 #[derive(Clone)]
 struct Fake(Arc<Mutex<World>>);
@@ -46,6 +47,7 @@ impl Fake {
             barrier: None,
             snapshot_delay: Duration::ZERO,
             snapshots: 0,
+            wg_factory: None,
         })))
     }
 }
@@ -87,6 +89,14 @@ impl Backend for Fake {
         world.writes.push(enabled);
         world.radio.wireless_enabled = enabled;
         Ok(WriteResult::Returned)
+    }
+    fn wireguard_backend(&self) -> Option<Box<dyn crate::network_wireguard::WireGuardBackend>> {
+        self.0
+            .lock()
+            .unwrap()
+            .wg_factory
+            .as_ref()
+            .map(|factory| factory())
     }
 }
 
@@ -751,7 +761,8 @@ fn expired_queue_work_and_changed_process_identity_cannot_mutate_policy() {
     let (tx, rx) = mpsc::sync_channel(4);
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();
-    let worker = thread::spawn(move || coordinate(controller, rx, &stopping, Watch::default()));
+    let worker =
+        thread::spawn(move || coordinate(controller, rx, &stopping, Watch::default(), None));
     let identity = Caller {
         uid: uid(),
         pid: std::process::id(),
@@ -1078,4 +1089,163 @@ fn slow_radio_intent_save_fences_admission_and_never_submits_an_early_set() {
         thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(fake.0.lock().unwrap().writes, vec![false, true]);
+}
+
+#[test]
+fn stalled_wireguard_dns_never_blocks_coordinator_watch_and_rechecks_setup_before_refresh() {
+    use crate::network_wireguard::{
+        ProfileIdentity, RecoveryAction, WireGuardBackend, WireGuardPeer, WireGuardProbe,
+        WireGuardRefresh, WireGuardStatus,
+    };
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StalledDnsBackend {
+        started: Instant,
+        wg_clock_calls: AtomicUsize,
+        dns_entered: SyncSender<()>,
+        dns_release: Mutex<Option<Receiver<()>>>,
+        refreshes: Arc<AtomicUsize>,
+    }
+
+    impl WireGuardBackend for StalledDnsBackend {
+        fn clock(&mut self) -> Result<Clock> {
+            // Advance simulated WireGuard monotonic time past the 5-minute stale
+            // threshold by the second probe so recovery triggers immediately.
+            let n = self.wg_clock_calls.fetch_add(1, Ordering::SeqCst);
+            let ms = if n < 1 {
+                self.started.elapsed().as_millis() as u64
+            } else {
+                310_000 + self.started.elapsed().as_millis() as u64
+            };
+            Ok(Clock {
+                boot_id: "11111111-2222-3333-4444-555555555555".into(),
+                ms,
+            })
+        }
+
+        fn observe(&mut self) -> Result<WireGuardProbe> {
+            Ok(WireGuardProbe::Present(WireGuardStatus {
+                profile: ProfileIdentity {
+                    path: "/org/freedesktop/NetworkManager/Settings/2".into(),
+                    uuid: "20000000-0000-4000-8000-000000000000".into(),
+                },
+                active_connection: Some(
+                    "/org/freedesktop/NetworkManager/ActiveConnection/1".into(),
+                ),
+                activating: false,
+                configured_endpoint: "wg.example.invalid:51820".into(),
+                peers: vec![WireGuardPeer {
+                    last_handshake_sec: 0,
+                    current_endpoint: None,
+                }],
+            }))
+        }
+
+        fn resolve(&mut self, _endpoint: &str) -> Option<Vec<SocketAddr>> {
+            let _ = self.dns_entered.try_send(());
+            if let Some(rx) = self.dns_release.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+            Some(vec!["203.0.113.99:51820".parse().unwrap()])
+        }
+
+        fn refresh(
+            &mut self,
+            _expected: &Observation,
+            _action: &RecoveryAction,
+            _resolved: &[SocketAddr],
+        ) -> Result<WireGuardRefresh> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
+            Ok(WireGuardRefresh::Refreshed {
+                resolved: Some("203.0.113.99:51820".parse().unwrap()),
+                endpoint_changed: true,
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("network.sock");
+    let started = Instant::now();
+    let fake = Fake::new();
+    let (dns_entered_tx, dns_entered_rx) = mpsc::sync_channel(1);
+    let (dns_release_tx, dns_release_rx) = mpsc::sync_channel(1);
+    let dns_release = Arc::new(Mutex::new(Some(dns_release_rx)));
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let refreshes_clone = Arc::clone(&refreshes);
+    fake.0.lock().unwrap().wg_factory = Some(Box::new(move || {
+        Box::new(StalledDnsBackend {
+            started,
+            wg_clock_calls: AtomicUsize::new(0),
+            dns_entered: dns_entered_tx.clone(),
+            dns_release: Mutex::new(dns_release.lock().unwrap().take()),
+            refreshes: Arc::clone(&refreshes_clone),
+        })
+    }));
+
+    let watch = Watch::default();
+    let controller = Controller::open(&temp.path().join("state"), fake.clone()).unwrap();
+    let _server = NetworkServer::bind_watched(&path, uid(), controller, watch.clone()).unwrap();
+
+    // Advance the coordinator's simulated monotonic clock alongside real wall time.
+    let clock_fake = fake.clone();
+    let clock_stop = Arc::new(AtomicBool::new(false));
+    let clock_stop_bg = Arc::clone(&clock_stop);
+    let ticker = thread::spawn(move || {
+        while !clock_stop_bg.load(Ordering::Relaxed) {
+            clock_fake.0.lock().unwrap().ms = started.elapsed().as_millis() as u64;
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+
+    // Wait until the off-coordinator WireGuard worker is actively stalled in DNS.
+    dns_entered_rx
+        .recv_timeout(Duration::from_secs(6))
+        .expect("WireGuard worker should enter DNS resolution");
+
+    // Hold DNS stalled for >3.5s while asserting Watch stays fresh for OTA (<5s)
+    // and coordinator requests stay immediately responsive.
+    let stall_start = Instant::now();
+    while stall_start.elapsed() < Duration::from_millis(3_500) {
+        let now_ms = started.elapsed().as_millis() as u64;
+        let snap = watch.read(|| {
+            Some(Clock {
+                boot_id: "11111111-2222-3333-4444-555555555555".into(),
+                ms: now_ms,
+            })
+        });
+        assert!(
+            snap.is_some(),
+            "Watch observation went stale (>5s) during WireGuard DNS stall at {:?}",
+            stall_start.elapsed()
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
+    let req_start = Instant::now();
+    let live_status = status(&path);
+    assert!(req_start.elapsed() < Duration::from_secs(1));
+    assert!(live_status["error"].is_null());
+
+    // Open a Setup hold while DNS is still stalled, then release DNS:
+    // the worker's pre-mutation recheck must abort refresh cleanly!
+    let admitted = request(
+        &path,
+        &Request::Admit {
+            schema: 1,
+            token: HoldToken::generate().unwrap().expose().into(),
+            kind: HoldKind::Setup,
+        },
+    )
+    .unwrap();
+    assert!(admitted["error"].is_null());
+    let _ = dns_release_tx.send(());
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        refreshes.load(Ordering::SeqCst),
+        0,
+        "opening Network setup mid-DNS must abort WireGuard refresh"
+    );
+
+    clock_stop.store(true, Ordering::Relaxed);
+    let _ = ticker.join();
 }

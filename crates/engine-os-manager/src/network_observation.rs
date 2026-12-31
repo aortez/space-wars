@@ -1,7 +1,7 @@
 //! Read-only, uncached NetworkManager observations. This does not establish
 //! session safety or permission to change the radio; it never scans/connects.
 use crate::network_reconnect::{self, Candidate, Wifi};
-use crate::network_wireguard::{self, WireGuardPeer, WireGuardStatus};
+use crate::network_wireguard::{self, ProfileIdentity, WireGuardProbe, WireGuardStatus};
 use crate::{Error, Result};
 use engine_ota::Sha256;
 use serde::Serialize;
@@ -502,35 +502,84 @@ pub fn observe() -> Result<Observation> {
 
 /// Reads the saved `spacewars-wg` WireGuard profile, its NetworkManager active
 /// state, and kernel peer handshake timestamps for `wg-sw`. Reads no secrets
-/// and mutates nothing. Returns `Ok(None)` when no `spacewars-wg` profile exists.
-pub fn wireguard() -> Result<Option<WireGuardStatus>> {
-    futures_lite::future::block_on(bounded(DEADLINE, async {
+/// and mutates nothing. Runs synchronous Netlink queries outside the async
+/// D-Bus deadline so blocking socket reads enforce their own bounded timeout.
+pub fn wireguard() -> Result<WireGuardProbe> {
+    let nm_info = futures_lite::future::block_on(bounded(DEADLINE, async {
         let connection = zbus::connection::Builder::system()
             .map_err(bus_error)?
             .method_timeout(DEADLINE)
             .build()
             .await
             .map_err(bus_error)?;
-        connection_wireguard(&connection, 0, |ifname| {
-            crate::network_wireguard_netlink::read_peers(ifname)
-        })
-        .await
+        connection_wireguard_nm(&connection, 0).await
+    }))?;
+    let Some(nm) = nm_info else {
+        return Ok(WireGuardProbe::Absent);
+    };
+    let peers = if nm.active_connection.is_some() && !nm.activating {
+        match crate::network_wireguard_netlink::read_peers(network_wireguard::INTERFACE_NAME)? {
+            Some(peers) => peers,
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(WireGuardProbe::Present(WireGuardStatus {
+        profile: nm.profile,
+        active_connection: nm.active_connection,
+        activating: nm.activating,
+        configured_endpoint: nm.configured_endpoint,
+        peers,
     }))
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WireGuardProfileInfo {
+    pub(crate) identity: ProfileIdentity,
+    pub(crate) endpoint: String,
+}
+
+struct WireGuardNmState {
+    profile: ProfileIdentity,
+    active_connection: Option<String>,
+    activating: bool,
+    configured_endpoint: String,
+}
+
+#[cfg(test)]
 pub(crate) async fn connection_wireguard(
     connection: &zbus::Connection,
     expected_uid: u32,
-    read_peers: impl FnOnce(&str) -> Result<Option<Vec<WireGuardPeer>>>,
-) -> Result<Option<WireGuardStatus>> {
+    read_peers: impl FnOnce(&str) -> Result<Option<Vec<crate::network_wireguard::WireGuardPeer>>>,
+) -> Result<WireGuardProbe> {
+    let Some(nm) = connection_wireguard_nm(connection, expected_uid).await? else {
+        return Ok(WireGuardProbe::Absent);
+    };
+    let peers = if nm.active_connection.is_some() && !nm.activating {
+        read_peers(network_wireguard::INTERFACE_NAME)?.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok(WireGuardProbe::Present(WireGuardStatus {
+        profile: nm.profile,
+        active_connection: nm.active_connection,
+        activating: nm.activating,
+        configured_endpoint: nm.configured_endpoint,
+        peers,
+    }))
+}
+
+async fn connection_wireguard_nm(
+    connection: &zbus::Connection,
+    expected_uid: u32,
+) -> Result<Option<WireGuardNmState>> {
     let bus = zbus::fdo::DBusProxy::new(connection)
         .await
         .map_err(bus_error)?;
     let (owner, _) = verified_owner(&bus, expected_uid).await?;
     let owner = owner.as_str();
-    let Some((profile_path, configured_endpoint)) =
-        find_wireguard_profile(connection, owner).await?
-    else {
+    let Some(profile) = find_wireguard_profile(connection, owner).await? else {
         return Ok(None);
     };
 
@@ -569,7 +618,7 @@ pub(crate) async fn connection_wireguard(
         let Ok(conn_path) = OwnedObjectPath::try_from(conn_val) else {
             continue;
         };
-        if conn_path.as_str() != profile_path {
+        if conn_path.as_str() != profile.identity.path {
             continue;
         }
         let Ok(state_val) = property(
@@ -600,30 +649,18 @@ pub(crate) async fn connection_wireguard(
         }
     }
 
-    let peers = if active_connection.is_some() && !activating {
-        read_peers(network_wireguard::INTERFACE_NAME)?.unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let wall_clock_sec = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs());
-
-    Ok(Some(WireGuardStatus {
-        profile_path,
+    Ok(Some(WireGuardNmState {
+        profile: profile.identity,
         active_connection,
         activating,
-        configured_endpoint,
-        peers,
-        wall_clock_sec,
+        configured_endpoint: profile.endpoint,
     }))
 }
 
 pub(crate) async fn find_wireguard_profile(
     connection: &zbus::Connection,
     owner: &str,
-) -> Result<Option<(String, Option<String>)>> {
+) -> Result<Option<WireGuardProfileInfo>> {
     let paths = profile_paths(
         property(
             connection,
@@ -635,20 +672,21 @@ pub(crate) async fn find_wireguard_profile(
         .await?,
     )?;
     for path in paths {
-        if let Some(endpoint) = wireguard_profile(connection, owner, path.as_str()).await {
-            return Ok(Some((path.to_string(), endpoint)));
+        if let Some(info) = wireguard_profile(connection, owner, path.as_str()).await {
+            return Ok(Some(info));
         }
     }
     Ok(None)
 }
 
-/// Validates that `path` is the saved, never-default `spacewars-wg` profile and
-/// returns its configured public peer endpoint (never reading or storing secrets).
+/// Validates that `path` is the saved, `wg-sw`, never-default IPv4, IPv6-disabled
+/// `spacewars-wg` profile with persistent keepalive enabled and a valid peer
+/// endpoint. Reads no secrets.
 pub(crate) async fn wireguard_profile(
     connection: &zbus::Connection,
     owner: &str,
     path: &str,
-) -> Option<Option<String>> {
+) -> Option<WireGuardProfileInfo> {
     let reply = zbus::Proxy::new(connection, owner, path, PROFILE)
         .await
         .ok()?
@@ -664,22 +702,29 @@ pub(crate) async fn wireguard_profile(
         .ok()?
         .try_into()
         .ok()?;
-    parse_wireguard_profile(&settings, flags)
+    parse_wireguard_profile(path, &settings, flags)
 }
 
-pub(crate) fn parse_wireguard_profile(settings: &Settings, flags: u32) -> Option<Option<String>> {
-    if flags & UNSAVED != 0 {
+/// `NM_SETTINGS_CONNECTION_FLAG_UNSAVED` (`0x01`) plus generated/volatile/external.
+const WG_UNSAVED_FLAGS: u32 = 0x1 | UNSAVED;
+
+pub(crate) fn parse_wireguard_profile(
+    path: &str,
+    settings: &Settings,
+    flags: u32,
+) -> Option<WireGuardProfileInfo> {
+    if flags & WG_UNSAVED_FLAGS != 0 {
         return None;
     }
     let connection = settings.get("connection")?;
     if text(connection, "type")? != "wireguard"
         || text(connection, "id")? != network_wireguard::PROFILE_ID
+        || text(connection, "interface-name")? != network_wireguard::INTERFACE_NAME
     {
         return None;
     }
-    if let Some(iface) = text(connection, "interface-name")
-        && iface != network_wireguard::INTERFACE_NAME
-    {
+    let uuid = text(connection, "uuid")?;
+    if uuid.len() != 36 || !uuid.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit()) {
         return None;
     }
     let autoconnect = match connection.get("autoconnect") {
@@ -689,7 +734,7 @@ pub(crate) fn parse_wireguard_profile(settings: &Settings, flags: u32) -> Option
     if !autoconnect {
         return None;
     }
-    // Preserve the Wi-Fi primary-route invariant: never touch a default-route tunnel.
+    // Preserve Wi-Fi primary-route and IPv6-disabled invariants from wireguard.mjs.
     let never_default = settings
         .get("ipv4")
         .and_then(|ipv4| ipv4.get("never-default"))
@@ -698,28 +743,62 @@ pub(crate) fn parse_wireguard_profile(settings: &Settings, flags: u32) -> Option
     if !never_default {
         return None;
     }
+    let ipv6_disabled = settings
+        .get("ipv6")
+        .and_then(|ipv6| text(ipv6, "method"))
+        .is_some_and(|method| method == "disabled");
+    if !ipv6_disabled {
+        return None;
+    }
 
-    let endpoint = settings
-        .get("wireguard")
-        .and_then(|wg| wg.get("peers"))
-        .and_then(|peers_val| Vec::<OwnedValue>::try_from(peers_val.try_clone().ok()?).ok())
-        .and_then(|peers| {
-            peers.into_iter().take(16).find_map(|peer_val| {
-                let peer: HashMap<String, OwnedValue> = peer_val.try_into().ok()?;
-                let raw = text(&peer, "endpoint")?;
-                let trimmed = raw.trim();
-                if trimmed.is_empty()
-                    || trimmed.len() > 255
-                    || !trimmed
-                        .bytes()
-                        .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
-                {
-                    return None;
-                }
-                Some(trimmed.to_string())
-            })
-        });
-    Some(endpoint)
+    // Require an eligible peer with a valid endpoint AND persistent-keepalive > 0;
+    // idle tunnels explicitly configured with --keepalive 0 legitimately have no
+    // recent handshake and must not be cycled.
+    let peers_val = settings.get("wireguard")?.get("peers")?;
+    let endpoint = extract_eligible_peer_endpoint(peers_val)?;
+    Some(WireGuardProfileInfo {
+        identity: ProfileIdentity {
+            path: path.into(),
+            uuid: uuid.into(),
+        },
+        endpoint,
+    })
+}
+
+fn extract_eligible_peer_endpoint(peers_val: &OwnedValue) -> Option<String> {
+    let peers: Vec<HashMap<String, OwnedValue>> = if let Ok(typed) =
+        Vec::<HashMap<String, OwnedValue>>::try_from(peers_val.try_clone().ok()?)
+    {
+        typed
+    } else {
+        Vec::<OwnedValue>::try_from(peers_val.try_clone().ok()?)
+            .ok()?
+            .into_iter()
+            .take(16)
+            .filter_map(|v| HashMap::<String, OwnedValue>::try_from(v).ok())
+            .collect()
+    };
+    peers.into_iter().take(16).find_map(|peer| {
+        let keepalive = peer.get("persistent-keepalive").and_then(|val| {
+            u32::try_from(val)
+                .ok()
+                .or_else(|| u16::try_from(val).ok().map(u32::from))
+        })?;
+        if keepalive == 0 {
+            return None;
+        }
+        let raw = text(&peer, "endpoint")?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 255
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
+        {
+            return None;
+        }
+        Some(trimmed.to_string())
+    })
 }
 
 fn invalid(value: &str) -> Error {

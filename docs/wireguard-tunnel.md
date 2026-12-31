@@ -99,67 +99,84 @@ updates, and Wi-Fi backup detection ignores WireGuard-only profiles.
 
 ## Stale-Handshake and DDNS Endpoint Recovery
 
-Linux kernel WireGuard resolves a DNS endpoint hostname only once when
-NetworkManager activates `spacewars-wg`. If the hub runs behind a dynamic home
-IPv4 address and the ISP rotates its address — or if an upstream NAT router
-drops the UDP mapping — `wg-sw` would otherwise keep sending packets to the
-stale IP or dead NAT tuple until manually reconnected.
+NetworkManager `1.46.6` already schedules periodic endpoint DNS re-resolution
+after 30 minutes and on DNS configuration changes, while kernel WireGuard
+keeps sending packets to its active numeric endpoint IP until refreshed. If a
+home hub's ISP rotates its public IPv4 address or a remote NAT router drops the
+UDP mapping, `engine-os-manager` accelerates recovery from a dedicated
+background worker without blocking the network coordinator, disturbing
+Wi-Fi/OTA downloads, or rebooting the device:
 
-`engine-os-manager` monitors `spacewars-wg` automatically inside the existing
-network coordinator without rebooting the device or disturbing Wi-Fi/OTA policy:
-
-- **When it runs:** only while primary networking (`802-11-wireless` or
-  `802-3-ethernet`) is connected, NetworkManager has no active checkpoint, and
-  the in-app **Settings → Network** setup flow is not open.
-- **How it detects a stale tunnel:** every 30 seconds it reads the saved,
-  `ipv4.never-default=true` `spacewars-wg` profile from NetworkManager (without
-  reading private or preshared keys) and queries the kernel `wg-sw` peer
-  handshake timestamp directly via read-only Generic Netlink. With
-  `persistent-keepalive=25`, a healthy peer rekeys every ~2 minutes. If the
-  handshake stays at zero or stops advancing for **5 minutes** of monotonic
-  uptime while primary networking is up, recovery triggers.
+- **Eligibility:** runs only for a saved, `ipv4.never-default=true`,
+  `ipv6.method=disabled` `spacewars-wg` (`wg-sw`) profile that has
+  `persistent-keepalive` enabled (`> 0`). Idle tunnels configured with
+  `--keepalive 0` are left untouched. Recovery stays inactive while primary
+  networking (`802-11-wireless` or `802-3-ethernet`) is down, NetworkManager
+  has an active checkpoint, or the in-app **Settings → Network** setup flow is
+  open.
+- **How it detects a stale tunnel:** every 30 seconds the worker inspects the
+  saved `spacewars-wg` profile via NetworkManager (never reading or storing
+  secrets) and reads the kernel `wg-sw` peer handshake timestamp via read-only
+  Generic Netlink (parsing in place and zeroizing receive buffers on drop).
+  With `persistent-keepalive=25`, a healthy peer rekeys every ~2 minutes. If
+  the handshake stays at zero or stops advancing for **5 minutes** of monotonic
+  uptime while primary networking stays continuously up, recovery triggers.
 - **How it recovers:** it re-resolves the configured endpoint hostname with a
-  bounded 3-second timeout (if DNS itself is unavailable, it keeps the existing
-  tunnel untouched and backs off rather than churning the interface), then
-  deactivates and reactivates `spacewars-wg` through NetworkManager so kernel
-  WireGuard adopts the refreshed IP and a fresh ephemeral UDP source port.
+  bounded 3-second timeout (if DNS is unavailable, it keeps the tunnel intact
+  and backs off rather than churning the interface), re-checks coordinator
+  authorization, and deactivates and reactivates `spacewars-wg` through
+  NetworkManager so kernel WireGuard picks up any rotated IP and a fresh
+  ephemeral UDP source port. If reactivation fails or completes asynchronously
+  into an inactive state, retries track the original profile identity and keep
+  trying until `spacewars-wg` reaches a confirmed active state.
 - **Bounded backoff:** retries back off exponentially from 2 minutes to 4, 8,
-  16, and a 30-minute ceiling, resetting immediately once a fresh handshake
-  completes or Wi-Fi reconnects. Recovery never reboots the unit, never
-  changes `PrimaryConnectionType`, and never opens a TCP listener
+  16, and a 30-minute ceiling, resetting once a fresh handshake completes or
+  primary networking reconnects. Recovery logs at `WARN` level (visible under
+  the default `spacewars-system.service` journal filter), never reboots the
+  unit, never changes `PrimaryConnectionType`, and never opens a TCP listener
   (`other_tcp_listeners: 0`).
 
 ## Recommended Hub Firewall Isolation
 
 Keep remote gifted units isolated to the tunnel subnet so a compromised remote
-device cannot reach your home LAN, while still allowing Clock-to-Clock peer
-traffic inside `10.77.0.0/24` and outbound admin SSH from your LAN into the
-tunnel.
+device cannot reach your home LAN **or** hub-local services (SSH, management
+APIs, DNS, etc.), while still allowing Clock-to-Clock peer traffic inside
+`10.77.0.0/24` and outbound admin SSH into the tunnel.
+
+Because enrolled units restrict `allowed-ips=10.77.0.0/24;` on `wg-sw`, Linux
+drops packets arriving over `wg-sw` whose source IP is outside `10.77.0.0/24`.
+Run admin SSH either **from the hub itself** (using its `10.77.0.1` tunnel
+address), from an **enrolled workstation** with its own `10.77.0.x` peer
+address, or from a home-LAN host only if your hub applies explicit constrained
+routing plus SNAT/masquerade to `10.77.0.1` for outbound `wg-sw` traffic.
 
 ### RouterOS (MikroTik) Hub Example
 
-Adjust the interface name (`wg-sw`) and subnet (`10.77.0.0/24`) to match your
+Place these rules **above** your default `input` and `forward` drop/accept
+rules, adjusting `wg-sw`, `WAN`, and `10.77.0.0/24` to match your router and
 local registry:
 
 ```routeros
-# Allow incoming WireGuard UDP handshakes on WAN.
-/ip firewall filter add chain=input protocol=udp dst-port=51820 action=accept \
-    comment="Allow WireGuard UDP to hub"
+# 1. Input chain: accept WireGuard UDP handshakes on WAN only.
+/ip firewall filter add chain=input in-interface-list=WAN protocol=udp dst-port=51820 \
+    action=accept comment="Allow WireGuard UDP on WAN"
 
-# Allow established/related return traffic across the tunnel (e.g., replies to
-# admin SSH initiated from the home LAN).
+# 2. Input chain: allow established/related replies to hub-initiated connections,
+#    then drop all new connections from remote tunnel units to hub-local services.
+/ip firewall filter add chain=input in-interface=wg-sw connection-state=established,related \
+    action=accept comment="Allow WireGuard established replies to hub"
+/ip firewall filter add chain=input in-interface=wg-sw action=drop \
+    comment="Block remote Space-Wars tunnel units from hub-local services"
+
+# 3. Forward chain: allow replies to admin SSH initiated toward the tunnel,
+#    allow peer-to-peer Clock traffic inside 10.77.0.0/24, and drop everything else.
 /ip firewall filter add chain=forward in-interface=wg-sw connection-state=established,related \
     action=accept comment="Allow WireGuard established/related replies"
-
-# Allow peer-to-peer game/Clock traffic inside the tunnel subnet only.
 /ip firewall filter add chain=forward in-interface=wg-sw out-interface=wg-sw \
     src-address=10.77.0.0/24 dst-address=10.77.0.0/24 action=accept \
     comment="Allow Space-Wars tunnel peer-to-peer"
-
-# Drop all other new connections initiated from remote tunnel units toward your
-# home LAN or WAN.
 /ip firewall filter add chain=forward in-interface=wg-sw action=drop \
-    comment="Isolate remote Space-Wars tunnel units from home LAN"
+    comment="Isolate remote Space-Wars tunnel units from home LAN and WAN"
 ```
 
 ### Linux Hub (`nftables`) Example
@@ -169,11 +186,16 @@ forwarding enabled (`net.ipv4.ip_forward=1`):
 
 ```nft
 table inet spacewars_wg {
+    chain input {
+        type filter hook input priority 0; policy accept;
+        iifname "wg0" ct state established,related accept
+        iifname "wg0" counter drop
+    }
     chain forward {
         type filter hook forward priority 0; policy accept;
         iifname "wg0" ct state established,related accept
         iifname "wg0" oifname "wg0" ip saddr 10.77.0.0/24 ip daddr 10.77.0.0/24 accept
-        iifname "wg0" drop
+        iifname "wg0" counter drop
     }
 }
 ```
@@ -190,24 +212,30 @@ your hub's public DDNS endpoint and NAT:
    Forget network…**).
 2. **Connect to the phone hotspot:** join the hotspot using the touchscreen,
    tap **Keep this network**, and confirm the Clock syncs local time.
-3. **Verify remote SSH diagnostics:** from your workstation on the home LAN (or
-   hub), SSH over the tunnel subnet as `swadmin@10.77.0.<unit>` and verify:
-   - `engine-os-manager network-probe` shows `wireless_available: true` and
-     `PrimaryConnectionType: "802-11-wireless"`.
-   - `engine-os-manager network-session-probe` shows `other_tcp_listeners: 0`.
-   - The remote unit cannot open new connections to unrelated home-LAN hosts
-     (confirming hub firewall isolation).
-4. **Verify Clock-to-Clock traffic:** open **More… → System → Stations** (or
+3. **Verify remote SSH diagnostics and hub isolation:** from the hub (or an
+   enrolled workstation inside `10.77.0.0/24`), SSH over the tunnel as
+   `swadmin@10.77.0.<unit>` and verify:
+   - `engine-os-manager network-probe` shows `"wireless_available": true`.
+   - `busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager PrimaryConnectionType`
+     returns `s "802-11-wireless"`.
+   - `engine-os-manager network-session-probe` shows `"other_tcp_listeners": 0`.
+   - From the remote unit, probe a hub-local TCP port on `10.77.0.1` (for
+     example SSH port `22`, which definitely routes across `wg-sw`) and confirm
+     it times out while the hub's `input` drop counter increments.
+4. **Verify Clock-to-Clock traffic:** open **More… → System → Multiplayer** (or
    trigger a visiting duck between the two Clocks) and confirm both Clocks show
    **Connected** and exchange a visiting duck cleanly across the external link.
 5. **Rehearse stale-handshake recovery (optional before first release):**
-   temporarily drop or block UDP `51820` on the hub (or rotate the hub's DDNS
-   test record) for >5 minutes, restore it, and check
-   `journalctl -u spacewars-system.service` on the unit for
-   `refreshed WireGuard tunnel after stale handshake` followed by automatic
-   reconnection without rebooting.
+   temporarily block UDP `51820` on the hub (or rotate a test endpoint record)
+   for >5 minutes, restore it, and verify:
+   - `journalctl -u spacewars-system.service` on the unit records
+     `NetworkManager accepted WireGuard tunnel reactivation after stale handshake`.
+   - The hub shows a fresh advancing WireGuard handshake (`wg show` or
+     RouterOS peer `last-handshake`) and remote SSH + Multiplayer reconnect
+     cleanly without rebooting the unit.
 6. **Clean up:** forget the phone hotspot via **Saved networks… → Forget
-   network…** before shutting down and boxing the Clock.
+   network…** (and rejoin a temporary test network before any overnight soak,
+   or shut down cleanly for final handoff).
 
 ## Expected Behavior over WAN Latency
 

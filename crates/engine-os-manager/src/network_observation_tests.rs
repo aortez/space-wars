@@ -79,7 +79,9 @@ struct Saved {
     mode: &'static str,
     flags: u32,
     never_default: bool,
+    ipv6_method: &'static str,
     endpoint: &'static str,
+    keepalive: u32,
 }
 impl Saved {
     fn new(priority: i32, timestamp: u64) -> Self {
@@ -93,7 +95,9 @@ impl Saved {
             mode: "",
             flags: 0,
             never_default: false,
+            ipv6_method: "auto",
             endpoint: "",
+            keepalive: 0,
         }
     }
     fn wireguard(id: &'static str, never_default: bool, endpoint: &'static str) -> Self {
@@ -107,7 +111,9 @@ impl Saved {
             mode: "",
             flags: 0,
             never_default,
+            ipv6_method: "disabled",
             endpoint,
+            keepalive: 25,
         }
     }
 }
@@ -1039,12 +1045,18 @@ impl Profile {
         } else if saved.kind == "wireguard" {
             let mut wg = HashMap::from([("mtu".to_string(), OwnedValue::from(1420u32))]);
             if !saved.endpoint.is_empty() {
-                let peer: HashMap<String, OwnedValue> =
-                    HashMap::from([("endpoint".to_string(), text(saved.endpoint))]);
-                let peer_val = OwnedValue::try_from(Value::from(peer)).unwrap();
+                // Match NetworkManager 1.46.6's actual `aa{sv}` peer signature
+                // including `persistent-keepalive`.
+                let peer: HashMap<String, OwnedValue> = HashMap::from([
+                    ("endpoint".to_string(), text(saved.endpoint)),
+                    (
+                        "persistent-keepalive".to_string(),
+                        OwnedValue::from(saved.keepalive),
+                    ),
+                ]);
                 wg.insert(
                     "peers".into(),
-                    OwnedValue::try_from(Value::from(vec![peer_val])).unwrap(),
+                    OwnedValue::try_from(Value::from(vec![peer])).unwrap(),
                 );
             }
             map.insert("wireguard".into(), wg);
@@ -1054,6 +1066,10 @@ impl Profile {
                     "never-default".to_string(),
                     OwnedValue::from(saved.never_default),
                 )]),
+            );
+            map.insert(
+                "ipv6".into(),
+                HashMap::from([("method".to_string(), text(saved.ipv6_method))]),
             );
         }
         Ok(map)
@@ -1463,7 +1479,8 @@ fn wireguard_profile_alongside_wifi_keeps_wireless_available_and_skips_reconnect
 fn wireguard_observation_and_refresh_re_resolve_endpoint_and_preserve_wifi_primary() {
     use crate::network_radio::{refresh_wireguard_with, resolve_endpoint_bounded};
     use crate::network_wireguard::{
-        RecoveryAction, RecoveryReason, WireGuardPeer, WireGuardRefresh,
+        ProfileIdentity, RecoveryAction, RecoveryReason, WireGuardPeer, WireGuardProbe,
+        WireGuardRefresh,
     };
     use std::net::SocketAddr;
 
@@ -1486,11 +1503,6 @@ fn wireguard_observation_and_refresh_re_resolve_endpoint_and_preserve_wifi_prima
     let bus = PrivateBus::new();
     futures_lite::future::block_on(async {
         let fixture = wifi_fixture();
-        // Profile 2 with never-default=false is ignored to protect primary routing.
-        *fixture.saved.lock().unwrap() = vec![
-            Saved::new(0, 300),
-            Saved::wireguard("spacewars-wg", false, "wg.example.invalid:51820"),
-        ];
         fixture.disconnected.store(false, Ordering::SeqCst);
         fixture.wireless_primary.store(true, Ordering::SeqCst);
         fixture.controls.store(true, Ordering::SeqCst);
@@ -1499,22 +1511,53 @@ fn wireguard_observation_and_refresh_re_resolve_endpoint_and_preserve_wifi_prima
         let client = bus.connect().await;
         let uid = unsafe { libc::geteuid() };
 
-        assert_eq!(
-            connection_wireguard(&client, uid, |_| Ok(Some(vec![])))
-                .await
-                .unwrap(),
-            None,
-            "WireGuard profile without ipv4.never-default=true must be ignored"
-        );
+        // Negative eligibility checks: never-default=false, keepalive=0, UNSAVED
+        // flag (0x01), ipv6 enabled, missing interface-name, or missing peers.
+        for (label, bad_profile) in [
+            (
+                "default-route",
+                Saved::wireguard("spacewars-wg", false, "wg.example.invalid:51820"),
+            ),
+            ("keepalive-zero", {
+                let mut p = Saved::wireguard("spacewars-wg", true, "wg.example.invalid:51820");
+                p.keepalive = 0;
+                p
+            }),
+            ("unsaved-flag-0x1", {
+                let mut p = Saved::wireguard("spacewars-wg", true, "wg.example.invalid:51820");
+                p.flags = 0x1;
+                p
+            }),
+            ("ipv6-enabled", {
+                let mut p = Saved::wireguard("spacewars-wg", true, "wg.example.invalid:51820");
+                p.ipv6_method = "auto";
+                p
+            }),
+            ("missing-ifname", {
+                let mut p = Saved::wireguard("spacewars-wg", true, "wg.example.invalid:51820");
+                p.interface_name = "";
+                p
+            }),
+            ("missing-peers", Saved::wireguard("spacewars-wg", true, "")),
+        ] {
+            *fixture.saved.lock().unwrap() = vec![Saved::new(0, 300), bad_profile];
+            assert_eq!(
+                connection_wireguard(&client, uid, |_| Ok(Some(vec![])))
+                    .await
+                    .unwrap(),
+                WireGuardProbe::Absent,
+                "ineligible profile ({label}) must be ignored"
+            );
+        }
 
-        // Switch profile 2 to canonical spacewars-wg with ipv4.never-default=true.
+        // Canonical spacewars-wg profile with aa{sv} peers and keepalive=25.
         *fixture.saved.lock().unwrap() = vec![
             Saved::new(0, 300),
             Saved::wireguard("spacewars-wg", true, "wg.example.invalid:51820"),
         ];
         let old_ip: SocketAddr = "198.51.100.10:51820".parse().unwrap();
         let new_ip: SocketAddr = "203.0.113.42:51820".parse().unwrap();
-        let observed_wg = connection_wireguard(&client, uid, |ifname| {
+        let WireGuardProbe::Present(observed_wg) = connection_wireguard(&client, uid, |ifname| {
             assert_eq!(ifname, "wg-sw");
             Ok(Some(vec![WireGuardPeer {
                 last_handshake_sec: 1_798_680_000,
@@ -1522,34 +1565,35 @@ fn wireguard_observation_and_refresh_re_resolve_endpoint_and_preserve_wifi_prima
             }]))
         })
         .await
-        .unwrap()
-        .expect("saved spacewars-wg profile");
+        .unwrap() else {
+            panic!("expected eligible saved spacewars-wg profile");
+        };
         assert_eq!(
-            observed_wg.profile_path,
-            "/org/freedesktop/NetworkManager/Settings/2"
+            observed_wg.profile,
+            ProfileIdentity {
+                path: "/org/freedesktop/NetworkManager/Settings/2".into(),
+                uuid: "20000000-0000-4000-8000-000000000000".into(),
+            }
         );
         assert_eq!(
             observed_wg.active_connection.as_deref(),
             Some("/org/freedesktop/NetworkManager/ActiveConnection/1")
         );
-        assert_eq!(
-            observed_wg.configured_endpoint.as_deref(),
-            Some("wg.example.invalid:51820")
-        );
+        assert_eq!(observed_wg.configured_endpoint, "wg.example.invalid:51820");
         assert_eq!(observed_wg.peers[0].last_handshake_sec, 1_798_680_000);
 
         let radio = connection_observation(&client, uid).await.unwrap();
         assert!(radio.wireless_available);
 
         let action = RecoveryAction {
-            profile_path: observed_wg.profile_path.clone(),
+            profile: observed_wg.profile.clone(),
             active_connection: observed_wg.active_connection.clone(),
             configured_endpoint: observed_wg.configured_endpoint.clone(),
             current_endpoint: Some(old_ip),
             reason: RecoveryReason::HandshakeStale,
         };
         // DDNS rotated from old_ip -> new_ip.
-        let outcome = refresh_wireguard_with(&client, uid, &radio, &action, Some(&[new_ip]))
+        let outcome = refresh_wireguard_with(&client, uid, &radio, &action, &[new_ip])
             .await
             .unwrap();
         assert_eq!(
@@ -1576,9 +1620,19 @@ fn wireguard_observation_and_refresh_re_resolve_endpoint_and_preserve_wifi_prima
         assert!(after.wireless_available);
         assert_eq!(fixture.mutations.load(Ordering::SeqCst), 0);
 
+        // Mismatched profile UUID is refused before contacting NM.
+        let mut wrong_uuid = action.clone();
+        wrong_uuid.profile.uuid = "99999999-0000-4000-8000-000000000000".into();
+        assert_eq!(
+            refresh_wireguard_with(&client, uid, &after, &wrong_uuid, &[new_ip])
+                .await
+                .unwrap(),
+            WireGuardRefresh::NotSubmitted
+        );
+
         // If deactivation succeeds and activation is denied, report DeactivatedThenFailed.
         fixture.deny_activation.store(true, Ordering::SeqCst);
-        let partial = refresh_wireguard_with(&client, uid, &after, &action, Some(&[old_ip]))
+        let partial = refresh_wireguard_with(&client, uid, &after, &action, &[old_ip])
             .await
             .unwrap();
         assert_eq!(partial, WireGuardRefresh::DeactivatedThenFailed);
