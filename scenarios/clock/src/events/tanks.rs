@@ -471,6 +471,7 @@ impl TanksEvent {
             .ok_or(Unavailable::Placement)?;
         if let Some(width) = case.range_width() {
             place.level_range = true;
+            place.range_wall = case.range_wall();
             place.spawn_x = [-width * 0.5, width * 0.5];
         }
         let seed = case.terrain_seed(&place);

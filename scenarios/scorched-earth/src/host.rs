@@ -128,6 +128,17 @@ impl Budget {
     }
 }
 
+/// Symmetric steep-sided dirt wall centered on a `level_range` field so
+/// introductory artillery training requires arcing shells over cover instead
+/// of charging flat at the `5°` barrel stop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RangeWall {
+    /// Half-width of the flat top of the central dirt wall, in native units.
+    pub half_width: f32,
+    /// Crest height above the `-5.0` level deck, in native units.
+    pub height: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Placement {
     /// Host-reserved namespace, retained until the duel is retired. Only the
@@ -138,6 +149,8 @@ pub struct Placement {
     pub scale: f32,
     /// Level dirt for the introductory artillery range. Seeded hills everywhere else.
     pub level_range: bool,
+    /// Optional central dirt wall raised on top of `level_range`.
+    pub range_wall: Option<RangeWall>,
     /// Number of half-unit columns. The hill profile stretches to this width;
     /// tank dimensions, cell size and physical units remain unchanged.
     pub terrain_width: u32,
@@ -167,6 +180,7 @@ impl Placement {
             origin: Vec2::ZERO,
             scale: 1.0,
             level_range: false,
+            range_wall: None,
             terrain_width: FIELD_WIDTH,
             spawn_x: [-27.0, 27.0],
             spawn_y: None,
@@ -233,7 +247,24 @@ impl Placement {
 
     pub(crate) fn hill(&self, x: f32, seed: u64) -> f32 {
         if self.level_range {
-            -5.0
+            if let Some(wall) = self
+                .range_wall
+                .filter(|w| w.half_width > 0.0 && w.height > 0.0)
+            {
+                // 1 m horizontal chamfer yields an ~80° wall face that blocks
+                // direct-fire flat shots and stops a charging chassis.
+                const WALL_SLOPE: f32 = 1.0;
+                let excess = x.abs() - wall.half_width;
+                if excess <= 0.0 {
+                    -5.0 + wall.height
+                } else if excess < WALL_SLOPE {
+                    -5.0 + wall.height * (1.0 - excess / WALL_SLOPE)
+                } else {
+                    -5.0
+                }
+            } else {
+                -5.0
+            }
         } else {
             hill(x * (FIELD_WIDTH as f32 / self.terrain_width as f32), seed)
         }
@@ -529,6 +560,18 @@ impl HostedDuel {
             || placement.bounds.max.x < placement.terrain_width as f32 * CELL_SIZE * 0.5 + 0.75
             || placement.bounds.min.y > -33.0
             || placement.bounds.max.y < 20.0
+            || placement.range_wall.is_some_and(|wall| {
+                !wall.half_width.is_finite()
+                    || !wall.height.is_finite()
+                    || wall.half_width <= 0.0
+                    || wall.height <= 0.0
+                    || -5.0 + wall.height > FIELD_HEIGHT as f32 * CELL_SIZE * 0.5
+                    || -5.0 + wall.height > placement.bounds.max.y
+            })
+            || placement
+                .landing_positions(seed)
+                .iter()
+                .any(|p| !p.x.is_finite() || !p.y.is_finite())
         {
             return Err(HostError::Configuration);
         }

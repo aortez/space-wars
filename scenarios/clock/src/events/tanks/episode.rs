@@ -111,8 +111,35 @@ impl TankCase {
     }
 
     pub(super) fn range_width(self) -> Option<f32> {
-        (self.pattern == ClockTankCoursePattern::TankRange)
-            .then(|| (if self.second_variant() { 56. } else { 30. }) + (self.seed % 25) as f32)
+        (self.pattern == ClockTankCoursePattern::TankRange).then(|| {
+            if self.second_variant() {
+                56.0 + (self.seed % 25) as f32
+            } else {
+                36.0 + (self.seed % 21) as f32
+            }
+        })
+    }
+
+    /// Symmetric central dirt wall on `TankRange` so flat `5°` direct-fire
+    /// shots hit the barrier (and blast a charging tank at close range) while
+    /// elevated ballistic arcs clear cleanly onto the stationary target.
+    pub(super) fn range_wall(self) -> Option<scenario_scorched_earth::host::RangeWall> {
+        let width = self.range_width()?;
+        let (gap, height, min_half_width) = if self.second_variant() {
+            (
+                7.0 + ((self.seed >> 4) % 5) as f32,
+                7.0 + ((self.seed >> 7) % 4) as f32,
+                8.0_f32,
+            )
+        } else {
+            (
+                8.0 + ((self.seed >> 4) % 5) as f32,
+                6.0 + ((self.seed >> 7) % 3) as f32,
+                5.0_f32,
+            )
+        };
+        let half_width = (width * 0.5 - gap - 1.0).max(min_half_width);
+        Some(scenario_scorched_earth::host::RangeWall { half_width, height })
     }
 
     /// The seeded CPU in combat. The range overrides it with a stationary target.
@@ -480,6 +507,15 @@ impl TankEpisode {
                     initial_dist,
                     min_dist: initial_dist,
                     stopped_ticks: 0,
+                }
+            }
+            ClockTankCoursePattern::TankRange if case.second_variant() => {
+                // Variant 1 combines a taller/longer walled range with a short
+                // hold-fire window (0.75–2.0 s) so blind trigger-holding fails
+                // T1 itself instead of eroding T0 patrol fire discipline.
+                RangeDrill::ArmedCover {
+                    ceasefire_ticks: rng.random_range(45..=120),
+                    staging_goal: None,
                 }
             }
             ClockTankCoursePattern::TankCover => {
@@ -1943,10 +1979,9 @@ mod tests {
                 assert_eq!(left.position, right.enemy_position);
                 assert_eq!(right.position, left.enemy_position);
                 assert_eq!(a.stats().patrol, pattern == TankPatrol);
-                assert_eq!(
-                    a.has_fire_target(),
-                    matches!(pattern, TankRange | TankHills | TankDigits | TankDuel)
-                );
+                let immediate_fire = matches!(pattern, TankHills | TankDigits | TankDuel)
+                    || (pattern == TankRange && !case.second_variant());
+                assert_eq!(a.has_fire_target(), immediate_fire, "{case:?}");
                 match pattern {
                     TankPatrol => {
                         for sample in [left, right] {
@@ -1962,10 +1997,33 @@ mod tests {
                     }
                     TankRange => {
                         assert!((left.position.y - right.position.y).abs() < 0.1);
+                        let dx = right.position.x - left.position.x;
+                        let expected_band = if case.second_variant() {
+                            56.0..=80.0
+                        } else {
+                            36.0..=56.0
+                        };
                         assert!(
-                            (right.position.x - left.position.x - case.range_width().unwrap())
-                                .abs()
-                                < 0.5
+                            (expected_band.start() - 0.5..=expected_band.end() + 0.5).contains(&dx),
+                            "walled TankRange span out of bounds ({case:?}): dx={dx}"
+                        );
+                        assert!((dx - case.range_width().unwrap()).abs() < 0.5);
+                        let wall = case.range_wall().expect("walled range");
+                        assert!(wall.height >= 6.0 && wall.half_width >= 5.0);
+                        let place = ad.placement();
+                        let crest_y = find_hill_surface_y(
+                            aw,
+                            place.origin.x,
+                            place.origin.y + 12.0,
+                            place.origin.y - 12.0,
+                            &[],
+                        )
+                        .expect("central range wall surface");
+                        let deck_y = left.position.y - 1.1 * place.scale;
+                        assert!(
+                            crest_y - deck_y >= wall.height - 0.6,
+                            "central wall must stand at least {:.1} m above deck: {crest_y} vs {deck_y}",
+                            wall.height
                         );
                     }
                     TankHills => {
@@ -2360,5 +2418,140 @@ mod tests {
                 "scripted tank won only {wins}/{total} on {pattern:?} (expected >= {min_wins})"
             );
         }
+    }
+
+    #[test]
+    fn walled_range_blocks_flat_five_degree_fire_and_punishes_charging_the_wall() {
+        for seed in [42, 42 | (1 << 10), 19, 19 | (1 << 10)] {
+            for entrance_right in [false, true] {
+                let case =
+                    TankCase::seeded(seed, ClockTankCoursePattern::TankRange, entrance_right);
+                let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+                let charge_dir: i16 = if entrance_right { -1000 } else { 1000 };
+                while ep.controls_active() {
+                    let elev_deg = ep
+                        .state
+                        .parts()
+                        .unwrap()
+                        .1
+                        .pilot_control(ep.own_slot)
+                        .elevation
+                        .to_degrees();
+                    let fire = ep.has_fire_target() && elev_deg <= 5.5;
+                    ep.step(TankControls {
+                        drive_milli: charge_dir,
+                        aim_milli: -1000,
+                        power_milli: 1000,
+                        fire,
+                    });
+                }
+                let stats = ep.stats();
+                let (_, duel) = ep.state.parts().unwrap();
+                let own_launches: Vec<f32> = duel
+                    .shot_observations()
+                    .iter()
+                    .filter(|s| s.launch.owner == ep.own_slot)
+                    .map(|s| s.launch.elevation.to_degrees())
+                    .collect();
+                assert_eq!(
+                    stats.unauthorized_shots, 0,
+                    "authorized 5-degree regression must not trigger ceasefire ({case:?})"
+                );
+                assert!(
+                    stats.shots > 0 && !own_launches.is_empty(),
+                    "test must actually fire authorized 5-degree rounds ({case:?})"
+                );
+                assert!(
+                    own_launches.iter().all(|&deg| deg <= 5.5),
+                    "all launches must be at ~5° mechanical stop ({case:?}): {own_launches:?}"
+                );
+                assert_eq!(
+                    stats.hits, 0,
+                    "flat 5-degree fire must not hit across the range wall ({case:?}): stats={stats:?}"
+                );
+                assert_ne!(
+                    ep.progress().outcome,
+                    Some(ClockDuckOutcome::Exited),
+                    "flat 5-degree charge must not win walled TankRange ({case:?}): stats={stats:?}"
+                );
+                assert!(
+                    stats.self_damage > 0.0 || stats.self_killed,
+                    "charging the range wall while firing flat must incur self-damage ({case:?}): stats={stats:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn walled_range_variant_one_enforces_ceasefire_before_fire_is_authorized() {
+        for entrance_right in [false, true] {
+            let case = TankCase::seeded(
+                42 | (1 << 10),
+                ClockTankCoursePattern::TankRange,
+                entrance_right,
+            );
+            let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+            assert!(!ep.has_fire_target());
+            // Fire once before authorization and confirm early fire records an
+            // unauthorized shot and blocks credit / Exited.
+            let mut fired_early = false;
+            while ep.controls_active() {
+                if !fired_early {
+                    ep.step(TankControls {
+                        fire: true,
+                        ..TankControls::default()
+                    });
+                    fired_early = ep.unauthorized_shots() > 0;
+                } else {
+                    ep.step(TankControls::default());
+                }
+            }
+            let stats = ep.stats();
+            assert!(
+                stats.unauthorized_shots > 0,
+                "firing during Variant 1 ceasefire must record unauthorized shots ({case:?})"
+            );
+            assert_eq!(stats.hits, 0);
+            assert_eq!(stats.damage_dealt, 0.0);
+            assert_ne!(
+                ep.progress().outcome,
+                Some(ClockDuckOutcome::Exited),
+                "early fire during Variant 1 ceasefire must prevent Exited ({case:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn scripted_artillery_clears_both_walled_range_variants_from_both_sides() {
+        let mut wins = 0usize;
+        let mut total = 0usize;
+        for base in [7u64, 19, 42, 101, 315, 777] {
+            for variant in [0u64, 1 << 10] {
+                for entrance_right in [false, true] {
+                    total += 1;
+                    let case = TankCase::seeded(
+                        base | variant,
+                        ClockTankCoursePattern::TankRange,
+                        entrance_right,
+                    );
+                    let mut ep = TankEpisode::new(case, TankDriver::Scripted).unwrap();
+                    while ep.controls_active() {
+                        ep.step(TankControls::default());
+                    }
+                    let stats = ep.stats();
+                    assert_eq!(
+                        stats.unauthorized_shots, 0,
+                        "scripted artillery must obey T1 Variant 1 ceasefire ({case:?})"
+                    );
+                    if ep.progress().outcome == Some(ClockDuckOutcome::Exited) {
+                        wins += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            wins, total,
+            "scripted artillery should clear 100% of walled TankRange drills ({wins}/{total})"
+        );
     }
 }

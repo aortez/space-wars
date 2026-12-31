@@ -2,7 +2,7 @@
 //! and commits one scored generation at a time.
 use crate::{
     creature_task::{self, CreatureCase},
-    duck_recipe::{self, DuckControls, Fitness, Score, Visit},
+    duck_recipe::{self, DuckControls, Fitness, FitnessOrder, Score, Visit},
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
 use engine_common::{
@@ -906,6 +906,31 @@ impl CurriculumThresholds {
                 .review
                 .is_some_and(|review| review.worse.exits >= self.review_needed)
     }
+
+    /// Selection and validation ordering matching these graduation thresholds.
+    pub fn fitness_order(self) -> FitnessOrder {
+        if self.review_slots == 0 {
+            FitnessOrder::plain()
+        } else {
+            FitnessOrder::curriculum(self.primary_needed, self.review_needed)
+        }
+    }
+}
+
+fn fitness_order(
+    task: CreatureTask,
+    active_tier: Option<u8>,
+    cases_per_generation: usize,
+) -> FitnessOrder {
+    // Scoped to ClockTank (covered by `clock_tank_duel_v5`) so existing
+    // non-tank runs keep their exact `islands_pinned_nes_v5` selection and
+    // robust-median semantics across resumes.
+    if task != CreatureTask::ClockTank {
+        return FitnessOrder::plain();
+    }
+    active_tier.map_or_else(FitnessOrder::plain, |tier| {
+        CurriculumThresholds::new(task, tier, cases_per_generation).fitness_order()
+    })
 }
 
 /// True when `fitness` meets both the active primary-tier exit threshold
@@ -1913,7 +1938,8 @@ impl Trainer {
                 )
             })
             .collect();
-        let ranked = selection::rank(&fitness, first_child);
+        let active_order = fitness_order(config.task, active_tier, config.cases_per_generation);
+        let ranked = selection::rank(&fitness, first_child, active_order);
         let leader = ranked[0];
         let (leader_island, leader_arm) = if leader < first_child {
             (selection::island_of(&plan.parent_ranges, leader), None)
@@ -1951,7 +1977,7 @@ impl Trainer {
             benchmark_fitness,
         )?;
         checked += robust_checked;
-        phase.update(robust.as_ref().map(|check| check.fitness));
+        phase.update(robust.as_ref().map(|check| check.fitness), active_order);
         let leader_visits = &results[leader * cases.len()..][..cases.len()];
         let (mut champion, mut best) = match &robust {
             Some(check) if check.promoted => (
@@ -2096,8 +2122,14 @@ impl Trainer {
                 .child_ranges
                 .get(island_idx)
                 .map_or_else(|| plan.parent_ranges[island_idx].len(), |r| r.len());
-            let kept_idx =
-                selection::keep_subset(&candidates, &fitness, &population, first_child, target_len);
+            let kept_idx = selection::keep_subset(
+                &candidates,
+                &fitness,
+                &population,
+                first_child,
+                target_len,
+                active_order,
+            );
             for &idx in &kept_idx {
                 survived_mask[idx] = true;
             }
@@ -2182,7 +2214,7 @@ impl Trainer {
             let slot = first_child + c_idx;
             let entry = &mut arm_stats[meta.arm.index()];
             entry.children += 1;
-            if fitness[slot] > fitness[meta.parent_slot] {
+            if active_order.gt(&fitness[slot], &fitness[meta.parent_slot]) {
                 entry.beat_parent += 1;
                 total_beat_parent += 1;
             }
@@ -2244,7 +2276,7 @@ impl Trainer {
                         )
                     })
                     .collect();
-                let grad = selection::rank_nes_gradient(&pairs);
+                let grad = selection::rank_nes_gradient(&pairs, active_order);
                 next_nes.update_island(island_idx, grad);
             }
         }
@@ -2414,7 +2446,8 @@ impl Trainer {
                     config.cases_per_generation,
                 )
         });
-        if benchmark.is_some_and(|best| fitness <= best) && !grad_retry_eligible {
+        let order = fitness_order(config.task, active_tier, config.cases_per_generation);
+        if benchmark.is_some_and(|best| order.le(&fitness, &best)) && !grad_retry_eligible {
             return Ok((None, 0));
         }
         // Never re-check the already-pinned incumbent champion against itself:
@@ -2471,7 +2504,7 @@ impl Trainer {
                 merged_for_tier(chunk, config.task, active_tier, config.cases_per_generation)
             })
             .collect();
-        let median = selection::median(&samples);
+        let median = selection::median(&samples, order);
         let tank = if config.task == CreatureTask::ClockTank {
             samples
                 .iter()
@@ -2481,7 +2514,7 @@ impl Trainer {
         } else {
             None
         };
-        let promoted = benchmark.is_none_or(|best| median > best);
+        let promoted = benchmark.is_none_or(|best| order.gt(&median, &best));
         Ok((
             Some(RobustCheck {
                 tank,
@@ -2570,7 +2603,12 @@ impl Trainer {
             live_genome: live.then(|| champion.clone()),
             visit: recorded,
         };
-        Ok((selection::median(&samples), replay, visits.len() + 1))
+        let target_order = fitness_order(config.task, target_tier, config.cases_per_generation);
+        Ok((
+            selection::median(&samples, target_order),
+            replay,
+            visits.len() + 1,
+        ))
     }
 
     /// Scores `champion` on `GRADUATION_EXAM_CASES` pure primary-tier pairs
@@ -2673,6 +2711,22 @@ impl Trainer {
         let apply_decay = config.adaptive_mutation
             && baseline.sigma > 0.0
             && (baseline.perturbations > 0 || baseline.resets > 0);
+        let prev_order = self.latest.as_ref().map_or_else(
+            || {
+                fitness_order(
+                    self.state.config.task,
+                    self.state.curriculum_tier,
+                    self.state.config.cases_per_generation,
+                )
+            },
+            |last| {
+                fitness_order(
+                    last.config.task,
+                    last.curriculum_tier,
+                    last.config.cases_per_generation,
+                )
+            },
+        );
         let mut result = self.population.clone();
         let mut children = Vec::with_capacity(child_count);
         let mut nes_pairs = Vec::new();
@@ -2682,8 +2736,8 @@ impl Trainer {
             let leader_slot = p_range
                 .clone()
                 .max_by(|&a, &b| {
-                    self.state.fitness[a]
-                        .cmp(&self.state.fitness[b])
+                    prev_order
+                        .cmp(&self.state.fitness[a], &self.state.fitness[b])
                         .then(b.cmp(&a))
                 })
                 .unwrap_or(p_range.start);
@@ -2812,7 +2866,8 @@ impl Trainer {
                 }
                 let mut draws =
                     EvolutionDraws::new(config.seed, generation as usize, child_idx, b"offspring");
-                let local_parent = selection::tournament(p_fit, config.tournament, &mut draws);
+                let local_parent =
+                    selection::tournament(p_fit, config.tournament, &mut draws, prev_order);
                 let parent_slot = p_range.start + local_parent;
                 let spec = if config.adaptive_mutation {
                     selection::arm_spec(arm, baseline, phase_now)

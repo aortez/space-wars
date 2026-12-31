@@ -1,6 +1,6 @@
 //! Evolution selection, island demes, adaptive mutation portfolio, and phase
 //! tracking. Fitness compares term by term, so ties are exact.
-use crate::duck_recipe::Fitness;
+use crate::duck_recipe::{Fitness, FitnessOrder};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
 use std::{ops::Range, sync::Arc};
@@ -66,17 +66,17 @@ pub(super) fn island_of(ranges: &[Range<usize>], slot: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// Scored genomes by fitness, children first on ties, then in scoring order.
-/// Genomes from `first_child` on are children.
-pub(super) fn rank(fitness: &[Fitness], first_child: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..fitness.len()).collect();
-    order.sort_by(|&a, &b| {
-        fitness[b]
-            .cmp(&fitness[a])
+/// Scored genomes by fitness under `order`, children first on ties, then in
+/// scoring order. Genomes from `first_child` on are children.
+pub(super) fn rank(fitness: &[Fitness], first_child: usize, order: FitnessOrder) -> Vec<usize> {
+    let mut ranked: Vec<usize> = (0..fitness.len()).collect();
+    ranked.sort_by(|&a, &b| {
+        order
+            .cmp(&fitness[b], &fitness[a])
             .then_with(|| (b >= first_child).cmp(&(a >= first_child)))
             .then(a.cmp(&b))
     });
-    order
+    ranked
 }
 
 /// Rank a subset of candidate indices using the same ordering as [`rank`].
@@ -84,15 +84,16 @@ pub(super) fn rank_subset(
     candidates: &[usize],
     fitness: &[Fitness],
     first_child: usize,
+    order: FitnessOrder,
 ) -> Vec<usize> {
-    let mut order = candidates.to_vec();
-    order.sort_by(|&a, &b| {
-        fitness[b]
-            .cmp(&fitness[a])
+    let mut ranked = candidates.to_vec();
+    ranked.sort_by(|&a, &b| {
+        order
+            .cmp(&fitness[b], &fitness[a])
             .then_with(|| (b >= first_child).cmp(&(a >= first_child)))
             .then(a.cmp(&b))
     });
-    order
+    ranked
 }
 
 /// The `count` genomes to keep from a ranking: the best, then a diversity
@@ -135,8 +136,9 @@ pub(super) fn keep_subset(
     genomes: &[Arc<C3Genome>],
     first_child: usize,
     count: usize,
+    order: FitnessOrder,
 ) -> Vec<usize> {
-    let ranked = rank_subset(candidates, fitness, first_child);
+    let ranked = rank_subset(candidates, fitness, first_child, order);
     keep(&ranked, fitness, genomes, count)
 }
 
@@ -185,11 +187,16 @@ pub(super) fn migrate_ring(
 }
 
 /// The fittest of `size` draws with replacement, the first drawn on ties.
-pub(super) fn tournament(fitness: &[Fitness], size: usize, draws: &mut EvolutionDraws) -> usize {
+pub(super) fn tournament(
+    fitness: &[Fitness],
+    size: usize,
+    draws: &mut EvolutionDraws,
+    order: FitnessOrder,
+) -> usize {
     let mut chosen = draws.index(fitness.len());
     for _ in 1..size {
         let next = draws.index(fitness.len());
-        if fitness[next] > fitness[chosen] {
+        if order.gt(&fitness[next], &fitness[chosen]) {
             chosen = next;
         }
     }
@@ -197,9 +204,9 @@ pub(super) fn tournament(fitness: &[Fitness], size: usize, draws: &mut Evolution
 }
 
 /// The middle sample, or the upper middle of an even number.
-pub(super) fn median(samples: &[Fitness]) -> Fitness {
+pub(super) fn median(samples: &[Fitness], order: FitnessOrder) -> Fitness {
     let mut sorted = samples.to_vec();
-    sorted.sort();
+    sorted.sort_by(|a, b| order.cmp(a, b));
     sorted[sorted.len() / 2]
 }
 
@@ -872,10 +879,13 @@ impl NesState {
 }
 
 /// Computes a tie-averaged centered-rank antithetic Natural ES gradient across
-/// mirrored probe pairs `(fitness_plus, fitness_minus, eps)` using exact
-/// lexicographic [`Fitness`] ordering. Exact ties cancel identically (`0.0`);
-/// returns a unit-RMS direction or `None` when all pairs tie.
-pub(super) fn rank_nes_gradient(pairs: &[(Fitness, Fitness, &[f32])]) -> Option<Vec<f32>> {
+/// mirrored probe pairs `(fitness_plus, fitness_minus, eps)` using `order`.
+/// Exact ties cancel identically (`0.0`); returns a unit-RMS direction or
+/// `None` when all pairs tie.
+pub(super) fn rank_nes_gradient(
+    pairs: &[(Fitness, Fitness, &[f32])],
+    order: FitnessOrder,
+) -> Option<Vec<f32>> {
     let m = pairs.len();
     if m == 0 {
         return None;
@@ -890,7 +900,7 @@ pub(super) fn rank_nes_gradient(pairs: &[(Fitness, Fitness, &[f32])]) -> Option<
         ranked.push((*fp, idx, true));
         ranked.push((*fm, idx, false));
     }
-    ranked.sort_by_key(|a| a.0);
+    ranked.sort_by(|a, b| order.cmp(&a.0, &b.0));
 
     let denom = (n - 1) as f64;
     let mut u_plus = vec![0.0_f64; m];
@@ -976,10 +986,10 @@ impl PhaseTracker {
     }
 
     /// Records a generation's robust fitness, when its robust check ran.
-    pub fn update(&mut self, robust: Option<Fitness>) {
+    pub fn update(&mut self, robust: Option<Fitness>, order: FitnessOrder) {
         let was_recovery = self.phase() == Phase::Recovery;
         let was_stagnated = self.stagnation > 0;
-        match robust.filter(|&fitness| self.best.is_none_or(|best| fitness > best)) {
+        match robust.filter(|&fitness| self.best.is_none_or(|best| order.gt(&fitness, &best))) {
             Some(fitness) => {
                 self.best = Some(fitness);
                 self.since_improvement = 0;
@@ -1026,7 +1036,7 @@ mod tests {
         let genomes: Vec<_> = (0..5).map(|i| Arc::new(C3Genome::random(9, i))).collect();
         // Genomes 3 and 4 are children.
         let fitness = [7, 9, 9, 9, 3].map(gaps);
-        let ranked = rank(&fitness, 3);
+        let ranked = rank(&fitness, 3, FitnessOrder::plain());
         assert_eq!(ranked, [3, 1, 2, 0, 4]);
         let furthest = if genomes[1].distance(&genomes[3]) >= genomes[2].distance(&genomes[3]) {
             1
@@ -1308,7 +1318,7 @@ mod tests {
             .chain([None; 8])
             .chain([Some(20), Some(30), Some(40), Some(50)]);
         for fitness in robust {
-            tracker.update(fitness.map(gaps));
+            tracker.update(fitness.map(gaps), FitnessOrder::plain());
             phases.push(tracker.phase());
         }
         use Phase::*;
@@ -1339,11 +1349,14 @@ mod tests {
         let e0 = [1.0_f32, 0.0, 0.0, 0.0];
         let e1 = [0.0_f32, 1.0, 0.0, 0.0];
         // Exact ties produce None (zero noise).
-        assert!(rank_nes_gradient(&[(gaps(5), gaps(5), &e0)]).is_none());
+        assert!(rank_nes_gradient(&[(gaps(5), gaps(5), &e0)], FitnessOrder::plain()).is_none());
 
         // Pair 0: plus beats minus strongly; Pair 1: minus beats plus; gradient aligns (+e0, -e1).
-        let g = rank_nes_gradient(&[(gaps(10), gaps(1), &e0), (gaps(2), gaps(9), &e1)])
-            .expect("non-tied gradient");
+        let g = rank_nes_gradient(
+            &[(gaps(10), gaps(1), &e0), (gaps(2), gaps(9), &e1)],
+            FitnessOrder::plain(),
+        )
+        .expect("non-tied gradient");
         assert!(g[0] > 0.5 && g[1] < -0.5, "{g:?}");
         assert_eq!(g[2], 0.0);
         assert_eq!(g[3], 0.0);
@@ -1351,8 +1364,11 @@ mod tests {
         assert!((rms - 1.0).abs() < 1e-6);
 
         // Swapping (plus, minus) negates the gradient identically.
-        let g_flip =
-            rank_nes_gradient(&[(gaps(1), gaps(10), &e0), (gaps(9), gaps(2), &e1)]).unwrap();
+        let g_flip = rank_nes_gradient(
+            &[(gaps(1), gaps(10), &e0), (gaps(9), gaps(2), &e1)],
+            FitnessOrder::plain(),
+        )
+        .unwrap();
         for (a, b) in g.iter().zip(&g_flip) {
             assert!((a + b).abs() < 1e-6);
         }

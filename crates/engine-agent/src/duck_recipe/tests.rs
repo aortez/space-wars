@@ -612,6 +612,83 @@ fn review_fitness_ranks_exits_ahead_of_worse_side_sub_milestones_without_changin
 }
 
 #[test]
+fn fitness_order_aligns_review_recovery_with_graduation_once_primary_threshold_is_met() {
+    let score = |exits, crossings, progress, ticks| Score {
+        exits,
+        crossings,
+        gaps: 0,
+        gap_reached: 0,
+        progress,
+        ticks,
+    };
+    // T1 (5 primary + 1 review): primary_needed = 4, review_needed = 1.
+    let order = FitnessOrder::curriculum(4, 1);
+
+    // Band 0 (< 4 primary worse exits): matches plain Fitness::cmp so review
+    // never blocks primary learning.
+    let below_with_review = merged_with_review(
+        [[score(2, 0, 100, 4000), score(3, 0, 100, 4000)]],
+        [[score(1, 0, 0, 2500), score(1, 0, 0, 2500)]],
+    );
+    let closer_primary_no_review = merged_with_review(
+        [[score(3, 0, 200, 4000), score(3, 0, 200, 4000)]],
+        [[score(0, 0, 0, 1500), score(0, 0, 0, 1500)]],
+    );
+    assert!(order.gt(&closer_primary_no_review, &below_with_review));
+
+    // Band 1 (>= 4 primary, < 1 review): recovering review outranks squeezing
+    // 5/5 primary while shooting on patrol.
+    let primary_overfit = merged_with_review(
+        [[score(5, 0, 0, 12000), score(5, 0, 0, 12000)]],
+        [[score(0, 0, 4, 1500), score(0, 0, 4, 1500)]],
+    );
+    let recovering_patrol = merged_with_review(
+        [[score(4, 0, 200, 9000), score(4, 0, 200, 9000)]],
+        [[score(0, 3, 550, 1500), score(0, 3, 550, 1500)]],
+    );
+    assert!(order.gt(&primary_overfit, &closer_primary_no_review));
+    assert!(order.gt(&recovering_patrol, &primary_overfit));
+
+    // Band 2 (>= 4 primary, >= 1 review): graduating 4/5 + 1/1 strictly beats
+    // stuck 5/5 + 0/1, and within Band 2 plain Fitness::cmp still prefers 5/5 + 1/1.
+    let graduating_four = merged_with_review(
+        [[score(4, 0, 150, 9000), score(4, 0, 150, 9000)]],
+        [[score(1, 0, 0, 2000), score(1, 0, 0, 2000)]],
+    );
+    let graduating_five = merged_with_review(
+        [[score(5, 0, 0, 11000), score(5, 0, 0, 11000)]],
+        [[score(1, 0, 0, 1900), score(1, 0, 0, 1900)]],
+    );
+    assert!(order.gt(&graduating_four, &recovering_patrol));
+    assert!(order.gt(&graduating_four, &primary_overfit));
+    assert!(order.gt(&graduating_five, &graduating_four));
+
+    // Verify strict total order (antisymmetry + transitivity) across all bands.
+    let ladder = [
+        below_with_review,
+        closer_primary_no_review,
+        primary_overfit,
+        recovering_patrol,
+        graduating_four,
+        graduating_five,
+    ];
+    for i in 0..ladder.len() {
+        assert_eq!(order.cmp(&ladder[i], &ladder[i]), Ordering::Equal);
+        for j in (i + 1)..ladder.len() {
+            assert_eq!(order.cmp(&ladder[i], &ladder[j]), Ordering::Less);
+            assert_eq!(order.cmp(&ladder[j], &ladder[i]), Ordering::Greater);
+        }
+    }
+
+    // Plain ordering always matches Fitness::cmp directly.
+    for a in &ladder {
+        for b in &ladder {
+            assert_eq!(FitnessOrder::plain().cmp(a, b), a.cmp(b));
+        }
+    }
+}
+
+#[test]
 fn tanks_course_runs_c3_model_and_scripted_reference_cleanly() {
     let genome = C3Genome::random(77, 0);
     for seed in [2u64, 3u64] {
