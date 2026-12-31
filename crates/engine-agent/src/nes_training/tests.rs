@@ -2403,6 +2403,244 @@ fn smb_enemy_specific_velocities_held_hammers_and_water_speed_match_rom() {
 }
 
 #[test]
+fn smb_world_snapshot_matches_ram_encoder_bit_for_bit() {
+    use super::polar::SolidBox;
+    use super::smb::{
+        SmbHazardSnapshot, SmbPlayerForm, SmbPlayerSnapshot, SmbPowerupSnapshot, SmbWorldSnapshot,
+        encode_world_snapshot_into, screen_to_world_y,
+    };
+    use engine_core::Vec2;
+
+    let mut ram = [0_u8; 0x0800];
+    // Mid-scroll camera (`cam_x = 0x0108`, left col = 16, grid_origin = 256, visible_cols = 17).
+    ram[0x071a] = 1;
+    ram[0x071c] = 8;
+    ram[0x0725] = 3; // loader head well ahead
+    ram[0x0726] = 0;
+    // Big Mario at world X = 320 (local x = 64 -> center 72), top screen_y = 144 (center 160 -> world_y 80).
+    ram[0x0756] = 1; // Big Mario
+    ram[0x006d] = 1;
+    ram[0x0086] = 64;
+    ram[0x00b5] = 1;
+    ram[0x00ce] = 144;
+    ram[0x0057] = 0x10; // +60 px/s
+    ram[0x009f] = 0xff; // -1 px/f -> +60 px/s Y-up
+    ram[0x001d] = 1; // airborne
+    // HUD clock: 350 -> 140.0 s.
+    ram[0x07f8] = 3;
+    ram[0x07f9] = 5;
+    ram[0x07fa] = 0;
+
+    // Populate visible tiles in the ring buffer (`col = 16..33` -> page 1 cols 0..15, page 0 col 0).
+    let set_buf = |ram: &mut [u8], col: usize, row: usize, tile: u8| {
+        let page = (col >> 4) & 1;
+        let idx = 0x0500 + page * 0x00d0 + row * 16 + (col & 15);
+        ram[idx] = tile;
+    };
+    for dc in 0..17 {
+        set_buf(&mut ram, 16 + dc, 11, 0x54); // solid ground
+        set_buf(&mut ram, 16 + dc, 12, 0x54);
+    }
+    set_buf(&mut ram, 16 + 6, 9, 0x67); // spring top
+    set_buf(&mut ram, 16 + 6, 10, 0x68); // spring bottom
+    set_buf(&mut ram, 16 + 8, 7, 0xc2); // coin
+    set_buf(&mut ram, 16 + 14, 6, 0x25); // flagpole shaft (row 6 -> world_y = 104)
+    set_buf(&mut ram, 16 + 14, 2, 0x24); // flagpole orb
+
+    // Slot 0: Goomba (`0x06`, box row 2: [2,20,14,32]) at world X = 384 (local 128), y = 176.
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x06;
+    ram[0x006e] = 1;
+    ram[0x0087] = 128;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 176;
+    ram[0x0058] = 0xf8; // -30 px/s
+    ram[0x049a] = 2;
+
+    // Slot 1: Patrol lift (`0x28`, box row 5: [0,0,32,13]) at world X = 416 (local 160), y = 128.
+    ram[0x000f + 1] = 1;
+    ram[0x0016 + 1] = 0x28;
+    ram[0x006e + 1] = 1;
+    ram[0x0087 + 1] = 160;
+    ram[0x00b6 + 1] = 1;
+    ram[0x00cf + 1] = 128;
+    ram[0x0058 + 1] = 0x08; // +30 px/s east
+    ram[0x00a0 + 1] = 0x02;
+    ram[0x049a + 1] = 5;
+
+    // Slot 2: Active compressing jumpspring (`0x32`) overlapping the static `$67` at dc=6 (must deduplicate).
+    ram[0x000f + 2] = 1;
+    ram[0x0016 + 2] = 0x32;
+    ram[0x006e + 2] = 1;
+    ram[0x0087 + 2] = 96; // dc=6 -> x_base=96 -> center 104
+    ram[0x00b6 + 2] = 1;
+    ram[0x00cf + 2] = 180;
+
+    // Slot 5: Mushroom power-up (`0x2e`, box row 9: [3,14,13,20]) at world X = 352 (local 96), y = 128.
+    ram[0x0014] = 1;
+    ram[0x001b] = 0x2e;
+    ram[0x0073] = 1;
+    ram[0x008c] = 96;
+    ram[0x00bb] = 1;
+    ram[0x00d4] = 128;
+    ram[0x005d] = 0x10; // +60 px/s
+    ram[0x00a5] = 0x00;
+    ram[0x049f] = 9;
+
+    // Construct the exact same frame via the simulator-agnostic `SmbWorldSnapshot` API (no RAM).
+    let mut manual = SmbWorldSnapshot::new(
+        SmbPlayerSnapshot {
+            position: Vec2::new(72.0, screen_to_world_y(160.0)),
+            velocity: Vec2::new(60.0, 60.0),
+            grounded: false,
+            form: SmbPlayerForm::Big,
+            underwater: false,
+            remaining_seconds: 140.0,
+        },
+        17,
+    );
+    for dc in 0..17 {
+        manual.set_metatile(11, dc, 0x54);
+        manual.set_metatile(12, dc, 0x54);
+    }
+    manual.set_metatile(9, 6, 0x67);
+    manual.set_metatile(10, 6, 0x68);
+    manual.set_metatile(7, 8, 0xc2);
+    manual.set_metatile(6, 14, 0x25);
+    manual.set_metatile(2, 14, 0x24);
+    manual.push_hazard(SmbHazardSnapshot {
+        position: Vec2::new(128.0 + 8.0, screen_to_world_y(176.0 + 26.0)),
+        velocity: Vec2::new(-30.0, 0.0),
+        radius: 6.0,
+        hazard_radius: 8.0,
+    });
+    manual.push_moving_solid(SolidBox {
+        min_x: 160.0,
+        max_x: 192.0,
+        min_y: screen_to_world_y(128.0 + 13.0),
+        max_y: screen_to_world_y(128.0),
+        vx: 30.0,
+        vy: 0.0,
+    });
+    manual.push_extra_spring(Vec2::new(104.0, screen_to_world_y(196.0)));
+    manual.push_powerup(SmbPowerupSnapshot {
+        position: Vec2::new(96.0 + 8.0, screen_to_world_y(128.0 + 17.0)),
+        velocity: Vec2::new(60.0, 0.0),
+        radius: 8.0,
+    });
+
+    let adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+    let extracted = adapter.extract_world_snapshot(&ram);
+    assert_eq!(extracted, manual);
+
+    let prev = CreatureControls {
+        move_milli: 1000,
+        jump: true,
+        run: true,
+        dive: false,
+    };
+    let mut obs_ram = CreatureObservation::default();
+    let mut obs_snap = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 7, prev, &mut obs_ram)
+        .unwrap();
+    encode_world_snapshot_into(&manual, prev, &mut obs_snap).unwrap();
+
+    assert_eq!(obs_ram.self_goal, obs_snap.self_goal);
+    assert_eq!(obs_ram.geometry.cells, obs_snap.geometry.cells);
+    assert_eq!(
+        obs_ram.geometry.hazard_cells,
+        obs_snap.geometry.hazard_cells
+    );
+    assert_eq!(obs_ram.geometry.rays, obs_snap.geometry.rays);
+    assert_eq!(obs_ram.geometry.nearest, obs_snap.geometry.nearest);
+    assert_eq!(obs_ram.objects, obs_snap.objects);
+}
+
+#[test]
+fn smb_world_snapshot_handles_waypoints_underwater_and_bounds_without_nes_ram() {
+    use super::smb::{
+        SMB_BODY_LENGTH_PX, SMB_MAX_VISIBLE_COLS, SmbPlayerForm, SmbPlayerSnapshot,
+        SmbWorldSnapshot, encode_world_snapshot_into,
+    };
+    use engine_core::Vec2;
+    use engine_rapier::world::polar::policy::{ObjectKind, SPEED_SCALE};
+
+    let base_player = SmbPlayerSnapshot {
+        position: Vec2::new(64.0, 48.0),
+        velocity: Vec2::ZERO,
+        grounded: true,
+        form: SmbPlayerForm::Small,
+        underwater: false,
+        remaining_seconds: 120.0,
+    };
+
+    // 1. Zero visible columns fails cleanly instead of panicking.
+    let zero_snap = SmbWorldSnapshot::new(base_player, 0);
+    let mut obs = CreatureObservation::default();
+    assert!(encode_world_snapshot_into(&zero_snap, CreatureControls::default(), &mut obs).is_err());
+
+    // 2. Oversized column counts clamp cleanly to SMB_MAX_VISIBLE_COLS.
+    let over_snap = SmbWorldSnapshot::new(base_player, SMB_MAX_VISIBLE_COLS + 8);
+    assert_eq!(over_snap.visible_cols, SMB_MAX_VISIBLE_COLS);
+    assert!(encode_world_snapshot_into(&over_snap, CreatureControls::default(), &mut obs).is_ok());
+
+    // 3. Off-screen waypoint hides distant vertical Y and suppresses metatile goals (`$25`).
+    let mut wp_hi = SmbWorldSnapshot::new(base_player, 16);
+    wp_hi.set_metatile(6, 12, 0x25); // flagpole must be overridden when waypoint is active
+    wp_hi.waypoint = Some(Vec2::new(400.0, 190.0));
+    let mut wp_lo = wp_hi.clone();
+    wp_lo.waypoint = Some(Vec2::new(400.0, 20.0));
+    let mut obs_hi = CreatureObservation::default();
+    let mut obs_lo = CreatureObservation::default();
+    encode_world_snapshot_into(&wp_hi, CreatureControls::default(), &mut obs_hi).unwrap();
+    encode_world_snapshot_into(&wp_lo, CreatureControls::default(), &mut obs_lo).unwrap();
+    assert_eq!(obs_hi.self_goal, obs_lo.self_goal);
+    let exit_col = ObjectKind::ClockExit as usize;
+    assert!(
+        obs_hi
+            .objects
+            .iter()
+            .all(|o| o[0] < 0.5 || o[exit_col] < 0.5),
+        "off-screen waypoint must not emit a ClockExit object"
+    );
+
+    // 4. On-screen waypoint emits ClockExit and reflects exact vertical offset.
+    let mut wp_vis = SmbWorldSnapshot::new(base_player, 16);
+    wp_vis.waypoint = Some(Vec2::new(160.0, 144.0));
+    let mut obs_vis = CreatureObservation::default();
+    encode_world_snapshot_into(&wp_vis, CreatureControls::default(), &mut obs_vis).unwrap();
+    assert!(
+        obs_vis
+            .objects
+            .iter()
+            .any(|o| o[0] > 0.5 && o[exit_col] > 0.5),
+        "on-screen waypoint must emit ClockExit"
+    );
+    assert!(
+        obs_vis.self_goal[1] > 0.1,
+        "on-screen higher waypoint must expose +dy"
+    );
+
+    // 5. Underwater + Fire Mario physics scaling matches RAM path.
+    let mut water_fire = SmbWorldSnapshot::new(
+        SmbPlayerSnapshot {
+            form: SmbPlayerForm::Fire,
+            underwater: true,
+            ..base_player
+        },
+        16,
+    );
+    water_fire.push_extra_spring(Vec2::new(120.0, 48.0));
+    let mut obs_wf = CreatureObservation::default();
+    encode_world_snapshot_into(&water_fire, CreatureControls::default(), &mut obs_wf).unwrap();
+    let speed_norm = SPEED_SCALE * SMB_BODY_LENGTH_PX;
+    assert!((obs_wf.self_goal[22] - 90.0 / speed_norm).abs() < 1e-4);
+    assert!((obs_wf.self_goal[17] - 1.0).abs() < 1e-4); // Fire Mario health_fraction = 1.0
+    assert!((obs_wf.self_goal[21] - 30.0 / SMB_BODY_LENGTH_PX).abs() < 1e-4); // Fire Mario height = 30 px
+}
+
+#[test]
 fn tile_grid_with_dynamic_boxes_matches_reference_on_shared_top_edge() {
     use super::polar::{
         MAX_TILE_GRID_ROWS, NesSelfState, SolidBox, TileGrid, encode_observation,
