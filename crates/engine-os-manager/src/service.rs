@@ -55,7 +55,9 @@ pub struct DeviceStatus {
     #[serde(default)]
     pub timezone: Option<crate::timezone::Status>,
     /// Current primary link availability, omitted when the network coordinator
-    /// has no fresh observation.
+    /// has no fresh observation. Like the other optional schema-1 extensions on
+    /// `DeviceStatus`, typed `engine-os-manager` CLI reads are shipped in lockstep
+    /// with the daemon while external clients parse via `serde_json::Value`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkSummary>,
 }

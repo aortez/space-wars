@@ -56,6 +56,7 @@ impl TimeSource {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn usable(&self) -> bool {
         self.reading_context().0
     }
@@ -133,10 +134,7 @@ impl DeviceTime {
     pub(crate) fn watch(path: PathBuf, poll: Duration, hold: Duration) -> Arc<Self> {
         let device = Arc::new(Self {
             state: Mutex::new(DeviceClockState::default()),
-<<<<<<< HEAD
             timezone_write_seq: AtomicU64::new(0),
-=======
->>>>>>> b2032f0a (Clock: show helpful offline setup marquee while time is unknown)
             hold,
         });
         let (answered, first_answer) = mpsc::channel();

@@ -413,31 +413,31 @@ fn offline_setup_marquee_follows_device_network_pause_and_live_time_sync() {
     for _ in 0..(6 * 60) {
         step_one(&mut scenario);
         if let Some(marquee) = scenario.state.marquee_state() {
-            assert_eq!(marquee.content, "WI-FI CONNECTED - SYNCING TIME");
+            assert_eq!(marquee.content, "WI-FI ON - WAITING FOR TIME");
             syncing_started = true;
             break;
         }
     }
     assert!(syncing_started);
 
-    // Pause freezes the offline marquee cleanly and keeps `--:--` in the menu.
+    // Pause freezes the offline marquee cleanly; while paused, live-time sync
+    // updates the pause menu readout without mutating the frozen face, and the
+    // first resumed simulation step immediately adopts live time.
     for _ in 0..90 {
         step_one(&mut scenario);
     }
     let paused_progress = scenario.state.marquee_state().unwrap().progress_milli;
     assert_eq!(scenario.clock_menu_time().as_deref(), Some("--:--"));
+    mode.store(LIVE_TIME, Ordering::SeqCst);
+    wait_for((true, ClockOfflineNetwork::WifiConnected));
+    assert_ne!(scenario.clock_menu_time().as_deref(), Some("--:--"));
+    assert!(scenario.state.offline_marquee_active());
     assert_eq!(
         scenario.state.marquee_state().unwrap().progress_milli,
         paused_progress
     );
-    for _ in 0..10 {
-        step_one(&mut scenario);
-    }
-    assert!(scenario.state.marquee_state().unwrap().progress_milli > paused_progress);
 
-    // Once NTP/RTC syncs, live time takes over immediately with no stale marquee or dashes.
-    mode.store(LIVE_TIME, Ordering::SeqCst);
-    wait_for((true, ClockOfflineNetwork::WifiConnected));
+    // On the first resumed tick, live time takes over immediately with no stale marquee or dashes.
     step_one(&mut scenario);
     assert!(!scenario.state.time_unknown());
     assert!(!scenario.state.offline_marquee_active());

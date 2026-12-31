@@ -260,11 +260,11 @@ impl ClockOfflineNetwork {
                 "WAITING FOR TIME - TAP FOR MENU",
                 "MORE - SYSTEM - NETWORK: WI-FI",
             ],
-            Self::WifiConnected => &[
-                "WI-FI CONNECTED - SYNCING TIME",
+            Self::WifiConnected => &["WI-FI ON - WAITING FOR TIME", "WAITING FOR INTERNET TIME"],
+            Self::EthernetConnected => &[
+                "ETHERNET ON - WAITING FOR TIME",
                 "WAITING FOR INTERNET TIME",
             ],
-            Self::EthernetConnected => &["ETHERNET ON - SYNCING TIME", "WAITING FOR INTERNET TIME"],
         }
     }
 }
@@ -815,6 +815,7 @@ pub struct ClockState {
     offline_marquee: Option<Box<events::marquee::MarqueeEvent>>,
     offline_marquee_ready_at: u64,
     offline_marquee_index: usize,
+    offline_marquee_shown: bool,
     /// The latest reading, kept while the time is unknown, so the lamps hold
     /// their light instead of jumping to the day.
     lamp_reading: Option<ClockReading>,
@@ -2321,12 +2322,15 @@ impl ClockState {
         let layout = Layout::new(self.aspect_ratio());
         // The ceiling closes, so that nothing comes down on the board.
         self.cancel_ceiling();
-        self.clear_offline_marquee();
+        let cleared_offline_marquee = self.clear_offline_marquee();
         self.schedule.start(ClockEventKind::Chess);
         self.chess.admit();
         let world = self.arena.claim_resident(arena::Owner::Chess, layout);
         self.chess_visit = Some(chess::Visit::new(stage, layout, &self.chess, world));
         self.sync_event_schedule();
+        if cleared_offline_marquee {
+            self.settle_surfaces();
+        }
         Ok(())
     }
 
@@ -2513,7 +2517,7 @@ impl ClockState {
         self.chess_pack_notified = false;
         let layout = Layout::new(self.aspect_ratio());
         self.cancel_ceiling();
-        self.clear_offline_marquee();
+        let cleared_offline_marquee = self.clear_offline_marquee();
         self.schedule.start(ClockEventKind::Chess);
         let world = self.arena.claim_resident(arena::Owner::Chess, layout);
         self.chess_visit = Some(chess::Visit::new_remote(
@@ -2533,6 +2537,9 @@ impl ClockState {
         };
         self.visitor_notice = Some((notice, self.schedule.tick + 5 * u64::from(FIXED_HZ)));
         self.sync_event_schedule();
+        if cleared_offline_marquee {
+            self.settle_surfaces();
+        }
         true
     }
 
@@ -2928,11 +2935,14 @@ impl ClockState {
             !self.arena.holds(arena::Owner::Visit),
             "one visit holds the arena at a time"
         );
-        self.clear_offline_marquee();
+        let cleared_offline_marquee = self.clear_offline_marquee();
         self.floor.acquire_visit();
         self.duck_visit = Some(Box::new(duck));
         self.visitor_notice = Some((notice, self.schedule.tick + 3 * u64::from(FIXED_HZ)));
         self.sync_event_schedule();
+        if cleared_offline_marquee {
+            self.settle_surfaces();
+        }
         true
     }
     pub fn marquee_state(&self) -> Option<engine_common::ClockMarqueeState> {
@@ -4367,11 +4377,6 @@ impl ClockState {
             );
             self.schedule.finish(kind);
             self.floor.release(kind);
-            if self.time_unknown {
-                self.offline_marquee_ready_at = self
-                    .offline_marquee_ready_at
-                    .max(self.schedule.tick + OFFLINE_MARQUEE_GAP_TICKS);
-            }
             if matches!(
                 kind,
                 ClockEventKind::Tanks
@@ -4430,6 +4435,9 @@ impl ClockState {
         if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {
             rain.set_duck_hull(hull);
         }
+        // Step or start a due offline setup marquee before automatic event
+        // admission so fast profiles (Demo) cannot starve setup instructions.
+        self.step_offline_marquee();
         let stepping = if self.active_event.is_some() {
             true
         } else {
@@ -4498,6 +4506,7 @@ impl ClockState {
             } else if !holiday_hush
                 && !self.director_auto_events_held
                 && self.chess_invite_pending_until.is_none()
+                && self.offline_marquee.is_none()
                 && let Some(kind) = self.schedule.due_event_at(
                     self.heard_the_time(),
                     self.reading,
@@ -4517,7 +4526,6 @@ impl ClockState {
         if self.life_active() {
             return;
         }
-        self.step_offline_marquee();
         let panels = arena::PanelAuthority::of(self.active_event.as_ref());
         let shared = if stepping {
             self.step_active_event(layout)
@@ -5218,9 +5226,13 @@ impl ClockState {
         if std::mem::take(&mut self.time_unknown) || date_available_changed {
             self.clear_offline_marquee();
             self.offline_marquee_index = 0;
+            self.offline_marquee_shown = false;
             self.offline_marquee_ready_at = 0;
             self.sync_event_schedule();
         }
+        // Re-read the active font in case ending an event or offline marquee
+        // above flushed a pending font selection.
+        next.font = self.display.font;
         self.show(next, minute_changed);
         if slide
             && !self.director_auto_events_held
@@ -5244,12 +5256,18 @@ impl ClockState {
         if self.offline_marquee.is_some() {
             self.clear_offline_marquee();
             self.offline_marquee_ready_at = soon;
-        } else if self.offline_marquee_ready_at > soon {
+        } else if (self.offline_marquee_shown
+            || matches!(
+                network,
+                ClockOfflineNetwork::WifiConnected | ClockOfflineNetwork::EthernetConnected
+            ))
+            && self.offline_marquee_ready_at > soon
+        {
             self.offline_marquee_ready_at = soon;
         }
     }
 
-    fn clear_offline_marquee(&mut self) {
+    fn clear_offline_marquee(&mut self) -> bool {
         if let Some(event) = self.offline_marquee.take() {
             event.release_surfaces(&mut self.surfaces);
             for slot in 0..DIGIT_SLOT_COUNT {
@@ -5258,6 +5276,9 @@ impl ClockState {
                 }
             }
             self.apply_pending_font();
+            true
+        } else {
+            false
         }
     }
 
@@ -5270,16 +5291,12 @@ impl ClockState {
             if self.offline_marquee.is_some() {
                 self.clear_offline_marquee();
             }
-            if self.time_unknown && self.room_busy() {
-                self.offline_marquee_ready_at = self
-                    .offline_marquee_ready_at
-                    .max(self.schedule.tick + OFFLINE_MARQUEE_GAP_TICKS);
-            }
             return;
         }
         if let Some(event) = &mut self.offline_marquee {
             if event.step() {
                 self.offline_marquee = None;
+                self.offline_marquee_index = self.offline_marquee_index.wrapping_add(1);
                 self.offline_marquee_ready_at = self.schedule.tick + OFFLINE_MARQUEE_GAP_TICKS;
                 self.apply_pending_font();
             }
@@ -5290,13 +5307,13 @@ impl ClockState {
         {
             let messages = self.offline_network.setup_messages();
             let text = messages[self.offline_marquee_index % messages.len()];
-            self.offline_marquee_index = self.offline_marquee_index.wrapping_add(1);
             let message: ClockMarqueeMessage = text
                 .parse()
                 .expect("built-in offline setup marquee message is valid");
             self.offline_marquee = Some(Box::new(
                 events::marquee::MarqueeEvent::new_offline_setup(message, self.display),
             ));
+            self.offline_marquee_shown = true;
         }
     }
 
@@ -5310,6 +5327,7 @@ impl ClockState {
         }
         self.time_unknown = true;
         self.offline_marquee_index = 0;
+        self.offline_marquee_shown = false;
         self.offline_marquee_ready_at = self.schedule.tick + OFFLINE_MARQUEE_INITIAL_DELAY_TICKS;
         self.reading = None;
         self.date_label = None;
@@ -5455,6 +5473,7 @@ impl Scenario for ClockScenario {
             offline_marquee: None,
             offline_marquee_ready_at: 0,
             offline_marquee_index: 0,
+            offline_marquee_shown: false,
             lamp_reading: None,
             look,
             date_label: None,
