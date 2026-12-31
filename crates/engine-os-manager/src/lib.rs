@@ -74,6 +74,8 @@ pub mod network_wireguard;
 #[cfg(target_os = "linux")]
 pub(crate) mod network_wireguard_netlink;
 #[cfg(target_os = "linux")]
+pub mod power;
+#[cfg(target_os = "linux")]
 pub mod recovery_service;
 #[cfg(target_os = "linux")]
 pub mod recovery_status;

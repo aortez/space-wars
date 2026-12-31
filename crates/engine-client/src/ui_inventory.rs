@@ -7,6 +7,7 @@ pub(crate) struct ScreenVisibility {
     pub(crate) updates: bool,
     pub(crate) autostart: bool,
     pub(crate) timezone: bool,
+    pub(crate) power: bool,
     pub(crate) launcher_busy: bool,
     pub(crate) sound: bool,
     pub(crate) device_info: bool,
@@ -59,6 +60,8 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
             UiScreen::LauncherControllers
         } else if visibility.sound && visibility.timezone {
             UiScreen::LauncherTimezone
+        } else if visibility.sound && visibility.power {
+            UiScreen::LauncherPower
         } else if visibility.sound && visibility.autostart {
             UiScreen::LauncherAutostart
         } else if visibility.sound && visibility.device_info {
@@ -86,6 +89,8 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
         UiScreen::PauseControllers
     } else if visibility.ingame_menu && visibility.sound && visibility.timezone {
         UiScreen::PauseTimezone
+    } else if visibility.ingame_menu && visibility.sound && visibility.power {
+        UiScreen::PausePower
     } else if visibility.ingame_menu && visibility.sound && visibility.autostart {
         UiScreen::PauseAutostart
     } else if visibility.ingame_menu && visibility.sound && visibility.device_info {
@@ -126,6 +131,9 @@ pub(crate) struct UiInventoryContext {
     pub(crate) timezone_controls: Vec<UiControl>,
     pub(crate) timezone_selected: Option<String>,
     pub(crate) timezone_error: Option<String>,
+    pub(crate) power_controls: Vec<UiControl>,
+    pub(crate) power_selected: Option<String>,
+    pub(crate) power_error: Option<String>,
     pub(crate) device_info_controls: Vec<UiControl>,
     pub(crate) controller_controls: Vec<UiControl>,
     pub(crate) controller_focus: i32,
@@ -145,6 +153,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) world_seed: String,
     pub(crate) launcher_focus_index: i32,
     pub(crate) launcher_show_all: bool,
+    pub(crate) launcher_quit_hidden: bool,
     pub(crate) launcher_settings_focus_index: i32,
     pub(crate) launcher_controls_focus_index: i32,
     pub(crate) ingame_menu_focus_index: i32,
@@ -353,6 +362,12 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             actions: UiAction::ALL.to_vec(),
             error: context.timezone_error.clone(),
         },
+        UiScreen::LauncherPower | UiScreen::PausePower => UiInventory {
+            selected_control: context.power_selected.clone(),
+            controls: context.power_controls.clone(),
+            actions: UiAction::ALL.to_vec(),
+            error: context.power_error.clone(),
+        },
         UiScreen::LauncherAutostart | UiScreen::PauseAutostart => UiInventory {
             selected_control: selected_from_index(
                 &[
@@ -515,51 +530,58 @@ fn game_over_inventory(context: &UiInventoryContext) -> UiInventory {
 
 fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
     let material_match = context.selected_scenario == "spacewars";
-    let mut inventory = UiInventory {
-        selected_control: selected_from_index(
-            &[
-                "launcher.scenario",
-                "launcher.start",
-                "launcher.settings",
-                "launcher.controls",
-                "launcher.quit",
-                "launcher.sound",
-            ],
-            context.launcher_focus_index,
-        ),
-        controls: vec![
-            UiControl::new("launcher.scenario.previous", "‹", true)
-                .with_value(context.selected_scenario.clone()),
-            UiControl::new("launcher.scenario.next", "›", true)
-                .with_value(context.selected_scenario.clone()),
-            UiControl::new("launcher.scenarios.show_all", "Show all", true).with_value(
-                if context.launcher_show_all {
-                    "On"
-                } else {
-                    "Off"
-                },
-            ),
-            if material_match {
-                world_control("launcher.start", "Play", "Play", context)
+    let mut controls = vec![
+        UiControl::new("launcher.scenario.previous", "‹", true)
+            .with_value(context.selected_scenario.clone()),
+        UiControl::new("launcher.scenario.next", "›", true)
+            .with_value(context.selected_scenario.clone()),
+        UiControl::new("launcher.scenarios.show_all", "Show all", true).with_value(
+            if context.launcher_show_all {
+                "On"
             } else {
-                UiControl::new("launcher.start", "Play", context.launch_available)
+                "Off"
             },
-            UiControl::new("launcher.settings", "Options", true),
-            UiControl::new("launcher.controls", "Controls", true),
-            UiControl::new("launcher.multiplayer", "Multiplayer", true),
-            UiControl::new("launcher.sound", "System", true),
-            UiControl::new("launcher.quit", "Quit", true),
-            UiControl::new("launcher.art-studio", "Art Studio", true),
-            UiControl::new(
-                "launcher.training",
-                if context.training_launcher_label.is_empty() {
-                    "Training"
-                } else {
-                    context.training_launcher_label.as_str()
-                },
-                true,
-            ),
-        ],
+        ),
+        if material_match {
+            world_control("launcher.start", "Play", "Play", context)
+        } else {
+            UiControl::new("launcher.start", "Play", context.launch_available)
+        },
+        UiControl::new("launcher.settings", "Options", true),
+        UiControl::new("launcher.controls", "Controls", true),
+        UiControl::new("launcher.multiplayer", "Multiplayer", true),
+        UiControl::new("launcher.sound", "System", true),
+    ];
+    if !context.launcher_quit_hidden {
+        controls.push(UiControl::new("launcher.quit", "Quit", true));
+    }
+    controls.push(UiControl::new("launcher.art-studio", "Art Studio", true));
+    controls.push(UiControl::new(
+        "launcher.training",
+        if context.training_launcher_label.is_empty() {
+            "Training"
+        } else {
+            context.training_launcher_label.as_str()
+        },
+        true,
+    ));
+    let mut inventory = UiInventory {
+        selected_control: if context.launcher_quit_hidden && context.launcher_focus_index == 4 {
+            None
+        } else {
+            selected_from_index(
+                &[
+                    "launcher.scenario",
+                    "launcher.start",
+                    "launcher.settings",
+                    "launcher.controls",
+                    "launcher.quit",
+                    "launcher.sound",
+                ],
+                context.launcher_focus_index,
+            )
+        },
+        controls,
         actions: vec![
             UiAction::Up,
             UiAction::Down,
@@ -1085,6 +1107,7 @@ fn sound_inventory(context: &UiInventoryContext) -> UiInventory {
     controls.push(UiControl::new("settings.network", "Network", true));
     controls.push(UiControl::new("settings.stations", "Multiplayer", true));
     controls.push(UiControl::new("settings.updates", "Updates", true));
+    controls.push(UiControl::new("settings.power", "Power", true));
     controls.push(UiControl::new("sound.back", "Back", true));
     let mut ids = vec![
         "sound.volume",
@@ -1110,7 +1133,9 @@ fn sound_inventory(context: &UiInventoryContext) -> UiInventory {
         ),
     );
     UiInventory {
-        selected_control: if context.sound_focus_index == 11 {
+        selected_control: if context.sound_focus_index == 12 {
+            Some("settings.power".into())
+        } else if context.sound_focus_index == 11 {
             Some("settings.timezone".into())
         } else if context.sound_focus_index == 10 {
             Some("settings.stations".into())
@@ -1342,6 +1367,7 @@ mod tests {
                 stations: false,
                 autostart: false,
                 timezone: false,
+                power: false,
                 launcher: true,
                 launcher_controls: true,
                 launcher_settings: true,

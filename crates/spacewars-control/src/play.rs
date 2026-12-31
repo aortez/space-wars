@@ -2521,10 +2521,10 @@ impl StagePlayScript {
                     "actors": ["clock.duck", "clock.crow:0..3", "clock.spider", "clock.tank:0..1", "clock.lamp:left", "clock.lamp:right"],
                     "scale": "x~-68..68m (16:9), floor_y~-32.2m, digit perches y~17.6m (slots 0..3); see state.scene.",
                     "tips": [
-                        "Co-stage duck+crow+spider (flat_stage:true, crow_count:1..4) or duck/crow+tanks in either order; rain/snow/falling layer when idle.",
+                        "Co-stage duck+crow+spider (flat_stage:true, crow_count:1..4) or duck/crow+tanks; rain/snow/falling layer when idle. direct nests fields in goal:{...}.",
                         "Targets: floor(x), digit(0..3), actor(clock.duck|clock.crow:0|clock.spider) follow/peck/face, exit(left|right|auto), hold.",
-                        "Spider (clock.spider): hold (pauses exit), go_to/perch digit(0..3)|floor(x), follow actor(id), emote dive|hop, exit.",
-                        "Lamps (clock.lamp:left|right): follow actor(id)|floor(x)|digit(slot); narrow=0..1, brightness=0..1.2. Dances: floor(x), face, emotes, C3 brain swaps."
+                        "Spider (clock.spider): hold descends into view then pauses; go_to/perch digit(0..3)|floor(x) (shares digits with Crows); follow actor(id) hovers over Duck on silk; emote dive (drops from digit) | hop; clear lets Crows startle & Spider evade Duck; use ttl_ms>=15000 & keep say/camera moving while Spider climbs; exit climbs hatch.",
+                        "Lamps (clock.lamp:left|right): follow actor(id)|floor(x)|digit(slot); narrow=0..1, brightness=0..1.2."
                     ]
                 },
                 "spacewars": {

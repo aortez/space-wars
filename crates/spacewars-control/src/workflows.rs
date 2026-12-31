@@ -164,6 +164,13 @@ pub fn restore(
         let control = match state.screen {
             UiScreen::LauncherInfo | UiScreen::PauseInfo => "info.back",
             UiScreen::LauncherTimezone | UiScreen::PauseTimezone => "timezone.back",
+            UiScreen::LauncherPower | UiScreen::PausePower => {
+                if state.controls.iter().any(|c| c.id == "power.cancel") {
+                    "power.cancel"
+                } else {
+                    "power.back"
+                }
+            }
             UiScreen::LauncherNetwork | UiScreen::PauseNetwork => "network.back",
             UiScreen::LauncherSound | UiScreen::PauseSound => "sound.back",
             UiScreen::PauseMore => "pause.more.back",

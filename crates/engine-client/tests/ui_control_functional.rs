@@ -81,6 +81,9 @@ mod autostart;
 #[path = "ui_control_functional/timezone.rs"]
 mod timezone;
 
+#[path = "ui_control_functional/power.rs"]
+mod power;
+
 #[path = "ui_control_functional/spacewars_match.rs"]
 mod spacewars_match;
 
@@ -709,6 +712,22 @@ fn run_functional_test_with_seed(
     run_functional_test_with_settings(name, backend, seed, None, workflow);
 }
 
+fn run_functional_test_with_env(
+    name: &'static str,
+    extra_env: &[(&str, String)],
+    workflow: impl FnOnce(&mut FunctionalHarness),
+) {
+    let mut harness =
+        FunctionalHarness::spawn_configured_with_env(name, "winit-software", 4242, None, extra_env)
+            .unwrap_or_else(|error| panic!("could not start {name}: {error}"));
+    let result = catch_unwind(AssertUnwindSafe(|| workflow(&mut harness)));
+    if let Err(payload) = result {
+        harness.failure = Some(panic_message(payload.as_ref()));
+        drop(harness);
+        resume_unwind(payload);
+    }
+}
+
 fn run_functional_test_with_settings(
     name: &'static str,
     backend: &'static str,
@@ -735,6 +754,16 @@ fn launch(
     backend: &'static str,
     seed: u64,
     run_directory: &Path,
+) -> Result<(OwnedChild, PathBuf, Vec<String>), String> {
+    launch_with_env(test_name, backend, seed, run_directory, &[])
+}
+
+fn launch_with_env(
+    test_name: &'static str,
+    backend: &'static str,
+    seed: u64,
+    run_directory: &Path,
+    extra_env: &[(&str, String)],
 ) -> Result<(OwnedChild, PathBuf, Vec<String>), String> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -768,6 +797,7 @@ fn launch(
         .env("RUST_LOG", "info")
         .env("SLINT_BACKEND", backend)
         .env("SPACEWARS_CONTROL_SOCKET", &socket_path)
+        .envs(extra_env.iter().map(|(k, v)| (*k, v.as_str())))
         .env(
             "SPACEWARS_CLOCK_GRASS_INSPECT",
             if test_name.starts_with("clock-grass-progress")
@@ -888,6 +918,16 @@ impl FunctionalHarness {
         seed: u64,
         settings: Option<engine_common::Settings>,
     ) -> Result<Self, String> {
+        Self::spawn_configured_with_env(test_name, backend, seed, settings, &[])
+    }
+
+    fn spawn_configured_with_env(
+        test_name: &'static str,
+        backend: &'static str,
+        seed: u64,
+        settings: Option<engine_common::Settings>,
+        extra_env: &[(&str, String)],
+    ) -> Result<Self, String> {
         let artifact_root = std::env::var_os("SPACEWARS_FUNCTIONAL_ARTIFACT_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace_root().join("target/functional-test-artifacts"));
@@ -913,7 +953,7 @@ impl FunctionalHarness {
         }
 
         let (child, socket_path, arguments) =
-            launch(test_name, backend, seed, run_directory.path())?;
+            launch_with_env(test_name, backend, seed, run_directory.path(), extra_env)?;
 
         Ok(Self {
             test_name,

@@ -29,6 +29,35 @@ service=spacewars-kiosk.service
 service_command() {
     env -i PATH="$PATH" timeout 15 systemctl --no-pager "$@" "$service"
 }
+
+# A live control socket verifies application startup, not just systemd's PID.
+# Require three consecutive responses from the same process; a crash loop is
+# not a healthy deployment. Bound each call as well as the overall poll count.
+healthy() {
+    local good=0 previous_pid='' pid attempt
+    for ((attempt = 0; attempt < 20; attempt++)); do
+        sleep 1
+        pid=$(service_command show --property=MainPID --value) || return 1
+        if [[ $pid != 0 ]] && service_command is-active --quiet \
+            && setpriv --reuid=spacewars --regid=spacewars --init-groups --no-new-privs \
+                timeout 2 /usr/bin/spacewars-cli status >/dev/null 2>&1; then
+            if [[ $pid == "$previous_pid" ]]; then
+                good=$((good + 1))
+            else
+                good=1
+            fi
+            if [[ $good == 3 ]]; then
+                verified_pid=$pid
+                return 0
+            fi
+        else
+            good=0
+        fi
+        previous_pid=$pid
+    done
+    return 1
+}
+
 service_command is-active --quiet || fail "Kiosk must be running before a fast update."
 
 # SCP is performed by the separately authenticated root operator. A private
@@ -42,6 +71,7 @@ storage=/usr/lib/spacewars-fast-update
 install -d -m 0700 "$storage"
 transaction=$(mktemp -d "$storage/transaction.XXXXXXXXXX")
 rollback=false
+verified_pid=
 cleanup() {
     result=$?
     trap - EXIT HUP INT TERM
@@ -59,8 +89,10 @@ cleanup() {
             fi
         done
         sync
-        if ! service_command start; then
-            echo "Previous binaries restored, but kiosk restart failed." >&2
+        # A crashing candidate may have exhausted StartLimitBurst during health
+        # polling; clear any failed/start-limit state before restoring the old kiosk.
+        if ! (service_command reset-failed && service_command start && healthy); then
+            echo "Previous binaries restored, but restored kiosk did not become healthy." >&2
             result=1
         fi
     fi
@@ -96,31 +128,10 @@ for name in "${names[@]}"; do
     mv -f -- "$transaction/$name" "/usr/bin/$name"
 done
 sync
+service_command reset-failed
 service_command start
 
-# A live control socket verifies application startup, not just systemd's PID.
-# Require three consecutive responses from the same process; a crash loop is
-# not a healthy deployment. Bound each call as well as the overall poll count.
-healthy=0
-previous_pid=
-for ((attempt = 0; attempt < 20; attempt++)); do
-    sleep 1
-    pid=$(service_command show --property=MainPID --value)
-    if [[ $pid != 0 ]] && service_command is-active --quiet \
-        && setpriv --reuid=spacewars --regid=spacewars --init-groups --no-new-privs \
-            timeout 2 /usr/bin/spacewars-cli status >/dev/null 2>&1; then
-        if [[ $pid == "$previous_pid" ]]; then
-            healthy=$((healthy + 1))
-        else
-            healthy=1
-        fi
-        [[ $healthy == 3 ]] && break
-    else
-        healthy=0
-    fi
-    previous_pid=$pid
-done
-[[ $healthy == 3 ]] || fail "New kiosk did not become healthy."
+healthy || fail "New kiosk did not become healthy."
 
 # Keep one known-good pair for manual recovery. These are root-owned, and a
 # subsequent A/B rootfs update replaces this slot's fast-installed binaries.
@@ -129,4 +140,4 @@ for name in "${names[@]}"; do
 done
 sync
 rollback=false
-echo "Fast update verified: kiosk PID $pid. Previous binaries: $storage"
+echo "Fast update verified: kiosk PID $verified_pid. Previous binaries: $storage"

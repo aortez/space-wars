@@ -20,6 +20,7 @@ impl Fixture {
         for store in [
             "install-handoff",
             "install-policy",
+            "kiosk-recovery",
             "network",
             "recovery",
             "time",

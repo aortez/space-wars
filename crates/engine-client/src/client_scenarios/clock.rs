@@ -2258,10 +2258,10 @@ impl ClockClientScenario {
                 .min_by(f32::total_cmp)
                 .unwrap_or(floor_y + 12.0);
             if raw.y < digit_low_y - 2.0 {
-                let hover_y = (raw.y + lease.stand_off(5.0)).clamp(
-                    floor_y + 3.0 * self.state.spider_body_radius(),
-                    digit_low_y - 1.5,
-                );
+                let r = self.state.spider_body_radius();
+                let max_hover_y = (digit_low_y - 1.5 * r).max(floor_y + 3.0 * r);
+                let min_hover_y = (floor_y + 5.5 * r).min(max_hover_y);
+                let hover_y = (raw.y + lease.stand_off(8.5)).clamp(min_hover_y, max_hover_y);
                 engine_core::Vec2::new(raw.x, hover_y)
             } else if let Some(pos) = spider_pos {
                 crate::director::standoff_point(pos, raw, lease.stand_off(3.0))
@@ -2295,9 +2295,22 @@ impl ClockClientScenario {
             spider.position_milli[0] as f32 / 1000.0,
             spider.position_milli[1] as f32 / 1000.0,
         );
+        let speed = engine_core::Vec2::new(
+            spider.velocity_milli[0] as f32 / 1000.0,
+            spider.velocity_milli[1] as f32 / 1000.0,
+        )
+        .length();
+        let spider_r = self.state.spider_body_radius();
+        let floor_y = self.state.scene_floor_y();
+        let arrival_r = Self::spider_effective_arrival_radius(lease, slot);
+        let dist = (goal_pos - pos).length();
+        let is_floor_goal = slot.is_none() && goal_pos.y <= floor_y + 3.0 * spider_r;
         match lease.goal.directive {
             DirectorDirective::Hold => {
-                spider.support.is_some() || spider.line_length_milli.is_some()
+                let visible_y = self.state.scene_spider_hatch_point().y - 4.0 * spider_r;
+                pos.y <= visible_y
+                    && speed <= 2.5 * spider_r
+                    && (spider.support.is_some() || spider.line_length_milli.is_some())
             }
             DirectorDirective::Exit | DirectorDirective::Follow => false,
             DirectorDirective::Emote => {
@@ -2305,7 +2318,10 @@ impl ClockClientScenario {
                 if dive {
                     spider.phase == ClockSpiderPhase::Swinging
                         && spider.support.is_none()
-                        && spider.line_length_milli.is_some()
+                        && pos.y > floor_y + 2.0 * spider_r
+                        && spider
+                            .line_length_milli
+                            .is_some_and(|len| len as f32 / 1000.0 >= 2.0 * spider_r)
                 } else {
                     lease.emote_tick > 0
                         && spider.support.is_some()
@@ -2316,11 +2332,17 @@ impl ClockClientScenario {
             }
             DirectorDirective::Perch => {
                 spider.support.is_some()
-                    && (goal_pos - pos).length()
-                        <= Self::spider_effective_arrival_radius(lease, slot)
+                    && dist <= arrival_r
+                    && (!is_floor_goal || speed <= 2.5 * spider_r)
             }
             DirectorDirective::GoTo => {
-                (goal_pos - pos).length() <= Self::spider_effective_arrival_radius(lease, slot)
+                if is_floor_goal {
+                    spider.support.is_some() && dist <= arrival_r && speed <= 2.5 * spider_r
+                } else if slot.is_none() {
+                    dist <= arrival_r && speed <= 4.0 * spider_r
+                } else {
+                    dist <= arrival_r
+                }
             }
             _ => false,
         }
@@ -3557,7 +3579,7 @@ impl ClockClientScenario {
         }
     }
 
-    fn advance_leases_post_step(&mut self) {
+    fn advance_leases_post_step(&mut self, spider_was_present: bool) {
         use crate::director::LeaseEvalStatus;
         use spacewars_control::DirectorDirective;
         // Immediately flush ended visits / pending brain mode switches right after
@@ -3757,6 +3779,20 @@ impl ClockClientScenario {
                     LeaseEvalStatus::Blocked,
                     sim_tick,
                 );
+            }
+            // Immediately refresh non-Exit leases targeting `actor(clock.spider)`
+            // to `target_lost` on the exact present-to-absent departure tick
+            // rather than lagging one tick or overwriting unrelated leases when
+            // Spider was never present.
+            if spider_was_present {
+                for key in self.leases.actors_targeting("clock.spider") {
+                    if key == "clock.lamp:left" {
+                        self.state.clear_lamp_director_look(0);
+                    } else if key == "clock.lamp:right" {
+                        self.state.clear_lamp_director_look(1);
+                    }
+                    self.leases.set_status(&key, LeaseEvalStatus::TargetLost);
+                }
             }
         } else if let Some(spider) = self.state.spider_state()
             && let Some(mut lease) = self
@@ -4159,12 +4195,13 @@ impl ClientScenario for ClockClientScenario {
             };
             return ClockScenario::step(&mut self.state, &scripted, dt);
         }
+        let spider_was_present = self.state.spider_state().is_some();
         if !dt.is_zero() {
             self.prepare_brains_and_leases(actions);
         }
         let result = ClockScenario::step(&mut self.state, actions, dt);
         if !dt.is_zero() {
-            self.advance_leases_post_step();
+            self.advance_leases_post_step(spider_was_present);
         }
         self.stations.poll(&mut self.state);
         result
@@ -9464,6 +9501,387 @@ mod tests {
         assert_eq!(
             empty_perch.lease.status, "target_lost",
             "N3: perch digit(0) on empty 12-hour leading digit must return target_lost"
+        );
+    }
+
+    #[test]
+    fn clock_spider_hold_descends_into_view_floor_dive_climbs_and_follow_hovers() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorEmote,
+            DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        };
+        let mut clock = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 34, 0).unwrap(),
+            )))),
+        );
+        let dt = Duration::from_nanos(16_666_667);
+        clock.step(&[], dt);
+
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Spider,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+
+        // 1. Issuing Hold right after trigger must NOT pin Spider out of frame
+        // above the ceiling hatch; it stays `active` while descending into view,
+        // then arrives visibly below canopy_y - 3.5*r.
+        let hold_res = clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 20_000),
+            ))
+            .expect("hold freshly triggered spider");
+        assert_eq!(
+            hold_res.lease.status, "active",
+            "hold above ceiling hatch must wait until spider descends into view"
+        );
+        let hatch_y = clock.state.scene_spider_hatch_point().y;
+        let spider_r = clock.state.spider_body_radius();
+        let mut held_in_view = false;
+        for _ in 0..600 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .status("clock.spider")
+                .is_some_and(|s| s.status == "arrived")
+            {
+                let spider = clock.state.spider_state().expect("spider present");
+                let py = spider.position_milli[1] as f32 / 1000.0;
+                assert!(
+                    py <= hatch_y - 3.5 * spider_r,
+                    "hold arrived must be visibly inside the room (py={py:.2}, hatch={hatch_y:.2})"
+                );
+                held_in_view = true;
+                break;
+            }
+        }
+        assert!(held_in_view, "hold should descend into view and arrive");
+
+        // 2. `go_to floor(0)` must only report `arrived` once supported and settled.
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Floor { x: 0.0 },
+                    30_000,
+                ),
+            ))
+            .expect("go_to floor(0)");
+        let mut settled_floor = false;
+        for _ in 0..1800 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .status("clock.spider")
+                .is_some_and(|s| s.status == "arrived")
+            {
+                let spider = clock.state.spider_state().expect("spider present");
+                let speed = engine_core::Vec2::new(
+                    spider.velocity_milli[0] as f32 / 1000.0,
+                    spider.velocity_milli[1] as f32 / 1000.0,
+                )
+                .length();
+                assert!(
+                    spider.support.is_some() && speed <= 2.5 * spider_r,
+                    "floor go_to must arrive supported and settled: {spider:?}"
+                );
+                settled_floor = true;
+                break;
+            }
+        }
+        assert!(settled_floor, "spider should settle on floor(0)");
+
+        // 3. `emote dive` from the floor climbs onto a digit first and only
+        // arrives once genuinely swinging off the floor (`y > floor_y + 2*r`).
+        let mut dive = DirectorGoal::new(DirectorDirective::Emote, DirectorTarget::SelfPos, 30_000);
+        dive.emote = Some(DirectorEmote::Dive);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.spider", dive))
+            .expect("dive from floor");
+        let floor_y = clock.state.scene_floor_y();
+        let mut real_dive = false;
+        for _ in 0..1800 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .status("clock.spider")
+                .is_some_and(|s| s.status == "arrived")
+            {
+                let spider = clock.state.spider_state().expect("spider present");
+                let py = spider.position_milli[1] as f32 / 1000.0;
+                let line_len = spider.line_length_milli.unwrap_or(0) as f32 / 1000.0;
+                assert!(
+                    spider.support.is_none()
+                        && py > floor_y + 2.0 * spider_r
+                        && line_len >= 2.0 * spider_r,
+                    "floor dive must climb first and arrive genuinely swinging off ground: {spider:?}"
+                );
+                real_dive = true;
+                break;
+            }
+        }
+        assert!(real_dive, "dive from floor should climb and swing cleanly");
+
+        // 4. `follow actor(clock.duck)` targets a clear overhead hover band
+        // (>= floor_y + 5.5*r), and `duck follow actor(clock.spider)` flips to
+        // `target_lost` on the exact tick Spider departs on `exit`.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Duck,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: Some(true),
+            entry_side: None,
+        }));
+        for _ in 0..40 {
+            clock.step(&[], dt);
+        }
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Actor {
+                        id: "clock.duck".into(),
+                    },
+                    30_000,
+                ),
+            ))
+            .expect("spider follow duck");
+        clock.step(&[], dt);
+        let snap = clock.scene_state().expect("scene state");
+        let spider_actor = snap
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("spider present");
+        let hover_y = spider_actor
+            .current_goal
+            .as_ref()
+            .and_then(|g| g.pos)
+            .expect("spider follow goal pos")[1];
+        assert!(
+            hover_y >= floor_y + 5.4 * spider_r,
+            "spider follow duck should hover cleanly above floor (hover_y={hover_y:.2}, floor_y={floor_y:.2})"
+        );
+
+        // B4: Stationary Duck at floor(20) — Spider following from spawn must
+        // achieve sustained Swinging overhead rather than getting stuck crawling.
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Floor { x: 20.0 },
+                    60_000,
+                ),
+            ))
+            .expect("duck to floor(20)");
+        let mut swinging_ticks = 0u32;
+        for _ in 0..1800 {
+            clock.step(&[], dt);
+            if let Some(s) = clock.state.spider_state()
+                && s.phase == engine_common::ClockSpiderPhase::Swinging
+                && s.support.is_none()
+            {
+                swinging_ticks += 1;
+            }
+        }
+        assert!(
+            swinging_ticks >= 300,
+            "B4: spider follow over stationary Duck at floor(20) should sustain Swinging (got {swinging_ticks} ticks)"
+        );
+
+        // B5: Explicit low `go_to point(0, -27.416)` with tight `arrival_radius: 0.5`
+        // on a freshly spawned spider descending on beam silk remains reachable
+        // (not blocked by Follow's overhead clamp).
+        let mut clock_pt = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 34, 0).unwrap(),
+            )))),
+        );
+        clock_pt.step(&[], dt);
+        assert!(clock_pt.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Spider,
+            expected_scenario_revision: 1,
+            expected_event_id: clock_pt.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        let mut low_pt = DirectorGoal::new(
+            DirectorDirective::GoTo,
+            DirectorTarget::Point {
+                pos: [0.0, -27.416],
+            },
+            60_000,
+        );
+        low_pt.arrival_radius = Some(0.5);
+        clock_pt
+            .direct_scene(&SceneDirectRequest::new("clock.spider", low_pt))
+            .expect("go_to low point");
+        let mut reached_low_pt = false;
+        for _ in 0..1800 {
+            clock_pt.step(&[], dt);
+            if clock_pt
+                .leases
+                .status("clock.spider")
+                .is_some_and(|s| s.status == "arrived")
+            {
+                reached_low_pt = true;
+                break;
+            }
+        }
+        assert!(
+            reached_low_pt,
+            "B5: explicit low go_to point(0, -27.416) with arrival_radius=0.5 should arrive cleanly: {:?}",
+            clock_pt.state.spider_state()
+        );
+
+        // N1: Both trimmed `actor(clock.spider)` and whitespace-padded tagged
+        // `{"kind":"actor","id":" clock.spider "}` lamps flip to `target_lost`
+        // on the exact Spider departure tick.
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.lamp:left",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Actor {
+                        id: "clock.spider".into(),
+                    },
+                    30_000,
+                ),
+            ))
+            .expect("left lamp follow spider");
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.lamp:right",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Actor {
+                        id: " clock.spider ".into(),
+                    },
+                    30_000,
+                ),
+            ))
+            .expect("right lamp follow padded spider id");
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Actor {
+                        id: "clock.spider".into(),
+                    },
+                    30_000,
+                ),
+            ))
+            .expect("duck follow spider");
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(DirectorDirective::Exit, DirectorTarget::SelfPos, 30_000),
+            ))
+            .expect("spider exit");
+        let mut departed = false;
+        for _ in 0..3600 {
+            clock.step(&[], dt);
+            if clock.state.spider_state().is_none() {
+                assert_eq!(
+                    clock
+                        .leases
+                        .status("clock.duck")
+                        .map(|s| s.status)
+                        .as_deref(),
+                    Some("target_lost"),
+                    "duck follow actor(clock.spider) must flip to target_lost on exact departure tick"
+                );
+                assert_eq!(
+                    clock
+                        .leases
+                        .status("clock.lamp:left")
+                        .map(|s| s.status)
+                        .as_deref(),
+                    Some("target_lost"),
+                    "N1: trimmed lamp follow must flip to target_lost on exact departure tick"
+                );
+                assert_eq!(
+                    clock
+                        .leases
+                        .status("clock.lamp:right")
+                        .map(|s| s.status)
+                        .as_deref(),
+                    Some("target_lost"),
+                    "N1: whitespace-padded lamp follow must flip to target_lost on exact departure tick"
+                );
+                departed = true;
+                break;
+            }
+        }
+        assert!(departed, "spider should depart on Exit");
+
+        // N2: With Spider absent (no transition), a Crow Exit targeting
+        // `actor(clock.spider)` uses its fallback exit direction and stays
+        // `active` instead of being overwritten to `target_lost`.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for _ in 0..30 {
+            clock.step(&[], dt);
+        }
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Exit,
+                    DirectorTarget::Actor {
+                        id: "clock.spider".into(),
+                    },
+                    30_000,
+                ),
+            ))
+            .expect("crow exit targeting absent spider");
+        clock.step(&[], dt);
+        assert_eq!(
+            clock
+                .leases
+                .status("clock.crow:0")
+                .map(|s| s.status)
+                .as_deref(),
+            Some("active"),
+            "N2: Crow Exit while Spider is absent must keep fallback active status"
         );
     }
 }
