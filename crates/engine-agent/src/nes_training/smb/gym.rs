@@ -276,22 +276,36 @@ fn t3_include_ending_from_draws(draws: &[u8; 32]) -> bool {
     (u16::from_le_bytes([draws[29], draws[30]]) % 10) < 3
 }
 
+/// Result of querying [`RoomGeodesicField`] at Mario's current continuous state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::nes_training) enum RoomGeodesicSample {
+    /// Smoothly interpolated shortest-path distance (in pixels) to the active waypoint.
+    DistancePx(f32),
+    /// Mario fell below the floor surface into an irrecoverable pit abyss
+    /// (`feet_screen_y >= 212`, `foot_center_screen_y >= 204`): caller must
+    /// freeze earned progress and keep counting stall time (never falling back
+    /// to Euclidean distance).
+    InPitAbyss,
+    /// Temporary non-pit unreachable cell (caller may fall back to Euclidean).
+    Unreachable,
+}
+
 /// Gravity-aware 1-screen (`15 × 13` tile) geodesic distance field for
 /// bidirectional SMB Gym rooms (`T0`, `T1`, and `T3` overhang switchbacks).
 ///
 /// Precomputes exact reverse-BFS shortest path distance over `(col, row, jump_left)`
-/// states so standing directly underneath a solid overhang or behind a divider
-/// pillar earns no fake Euclidean progress, while backing out around an edge
-/// toward the climbable step strictly reduces geodesic distance at sub-tile
-/// (1 px) resolution.
+/// states and queries via 2D bilinear interpolation over tile centers so:
+/// - Standing underneath a solid overhang or behind a divider earns no fake
+///   Euclidean progress, while detouring around the edge reduces distance smoothly.
+/// - Exact L↔R mirrored coordinates (`x` vs `240 - x`) evaluate identically across
+///   every tile boundary, including airborne platform-edge crossings.
+/// - Vertical and horizontal boundaries remain $C^0$-continuous in both ascending
+///   and descending (`jump_left == 0`) states.
+/// - Irreversible falls below the floor surface return [`RoomGeodesicSample::InPitAbyss`].
 #[derive(Debug, Clone)]
 pub(in crate::nes_training) struct RoomGeodesicField {
     dist: [u16; Self::TOTAL_STATES],
-    passable: [[bool; Self::ROWS]; Self::COLS],
-    grounded: [[bool; Self::ROWS]; Self::COLS],
     max_climb: u8,
-    target_x: f32,
-    target_screen_y: f32,
 }
 
 impl RoomGeodesicField {
@@ -299,6 +313,10 @@ impl RoomGeodesicField {
     pub(in crate::nes_training) const ROWS: usize = SMB_GRID_ROWS;
     const JUMP_SLOTS: usize = 6; // jump_left in 0..=5
     const TOTAL_STATES: usize = Self::COLS * Self::ROWS * Self::JUMP_SLOTS;
+    /// Floor surface (`row 11`) sits at screen Y = 208 (`foot_center = 200`).
+    /// Dropping 4+ px below the floor lip (`feet >= 212`, `foot_center >= 204`)
+    /// only occurs over a bottomless pit and is irrecoverable in SMB1.
+    const PIT_ABYSS_FOOT_CENTER_Y: f32 = SMB_GRID_TOP_Y + 10.75 * SMB_TILE_PX; // 204.0
 
     #[inline]
     const fn state_idx(col: usize, row: usize, jump_left: u8) -> usize {
@@ -396,14 +414,7 @@ impl RoomGeodesicField {
             }
         }
 
-        Self {
-            dist,
-            passable,
-            grounded,
-            max_climb,
-            target_x: wp.x,
-            target_screen_y,
-        }
+        Self { dist, max_climb }
     }
 
     #[inline]
@@ -411,103 +422,57 @@ impl RoomGeodesicField {
         self.max_climb
     }
 
-    /// Continuous sub-tile geodesic distance (in pixels) from Mario's foot-tile
-    /// center `(pos_x, foot_center_screen_y)` with remaining climb budget `cur_j`.
-    pub(in crate::nes_training) fn distance_px(
+    /// Continuous, mirror-symmetric 2D bilinear geodesic distance query from
+    /// Mario's foot-tile center `(pos_x, foot_center_screen_y)` using Mario's
+    /// true grounded flag and remaining climb budget `cur_j`.
+    pub(in crate::nes_training) fn query(
         &self,
         pos_x: f32,
         foot_center_screen_y: f32,
+        mario_grounded: bool,
         cur_j: u8,
-    ) -> Option<f32> {
-        let fx = (pos_x / SMB_TILE_PX).clamp(0.0, Self::COLS as f32 - 0.001);
-        let fy = ((foot_center_screen_y - SMB_GRID_TOP_Y) / SMB_TILE_PX)
-            .clamp(0.0, Self::ROWS as f32 - 0.001);
-        let c = fx.floor() as usize;
-        let r = fy.floor() as usize;
-        let j = if self.grounded[c][r] {
+    ) -> RoomGeodesicSample {
+        if foot_center_screen_y >= Self::PIT_ABYSS_FOOT_CENTER_Y {
+            return RoomGeodesicSample::InPitAbyss;
+        }
+        let j = if mario_grounded {
             self.max_climb
         } else {
             cur_j.min(self.max_climb)
         };
-        let d = self.dist[Self::state_idx(c, r, j)];
-        if d == u16::MAX {
-            // Mario's hitbox can graze a solid block's tile cell for 1–2 frames during
-            // corner landing; fall back to the nearest reachable 4-neighbor tile.
-            let mut best = u16::MAX;
-            for (nc, nr) in [
-                c.checked_sub(1).map(|nc| (nc, r)),
-                (c + 1 < Self::COLS).then_some((c + 1, r)),
-                r.checked_sub(1).map(|nr| (c, nr)),
-                (r + 1 < Self::ROWS).then_some((c, r + 1)),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if self.passable[nc][nr] {
-                    let nj = if self.grounded[nc][nr] {
-                        self.max_climb
-                    } else {
-                        j
-                    };
-                    best = best.min(self.dist[Self::state_idx(nc, nr, nj)]);
-                }
+        let ux = (pos_x / SMB_TILE_PX - 0.5).clamp(0.0, (Self::COLS - 1) as f32);
+        let uy = ((foot_center_screen_y - SMB_GRID_TOP_Y) / SMB_TILE_PX - 0.5)
+            .clamp(0.0, (Self::ROWS - 1) as f32);
+        let c0 = ux.floor() as usize;
+        let r0 = uy.floor() as usize;
+        let c1 = (c0 + 1).min(Self::COLS - 1);
+        let r1 = (r0 + 1).min(Self::ROWS - 1);
+        let tx = ux - c0 as f32;
+        let ty = uy - r0 as f32;
+
+        let corners = [
+            (c0, r0, (1.0 - tx) * (1.0 - ty)),
+            (c1, r0, tx * (1.0 - ty)),
+            (c0, r1, (1.0 - tx) * ty),
+            (c1, r1, tx * ty),
+        ];
+        let mut w_sum = 0.0_f32;
+        let mut d_sum = 0.0_f32;
+        for (c, r, w) in corners {
+            if w <= 0.0 {
+                continue;
             }
-            return (best != u16::MAX).then_some(f32::from(best) * SMB_TILE_PX);
+            let d = self.dist[Self::state_idx(c, r, j)];
+            if d != u16::MAX {
+                w_sum += w;
+                d_sum += w * f32::from(d);
+            }
         }
-        if d == 0 {
-            let euclid = (pos_x - self.target_x).hypot(foot_center_screen_y - self.target_screen_y);
-            return Some(euclid.min(SMB_TILE_PX));
-        }
-
-        let dx = fx - (c as f32 + 0.5);
-        let dy = fy - (r as f32 + 0.5);
-        let mut d_adj = f32::from(d);
-
-        // Interpolate linearly toward the neighbor across the closer X edge so
-        // adjacent tiles agree exactly at their shared boundary (`(d_c + d_n) / 2`)
-        // even when multiple equal-cost optimal directions exist.
-        let nx = if dx >= 0.0 {
-            (c + 1 < Self::COLS).then_some(c + 1)
+        if w_sum > 0.0 {
+            RoomGeodesicSample::DistancePx((d_sum / w_sum) * SMB_TILE_PX)
         } else {
-            c.checked_sub(1)
-        };
-        if let Some(nc) = nx
-            && self.passable[nc][r]
-        {
-            let nj = if self.grounded[nc][r] {
-                self.max_climb
-            } else {
-                j
-            };
-            let dn = self.dist[Self::state_idx(nc, r, nj)];
-            if dn != u16::MAX {
-                d_adj += (f32::from(dn) - f32::from(d)).clamp(-1.0, 1.0) * dx.abs();
-            }
+            RoomGeodesicSample::Unreachable
         }
-
-        if dy < 0.0 && j > 0 && r > 0 && self.passable[c][r - 1] {
-            let nj = if self.grounded[c][r - 1] {
-                self.max_climb
-            } else {
-                j - 1
-            };
-            let dn = self.dist[Self::state_idx(c, r - 1, nj)];
-            if dn != u16::MAX {
-                d_adj += (f32::from(dn) - f32::from(d)).clamp(-1.0, 1.0) * (-dy);
-            }
-        } else if dy > 0.0 && r + 1 < Self::ROWS && self.passable[c][r + 1] {
-            let nj = if self.grounded[c][r + 1] {
-                self.max_climb
-            } else {
-                0
-            };
-            let dn = self.dist[Self::state_idx(c, r + 1, nj)];
-            if dn != u16::MAX {
-                d_adj += (f32::from(dn) - f32::from(d)).clamp(-1.0, 1.0) * dy;
-            }
-        }
-
-        Some(d_adj.max(0.0) * SMB_TILE_PX)
     }
 }
 
@@ -2106,7 +2071,7 @@ fn build_t4_real_slice(
     }
 
     Err(format!(
-        "SMB Gym T3 seed {seed}: no passable opening window found across {} stages",
+        "SMB Gym T4 seed {seed}: no passable opening window found across {} stages",
         DRY_REAL_STAGES.len()
     ))
 }
@@ -2448,6 +2413,15 @@ mod tests {
 
     #[test]
     fn room_geodesic_field_routes_around_overhangs_and_dividers() {
+        let expect_px = |f: &RoomGeodesicField, x: f32, y: f32, grounded: bool, j: u8| -> f32 {
+            match f.query(x, y, grounded, j) {
+                RoomGeodesicSample::DistancePx(d) => d,
+                other => {
+                    panic!("expected DistancePx at ({x},{y}, g={grounded}, j={j}), got {other:?}")
+                }
+            }
+        };
+
         // 1. 2-WP Switchback: floor row 11..12, step ledge y=8 cols 10..=12,
         //    high roof y=5 cols 3..=8, target WP1 grounded at (col 5, row 4).
         let mut sw_solid = [[false; RoomGeodesicField::ROWS]; RoomGeodesicField::COLS];
@@ -2465,37 +2439,25 @@ mod tests {
         let sw_wp = GymWaypoint::ledge(gx, gy, tile_surface_world_y(5), 18.0);
         let sw = RoomGeodesicField::build(&sw_solid, sw_wp, 4);
 
-        let d_under_roof = sw
-            .distance_px(5.5 * 16.0, 32.0 + 10.5 * 16.0, 4)
-            .expect("under roof reachable via step");
-        let d_step_approach = sw
-            .distance_px(9.5 * 16.0, 32.0 + 10.5 * 16.0, 4)
-            .expect("step approach reachable");
-        let d_on_step = sw
-            .distance_px(10.5 * 16.0, 32.0 + 7.5 * 16.0, 4)
-            .expect("on step reachable");
-        let d_on_roof = sw
-            .distance_px(7.5 * 16.0, 32.0 + 4.5 * 16.0, 4)
-            .expect("on roof reachable");
+        let d_under_roof = expect_px(&sw, 5.5 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
+        let d_step_approach = expect_px(&sw, 9.5 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
+        let d_on_step = expect_px(&sw, 10.5 * 16.0, 32.0 + 7.5 * 16.0, true, 4);
+        let d_on_roof = expect_px(&sw, 7.5 * 16.0, 32.0 + 4.5 * 16.0, true, 4);
         // Walking AWAY from under the roof toward the step strictly reduces geodesic distance!
         assert!(
             d_under_roof > d_step_approach && d_step_approach > d_on_step && d_on_step > d_on_roof,
             "Switchback geodesic must decrease along detour: under={d_under_roof}, approach={d_step_approach}, step={d_on_step}, roof={d_on_roof}"
         );
         // Sub-tile boundary continuity along floor walk `(5,10) -> (6,10) -> (7,10)`.
-        let d_before_edge = sw
-            .distance_px(6.0 * 16.0 - 0.05, 32.0 + 10.5 * 16.0, 4)
-            .unwrap();
-        let d_after_edge = sw
-            .distance_px(6.0 * 16.0 + 0.05, 32.0 + 10.5 * 16.0, 4)
-            .unwrap();
+        let d_before_edge = expect_px(&sw, 6.0 * 16.0 - 0.05, 32.0 + 10.5 * 16.0, true, 4);
+        let d_after_edge = expect_px(&sw, 6.0 * 16.0 + 0.05, 32.0 + 10.5 * 16.0, true, 4);
         assert!(
             (d_before_edge - d_after_edge).abs() < 0.25,
             "tile-boundary discontinuity: {d_before_edge} vs {d_after_edge}"
         );
 
-        // 2. 3-WP Dual-Wing with divider: bridge y=8 cols 5..=9, divider col 7 rows 9..=10,
-        //    wings y=6 cols 0..=2 & 12..=14, target WP0 grounded at (col 13, row 5).
+        // 2. 3-WP Dual-Wing with divider (both L->R and exact mirrored R->L):
+        //    bridge y=8 cols 5..=9, divider col 7 rows 9..=10, wings y=6 cols 0..=2 & 12..=14.
         let mut dw_solid = [[false; RoomGeodesicField::ROWS]; RoomGeodesicField::COLS];
         for col in &mut dw_solid {
             col[11] = true;
@@ -2509,15 +2471,24 @@ mod tests {
         for c in [0, 1, 2, 12, 13, 14] {
             dw_solid[c][6] = true;
         }
-        let (dx, dy) = tile_center_world(13, 5);
-        let dw_wp = GymWaypoint::ledge(dx, dy, tile_surface_world_y(6), 24.0);
-        let dw = RoomGeodesicField::build(&dw_solid, dw_wp, 4);
+        let (dx_l, dy_l) = tile_center_world(13, 5);
+        let (dx_r, dy_r) = tile_center_world(1, 5);
+        let dw = RoomGeodesicField::build(
+            &dw_solid,
+            GymWaypoint::ledge(dx_l, dy_l, tile_surface_world_y(6), 24.0),
+            4,
+        );
+        let dw_mirrored = RoomGeodesicField::build(
+            &dw_solid,
+            GymWaypoint::ledge(dx_r, dy_r, tile_surface_world_y(6), 24.0),
+            4,
+        );
 
-        let d_spawn = dw.distance_px(2.0 * 16.0, 32.0 + 10.5 * 16.0, 4).unwrap();
-        let d_trapped_under = dw.distance_px(6.5 * 16.0, 32.0 + 10.5 * 16.0, 4).unwrap();
-        let d_bridge_foot = dw.distance_px(4.5 * 16.0, 32.0 + 10.5 * 16.0, 4).unwrap();
-        let d_on_bridge = dw.distance_px(7.5 * 16.0, 32.0 + 7.5 * 16.0, 4).unwrap();
-        let d_under_far_wing = dw.distance_px(13.5 * 16.0, 32.0 + 10.5 * 16.0, 4).unwrap();
+        let d_spawn = expect_px(&dw, 2.0 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
+        let d_trapped_under = expect_px(&dw, 6.5 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
+        let d_bridge_foot = expect_px(&dw, 4.5 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
+        let d_on_bridge = expect_px(&dw, 7.5 * 16.0, 32.0 + 7.5 * 16.0, true, 4);
+        let d_under_far_wing = expect_px(&dw, 13.5 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
         // Walking under the bridge into the divider is WORSE than backing out to climb the bridge!
         assert!(
             d_trapped_under > d_bridge_foot && d_bridge_foot > d_on_bridge,
@@ -2534,7 +2505,68 @@ mod tests {
             "floor under far wing must route via bridge: under_far={d_under_far_wing} vs bridge={d_on_bridge}"
         );
 
-        // 3. T0 Tall Sprint Pipe (`h = 5`, rows 6..=10 solid at cols 6..=7) with `max_climb = 5`:
+        // B2 regression: exact L<->R mirror symmetry across EVERY coordinate,
+        // including exact airborne bridge-edge boundaries (`x=80` vs `x=160`, `y=145`, `j=1`).
+        for &y in &[120.0_f32, 145.0, 152.0, 180.0, 200.0] {
+            for &j in &[0_u8, 1, 2, 4] {
+                for &grounded in &[false, true] {
+                    for xi in 0..=480_u32 {
+                        let x = xi as f32 * 0.5;
+                        let mx = 240.0 - x;
+                        let a = dw.query(x, y, grounded, j);
+                        let b = dw_mirrored.query(mx, y, grounded, j);
+                        match (a, b) {
+                            (
+                                RoomGeodesicSample::DistancePx(da),
+                                RoomGeodesicSample::DistancePx(db),
+                            ) => assert!(
+                                (da - db).abs() < 1e-3,
+                                "B2 mirror asymmetry at x={x} vs {mx}, y={y}, g={grounded}, j={j}: {da} vs {db}"
+                            ),
+                            _ => assert_eq!(
+                                a, b,
+                                "B2 sample-kind asymmetry at x={x} vs {mx}, y={y}, g={grounded}, j={j}"
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. T0 Wide Pit (`cols 4..=10` open): verify B1 pit-abyss freeze & N1
+        //    vertical boundary continuity while descending (`j == 0`)!
+        let mut pit_solid = [[false; RoomGeodesicField::ROWS]; RoomGeodesicField::COLS];
+        for c in 0..RoomGeodesicField::COLS {
+            if !(4..=10).contains(&c) {
+                pit_solid[c][11] = true;
+                pit_solid[c][12] = true;
+            }
+        }
+        let (ptx, pty) = tile_center_world(13, 10);
+        let pit_field = RoomGeodesicField::build(&pit_solid, GymWaypoint::point(ptx, pty), 5);
+        // B1: dropping below floor lip (`foot_center_screen_y >= 204`) returns InPitAbyss.
+        for &y in &[204.0_f32, 207.0, 208.0, 223.0, 238.0] {
+            assert_eq!(
+                pit_field.query(90.0, y, false, 0),
+                RoomGeodesicSample::InPitAbyss,
+                "B1: foot_center_y={y} must report InPitAbyss"
+            );
+        }
+        // N1: descending (`j == 0`) across `y = 127.95 -> 128.05 -> 136.0` at `x = 152`
+        // must remain continuous (no 8 px jump) and strictly decrease toward the floor!
+        let y_above = expect_px(&pit_field, 152.0, 127.95, false, 0);
+        let y_below = expect_px(&pit_field, 152.0, 128.05, false, 0);
+        let y_lower = expect_px(&pit_field, 152.0, 136.0, false, 0);
+        assert!(
+            (y_above - y_below).abs() < 0.25,
+            "N1: vertical discontinuity at y=128 while falling (j=0): {y_above} vs {y_below}"
+        );
+        assert!(
+            y_above > y_below && y_below > y_lower + 4.0,
+            "N1: falling toward landing bank must decrease smoothly ({y_above} -> {y_below} -> {y_lower})"
+        );
+
+        // 4. T0 Tall Sprint Pipe (`h = 5`, rows 6..=10 solid at cols 6..=7) with `max_climb = 5`:
         //    spawn (1, 10) must be cleanly reachable over the pipe to (13, 10).
         let mut pipe_solid = [[false; RoomGeodesicField::ROWS]; RoomGeodesicField::COLS];
         for col in &mut pipe_solid {
@@ -2549,12 +2581,47 @@ mod tests {
         let (px, py) = tile_center_world(13, 10);
         let pipe_wp = GymWaypoint::point(px, py);
         let pf = RoomGeodesicField::build(&pipe_solid, pipe_wp, 5);
-        let d_start = pf.distance_px(1.5 * 16.0, 32.0 + 10.5 * 16.0, 5).unwrap();
-        let d_pipe_top = pf.distance_px(6.5 * 16.0, 32.0 + 5.5 * 16.0, 5).unwrap();
+        let d_start = expect_px(&pf, 1.5 * 16.0, 32.0 + 10.5 * 16.0, true, 5);
+        let d_pipe_top = expect_px(&pf, 6.5 * 16.0, 32.0 + 5.5 * 16.0, true, 5);
         assert!(
             d_start > d_pipe_top,
             "climbing onto h=5 pipe top must make geodesic progress ({d_start} -> {d_pipe_top})"
         );
+
+        // N2 regression: T0 (`GymBasics`) partial progress chart normalizes by 1.0 leg
+        // (half-completed visit `progress=500` -> `50%`, not `25%`), and T1 review of T0
+        // uses T0's 1.0 leg scale too!
+        {
+            use crate::remote::catalog::{
+                continuous_progress_percent_from_terms, continuous_review_progress_percent,
+            };
+            use engine_common::{CoursePattern, CreatureTask};
+            let t0_pct = continuous_progress_percent_from_terms(
+                CreatureTask::NesSmbGym,
+                1,
+                Some(0),
+                &[CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)],
+                true,
+                [0.0, 0.0, 1.0, 0.0, 500.0, 60.0],
+                0.95,
+            );
+            assert!(
+                (t0_pct - 50.0).abs() < 0.1,
+                "N2: half-completed T0 Basics visit must chart at 50%, got {t0_pct:.2}%"
+            );
+            let t1_review_pct = continuous_review_progress_percent(
+                CreatureTask::NesSmbGym,
+                1,
+                1,
+                [0.0, 0.0, 1.0, 0.0, 500.0, 60.0],
+                0.95,
+            )
+            .expect("T1 review progress");
+            assert!(
+                (t1_review_pct - 50.0).abs() < 0.1,
+                "N2: T1 review of half-completed T0 Basics visit must chart at 50%, got {t1_review_pct:.2}%"
+            );
+        }
     }
 
     #[test]
@@ -2920,6 +2987,64 @@ mod tests {
                     );
                 }
             }
+        }
+
+        // 3. B1 real-ROM regression: running straight into the Wide Sprint Pit
+        //    (seed 1, BOTH entrances) without jumping must freeze progress once
+        //    Mario's feet drop below the floor lip (never earning an extra
+        //    falling segment milestone!).
+        for entrance_right in [false, true] {
+            let dir = if entrance_right { -1000_i16 } else { 1000_i16 };
+            let case = NesSmbGymCase::seeded(1, NesSmbGymCoursePattern::GymBasics, entrance_right);
+            let mut ep = NesEpisode::new_smb_gym_with_rom(
+                case,
+                EpisodeDriver::External,
+                VideoOutput::Disabled,
+                Arc::clone(&rom),
+            )
+            .unwrap();
+            let mut frozen_at_abyss: Option<(u32, u32)> = None;
+            for _ in 0..140_u64 {
+                let p = ep.step_headless(CreatureControls {
+                    move_milli: dir,
+                    jump: false,
+                    run: true,
+                    dive: false,
+                });
+                let ram = ep.machine().bus().ram();
+                let top_y = (i32::from(ram[0x00b5] as i8) - 1) * 256 + i32::from(ram[0x00ce]);
+                let foot_center_y = top_y + 24;
+                if foot_center_y >= 204 {
+                    if let Some((saved_cleared, saved_milli)) = frozen_at_abyss {
+                        assert_eq!(
+                            (p.cleared, p.crossing_milli),
+                            (saved_cleared, saved_milli),
+                            "B1: falling in pit (right={entrance_right}, foot_center_y={foot_center_y}) gained progress ({saved_cleared}/{saved_milli} -> {}/{})",
+                            p.cleared,
+                            p.crossing_milli
+                        );
+                    } else {
+                        frozen_at_abyss = Some((p.cleared, p.crossing_milli));
+                    }
+                }
+                if p.outcome.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(
+                ep.progress().outcome,
+                Some(ClockDuckOutcome::Fell),
+                "B1: running straight into wide pit must fall (right={entrance_right})"
+            );
+            assert!(
+                frozen_at_abyss.is_some(),
+                "B1: expected to observe foot_center_y >= 204 before death"
+            );
+            assert!(
+                ep.progress().cleared <= 1,
+                "B1: running straight into wide pit without jumping must not earn >= 2 segments (got {})",
+                ep.progress().cleared
+            );
         }
     }
 

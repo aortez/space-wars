@@ -565,7 +565,7 @@ pub(crate) fn publish_setup(window: &MainWindow) {
         engine_common::CreatureTask::NesSmbGym => {
             window.set_training_recipe_label("NES · SMB1 Gym".into());
             window.set_training_setup_detail(
-                "Procedural 3-tier SMB1 Gym inside authentic NTSC SMB1 ROM: bidirectional rooms, obstacle combos, and perturbed real-stage slices."
+                "Procedural 5-tier SMB1 Gym inside authentic NTSC SMB1 ROM: bidirectional sprint basics, multi-waypoint rooms, scrolling runs, obstacle combos, and perturbed real-stage slices."
                     .into(),
             );
             window.set_training_budget(

@@ -922,8 +922,10 @@ fn meets_curriculum_grad_threshold(
 }
 
 /// Enforces per-category skill coverage during `NesSmbGym` graduation exams so
-/// an aggregate 75% score cannot graduate while failing every switchback (T0),
-/// underground corridor (T1), moving-lift stage (T1), or combo variant.
+/// an aggregate 75% score cannot graduate while failing any sprint-basic room
+/// (T0: narrow pit, wide sprint pit, pipe, tall `h=5` pipe), precision room
+/// (T1: low-ceiling pit, switchback, Zig-Zag, Dual-Wing), or combo variant
+/// (T3: underground `$1F` pipe, staircases, islands + lift, tight combos, overhang).
 /// Requires at least one full paired clear (both mirrored sides/phases `Exited`)
 /// in every obstacle category present in the exam; returns `true` for other tasks.
 pub(crate) fn graduation_exam_categories_met(task: CreatureTask, visits: &[Visit]) -> bool {

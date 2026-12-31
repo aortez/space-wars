@@ -997,10 +997,18 @@ impl SmbAdapter {
             let field = Self::build_room_geodesic(ram, gym_rt.pattern, wp);
             let max_climb = field.max_climb();
             let euclid = (start_pos - Vec2::new(wp.x, wp.y)).length().max(16.0);
-            gym_rt.leg_start_dist_px = field
-                .distance_px(start_pos.x, foot_center_screen_y, max_climb)
-                .unwrap_or(euclid)
-                .max(16.0);
+            gym_rt.leg_start_dist_px = match field.query(
+                start_pos.x,
+                foot_center_screen_y,
+                ram[ADDR_FLOAT_STATE] == 0,
+                max_climb,
+            ) {
+                gym::RoomGeodesicSample::DistancePx(d) => d,
+                gym::RoomGeodesicSample::InPitAbyss | gym::RoomGeodesicSample::Unreachable => {
+                    euclid
+                }
+            }
+            .max(16.0);
             gym_rt.leg_geodesic = Some(field);
         } else {
             gym_rt.leg_geodesic = None;
@@ -1807,14 +1815,14 @@ impl SmbAdapter {
                         let next_leg = gym_rt.active_leg + 1;
                         if next_leg >= leg_count {
                             self.cleared = true;
-                            (leg_count as u32).saturating_mul(SMB_CHECKPOINT_PX)
+                            Some((leg_count as u32).saturating_mul(SMB_CHECKPOINT_PX))
                         } else {
                             gym_rt.active_leg = next_leg;
                             Self::init_bidir_leg_geodesic(ram, gym_rt, player_pos);
                             let base = (next_leg as u32).saturating_mul(SMB_CHECKPOINT_PX);
                             self.stage_stall_anchor_px = base;
                             made_progress = true;
-                            base
+                            Some(base)
                         }
                     } else {
                         let foot_center_screen_y = top_screen_y + 24.0;
@@ -1827,7 +1835,7 @@ impl SmbAdapter {
                         }
                         let target = Vec2::new(wp.x, wp.y);
                         let euclid_d = (player_pos - target).length();
-                        let (d0, d) = if let Some(field) = gym_rt.leg_geodesic.as_ref() {
+                        let sample = if let Some(field) = gym_rt.leg_geodesic.as_ref() {
                             let max_climb = field.max_climb();
                             let cur_j = if grounded {
                                 max_climb
@@ -1839,20 +1847,28 @@ impl SmbAdapter {
                                 let risen = gym_rt.last_ground_row.saturating_sub(cur_row) as u8;
                                 max_climb.saturating_sub(risen)
                             };
-                            match field.distance_px(player_pos.x, foot_center_screen_y, cur_j) {
-                                Some(geo_d) => (gym_rt.leg_start_dist_px.max(16.0), geo_d),
-                                None => {
-                                    ((gym_rt.leg_start_pos - target).length().max(16.0), euclid_d)
+                            match field.query(player_pos.x, foot_center_screen_y, grounded, cur_j) {
+                                gym::RoomGeodesicSample::DistancePx(geo_d) => {
+                                    Some((gym_rt.leg_start_dist_px.max(16.0), geo_d))
                                 }
+                                // Irreversible pit abyss: freeze progress and keep counting stall
+                                // (never fall back to Euclidean distance).
+                                gym::RoomGeodesicSample::InPitAbyss => None,
+                                gym::RoomGeodesicSample::Unreachable => Some((
+                                    (gym_rt.leg_start_pos - target).length().max(16.0),
+                                    euclid_d,
+                                )),
                             }
                         } else {
-                            ((gym_rt.leg_start_pos - target).length().max(16.0), euclid_d)
+                            Some(((gym_rt.leg_start_pos - target).length().max(16.0), euclid_d))
                         };
-                        let leg_frac = ((d0 - d).max(0.0) / d0).clamp(0.0, 0.99);
-                        let leg_px = (leg_frac * (SMB_CHECKPOINT_PX - 1) as f32).round() as u32;
-                        (cur_leg as u32)
-                            .saturating_mul(SMB_CHECKPOINT_PX)
-                            .saturating_add(leg_px)
+                        sample.map(|(d0, d)| {
+                            let leg_frac = ((d0 - d).max(0.0) / d0).clamp(0.0, 0.99);
+                            let leg_px = (leg_frac * (SMB_CHECKPOINT_PX - 1) as f32).round() as u32;
+                            (cur_leg as u32)
+                                .saturating_mul(SMB_CHECKPOINT_PX)
+                                .saturating_add(leg_px)
+                        })
                     }
                 } else {
                     // Measure scrolling waypoint progress in consistent center-X
@@ -1871,16 +1887,20 @@ impl SmbAdapter {
                     } else {
                         0
                     };
-                    self.stage_offset_px
-                        .saturating_add(stage_delta)
-                        .saturating_add(vert_bonus)
+                    Some(
+                        self.stage_offset_px
+                            .saturating_add(stage_delta)
+                            .saturating_add(vert_bonus),
+                    )
                 };
-                if total_progress > self.max_progress_px {
-                    self.max_progress_px = total_progress;
-                }
-                if total_progress >= self.stage_stall_anchor_px.saturating_add(8) {
-                    self.stage_stall_anchor_px = total_progress;
-                    made_progress = true;
+                if let Some(total_progress) = total_progress {
+                    if total_progress > self.max_progress_px {
+                        self.max_progress_px = total_progress;
+                    }
+                    if total_progress >= self.stage_stall_anchor_px.saturating_add(8) {
+                        self.stage_stall_anchor_px = total_progress;
+                        made_progress = true;
+                    }
                 }
             } else {
                 if !in_optional_bonus {
