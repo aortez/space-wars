@@ -340,7 +340,7 @@ fn compose(state: &ClockState) -> RenderFrame {
             layout,
         );
     }
-    if let Some(crate::events::ActiveEvent::Marquee(event)) = &state.active_event {
+    if let Some(event) = state.active_marquee() {
         render_marquee_face(&mut frame, state, layout, event);
         marquee::render(&mut frame, event, layout, state.palette());
         render_player_and_course(&mut frame, state, layout);
@@ -771,7 +771,7 @@ fn carry_marquee_face(
 pub(crate) fn plant_face_polygons(state: &ClockState) -> Vec<Vec<Vec2>> {
     let layout = Layout::new(state.aspect_ratio());
     let mut frame = RenderFrame::default();
-    if let Some(crate::events::ActiveEvent::Marquee(event)) = &state.active_event {
+    if let Some(event) = state.active_marquee() {
         render_marquee_face(&mut frame, state, layout, event);
         marquee::render(&mut frame, event, layout, state.palette());
     } else {
@@ -821,23 +821,24 @@ pub(crate) fn plant_actor_polygons(state: &ClockState) -> Vec<Vec<Vec2>> {
 pub(crate) fn digit_cell_polygons(state: &ClockState) -> Vec<(Vec<Vec2>, f32)> {
     let layout = Layout::new(state.aspect_ratio());
     let mut frame = RenderFrame::default();
-    match &state.active_event {
-        Some(crate::events::ActiveEvent::Marquee(event)) => {
-            carry_marquee_face(&mut frame, layout, event, state.palette().unlit, |frame| {
-                render_segments(frame, state, layout);
+    if let Some(event) = state.active_marquee() {
+        carry_marquee_face(&mut frame, layout, event, state.palette().unlit, |frame| {
+            render_segments(frame, state, layout);
+        });
+        if event.uses_clock {
+            marquee::render_cells(&mut frame, event, layout, state.palette(), |cell| {
+                usize::from(cell.group) < crate::DIGIT_SLOT_COUNT
             });
-            if event.uses_clock {
-                marquee::render_cells(&mut frame, event, layout, state.palette(), |cell| {
-                    usize::from(cell.group) < crate::DIGIT_SLOT_COUNT
-                });
+        }
+    } else {
+        match &state.active_event {
+            Some(crate::events::ActiveEvent::Meltdown(event)) => {
+                render_segments(&mut frame, state, layout);
+                meltdown::render_solids(&mut frame, event, layout, state.appearance());
             }
+            Some(crate::events::ActiveEvent::NewYear(event)) if event.owns_face() => {}
+            _ => render_segments(&mut frame, state, state.face_layout(layout)),
         }
-        Some(crate::events::ActiveEvent::Meltdown(event)) => {
-            render_segments(&mut frame, state, layout);
-            meltdown::render_solids(&mut frame, event, layout, state.appearance());
-        }
-        Some(crate::events::ActiveEvent::NewYear(event)) if event.owns_face() => {}
-        _ => render_segments(&mut frame, state, state.face_layout(layout)),
     }
     filled_polygons_with_alpha(&frame, ACTIVE_CELL_LAYER)
 }

@@ -795,3 +795,398 @@ fn getting_the_time_back_mid_event_ends_every_event_on_the_new_reading() {
         );
     }
 }
+
+#[test]
+fn offline_setup_marquee_messages_validate_and_action_round_trips() {
+    for network in [
+        ClockOfflineNetwork::Unknown,
+        ClockOfflineNetwork::NoNetwork,
+        ClockOfflineNetwork::WifiConnected,
+        ClockOfflineNetwork::EthernetConnected,
+    ] {
+        let action = ClockAction::set_offline_network(network);
+        assert_eq!(
+            ClockAction::decode(&action),
+            Some(ClockAction::SetOfflineNetwork(network))
+        );
+        assert!(!network.setup_messages().is_empty());
+        for text in network.setup_messages() {
+            let parsed: ClockMarqueeMessage = text
+                .parse()
+                .unwrap_or_else(|e| panic!("invalid setup message {text:?}: {e}"));
+            assert_eq!(parsed.as_str(), *text);
+        }
+    }
+    let bad = Action::scenario(
+        CLOCK_ACTION_SET_OFFLINE_NETWORK,
+        [CLOCK_ACTION_VERSION.to_le_bytes().as_slice(), &[99]].concat(),
+    );
+    assert_eq!(ClockAction::decode(&bad), None);
+}
+
+#[test]
+fn offline_setup_marquee_scrolls_in_every_profile_updates_on_wifi_and_hands_off_to_live_time() {
+    for profile in [
+        ClockEventProfile::Off,
+        ClockEventProfile::Calm,
+        ClockEventProfile::Demo,
+    ] {
+        let config = ClockConfig {
+            event_profile: profile,
+            events: events(|_| false),
+            ..ClockConfig::default()
+        };
+        let mut state = clock(config, 42);
+        act(
+            &mut state,
+            ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+        );
+        act(&mut state, ClockAction::set_time_unknown());
+        assert!(!state.offline_marquee_active());
+        assert_eq!(state.marquee_state(), None);
+
+        // Stays on clean `--:--` throughout the initial delay.
+        ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS - 1);
+        assert!(!state.offline_marquee_active(), "{profile:?}");
+
+        // Next tick starts the first offline Wi-Fi instruction marquee without
+        // disturbing the normal event scheduler.
+        ticks(&mut state, 1);
+        assert!(state.offline_marquee_active(), "{profile:?}");
+        assert_eq!(state.event_id(), 0, "{profile:?}");
+        assert_eq!(state.lifecycle(), EventLifecycle::Idle, "{profile:?}");
+        let first = state.marquee_state().expect("first offline marquee");
+        assert_eq!(first.content, "NO WI-FI - WAITING FOR TIME");
+        assert_eq!(first.preset, ClockMarqueePreset::TextScroll);
+        assert!(first.scrolling);
+        assert_no_time(&state, "first offline marquee");
+
+        // Pausing (Duration::ZERO) freezes the marquee; resuming advances it.
+        let frozen_progress = first.progress_milli;
+        ClockScenario::step(&mut state, &[], Duration::ZERO);
+        assert_eq!(
+            state.marquee_state().unwrap().progress_milli,
+            frozen_progress
+        );
+        ticks(&mut state, 120);
+        assert!(state.marquee_state().unwrap().progress_milli > frozen_progress);
+
+        // Finish the first marquee and wait the quiet gap -> second instruction scrolls.
+        while state.offline_marquee_active() {
+            assert_no_time(&state, "scrolling first message");
+            ticks(&mut state, 1);
+        }
+        ticks(&mut state, OFFLINE_MARQUEE_GAP_TICKS - 1);
+        assert!(!state.offline_marquee_active());
+        ticks(&mut state, 1);
+        let second = state.marquee_state().expect("second offline marquee");
+        assert_eq!(second.content, "TAP: MORE - SYSTEM - NETWORK");
+
+        // Connecting Wi-Fi while still waiting for NTP immediately stops the
+        // stale "NO WI-FI" prompt and soon scrolls the Wi-Fi connected message.
+        act(
+            &mut state,
+            ClockAction::set_offline_network(ClockOfflineNetwork::WifiConnected),
+        );
+        assert!(!state.offline_marquee_active());
+        ticks(&mut state, OFFLINE_MARQUEE_CHANGE_DELAY_TICKS);
+        let synced_wifi = state.marquee_state().expect("wifi connected marquee");
+        assert_eq!(synced_wifi.content, "WI-FI ON - WAITING FOR TIME");
+
+        // As soon as usable time arrives, the offline marquee stops immediately
+        // and hands off cleanly to live time with zero stale dashes.
+        ticks(&mut state, 60);
+        assert!(state.offline_marquee_active());
+        let live = reading(14, 25, 0);
+        ClockScenario::step(&mut state, &[ClockAction::set_reading(live)], TICK);
+        assert!(!state.time_unknown());
+        assert!(!state.offline_marquee_active());
+        assert_eq!(state.marquee_state(), None);
+        assert_eq!(state.reading(), Some(live));
+        assert!(!state.display().is_unknown());
+        assert_eq!(
+            state.display().digits,
+            digits::snapshot(live, state.time_format()).digits
+        );
+    }
+}
+
+#[test]
+fn offline_setup_marquee_yields_to_visitors_and_manual_events() {
+    let mut state = clock(all_enabled(ClockEventProfile::Off), 43);
+    act(
+        &mut state,
+        ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+    );
+    act(&mut state, ClockAction::set_time_unknown());
+    ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS);
+    assert!(state.offline_marquee_active());
+
+    // Inviting a visitor clears the offline setup marquee cleanly without
+    // leaving orphaned surfaces.
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Duck));
+    assert!(!state.offline_marquee_active());
+    assert!(state.has_duck_visit());
+    // While the duck visits, the offline marquee stays out of the way.
+    ticks(&mut state, OFFLINE_MARQUEE_GAP_TICKS + 120);
+    assert!(!state.offline_marquee_active());
+}
+
+#[test]
+fn offline_setup_marquee_completes_both_messages_in_demo_mode_with_automatic_events() {
+    for (label, config, seed) in [
+        (
+            "demo seed 42",
+            ClockConfig {
+                event_profile: ClockEventProfile::Demo,
+                ..ClockConfig::default()
+            },
+            42,
+        ),
+        (
+            "demo seed 0",
+            ClockConfig {
+                event_profile: ClockEventProfile::Demo,
+                ..ClockConfig::default()
+            },
+            0,
+        ),
+        (
+            "demo color-cycle only",
+            ClockConfig {
+                event_profile: ClockEventProfile::Demo,
+                events: events(|kind| kind == ClockEventKind::ColorCycle),
+                ..ClockConfig::default()
+            },
+            42,
+        ),
+    ] {
+        let mut state = clock(config, seed);
+        act(
+            &mut state,
+            ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+        );
+        act(&mut state, ClockAction::set_time_unknown());
+
+        let mut completed = Vec::new();
+        let mut current: Option<(String, u64)> = None;
+        for _ in 0..(180 * 60) {
+            ticks(&mut state, 1);
+            match state.marquee_state() {
+                Some(m) => {
+                    if let Some((text, run)) = &mut current {
+                        assert_eq!(text.as_str(), m.content.as_str(), "{label}");
+                        *run += 1;
+                    } else {
+                        current = Some((m.content, 1));
+                    }
+                }
+                None => {
+                    if let Some((text, run)) = current.take() {
+                        assert_eq!(
+                            run,
+                            crate::events::marquee::MARQUEE_TICKS,
+                            "{label}: marquee {text:?} was interrupted after {run} ticks"
+                        );
+                        completed.push(text);
+                        if completed.len() >= 2 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            completed,
+            vec![
+                "NO WI-FI - WAITING FOR TIME",
+                "TAP: MORE - SYSTEM - NETWORK",
+            ],
+            "{label}: last_started={:?}, event_kind={:?}, room_busy={}, lifecycle={:?}, ready_at={}, tick={}",
+            state.last_started_event,
+            state.event_kind(),
+            state.room_busy(),
+            state.lifecycle(),
+            state.offline_marquee_ready_at,
+            state.simulation_tick(),
+        );
+    }
+
+    // Interrupting message 0 manually retries message 0 next time rather than skipping it.
+    let mut state = clock(
+        ClockConfig {
+            event_profile: ClockEventProfile::Off,
+            events: events(|kind| kind == ClockEventKind::ColorCycle),
+            ..ClockConfig::default()
+        },
+        7,
+    );
+    act(
+        &mut state,
+        ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+    );
+    act(&mut state, ClockAction::set_time_unknown());
+    ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS + 60);
+    assert_eq!(
+        state.marquee_state().unwrap().content,
+        "NO WI-FI - WAITING FOR TIME"
+    );
+    act(
+        &mut state,
+        ClockAction::trigger_event(ClockEventKind::ColorCycle),
+    );
+    assert!(!state.offline_marquee_active());
+    while state.event_kind().is_some() || state.lifecycle() != EventLifecycle::Idle {
+        ticks(&mut state, 1);
+    }
+    ticks(&mut state, OFFLINE_MARQUEE_CHANGE_DELAY_TICKS + 5);
+    assert_eq!(
+        state.marquee_state().expect("retried message 0").content,
+        "NO WI-FI - WAITING FOR TIME"
+    );
+}
+
+#[test]
+fn live_time_recovery_preserves_font_change_made_during_offline_marquee() {
+    let target = reading(14, 25, 9);
+    let mut control = clock(
+        ClockConfig {
+            event_profile: ClockEventProfile::Off,
+            fonts: engine_common::ClockFontSettings {
+                selected: ClockFont::Serif,
+                rotate: false,
+                ..engine_common::ClockFontSettings::default()
+            },
+            ..ClockConfig::default()
+        },
+        11,
+    );
+    act(&mut control, ClockAction::set_reading(target));
+    let expected_surfaces = control.surface_accounting().live;
+
+    for recovery_dt in [Duration::ZERO, TICK] {
+        let mut state = clock(
+            ClockConfig {
+                event_profile: ClockEventProfile::Off,
+                fonts: engine_common::ClockFontSettings {
+                    selected: ClockFont::Classic,
+                    rotate: false,
+                    ..engine_common::ClockFontSettings::default()
+                },
+                ..ClockConfig::default()
+            },
+            11,
+        );
+        act(
+            &mut state,
+            ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+        );
+        act(&mut state, ClockAction::set_time_unknown());
+        ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS + 120);
+        assert!(state.offline_marquee_active());
+
+        let mut updated = state.settings();
+        updated.fonts.selected = ClockFont::Serif;
+        act(&mut state, ClockAction::configure(updated));
+        assert_eq!(state.active_font(), ClockFont::Classic);
+
+        ClockScenario::step(&mut state, &[ClockAction::set_reading(target)], recovery_dt);
+        assert!(!state.time_unknown());
+        assert!(!state.offline_marquee_active());
+        assert_eq!(state.active_font(), ClockFont::Serif, "{recovery_dt:?}");
+        assert_eq!(
+            state.surface_accounting().live,
+            expected_surfaces,
+            "{recovery_dt:?}"
+        );
+        assert_eq!(
+            state.digit_surfaces().len(),
+            expected_surfaces,
+            "{recovery_dt:?}"
+        );
+    }
+}
+
+#[test]
+fn direct_visitor_admissions_reconcile_surfaces_immediately_when_interrupting_offline_marquee() {
+    let start_mid_marquee = || {
+        let mut state = clock(all_enabled(ClockEventProfile::Off), 19);
+        act(
+            &mut state,
+            ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+        );
+        act(&mut state, ClockAction::set_time_unknown());
+        ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS + 120);
+        assert!(state.offline_marquee_active());
+        assert!(
+            state
+                .digit_surfaces()
+                .iter()
+                .all(|s| s.source == crate::digit_surfaces::SurfaceSource::Marquee)
+        );
+        state
+    };
+
+    let assert_reconciled = |state: &ClockState, label: &str| {
+        assert!(!state.offline_marquee_active(), "{label}");
+        let published = state.digit_surfaces();
+        let live = state.surface_accounting().live;
+        assert!(live > 0, "{label}: expected live anchored surfaces");
+        assert_eq!(published.len(), live, "{label}: published vs ledger live");
+        assert!(
+            published
+                .iter()
+                .all(|s| s.source == crate::digit_surfaces::SurfaceSource::Anchored),
+            "{label}: expected anchored surfaces immediately after admission"
+        );
+    };
+
+    let mut duck_state = start_mid_marquee();
+    assert!(duck_state.admit_visiting_duck(crate::DuckTraveler {
+        visit_id: 1,
+        home: "peer".into(),
+        from: "peer".into(),
+        returning: false,
+        exited_right: true,
+        profile: engine_common::ClockDuckJumpProfile::Careful,
+        scarf: 1,
+    }));
+    assert_reconciled(&duck_state, "visiting duck");
+
+    let mut chess_state = start_mid_marquee();
+    assert!(chess_state.admit_chess_visit().is_ok());
+    assert_reconciled(&chess_state, "local chess");
+
+    let mut remote_chess_state = start_mid_marquee();
+    assert!(
+        remote_chess_state.admit_remote_chess_visit(crate::RemoteChessVisit {
+            peer: "peer".into(),
+            match_id: 77,
+            local_bird: crate::chess::Bird::Duck,
+            duck_white: true,
+            expected_actions: 0,
+            peer_scarf: 2,
+            require_enabled: false,
+        })
+    );
+    assert_reconciled(&remote_chess_state, "remote chess");
+}
+
+#[test]
+fn late_first_offline_network_observation_preserves_initial_delay() {
+    let mut state = clock(quiet(), 21);
+    act(&mut state, ClockAction::set_time_unknown());
+    ticks(&mut state, 60);
+    act(
+        &mut state,
+        ClockAction::set_offline_network(ClockOfflineNetwork::NoNetwork),
+    );
+    // Still quiet well past 60 + OFFLINE_MARQUEE_CHANGE_DELAY_TICKS (180).
+    ticks(&mut state, OFFLINE_MARQUEE_INITIAL_DELAY_TICKS - 61);
+    assert!(!state.offline_marquee_active());
+    ticks(&mut state, 1);
+    assert_eq!(
+        state.marquee_state().expect("first prompt at 8s").content,
+        "NO WI-FI - WAITING FOR TIME"
+    );
+}

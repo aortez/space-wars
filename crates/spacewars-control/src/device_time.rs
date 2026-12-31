@@ -27,11 +27,20 @@ pub struct DeviceTimezone {
     pub runtime_error: Option<String>,
 }
 
+/// Read-only primary network link state reported by the device service (#1284).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceNetworkState {
+    Offline,
+    WifiConnected,
+    EthernetConnected,
+}
+
 /// What the Clock needs from one device status response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceClockSnapshot {
     pub usable: bool,
     pub timezone: Option<DeviceTimezone>,
+    pub network: Option<DeviceNetworkState>,
 }
 
 /// Asks the device service once whether the time is usable, waiting at most
@@ -42,7 +51,8 @@ pub fn time_usable(path: &Path, timeout: Duration) -> io::Result<bool> {
     clock_snapshot(path, timeout).map(|snapshot| snapshot.usable)
 }
 
-/// Asks the device service once for time usability and the active IANA time zone.
+/// Asks the device service once for time usability, active IANA time zone, and
+/// optional read-only link state.
 pub fn clock_snapshot(path: &Path, timeout: Duration) -> io::Result<DeviceClockSnapshot> {
     parse_snapshot(&exchange_line(
         path,
@@ -195,7 +205,22 @@ fn parse_snapshot(answer: &[u8]) -> io::Result<DeviceClockSnapshot> {
         .and_then(Value::as_bool)
         .ok_or_else(|| invalid("the status answer has no time verdict"))?;
     let timezone = status.get("timezone").and_then(parse_timezone_object);
-    Ok(DeviceClockSnapshot { usable, timezone })
+    let network = status.get("network").and_then(|value| {
+        let wifi = value.get("wifi_connected").and_then(Value::as_bool)?;
+        let ethernet = value.get("ethernet_connected").and_then(Value::as_bool)?;
+        Some(if wifi {
+            DeviceNetworkState::WifiConnected
+        } else if ethernet {
+            DeviceNetworkState::EthernetConnected
+        } else {
+            DeviceNetworkState::Offline
+        })
+    });
+    Ok(DeviceClockSnapshot {
+        usable,
+        timezone,
+        network,
+    })
 }
 
 fn parse_timezone_saved(answer: &[u8]) -> io::Result<DeviceTimezone> {
@@ -246,6 +271,26 @@ mod tests {
         verdict
     }
 
+    fn ask_snapshot(answer: &[u8]) -> io::Result<DeviceClockSnapshot> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let answer = answer.to_vec();
+        let service = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            let _ = (&stream).write_all(&answer);
+            request
+        });
+        let snapshot = clock_snapshot(&path, Duration::from_secs(2));
+        assert_eq!(
+            service.join().unwrap(),
+            "{\"schema\":1,\"command\":\"status\"}\n"
+        );
+        snapshot
+    }
+
     #[test]
     fn the_service_vouches_for_the_time_or_says_it_cannot() {
         assert!(
@@ -256,6 +301,66 @@ mod tests {
             !ask(b"{\"schema\":1,\"time\":{\"usable\":false,\"reason\":\"rtc-absent\"}}\n")
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn clock_snapshot_parses_optional_network_summary_and_ignores_malformed_network() {
+        assert_eq!(
+            ask_snapshot(b"{\"schema\":1,\"time\":{\"usable\":false}}\n").unwrap(),
+            DeviceClockSnapshot {
+                usable: false,
+                timezone: None,
+                network: None,
+            }
+        );
+        assert_eq!(
+            ask_snapshot(
+                b"{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":false,\"ethernet_connected\":false}}\n"
+            )
+            .unwrap(),
+            DeviceClockSnapshot {
+                usable: false,
+                timezone: None,
+                network: Some(DeviceNetworkState::Offline),
+            }
+        );
+        assert_eq!(
+            ask_snapshot(
+                b"{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":true,\"ethernet_connected\":false}}\n"
+            )
+            .unwrap(),
+            DeviceClockSnapshot {
+                usable: false,
+                timezone: None,
+                network: Some(DeviceNetworkState::WifiConnected),
+            }
+        );
+        assert_eq!(
+            ask_snapshot(
+                b"{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":false,\"ethernet_connected\":true}}\n"
+            )
+            .unwrap(),
+            DeviceClockSnapshot {
+                usable: false,
+                timezone: None,
+                network: Some(DeviceNetworkState::EthernetConnected),
+            }
+        );
+        // A malformed or null optional network summary never invalidates the time verdict.
+        for answer in [
+            &b"{\"schema\":1,\"time\":{\"usable\":true},\"network\":null}\n"[..],
+            b"{\"schema\":1,\"time\":{\"usable\":true},\"network\":{\"wifi_connected\":true}}\n",
+            b"{\"schema\":1,\"time\":{\"usable\":true},\"network\":{\"wifi_connected\":\"yes\",\"ethernet_connected\":false}}\n",
+        ] {
+            assert_eq!(
+                ask_snapshot(answer).unwrap(),
+                DeviceClockSnapshot {
+                    usable: true,
+                    timezone: None,
+                    network: None,
+                }
+            );
+        }
     }
 
     #[test]
@@ -367,6 +472,7 @@ mod tests {
                     zone: "America/Denver".into(),
                     runtime_error: None,
                 }),
+                network: None,
             }
         );
 
@@ -385,6 +491,7 @@ mod tests {
             DeviceClockSnapshot {
                 usable: false,
                 timezone: None,
+                network: None,
             }
         );
     }

@@ -44,6 +44,27 @@ pub(crate) struct MarqueeEvent {
 }
 
 impl MarqueeEvent {
+    /// Clean, steady scrolling setup guidance shown while the Clock's time is
+    /// unknown (`--:--`) (#1284). Uses the normal face palette with no wave
+    /// distortion so instructions stay crisp across 800x480, 1024x768, and 480x800.
+    pub fn new_offline_setup(message: ClockMarqueeMessage, display: DisplaySnapshot) -> Self {
+        Self {
+            tick: 0,
+            preset: ClockMarqueePreset::TextScroll,
+            recipe: Recipe {
+                scroll: true,
+                lighting: Lighting::Normal,
+                handover: false,
+                ..Recipe::default()
+            },
+            uses_clock: false,
+            message,
+            display,
+            content: Content::text(message.as_str())
+                .expect("validated offline setup message fits the bitmap font"),
+        }
+    }
+
     pub fn new(
         preset: ClockMarqueePreset,
         message: ClockMarqueeMessage,

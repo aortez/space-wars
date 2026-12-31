@@ -303,3 +303,207 @@ fn every_face_draws_its_dashes_in_the_rasters_pixels() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn offline_setup_marquee_follows_device_network_pause_and_live_time_sync() {
+    use super::time_source::DeviceTime;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::thread;
+
+    const OFFLINE: u8 = 0;
+    const WIFI_SYNCING: u8 = 1;
+    const LIVE_TIME: u8 = 2;
+    const UNKNOWN_NO_NETWORK: u8 = 3;
+
+    let mode = Arc::new(AtomicU8::new(OFFLINE));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("status.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server_mode = Arc::clone(&mode);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            let answer = match server_mode.load(Ordering::SeqCst) {
+                OFFLINE => {
+                    "{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":false,\"ethernet_connected\":false}}\n"
+                }
+                WIFI_SYNCING => {
+                    "{\"schema\":1,\"time\":{\"usable\":false},\"network\":{\"wifi_connected\":true,\"ethernet_connected\":false}}\n"
+                }
+                LIVE_TIME => {
+                    "{\"schema\":1,\"time\":{\"usable\":true},\"network\":{\"wifi_connected\":true,\"ethernet_connected\":false}}\n"
+                }
+                _ => "{\"schema\":1,\"time\":{\"usable\":false}}\n",
+            };
+            let _ = (&stream).write_all(answer.as_bytes());
+        }
+    });
+
+    let device = DeviceTime::watch(path, Duration::from_millis(10), Duration::from_secs(60));
+    let wait_for = |want: (bool, ClockOfflineNetwork)| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (device.snapshot().0, device.snapshot().2) != want {
+            assert!(Instant::now() < deadline, "never reached {want:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for((false, ClockOfflineNetwork::NoNetwork));
+
+    let settings = settings(ClockFont::Classic, ClockTimeFormat::TwelveHour);
+    let mut scenario = live(
+        29,
+        &settings,
+        VIEWPORTS[0],
+        ScenarioStartMode::Normal,
+        TimeSource::Device(Arc::clone(&device)),
+    );
+    let tick = Duration::from_micros(16_667);
+    let step_one = |scenario: &mut ClockClientScenario| {
+        let actions = scenario.actions_for_now();
+        ClockScenario::step(&mut scenario.state, &actions, tick);
+    };
+
+    assert!(scenario.state.time_unknown());
+    assert_eq!(
+        scenario.state.offline_network(),
+        ClockOfflineNetwork::NoNetwork
+    );
+    // Cold boot keeps `--:--` cleanly readable before scrolling setup text.
+    for _ in 0..(3 * 60) {
+        step_one(&mut scenario);
+        assert!(!scenario.state.offline_marquee_active());
+    }
+    let mut seen_offline = Vec::new();
+    for _ in 0..(36 * 60) {
+        step_one(&mut scenario);
+        if let Some(marquee) = scenario.state.marquee_state()
+            && seen_offline.last().map(String::as_str) != Some(marquee.content.as_str())
+        {
+            seen_offline.push(marquee.content);
+        }
+        if seen_offline.len() >= 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        seen_offline,
+        vec![
+            "NO WI-FI - WAITING FOR TIME",
+            "TAP: MORE - SYSTEM - NETWORK",
+        ]
+    );
+    assert!(scenario.state.offline_marquee_active());
+
+    // Connecting Wi-Fi clears the stale "NO WI-FI" scroll and switches to syncing guidance.
+    mode.store(WIFI_SYNCING, Ordering::SeqCst);
+    wait_for((false, ClockOfflineNetwork::WifiConnected));
+    step_one(&mut scenario);
+    assert!(!scenario.state.offline_marquee_active());
+    assert_eq!(
+        scenario.state.offline_network(),
+        ClockOfflineNetwork::WifiConnected
+    );
+
+    let mut syncing_started = false;
+    for _ in 0..(6 * 60) {
+        step_one(&mut scenario);
+        if let Some(marquee) = scenario.state.marquee_state() {
+            assert_eq!(marquee.content, "WI-FI ON - WAITING FOR TIME");
+            syncing_started = true;
+            break;
+        }
+    }
+    assert!(syncing_started);
+
+    // Pause freezes the offline marquee cleanly; while paused, live-time sync
+    // updates the pause menu readout without mutating the frozen face, and the
+    // first resumed simulation step immediately adopts live time.
+    for _ in 0..90 {
+        step_one(&mut scenario);
+    }
+    let paused_progress = scenario.state.marquee_state().unwrap().progress_milli;
+    assert_eq!(scenario.clock_menu_time().as_deref(), Some("--:--"));
+    mode.store(LIVE_TIME, Ordering::SeqCst);
+    wait_for((true, ClockOfflineNetwork::WifiConnected));
+    assert_ne!(scenario.clock_menu_time().as_deref(), Some("--:--"));
+    assert!(scenario.state.offline_marquee_active());
+    assert_eq!(
+        scenario.state.marquee_state().unwrap().progress_milli,
+        paused_progress
+    );
+
+    // On the first resumed tick, live time takes over immediately with no stale marquee or dashes.
+    step_one(&mut scenario);
+    assert!(!scenario.state.time_unknown());
+    assert!(!scenario.state.offline_marquee_active());
+    assert!(scenario.state.reading().is_some());
+    assert_eq!(
+        scenario.state.offline_network(),
+        ClockOfflineNetwork::Unknown
+    );
+    let report = scenario.clock_state().unwrap();
+    assert!(report.display_digits.iter().any(Option::is_some));
+
+    // If time later becomes unknown without a network summary, no stale Wi-Fi state remains.
+    mode.store(UNKNOWN_NO_NETWORK, Ordering::SeqCst);
+    wait_for((false, ClockOfflineNetwork::Unknown));
+    step_one(&mut scenario);
+    assert!(scenario.state.time_unknown());
+    assert_eq!(
+        scenario.state.offline_network(),
+        ClockOfflineNetwork::Unknown
+    );
+}
+
+#[test]
+fn offline_setup_marquee_renders_legibly_across_all_viewports() {
+    let tick = Duration::from_micros(16_667);
+    let settings = settings(ClockFont::Classic, ClockTimeFormat::TwelveHour);
+    for viewport in VIEWPORTS {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut scenario = live(
+            23,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Unknown,
+        );
+        ClockScenario::step(
+            &mut scenario.state,
+            &[ClockAction::set_offline_network(
+                ClockOfflineNetwork::NoNetwork,
+            )],
+            Duration::ZERO,
+        );
+        // Step past initial delay and into the middle of the first message scroll.
+        for _ in 0..(11 * 60) {
+            ClockScenario::step(&mut scenario.state, &[], tick);
+        }
+        let marquee = scenario
+            .state
+            .marquee_state()
+            .expect("offline setup marquee should be scrolling");
+        assert_eq!(marquee.content, "NO WI-FI - WAITING FOR TIME");
+
+        let (_, pixels) = render(&scenario, viewport);
+        save(&pixels, &format!("offline-setup-marquee-{size}.png"));
+        let (lit, [left, top, right, bottom]) = near(&pixels, CYAN, 24);
+        assert!(
+            lit > 150,
+            "{size}: expected visible scrolling text pixels, got {lit}"
+        );
+        assert!(
+            left < right && right < pixels.width() && top < bottom && bottom < pixels.height(),
+            "{size}: scrolling text bounds [{left}, {top}, {right}, {bottom}] out of {}x{}",
+            pixels.width(),
+            pixels.height()
+        );
+        // Still no AM/PM or date leaked while time is unknown.
+        assert_eq!(near(&pixels, LABEL, 12).0, 0, "{size}");
+    }
+}

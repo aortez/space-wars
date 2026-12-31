@@ -210,8 +210,64 @@ pub const CLOCK_ACTION_ACTIVITY: u32 = 11;
 pub const CLOCK_ACTION_PRESENTS: u32 = 12;
 pub const CLOCK_ACTION_TOGGLE_PLAYER_CROW: u32 = 13;
 pub const CLOCK_ACTION_PLAYER_CROW_INPUT: u32 = 14;
+pub const CLOCK_ACTION_SET_OFFLINE_NETWORK: u32 = 15;
 pub use player::{ClockCrowInput, ClockDuckInput};
 pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
+
+/// Wait before scrolling the first offline setup marquee after time becomes
+/// unknown, so `--:--` reads cleanly first and fast boot NTP syncs stay quiet.
+pub const OFFLINE_MARQUEE_INITIAL_DELAY_TICKS: u64 = 8 * FIXED_HZ as u64;
+/// Calm `--:--` pause between offline setup marquee messages.
+pub const OFFLINE_MARQUEE_GAP_TICKS: u64 = 12 * FIXED_HZ as u64;
+/// Short prompt delay after offline connectivity changes (for example, once
+/// Wi-Fi connects and time sync is pending).
+pub const OFFLINE_MARQUEE_CHANGE_DELAY_TICKS: u64 = 2 * FIXED_HZ as u64;
+
+/// Read-only connectivity state used while time is unknown (`--:--`) to pick
+/// actionable setup marquee instructions (#1284).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClockOfflineNetwork {
+    /// Connectivity is unknown (desktop preview, missing service, or early boot).
+    #[default]
+    Unknown = 0,
+    /// Neither Wi-Fi nor Ethernet is connected.
+    NoNetwork = 1,
+    /// Wi-Fi is connected and waiting for NTP / internet time sync.
+    WifiConnected = 2,
+    /// Ethernet is connected (without Wi-Fi) and waiting for time sync.
+    EthernetConnected = 3,
+}
+
+impl ClockOfflineNetwork {
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Unknown),
+            1 => Some(Self::NoNetwork),
+            2 => Some(Self::WifiConnected),
+            3 => Some(Self::EthernetConnected),
+            _ => None,
+        }
+    }
+
+    /// Validated ASCII setup messages scrolled periodically while time is unknown.
+    pub const fn setup_messages(self) -> &'static [&'static str] {
+        match self {
+            Self::NoNetwork => &[
+                "NO WI-FI - WAITING FOR TIME",
+                "TAP: MORE - SYSTEM - NETWORK",
+            ],
+            Self::Unknown => &[
+                "WAITING FOR TIME - TAP FOR MENU",
+                "MORE - SYSTEM - NETWORK: WI-FI",
+            ],
+            Self::WifiConnected => &["WI-FI ON - WAITING FOR TIME", "WAITING FOR INTERNET TIME"],
+            Self::EthernetConnected => &[
+                "ETHERNET ON - WAITING FOR TIME",
+                "WAITING FOR INTERNET TIME",
+            ],
+        }
+    }
+}
 
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
@@ -288,6 +344,9 @@ pub enum ClockAction {
     /// The time's source can't vouch for the host's time. The face shows
     /// `--:--` until the next reading.
     SetTimeUnknown,
+    /// Read-only link state used to pick offline setup marquee text while time
+    /// is unknown (#1284).
+    SetOfflineNetwork(ClockOfflineNetwork),
     TriggerEvent(ClockEventKind),
     Configure(ClockSettings),
     PreviewEvent(ClockEventKind),
@@ -379,6 +438,12 @@ impl ClockAction {
         )
     }
 
+    pub fn set_offline_network(network: ClockOfflineNetwork) -> Action {
+        let mut payload = CLOCK_ACTION_VERSION.to_le_bytes().to_vec();
+        payload.push(network as u8);
+        Action::scenario(CLOCK_ACTION_SET_OFFLINE_NETWORK, payload)
+    }
+
     pub fn presents(action: engine_common::ClockPresentsAction) -> Action {
         let mut payload = CLOCK_ACTION_VERSION.to_le_bytes().to_vec();
         payload.push(action.code());
@@ -412,6 +477,9 @@ impl ClockAction {
             }
             (CLOCK_ACTION_NEXT_EVENT, 2) => Some(Self::NextEvent),
             (CLOCK_ACTION_SET_TIME_UNKNOWN, 2) => Some(Self::SetTimeUnknown),
+            (CLOCK_ACTION_SET_OFFLINE_NETWORK, 3) => {
+                ClockOfflineNetwork::from_code(payload[2]).map(Self::SetOfflineNetwork)
+            }
             (CLOCK_ACTION_SET_READING, 5) => {
                 ClockReading::new(payload[2], payload[3], payload[4]).map(Self::SetReading)
             }
@@ -739,6 +807,15 @@ pub struct ClockState {
     /// since. The face shows `--:--`, no reading or date is kept, and events
     /// on the digits wait until a reading arrives.
     time_unknown: bool,
+    /// Read-only connectivity state for helpful offline setup marquee text (#1284).
+    offline_network: ClockOfflineNetwork,
+    /// Periodic setup guidance marquee while `time_unknown` is true, kept
+    /// separate from `EventSchedule` so digit-event scheduling and cooldowns
+    /// remain untouched.
+    offline_marquee: Option<Box<events::marquee::MarqueeEvent>>,
+    offline_marquee_ready_at: u64,
+    offline_marquee_index: usize,
+    offline_marquee_shown: bool,
     /// The latest reading, kept while the time is unknown, so the lamps hold
     /// their light instead of jumping to the day.
     lamp_reading: Option<ClockReading>,
@@ -1364,6 +1441,22 @@ impl ClockState {
         self.time_unknown
     }
 
+    pub fn offline_network(&self) -> ClockOfflineNetwork {
+        self.offline_network
+    }
+
+    pub fn offline_marquee_active(&self) -> bool {
+        self.offline_marquee.is_some()
+    }
+
+    pub(crate) fn active_marquee(&self) -> Option<&events::marquee::MarqueeEvent> {
+        match &self.active_event {
+            Some(ActiveEvent::Marquee(event)) => Some(event),
+            None => self.offline_marquee.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn date_label(&self) -> Option<&str> {
         self.date_label.as_deref()
     }
@@ -1378,7 +1471,7 @@ impl ClockState {
 
     /// Change geometry only between timed effects; visitors keep their worlds.
     fn apply_pending_font(&mut self) {
-        if (self.active_event.is_some()
+        if ((self.active_event.is_some() || self.offline_marquee.is_some())
             && !self.life_active()
             && !self.sheep_active()
             && !self.calendar_active())
@@ -1443,14 +1536,21 @@ impl ClockState {
     /// Brings the face's surfaces up to what it draws, publishes them and
     /// records what the publication shows, before anything reads the step.
     fn settle_surfaces(&mut self) {
-        let source = self
-            .active_event
-            .as_ref()
-            .map_or(SurfaceSource::Anchored, ActiveEvent::face_source);
+        let source = self.active_event.as_ref().map_or_else(
+            || {
+                if self.offline_marquee.is_some() {
+                    SurfaceSource::Marquee
+                } else {
+                    SurfaceSource::Anchored
+                }
+            },
+            ActiveEvent::face_source,
+        );
         self.surfaces.reconcile(&self.segments, source);
         // Calendar covers the face without moving or holding any surfaces.
         // A new reading or a resize still invalidates the anchored poses.
-        if self.active_event.is_none() || self.calendar_active() {
+        if (self.active_event.is_none() && self.offline_marquee.is_none()) || self.calendar_active()
+        {
             let aspect_bits = self.aspect_ratio().to_bits();
             let blend_bits = self.chess_face_blend.to_bits();
             let key = (
@@ -2222,11 +2322,15 @@ impl ClockState {
         let layout = Layout::new(self.aspect_ratio());
         // The ceiling closes, so that nothing comes down on the board.
         self.cancel_ceiling();
+        let cleared_offline_marquee = self.clear_offline_marquee();
         self.schedule.start(ClockEventKind::Chess);
         self.chess.admit();
         let world = self.arena.claim_resident(arena::Owner::Chess, layout);
         self.chess_visit = Some(chess::Visit::new(stage, layout, &self.chess, world));
         self.sync_event_schedule();
+        if cleared_offline_marquee {
+            self.settle_surfaces();
+        }
         Ok(())
     }
 
@@ -2413,6 +2517,7 @@ impl ClockState {
         self.chess_pack_notified = false;
         let layout = Layout::new(self.aspect_ratio());
         self.cancel_ceiling();
+        let cleared_offline_marquee = self.clear_offline_marquee();
         self.schedule.start(ClockEventKind::Chess);
         let world = self.arena.claim_resident(arena::Owner::Chess, layout);
         self.chess_visit = Some(chess::Visit::new_remote(
@@ -2432,6 +2537,9 @@ impl ClockState {
         };
         self.visitor_notice = Some((notice, self.schedule.tick + 5 * u64::from(FIXED_HZ)));
         self.sync_event_schedule();
+        if cleared_offline_marquee {
+            self.settle_surfaces();
+        }
         true
     }
 
@@ -2827,17 +2935,19 @@ impl ClockState {
             !self.arena.holds(arena::Owner::Visit),
             "one visit holds the arena at a time"
         );
+        let cleared_offline_marquee = self.clear_offline_marquee();
         self.floor.acquire_visit();
         self.duck_visit = Some(Box::new(duck));
         self.visitor_notice = Some((notice, self.schedule.tick + 3 * u64::from(FIXED_HZ)));
         self.sync_event_schedule();
+        if cleared_offline_marquee {
+            self.settle_surfaces();
+        }
         true
     }
     pub fn marquee_state(&self) -> Option<engine_common::ClockMarqueeState> {
-        match self.active_event.as_ref()? {
-            ActiveEvent::Marquee(event) => Some(event.diagnostics()),
-            _ => None,
-        }
+        self.active_marquee()
+            .map(events::marquee::MarqueeEvent::diagnostics)
     }
     pub fn lamps_state(&self) -> engine_common::ClockLampsState {
         engine_common::ClockLampsState {
@@ -3759,6 +3869,7 @@ impl ClockState {
         preview: bool,
     ) {
         debug_assert!(!self.event_blocked(kind));
+        self.clear_offline_marquee();
         self.last_started_event = Some(kind);
         self.event_notice = None;
         if kind == ClockEventKind::Crow {
@@ -4324,6 +4435,9 @@ impl ClockState {
         if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {
             rain.set_duck_hull(hull);
         }
+        // Step or start a due offline setup marquee before automatic event
+        // admission so fast profiles (Demo) cannot starve setup instructions.
+        self.step_offline_marquee();
         let stepping = if self.active_event.is_some() {
             true
         } else {
@@ -4392,6 +4506,7 @@ impl ClockState {
             } else if !holiday_hush
                 && !self.director_auto_events_held
                 && self.chess_invite_pending_until.is_none()
+                && self.offline_marquee.is_none()
                 && let Some(kind) = self.schedule.due_event_at(
                     self.heard_the_time(),
                     self.reading,
@@ -5107,15 +5222,98 @@ impl ClockState {
         }
         // The digit events come back into the schedule, which starts a fresh
         // wait if it is idle rather than fire a deadline that passed meanwhile.
+        self.offline_network = ClockOfflineNetwork::Unknown;
         if std::mem::take(&mut self.time_unknown) || date_available_changed {
+            self.clear_offline_marquee();
+            self.offline_marquee_index = 0;
+            self.offline_marquee_shown = false;
+            self.offline_marquee_ready_at = 0;
             self.sync_event_schedule();
         }
+        // Re-read the active font in case ending an event or offline marquee
+        // above flushed a pending font selection.
+        next.font = self.display.font;
         self.show(next, minute_changed);
         if slide
             && !self.director_auto_events_held
             && let Some(kind) = self.schedule.time_change_event()
         {
             self.start_event_from(kind, Some(previous), false);
+        }
+    }
+
+    /// Updates read-only connectivity state for offline setup marquee prompts.
+    fn set_offline_network(&mut self, network: ClockOfflineNetwork) {
+        if self.offline_network == network {
+            return;
+        }
+        self.offline_network = network;
+        if !self.time_unknown {
+            return;
+        }
+        self.offline_marquee_index = 0;
+        let soon = self.schedule.tick + OFFLINE_MARQUEE_CHANGE_DELAY_TICKS;
+        if self.offline_marquee.is_some() {
+            self.clear_offline_marquee();
+            self.offline_marquee_ready_at = soon;
+        } else if (self.offline_marquee_shown
+            || matches!(
+                network,
+                ClockOfflineNetwork::WifiConnected | ClockOfflineNetwork::EthernetConnected
+            ))
+            && self.offline_marquee_ready_at > soon
+        {
+            self.offline_marquee_ready_at = soon;
+        }
+    }
+
+    fn clear_offline_marquee(&mut self) -> bool {
+        if let Some(event) = self.offline_marquee.take() {
+            event.release_surfaces(&mut self.surfaces);
+            for slot in 0..DIGIT_SLOT_COUNT {
+                if self.surfaces.held(slot) {
+                    self.surfaces.release(slot);
+                }
+            }
+            self.apply_pending_font();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn step_offline_marquee(&mut self) {
+        if !self.time_unknown
+            || self.room_busy()
+            || self.director_auto_events_held
+            || self.chess_invite_pending_until.is_some()
+        {
+            if self.offline_marquee.is_some() {
+                self.clear_offline_marquee();
+            }
+            return;
+        }
+        if let Some(event) = &mut self.offline_marquee {
+            if event.step() {
+                self.offline_marquee = None;
+                self.offline_marquee_index = self.offline_marquee_index.wrapping_add(1);
+                self.offline_marquee_ready_at = self.schedule.tick + OFFLINE_MARQUEE_GAP_TICKS;
+                self.apply_pending_font();
+            }
+            return;
+        }
+        if self.schedule.lifecycle == EventLifecycle::Idle
+            && self.schedule.tick >= self.offline_marquee_ready_at
+        {
+            let messages = self.offline_network.setup_messages();
+            let text = messages[self.offline_marquee_index % messages.len()];
+            let message: ClockMarqueeMessage = text
+                .parse()
+                .expect("built-in offline setup marquee message is valid");
+            self.offline_marquee = Some(Box::new(
+                events::marquee::MarqueeEvent::new_offline_setup(message, self.display),
+            ));
+            self.offline_marquee_shown = true;
         }
     }
 
@@ -5128,6 +5326,9 @@ impl ClockState {
             return;
         }
         self.time_unknown = true;
+        self.offline_marquee_index = 0;
+        self.offline_marquee_shown = false;
+        self.offline_marquee_ready_at = self.schedule.tick + OFFLINE_MARQUEE_INITIAL_DELAY_TICKS;
         self.reading = None;
         self.date_label = None;
         self.sync_calendar();
@@ -5180,6 +5381,9 @@ impl ClockState {
             event.carry_surfaces(&mut self.surfaces);
         }
         if let Some(ActiveEvent::Marquee(event)) = &mut self.active_event {
+            event.synchronize(self.display);
+        }
+        if let Some(event) = &mut self.offline_marquee {
             event.synchronize(self.display);
         }
         if let Some(ActiveEvent::Aquarium(event)) = &mut self.active_event {
@@ -5265,6 +5469,11 @@ impl Scenario for ClockScenario {
             config: config.normalized(),
             reading: None,
             time_unknown: false,
+            offline_network: ClockOfflineNetwork::Unknown,
+            offline_marquee: None,
+            offline_marquee_ready_at: 0,
+            offline_marquee_index: 0,
+            offline_marquee_shown: false,
             lamp_reading: None,
             look,
             date_label: None,
@@ -5361,6 +5570,7 @@ impl Scenario for ClockScenario {
             match action {
                 ClockAction::SetReading(reading) => state.apply_reading(reading, !dt.is_zero()),
                 ClockAction::SetTimeUnknown => state.forget_time(),
+                ClockAction::SetOfflineNetwork(network) => state.set_offline_network(network),
                 ClockAction::TriggerEvent(kind) => state.trigger_event(kind),
                 ClockAction::Configure(settings) => state.configure(settings),
                 ClockAction::PreviewEvent(kind) => state.preview_event(kind),

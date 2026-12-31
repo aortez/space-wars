@@ -1241,6 +1241,7 @@ mod tests {
                         zone,
                         runtime_error: None,
                     }),
+                    network: None,
                 }))
             }
             ServiceCommand::Save(zone) => {
@@ -1312,6 +1313,7 @@ mod tests {
                     zone: "America/Los_Angeles".into(),
                     runtime_error: None,
                 }),
+                network: None,
             })),
             ServiceCommand::Save(zone) => ServiceResponse::Saved(Ok(DeviceTimezone {
                 generation: 2,
@@ -1338,6 +1340,7 @@ mod tests {
             ServiceCommand::Read => ServiceResponse::Read(Ok(DeviceClockSnapshot {
                 usable: true,
                 timezone: None,
+                network: None,
             })),
             ServiceCommand::Save(_) => ServiceResponse::Saved(Err("unavailable".into())),
         });
@@ -1384,6 +1387,7 @@ mod tests {
                     zone: "America/Chicago".into(),
                     runtime_error: None,
                 }),
+                network: None,
             })),
             ServiceCommand::Save(_) => ServiceResponse::Saved(Err("permission denied".into())),
         });
@@ -1423,6 +1427,7 @@ mod tests {
                         zone,
                         runtime_error: None,
                     }),
+                    network: None,
                 }))
             }
             ServiceCommand::Save(_) => ServiceResponse::Saved(Err("unused".into())),
@@ -1467,6 +1472,7 @@ mod tests {
                     zone: "America/Los_Angeles".into(),
                     runtime_error: None,
                 }),
+                network: None,
             })),
             ServiceCommand::Save(zone) => {
                 save_count.fetch_add(1, Ordering::SeqCst);

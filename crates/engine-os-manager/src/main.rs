@@ -803,6 +803,8 @@ mod daemon {
         let saved_policy = install_policy.clone();
         let saved_timezone = timezone.clone();
         let retry_timezone = timezone.clone();
+        let network_watch = network.watch();
+        let network_boot_id = boot_id.clone();
         let _server = StatusServer::bind_with_device_actions(
             SOCKET_PATH.as_ref(),
             1000,
@@ -825,6 +827,20 @@ mod daemon {
                 status.install_admission = Some(admission);
                 status.install_automatic =
                     install_automatic.as_ref().and_then(|watch| watch.read());
+                status.network = network_watch
+                    .read(|| {
+                        linux::clock_reading().ok().map(|reading| {
+                            engine_os_manager::network_policy::Clock {
+                                boot_id: network_boot_id.clone(),
+                                ms: reading.boottime_us / 1000,
+                            }
+                        })
+                    })
+                    .and_then(|snapshot| snapshot.status.actual)
+                    .map(|actual| service::NetworkSummary {
+                        wifi_connected: actual.wireless_available,
+                        ethernet_connected: actual.ethernet_available,
+                    });
                 Ok(status)
             }),
             Some(Arc::new(move || sync.sync_now())),
