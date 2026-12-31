@@ -350,15 +350,7 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
         UiScreen::LauncherTimezone | UiScreen::PauseTimezone => UiInventory {
             selected_control: context.timezone_selected.clone(),
             controls: context.timezone_controls.clone(),
-            actions: vec![
-                UiAction::Up,
-                UiAction::Down,
-                UiAction::Left,
-                UiAction::Right,
-                UiAction::Confirm,
-                UiAction::Back,
-                UiAction::Start,
-            ],
+            actions: UiAction::ALL.to_vec(),
             error: context.timezone_error.clone(),
         },
         UiScreen::LauncherAutostart | UiScreen::PauseAutostart => UiInventory {

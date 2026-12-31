@@ -802,6 +802,7 @@ mod daemon {
         let reader = shared.clone();
         let saved_policy = install_policy.clone();
         let saved_timezone = timezone.clone();
+        let retry_timezone = timezone.clone();
         let _server = StatusServer::bind_with_device_actions(
             SOCKET_PATH.as_ref(),
             1000,
@@ -838,6 +839,7 @@ mod daemon {
         let mut save_retry = Instant::now();
         let mut save_delay = Duration::from_secs(15);
         loop {
+            retry_timezone.retry_runtime_localtime();
             let new_sync = match linux::observe_sync() {
                 Ok(observation) => {
                     provider_error = None;

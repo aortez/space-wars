@@ -1969,8 +1969,9 @@ impl ClockTime {
             let reading = *reading.lock().unwrap();
             return reading.map_or(Self::Unknown, Self::Reading);
         }
-        if source.usable() {
-            if let Some(zone) = source.timezone()
+        let (usable, timezone) = source.reading_context();
+        if usable {
+            if let Some(zone) = timezone
                 && let Some(reading) = clock_reading_for_zone(jiff::Timestamp::now(), &zone)
             {
                 return Self::Reading(reading);
@@ -4897,24 +4898,59 @@ mod tests {
         // - Asia/Tokyo (JST, UTC+9) -> 2026-07-04 11:30:45
         let summer: jiff::Timestamp = "2026-07-04T02:30:45Z".parse().unwrap();
         let la = clock_reading_for_zone(summer, "America/Los_Angeles").unwrap();
-        assert_eq!(la, ClockReading::new(19, 30, 45).unwrap().with_date(ClockDate::new(2026, 7, 3).unwrap()));
+        assert_eq!(
+            la,
+            ClockReading::new(19, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
         let phx = clock_reading_for_zone(summer, "America/Phoenix").unwrap();
-        assert_eq!(phx, ClockReading::new(19, 30, 45).unwrap().with_date(ClockDate::new(2026, 7, 3).unwrap()));
+        assert_eq!(
+            phx,
+            ClockReading::new(19, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
         let den = clock_reading_for_zone(summer, "America/Denver").unwrap();
-        assert_eq!(den, ClockReading::new(20, 30, 45).unwrap().with_date(ClockDate::new(2026, 7, 3).unwrap()));
+        assert_eq!(
+            den,
+            ClockReading::new(20, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
         let ny = clock_reading_for_zone(summer, "America/New_York").unwrap();
-        assert_eq!(ny, ClockReading::new(22, 30, 45).unwrap().with_date(ClockDate::new(2026, 7, 3).unwrap()));
+        assert_eq!(
+            ny,
+            ClockReading::new(22, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 3).unwrap())
+        );
         let tokyo = clock_reading_for_zone(summer, "Asia/Tokyo").unwrap();
-        assert_eq!(tokyo, ClockReading::new(11, 30, 45).unwrap().with_date(ClockDate::new(2026, 7, 4).unwrap()));
+        assert_eq!(
+            tokyo,
+            ClockReading::new(11, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 7, 4).unwrap())
+        );
 
         // In winter (2026-01-15 02:30:45 UTC):
         // - America/Los_Angeles (PST, UTC-8) -> 2026-01-14 18:30:45
         // - America/Phoenix (MST, UTC-7) -> 2026-01-14 19:30:45
         let winter: jiff::Timestamp = "2026-01-15T02:30:45Z".parse().unwrap();
         let la_w = clock_reading_for_zone(winter, "America/Los_Angeles").unwrap();
-        assert_eq!(la_w, ClockReading::new(18, 30, 45).unwrap().with_date(ClockDate::new(2026, 1, 14).unwrap()));
+        assert_eq!(
+            la_w,
+            ClockReading::new(18, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 1, 14).unwrap())
+        );
         let phx_w = clock_reading_for_zone(winter, "America/Phoenix").unwrap();
-        assert_eq!(phx_w, ClockReading::new(19, 30, 45).unwrap().with_date(ClockDate::new(2026, 1, 14).unwrap()));
+        assert_eq!(
+            phx_w,
+            ClockReading::new(19, 30, 45)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 1, 14).unwrap())
+        );
 
         assert_eq!(clock_reading_for_zone(summer, "Mars/Phobos"), None);
     }

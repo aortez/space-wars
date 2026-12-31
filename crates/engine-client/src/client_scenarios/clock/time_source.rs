@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use spacewars_control::device_time::{DeviceClockSnapshot, STATUS_SOCKET, clock_snapshot};
+use spacewars_control::device_time::{
+    DeviceClockSnapshot, DeviceTimezone, STATUS_SOCKET, clock_snapshot,
+};
 
 /// How often the device service is asked.
 const POLL: Duration = Duration::from_secs(1);
-/// How long each read or write of one question may wait.
+/// How long each complete question may wait.
 const CALL: Duration = Duration::from_secs(2);
 /// The longest the first answer may hold up the Clock's first frame.
 const FIRST_CALL: Duration = Duration::from_millis(250);
@@ -54,18 +56,17 @@ impl TimeSource {
     }
 
     pub(crate) fn usable(&self) -> bool {
-        match self {
-            Self::Host => true,
-            Self::Device(device) => device.usable(),
-            Self::Unknown => false,
-            Self::Scripted(reading) => reading.lock().unwrap().is_some(),
-        }
+        self.reading_context().0
     }
 
-    pub(crate) fn timezone(&self) -> Option<String> {
+    /// Reads usability and the active IANA time zone atomically from one
+    /// observation so a frame cannot combine two different snapshots.
+    pub(crate) fn reading_context(&self) -> (bool, Option<String>) {
         match self {
-            Self::Device(device) => device.timezone(),
-            Self::Host | Self::Unknown | Self::Scripted(_) => None,
+            Self::Host => (true, None),
+            Self::Device(device) => device.snapshot(),
+            Self::Unknown => (false, None),
+            Self::Scripted(reading) => (reading.lock().unwrap().is_some(), None),
         }
     }
 }
@@ -74,8 +75,9 @@ impl TimeSource {
 struct DeviceClockState {
     /// The latest usability verdict and when it came.
     latest: Option<(bool, Instant)>,
-    /// The latest persisted IANA time zone reported by or saved to the device service.
-    timezone: Option<String>,
+    /// The latest persisted IANA time zone and generation reported by or saved
+    /// to the device service.
+    timezone: Option<DeviceTimezone>,
 }
 
 /// The device service's latest word on the time and time zone, kept fresh by a
@@ -109,9 +111,9 @@ impl DeviceTime {
     /// Immediately notifies an already-running shared watcher that a new time
     /// zone was durably saved, so the live Clock updates without waiting for
     /// the next status poll.
-    pub(crate) fn notify_saved_timezone(zone: &str) {
+    pub(crate) fn notify_saved_timezone(saved: &DeviceTimezone) {
         if let Some(device) = SHARED.get() {
-            device.set_timezone_now(zone.to_owned());
+            device.set_timezone_now(saved.clone());
         }
     }
 
@@ -173,14 +175,25 @@ impl DeviceTime {
         poll_seq: u64,
         said: Option<bool>,
     ) -> Option<bool> {
-        if let Ok(snapshot) = &answer {
+        let usable = {
             let mut state = self.state.lock().unwrap();
-            state.latest = Some((snapshot.usable, Instant::now()));
-            if self.timezone_write_seq.load(Ordering::Acquire) == poll_seq {
-                state.timezone = snapshot.timezone.clone();
+            if let Ok(snapshot) = &answer {
+                state.latest = Some((snapshot.usable, Instant::now()));
+                if self.timezone_write_seq.load(Ordering::Acquire) == poll_seq {
+                    state.timezone = snapshot.timezone.clone();
+                } else if let Some(observed) = &snapshot.timezone
+                    && state
+                        .timezone
+                        .as_ref()
+                        .is_none_or(|current| observed.generation > current.generation)
+                {
+                    state.timezone = Some(observed.clone());
+                }
             }
-        }
-        let usable = self.usable();
+            state
+                .latest
+                .is_some_and(|(usable, at)| usable && at.elapsed() <= self.hold)
+        };
         if said != Some(usable) {
             match answer {
                 Err(error) => tracing::warn!(
@@ -196,21 +209,34 @@ impl DeviceTime {
         Some(usable)
     }
 
-    pub(crate) fn usable(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap()
+    pub(crate) fn snapshot(&self) -> (bool, Option<String>) {
+        let state = self.state.lock().unwrap();
+        let usable = state
             .latest
-            .is_some_and(|(usable, at)| usable && at.elapsed() <= self.hold)
+            .is_some_and(|(usable, at)| usable && at.elapsed() <= self.hold);
+        let zone = state.timezone.as_ref().map(|tz| tz.zone.clone());
+        (usable, zone)
     }
 
+    pub(crate) fn usable(&self) -> bool {
+        self.snapshot().0
+    }
+
+    #[cfg(test)]
     pub(crate) fn timezone(&self) -> Option<String> {
-        self.state.lock().unwrap().timezone.clone()
+        self.snapshot().1
     }
 
-    pub(crate) fn set_timezone_now(&self, zone: String) {
+    pub(crate) fn set_timezone_now(&self, saved: DeviceTimezone) {
         self.timezone_write_seq.fetch_add(1, Ordering::AcqRel);
-        self.state.lock().unwrap().timezone = Some(zone);
+        let mut state = self.state.lock().unwrap();
+        if state
+            .timezone
+            .as_ref()
+            .is_none_or(|current| saved.generation >= current.generation)
+        {
+            state.timezone = Some(saved);
+        }
     }
 }
 
@@ -232,7 +258,7 @@ mod tests {
 
     fn service_with_zone(
         verdict: Arc<AtomicU8>,
-        zone: Arc<Mutex<Option<String>>>,
+        zone: Arc<Mutex<Option<(u64, String)>>>,
     ) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status.sock");
@@ -246,11 +272,15 @@ mod tests {
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .map(|z| format!(",\"timezone\":{{\"generation\":1,\"zone\":\"{z}\"}}"))
+                    .map(|(generation, z)| {
+                        format!(",\"timezone\":{{\"generation\":{generation},\"zone\":\"{z}\"}}")
+                    })
                     .unwrap_or_default();
                 let answer = match verdict.load(Ordering::SeqCst) {
                     USABLE => format!("{{\"schema\":1,\"time\":{{\"usable\":true}}{tz_json}}}\n"),
-                    UNKNOWN => format!("{{\"schema\":1,\"time\":{{\"usable\":false}}{tz_json}}}\n"),
+                    UNKNOWN => {
+                        format!("{{\"schema\":1,\"time\":{{\"usable\":false}}{tz_json}}}\n")
+                    }
                     _ => continue,
                 };
                 let _ = (&stream).write_all(answer.as_bytes());
@@ -351,49 +381,72 @@ mod tests {
     }
 
     #[test]
-    fn timezone_tracks_service_status_and_updates_immediately_on_save() {
+    fn timezone_tracks_service_generations_monotonically_across_polls_and_saves() {
         let verdict = Arc::new(AtomicU8::new(USABLE));
-        let zone = Arc::new(Mutex::new(Some("America/Los_Angeles".to_owned())));
+        let zone = Arc::new(Mutex::new(Some((1, "America/Los_Angeles".to_owned()))));
         let (_dir, path) = service_with_zone(verdict, zone.clone());
         let device = DeviceTime::watch(path, Duration::from_secs(3600), Duration::from_secs(60));
-        assert!(device.usable());
-        assert_eq!(device.timezone().as_deref(), Some("America/Los_Angeles"));
-
-        // Local save updates immediately even before the next poll.
-        device.set_timezone_now("America/New_York".into());
-        assert_eq!(device.timezone().as_deref(), Some("America/New_York"));
-
-        // A stale poll snapshot captured before the local save cannot roll it back.
-        let stale_seq = device.timezone_write_seq.load(Ordering::Acquire) - 1;
-        device.hear(
-            Ok(DeviceClockSnapshot {
-                usable: true,
-                timezone: Some("America/Los_Angeles".into()),
-            }),
-            stale_seq,
-            Some(true),
+        assert_eq!(
+            device.snapshot(),
+            (true, Some("America/Los_Angeles".into()))
         );
-        assert_eq!(device.timezone().as_deref(), Some("America/New_York"));
 
-        // A fresh poll with a newer zone from the service updates normally.
-        *zone.lock().unwrap() = Some("Asia/Tokyo".into());
+        // A poll observes a newer CLI change at generation 3 (Tokyo).
         let current_seq = device.timezone_write_seq.load(Ordering::Acquire);
         device.hear(
             Ok(DeviceClockSnapshot {
                 usable: true,
-                timezone: Some("Asia/Tokyo".into()),
+                timezone: Some(DeviceTimezone {
+                    generation: 3,
+                    zone: "Asia/Tokyo".into(),
+                    runtime_error: None,
+                }),
             }),
             current_seq,
             Some(true),
         );
         assert_eq!(device.timezone().as_deref(), Some("Asia/Tokyo"));
+
+        // A delayed generation-2 save reply cannot overwrite the newer generation-3 poll.
+        device.set_timezone_now(DeviceTimezone {
+            generation: 2,
+            zone: "America/New_York".into(),
+            runtime_error: None,
+        });
+        assert_eq!(device.timezone().as_deref(), Some("Asia/Tokyo"));
+
+        // A newer generation-4 local save updates immediately.
+        device.set_timezone_now(DeviceTimezone {
+            generation: 4,
+            zone: "America/Chicago".into(),
+            runtime_error: None,
+        });
+        assert_eq!(device.timezone().as_deref(), Some("America/Chicago"));
+
+        // A stale poll started before the generation-4 save cannot roll it back.
+        let stale_seq = device.timezone_write_seq.load(Ordering::Acquire) - 1;
+        device.hear(
+            Ok(DeviceClockSnapshot {
+                usable: true,
+                timezone: Some(DeviceTimezone {
+                    generation: 3,
+                    zone: "Asia/Tokyo".into(),
+                    runtime_error: None,
+                }),
+            }),
+            stale_seq,
+            Some(true),
+        );
+        assert_eq!(device.timezone().as_deref(), Some("America/Chicago"));
     }
 
     #[test]
     fn the_preview_the_override_and_tests_never_ask_the_service() {
         assert!(!TimeSource::from_override(Some("unknown")).usable());
-        assert!(TimeSource::from_override(Some("host")).usable());
-        assert_eq!(TimeSource::from_override(Some("host")).timezone(), None);
+        assert_eq!(
+            TimeSource::from_override(Some("host")).reading_context(),
+            (true, None)
+        );
         // Not even in a kiosk build.
         assert!(TimeSource::from_override(None).usable());
     }

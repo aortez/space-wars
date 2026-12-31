@@ -11,13 +11,24 @@ fn timezone_is_reachable_from_launcher_and_pause_without_resuming() {
         assert!(control_ids(&tz).contains(&"timezone.region.previous"));
         assert!(control_ids(&tz).contains(&"timezone.region.next"));
         assert!(control_ids(&tz).contains(&"timezone.back"));
-        assert_eq!(control_value(&tz, "timezone.region.next"), Some("US & Canada"));
+        assert_eq!(
+            control_value(&tz, "timezone.region.next"),
+            Some("US & Canada")
+        );
         assert!(control_ids(&tz).contains(&"timezone.zone.America/Los_Angeles"));
         h.capture_screenshot("launcher-timezone.png");
 
-        let tz = h.activate("timezone.region.next", Some(UiScreen::LauncherTimezone), None);
+        let tz = h.activate(
+            "timezone.region.next",
+            Some(UiScreen::LauncherTimezone),
+            None,
+        );
         assert_eq!(control_value(&tz, "timezone.region.next"), Some("Americas"));
-        let tz = h.activate("timezone.region.next", Some(UiScreen::LauncherTimezone), None);
+        let tz = h.activate(
+            "timezone.region.next",
+            Some(UiScreen::LauncherTimezone),
+            None,
+        );
         assert_eq!(control_value(&tz, "timezone.region.next"), Some("Europe"));
         assert!(control_ids(&tz).contains(&"timezone.zone.Europe/London"));
 

@@ -290,6 +290,7 @@ fn timezone_changes_are_validated_before_the_handler_and_shown_in_status() {
     let initial = TimezoneStatus {
         generation: 0,
         zone: "America/Los_Angeles".into(),
+        runtime_error: None,
     };
     let saved = Arc::new(Mutex::new(initial.clone()));
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -338,6 +339,7 @@ fn timezone_changes_are_validated_before_the_handler_and_shown_in_status() {
         Some(TimezoneStatus {
             generation: 1,
             zone: "America/New_York".into(),
+            runtime_error: None,
         })
     );
     for bad in [

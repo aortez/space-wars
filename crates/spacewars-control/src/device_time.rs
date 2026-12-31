@@ -4,11 +4,11 @@
 //! answering on its status socket. The Clock shows `--:--` without usable time (#257).
 use std::io;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -17,17 +17,25 @@ pub const STATUS_SOCKET: &str = "/run/spacewars-system/status.sock";
 
 /// The service never sends a status longer than this.
 #[cfg(unix)]
-const MAX_STATUS_BYTES: u64 = 16 * 1024;
+const MAX_STATUS_BYTES: usize = 16 * 1024;
+
+/// Persisted time zone status reported by the device service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceTimezone {
+    pub generation: u64,
+    pub zone: String,
+    pub runtime_error: Option<String>,
+}
 
 /// What the Clock needs from one device status response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceClockSnapshot {
     pub usable: bool,
-    pub timezone: Option<String>,
+    pub timezone: Option<DeviceTimezone>,
 }
 
 /// Asks the device service once whether the time is usable, waiting at most
-/// `timeout` for each read or write. Only the `time.usable` verdict of the
+/// `timeout` for the complete exchange. Only the `time.usable` verdict of the
 /// service's first status schema counts: any other answer is an error, never
 /// a usable time.
 pub fn time_usable(path: &Path, timeout: Duration) -> io::Result<bool> {
@@ -36,11 +44,16 @@ pub fn time_usable(path: &Path, timeout: Duration) -> io::Result<bool> {
 
 /// Asks the device service once for time usability and the active IANA time zone.
 pub fn clock_snapshot(path: &Path, timeout: Duration) -> io::Result<DeviceClockSnapshot> {
-    parse_snapshot(&exchange_line(path, b"{\"schema\":1,\"command\":\"status\"}\n", timeout, None)?)
+    parse_snapshot(&exchange_line(
+        path,
+        b"{\"schema\":1,\"command\":\"status\"}\n",
+        timeout,
+        None,
+    )?)
 }
 
 /// Persists a validated IANA time zone through the root-owned device service.
-pub fn set_timezone(path: &Path, timeout: Duration, zone: &str) -> io::Result<String> {
+pub fn set_timezone(path: &Path, timeout: Duration, zone: &str) -> io::Result<DeviceTimezone> {
     set_timezone_for_owner(path, Some(0), timeout, zone)
 }
 
@@ -50,7 +63,7 @@ pub fn set_timezone_for_owner(
     expected_uid: Option<u32>,
     timeout: Duration,
     zone: &str,
-) -> io::Result<String> {
+) -> io::Result<DeviceTimezone> {
     let mut payload = serde_json::to_vec(&json!({
         "schema": 1,
         "command": "timezone",
@@ -62,7 +75,8 @@ pub fn set_timezone_for_owner(
     parse_timezone_saved(&reply)
 }
 
-/// Sends one newline-delimited request and reads one newline-delimited response.
+/// Sends one newline-delimited request and reads one newline-delimited response
+/// within an absolute total deadline of `timeout`.
 #[cfg(unix)]
 fn exchange_line(
     path: &Path,
@@ -70,9 +84,14 @@ fn exchange_line(
     timeout: Duration,
     expected_uid: Option<u32>,
 ) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let remaining = |deadline: Instant| -> io::Result<Duration> {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "device service timed out"))
+    };
     let mut stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
     #[cfg(target_os = "linux")]
     if let Some(expected) = expected_uid {
         use std::os::fd::AsRawFd;
@@ -100,25 +119,68 @@ fn exchange_line(
     }
     #[cfg(not(target_os = "linux"))]
     let _ = expected_uid;
-    stream.write_all(request)?;
-    let mut answer = Vec::new();
-    BufReader::new(stream.take(MAX_STATUS_BYTES + 1)).read_until(b'\n', &mut answer)?;
-    if answer.pop() != Some(b'\n') {
-        return Err(invalid("the status answer was cut short or too long"));
+
+    let mut written = 0;
+    while written < request.len() {
+        stream.set_write_timeout(Some(remaining(deadline)?))?;
+        match stream.write(&request[written..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "device service closed while writing request",
+                ));
+            }
+            Ok(n) => written += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
     }
-    Ok(answer)
+
+    let mut answer = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        stream.set_read_timeout(Some(remaining(deadline)?))?;
+        match stream.read(&mut byte) {
+            Ok(0) => return Err(invalid("the status answer was cut short or too long")),
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    return Ok(answer);
+                }
+                if answer.len() >= MAX_STATUS_BYTES {
+                    return Err(invalid("the status answer was cut short or too long"));
+                }
+                answer.push(byte[0]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Only a unix device runs the service, so elsewhere nothing vouches for the
 /// time.
 #[cfg(not(unix))]
-fn exchange_line(
-    _: &Path,
-    _: &[u8],
-    _: Duration,
-    _: Option<u32>,
-) -> io::Result<Vec<u8>> {
+fn exchange_line(_: &Path, _: &[u8], _: Duration, _: Option<u32>) -> io::Result<Vec<u8>> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+fn parse_timezone_object(value: &Value) -> Option<DeviceTimezone> {
+    let generation = value.get("generation").and_then(Value::as_u64)?;
+    let zone = value
+        .get("zone")
+        .and_then(Value::as_str)
+        .filter(|zone| !zone.is_empty())?
+        .to_owned();
+    let runtime_error = value
+        .get("runtime_error")
+        .and_then(Value::as_str)
+        .filter(|error| !error.is_empty())
+        .map(ToOwned::to_owned);
+    Some(DeviceTimezone {
+        generation,
+        zone,
+        runtime_error,
+    })
 }
 
 fn parse_snapshot(answer: &[u8]) -> io::Result<DeviceClockSnapshot> {
@@ -132,16 +194,11 @@ fn parse_snapshot(answer: &[u8]) -> io::Result<DeviceClockSnapshot> {
         .and_then(|time| time.get("usable"))
         .and_then(Value::as_bool)
         .ok_or_else(|| invalid("the status answer has no time verdict"))?;
-    let timezone = status
-        .get("timezone")
-        .and_then(|tz| tz.get("zone"))
-        .and_then(Value::as_str)
-        .filter(|zone| !zone.is_empty())
-        .map(ToOwned::to_owned);
+    let timezone = status.get("timezone").and_then(parse_timezone_object);
     Ok(DeviceClockSnapshot { usable, timezone })
 }
 
-fn parse_timezone_saved(answer: &[u8]) -> io::Result<String> {
+fn parse_timezone_saved(answer: &[u8]) -> io::Result<DeviceTimezone> {
     let reply: Value =
         serde_json::from_slice(answer).map_err(|_| invalid("the time zone reply is not JSON"))?;
     if reply.get("schema").and_then(Value::as_u64) != Some(1) {
@@ -152,10 +209,7 @@ fn parse_timezone_saved(answer: &[u8]) -> io::Result<String> {
     }
     reply
         .get("timezone")
-        .and_then(|tz| tz.get("zone"))
-        .and_then(Value::as_str)
-        .filter(|zone| !zone.is_empty())
-        .map(ToOwned::to_owned)
+        .and_then(parse_timezone_object)
         .ok_or_else(|| invalid("the time zone reply omitted the saved zone"))
 }
 
@@ -166,6 +220,7 @@ fn invalid(why: &'static str) -> io::Error {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
     use std::thread;
 
@@ -228,7 +283,7 @@ mod tests {
 
     #[test]
     fn an_answer_longer_than_the_service_ever_sends_is_refused() {
-        let padding = "x".repeat(MAX_STATUS_BYTES as usize);
+        let padding = "x".repeat(MAX_STATUS_BYTES);
         let answer =
             format!("{{\"schema\":1,\"time\":{{\"usable\":true}},\"pad\":\"{padding}\"}}\n");
         let error = ask(answer.as_bytes()).unwrap_err();
@@ -242,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_service_times_out() {
+    fn a_silent_or_trickling_service_respects_the_absolute_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -256,10 +311,36 @@ mod tests {
             "{error:?}"
         );
         drop(held.join());
+
+        // A trickling peer sending one byte every 25 ms must still fail near the 120 ms deadline.
+        let trickle_path = dir.path().join("trickle.sock");
+        let trickle_listener = UnixListener::bind(&trickle_path).unwrap();
+        let trickle = thread::spawn(move || {
+            let (mut stream, _) = trickle_listener.accept().unwrap();
+            let mut request = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut request);
+            for _ in 0..40 {
+                if stream.write_all(b" ").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+        let started = Instant::now();
+        let error = time_usable(&trickle_path, Duration::from_millis(120)).unwrap_err();
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ),
+            "{error:?}"
+        );
+        assert!(started.elapsed() < Duration::from_millis(500));
+        drop(trickle.join());
     }
 
     #[test]
-    fn clock_snapshot_reads_optional_timezone_from_status() {
+    fn clock_snapshot_reads_optional_timezone_generation_and_runtime_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -281,7 +362,11 @@ mod tests {
             snapshot,
             DeviceClockSnapshot {
                 usable: true,
-                timezone: Some("America/Denver".into()),
+                timezone: Some(DeviceTimezone {
+                    generation: 2,
+                    zone: "America/Denver".into(),
+                    runtime_error: None,
+                }),
             }
         );
 
@@ -314,7 +399,7 @@ mod tests {
             let mut request = String::new();
             BufReader::new(&stream).read_line(&mut request).unwrap();
             let _ = (&stream).write_all(
-                b"{\"schema\":1,\"timezone\":{\"generation\":1,\"zone\":\"America/Chicago\"}}\n",
+                b"{\"schema\":1,\"timezone\":{\"generation\":3,\"zone\":\"America/Chicago\"}}\n",
             );
             request
         });
@@ -329,7 +414,14 @@ mod tests {
             " America/Chicago ",
         )
         .unwrap();
-        assert_eq!(saved, "America/Chicago");
+        assert_eq!(
+            saved,
+            DeviceTimezone {
+                generation: 3,
+                zone: "America/Chicago".into(),
+                runtime_error: None,
+            }
+        );
         let sent: Value = serde_json::from_str(&service.join().unwrap()).unwrap();
         assert_eq!(
             sent,
@@ -344,8 +436,13 @@ mod tests {
             BufReader::new(&stream).read_line(&mut request).unwrap();
             let _ = (&stream).write_all(b"{\"schema\":1,\"error\":\"invalid time zone\"}\n");
         });
-        let err = set_timezone_for_owner(&err_path, current_uid, Duration::from_secs(2), "Mars/Phobos")
-            .unwrap_err();
+        let err = set_timezone_for_owner(
+            &err_path,
+            current_uid,
+            Duration::from_secs(2),
+            "Mars/Phobos",
+        )
+        .unwrap_err();
         err_service.join().unwrap();
         assert!(err.to_string().contains("invalid time zone"));
 

@@ -4,8 +4,8 @@
 //! Changes validate the requested IANA time zone name against the installed
 //! zoneinfo database, persist atomically via [`Saved`], and atomically update
 //! `/run/spacewars-timezone/localtime` (the symlink target of `/etc/localtime`
-//! on kiosk images) so both OS tools and device services reflect the zone
-//! immediately.
+//! on kiosk images) under one writer lock so persisted state and runtime
+//! localtime cannot reorder or desynchronize.
 use crate::saved_state::{Revised, Saved};
 use crate::schedule_store::StateRecord;
 use crate::{Error, Result};
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const STATE_DIRECTORY: &str = "/data/spacewars-system/timezone";
@@ -22,6 +23,7 @@ pub const ZONEINFO_ROOT: &str = "/usr/share/zoneinfo";
 pub const DEFAULT_TIMEZONE: &str = "America/Los_Angeles";
 const MAX_ZONE_LEN: usize = 128;
 const MAX_TZIF_BYTES: u64 = 128 * 1024;
+const MAX_ERROR_BYTES: usize = 160;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -31,6 +33,10 @@ pub struct Status {
     pub generation: u64,
     /// Active IANA time zone name, such as `America/New_York`.
     pub zone: String,
+    /// Non-empty when persisting succeeded or state opened, but updating the
+    /// runtime `/run/spacewars-timezone/localtime` symlink failed and is pending retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_error: Option<String>,
 }
 
 /// Later timezone state belongs in a store of its own. An image rolled back
@@ -72,12 +78,10 @@ impl Revised for Record {
 }
 
 /// Syntactic check for an IANA time zone identifier. Prevents path traversal,
-/// meta-directories (`posix`, `right`), and non-zoneinfo data files.
+/// meta-directories (`posix`, `right`), dynamic aliases (`localtime`), and
+/// non-zoneinfo data files.
 pub fn valid_zone_syntax(zone: &str) -> bool {
-    if zone.is_empty()
-        || zone.len() > MAX_ZONE_LEN
-        || zone.starts_with('/')
-        || zone.ends_with('/')
+    if zone.is_empty() || zone.len() > MAX_ZONE_LEN || zone.starts_with('/') || zone.ends_with('/')
     {
         return false;
     }
@@ -89,6 +93,8 @@ pub fn valid_zone_syntax(zone: &str) -> bool {
         first,
         "posix"
             | "right"
+            | "localtime"
+            | "posixrules"
             | "tzdata.zi"
             | "leapseconds"
             | "leap-seconds.list"
@@ -115,8 +121,9 @@ pub fn valid_zone_syntax(zone: &str) -> bool {
 }
 
 /// Validates that `zone` is a syntactically valid IANA identifier backed by a
-/// real TZif file inside `zoneinfo_root`, and returns the parsed [`TimeZone`].
-pub fn load_zone(zone: &str, zoneinfo_root: &Path) -> Result<TimeZone> {
+/// real TZif file inside `zoneinfo_root`, returning both the parsed [`TimeZone`]
+/// and its canonical file path inside `zoneinfo_root`.
+fn load_zone_resolved(zone: &str, zoneinfo_root: &Path) -> Result<(TimeZone, PathBuf)> {
     if !valid_zone_syntax(zone) {
         return Err(invalid("invalid time zone identifier"));
     }
@@ -136,21 +143,28 @@ pub fn load_zone(zone: &str, zoneinfo_root: &Path) -> Result<TimeZone> {
     if !bytes.starts_with(b"TZif") {
         return Err(invalid("time zone file is not in TZif format"));
     }
-    TimeZone::tzif(zone, &bytes).map_err(|_| invalid("time zone file could not be parsed"))
+    let parsed =
+        TimeZone::tzif(zone, &bytes).map_err(|_| invalid("time zone file could not be parsed"))?;
+    Ok((parsed, resolved))
 }
 
-/// Atomically updates `localtime_path` to symlink to `zoneinfo_root/<zone>`.
-/// If `localtime_path`'s parent directory does not exist (for example on a host
-/// without `/run/spacewars-timezone`), returns `Ok(false)`.
-pub fn apply_localtime(zone: &str, zoneinfo_root: &Path, localtime_path: &Path) -> Result<bool> {
-    let _ = load_zone(zone, zoneinfo_root)?;
+/// Validates that `zone` is a syntactically valid IANA identifier backed by a
+/// real TZif file inside `zoneinfo_root`, and returns the parsed [`TimeZone`].
+pub fn load_zone(zone: &str, zoneinfo_root: &Path) -> Result<TimeZone> {
+    load_zone_resolved(zone, zoneinfo_root).map(|(tz, _)| tz)
+}
+
+/// Atomically updates `localtime_path` to symlink to the validated canonical
+/// TZif target inside `zoneinfo_root`. Fails loudly if the parent directory is
+/// missing or the replacement fails.
+pub fn apply_localtime(zone: &str, zoneinfo_root: &Path, localtime_path: &Path) -> Result<()> {
+    let (_, target) = load_zone_resolved(zone, zoneinfo_root)?;
     let Some(parent) = localtime_path.parent() else {
         return Err(invalid("localtime path has no parent directory"));
     };
     if !parent.is_dir() {
-        return Ok(false);
+        return Err(invalid("runtime localtime directory is unavailable"));
     }
-    let target = zoneinfo_root.join(zone);
     let nonce = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".localtime.tmp.{}.{nonce}", std::process::id()));
     let _ = fs::remove_file(&tmp);
@@ -159,7 +173,7 @@ pub fn apply_localtime(zone: &str, zoneinfo_root: &Path, localtime_path: &Path) 
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
-    Ok(true)
+    Ok(())
 }
 
 /// The device service's single owner of the saved time zone preference.
@@ -167,6 +181,10 @@ pub struct Preference {
     saved: Saved<Record>,
     zoneinfo_root: PathBuf,
     localtime_path: PathBuf,
+    /// Serializes durable saves, runtime symlink updates, and status snapshots
+    /// so concurrent callers can never apply `/run/spacewars-timezone/localtime`
+    /// out of order relative to `/data/spacewars-system/timezone`.
+    writer: Mutex<Option<String>>,
 }
 
 impl Preference {
@@ -179,75 +197,135 @@ impl Preference {
         )
     }
 
-    pub fn open_with_paths(
-        path: &Path,
-        zoneinfo_root: &Path,
-        localtime_path: &Path,
-    ) -> Self {
+    pub fn open_with_paths(path: &Path, zoneinfo_root: &Path, localtime_path: &Path) -> Self {
         Self {
             saved: Saved::open("timezone", path),
             zoneinfo_root: zoneinfo_root.to_path_buf(),
             localtime_path: localtime_path.to_path_buf(),
+            writer: Mutex::new(None),
         }
     }
 
     /// Applies the current saved (or default) zone to `/run/spacewars-timezone/localtime`
-    /// once on service startup. Logs and continues if the runtime directory is absent.
+    /// under the writer lock. Records any failure in `status().runtime_error` so
+    /// status readers observe it and the daemon can retry.
     pub fn apply_runtime_localtime(&self) {
-        let Some(current) = self.status() else {
+        let Ok(mut runtime_error) = self.writer.lock() else {
+            return;
+        };
+        let Some(current) = self.saved.read() else {
             return;
         };
         match apply_localtime(&current.zone, &self.zoneinfo_root, &self.localtime_path) {
-            Ok(true) => tracing::info!(zone = %current.zone, "applied persisted runtime localtime"),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error, zone = %current.zone, "could not update runtime localtime symlink");
+            Ok(()) => {
+                if runtime_error.take().is_some() {
+                    tracing::info!(zone = %current.zone, "runtime localtime recovered");
+                } else {
+                    tracing::info!(zone = %current.zone, "applied persisted runtime localtime");
+                }
             }
+            Err(error) => {
+                let message = bounded_error(&error);
+                if runtime_error.as_deref() != Some(message.as_str()) {
+                    tracing::warn!(%error, zone = %current.zone, "could not update runtime localtime symlink");
+                }
+                *runtime_error = Some(message);
+            }
+        }
+    }
+
+    /// Retries runtime localtime application only when a prior startup or save
+    /// attempt left a pending `runtime_error`.
+    pub fn retry_runtime_localtime(&self) {
+        let needs_retry = self
+            .writer
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        if needs_retry {
+            self.apply_runtime_localtime();
         }
     }
 
     /// `None` while saved state is unreadable.
     pub fn status(&self) -> Option<Status> {
-        self.saved.read().as_ref().map(status)
+        let runtime_error = self.writer.lock().ok()?.clone();
+        self.saved
+            .read()
+            .as_ref()
+            .map(|record| status(record, runtime_error))
     }
 
     /// Active [`TimeZone`] for immediate local-time calculations (such as
     /// `install_admission`'s daily automatic update window).
+    ///
+    /// Never falls back to `TimeZone::try_system()`: if an explicitly saved
+    /// zone is missing from `zoneinfo_root` (for example after a rollback or
+    /// tzdata change), returns `None` so automatic installation stays gated
+    /// as `time-unknown`.
     pub fn active_zone(&self) -> Option<TimeZone> {
         let current = self.status()?;
-        load_zone(&current.zone, &self.zoneinfo_root)
-            .ok()
-            .or_else(|| TimeZone::get(&current.zone).ok())
-            .or_else(|| TimeZone::try_system().ok())
+        load_zone(&current.zone, &self.zoneinfo_root).ok()
     }
 
     /// Validates `zone`, persists durably, and updates the runtime localtime
-    /// symlink before returning the confirmed status.
+    /// symlink under one serialized lock before returning the confirmed status.
+    ///
+    /// If persisting succeeds but updating `/run/spacewars-timezone/localtime`
+    /// fails, the durable preference is retained, `status().runtime_error` is
+    /// populated for retry, and this call returns an error instead of falsely
+    /// confirming runtime application.
     pub fn change(&self, zone: &str) -> Result<Status> {
+        self.change_with_hook(zone, || {})
+    }
+
+    fn change_with_hook(&self, zone: &str, before_apply: impl FnOnce()) -> Result<Status> {
         let trimmed = zone.trim();
         let _ = load_zone(trimmed, &self.zoneinfo_root)?;
-        let saved = self
-            .saved
-            .change(|current| {
-                Ok(Record {
-                    zone: trimmed.to_owned(),
-                    ..current.clone()
-                })
+        let mut runtime_error = self
+            .writer
+            .lock()
+            .map_err(|_| invalid("timezone lock poisoned"))?;
+        let record = self.saved.change(|current| {
+            Ok(Record {
+                zone: trimmed.to_owned(),
+                ..current.clone()
             })
-            .map(|record| status(&record))?;
-        if let Err(error) = apply_localtime(&saved.zone, &self.zoneinfo_root, &self.localtime_path)
-        {
-            tracing::warn!(%error, zone = %saved.zone, "saved timezone but could not update runtime localtime");
+        })?;
+        before_apply();
+        match apply_localtime(&record.zone, &self.zoneinfo_root, &self.localtime_path) {
+            Ok(()) => {
+                *runtime_error = None;
+                Ok(status(&record, None))
+            }
+            Err(error) => {
+                let message = bounded_error(&error);
+                tracing::warn!(%error, zone = %record.zone, "saved timezone but could not update runtime localtime");
+                *runtime_error = Some(message);
+                Err(error)
+            }
         }
-        Ok(saved)
     }
 }
 
-fn status(record: &Record) -> Status {
+fn status(record: &Record, runtime_error: Option<String>) -> Status {
     Status {
         generation: record.generation,
         zone: record.zone.clone(),
+        runtime_error,
     }
+}
+
+fn bounded_error(error: &Error) -> String {
+    let text = error.to_string().replace(['\n', '\r'], " ");
+    let mut out = String::new();
+    for ch in text.chars() {
+        if out.len() + ch.len_utf8() > MAX_ERROR_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn invalid(message: &str) -> Error {
