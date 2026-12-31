@@ -423,7 +423,7 @@ impl Rebuild {
                 world.set_body_kind(crawl.cell.body, BodyKind::Dynamic, true);
                 world.set_collision_groups(
                     crawl.cell.collider,
-                    TerrainSpec::default().collision_groups,
+                    CollisionGroups::new(u32::MAX, !crate::arena::SPIDER_SURFACE),
                 );
                 world.set_velocity(crawl.cell.body, Vec2::ZERO, 0.0, true);
             }

@@ -10,10 +10,10 @@
 //! other cell, by the cells' drawn boxes. The arena's own ray has the last
 //! word, and a shot that still fails is tried again elsewhere.
 //!
-//! The spider shares the arena with ducks, crows, Digit Slide, and Color Cycle;
-//! events that reshape or replace the face or bring incompatible actors wait for
-//! it, and it waits for them. A kind this module has not been told about does
-//! not compile, so a new event declares its compatibility here.
+//! The spider shares the arena with ducks, crows, Tanks, Digit Slide, and
+//! Color Cycle; events that reshape or replace the face or bring incompatible
+//! actors wait for it, and it waits for them. A kind this module has not been
+//! told about does not compile, so a new event declares its compatibility here.
 
 use engine_common::{
     ClockEventKind, ClockSpiderFramePart, ClockSpiderHold, ClockSpiderMode, ClockSpiderPhase,
@@ -71,15 +71,16 @@ const MAX_SWINGS: u32 = 2;
 const MAX_RETRIES: u32 = 4;
 
 /// Whether `kind` may run beside a spider's visit. Digit Slide and Color Cycle
-/// keep the room's layout compatible, and ducks and crows share the arena with
-/// the spider; everything else moves the face incompatibly or claims the room.
+/// keep the room's layout compatible, and ducks, crows, and Tanks share the
+/// arena with the spider; everything else moves the face incompatibly or claims
+/// the room.
 pub(crate) fn compatible_event(kind: ClockEventKind) -> bool {
     use ClockEventKind::*;
     match kind {
-        DigitSlide | ColorCycle | Duck | Crow => true,
+        DigitSlide | ColorCycle | Duck | Crow | Tanks => true,
         Falling | Meltdown | Marquee | Rain | Explosion | Aquarium | CellSwap | Grass
-        | SlotMachine | Spider | Coins | Tanks | Chess | Snow | Evergreen | Cocoa | Life
-        | Santa | NewYear | CountingSheep | Calendar | NightSky => false,
+        | SlotMachine | Spider | Coins | Chess | Snow | Evergreen | Cocoa | Life | Santa
+        | NewYear | CountingSheep | Calendar | NightSky => false,
     }
 }
 
@@ -90,13 +91,16 @@ pub enum DirectedSpiderGoal {
     /// Hold the current surface grip or silk length and pause departure timing.
     Hold,
     /// Move physically toward `target` (optionally aiming for a specific digit
-    /// `slot`, respecting `arrival_radius`, and requiring physical support when
-    /// `require_support` is set for `perch`).
+    /// `slot`, respecting `arrival_radius`, requiring physical support when
+    /// `require_support` is set for `perch`, and explicitly marking ground/hill
+    /// floor targets with `floor_goal` so high Tanks hills and loose digit
+    /// blocks never confuse floor intent with mid-air dangling).
     MoveTo {
         target: Vec2,
         slot: Option<u8>,
         arrival_radius: f32,
         require_support: bool,
+        floor_goal: bool,
     },
     /// Expressive physical beat: `dive = true` drops and swings on silk from an
     /// underside; `dive = false` recoils back up onto its anchor or climbs up.
@@ -107,12 +111,13 @@ pub enum DirectedSpiderGoal {
     Exit,
 }
 
-/// Live body centers of companion visitors (duck and crows) sharing the arena
-/// with the spider, plus whether a duck course is present so course-obstacle
-/// recovery only engages alongside duck terrain and solo visits stay untouched.
+/// Live body centers of companion actors (duck, crows, and tanks) sharing the
+/// arena with the spider, plus whether uneven floor obstacles (a duck course or
+/// Tanks hills) are present so obstacle recovery only engages alongside them
+/// and solo spider visits stay bit-for-bit untouched.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Surroundings {
-    pub actors: [Option<Vec2>; 1 + crate::crow::MAX_CROWS],
+    pub actors: [Option<Vec2>; 1 + crate::crow::MAX_CROWS + 2],
     pub duck_course: bool,
 }
 
@@ -436,13 +441,38 @@ impl SpiderVisit {
     pub fn set_director_goal(&mut self, goal: Option<DirectedSpiderGoal>) {
         if self.director_goal != goal {
             let was_goal = self.director_goal;
-            self.direct_stall_since = self.age;
-            self.direct_stall_count = 0;
-            self.direct_commit_until = 0;
-            self.direct_shot_cooldown_until = 0;
-            self.direct_best_dist = f32::INFINITY;
-            self.direct_progress_since = self.age;
-            self.direct_dive_needs_digit = false;
+            let same_move_track = matches!(
+                (was_goal, goal),
+                (
+                    Some(DirectedSpiderGoal::MoveTo {
+                        target: old_t,
+                        slot: old_s,
+                        require_support: old_req,
+                        floor_goal: old_floor,
+                        ..
+                    }),
+                    Some(DirectedSpiderGoal::MoveTo {
+                        target: new_t,
+                        slot: new_s,
+                        require_support: new_req,
+                        floor_goal: new_floor,
+                        ..
+                    }),
+                ) if old_s == new_s
+                    && old_req == new_req
+                    && old_floor == new_floor
+                    && old_t.distance_to(new_t) <= 2.0 * SpiderFixture::radius(self.layout)
+            );
+            if !same_move_track {
+                self.direct_crawl_dir = 1.0;
+                self.direct_stall_since = self.age;
+                self.direct_stall_count = 0;
+                self.direct_commit_until = 0;
+                self.direct_shot_cooldown_until = 0;
+                self.direct_best_dist = f32::INFINITY;
+                self.direct_progress_since = self.age;
+                self.direct_dive_needs_digit = false;
+            }
             match goal {
                 Some(
                     DirectedSpiderGoal::Hold
@@ -1338,11 +1368,13 @@ impl SpiderVisit {
                 slot,
                 arrival_radius,
                 require_support,
+                floor_goal,
             } => self.decide_directed_move(
                 target,
                 slot,
                 arrival_radius,
                 require_support,
+                floor_goal,
                 state,
                 published,
                 surroundings,
@@ -1620,6 +1652,59 @@ impl SpiderVisit {
             .unwrap_or(target_x)
     }
 
+    /// Best clear silk mark from `pos` toward `desired_slot`, trying
+    /// `desired_slot` first and then stepping outward to neighboring slots by
+    /// slot distance (so directed hill/airborne recovery always climbs toward
+    /// the directed target instead of shooting backward across the clock).
+    /// When `advance_dir` is `Some(dir)` (`±1.0`), prefers standing marks that
+    /// make horizontal progress along `dir` (`> 1.5 * r`) so a Spider pinched
+    /// beneath a digit overhang pulls forward out of the pinch instead of
+    /// re-grabbing the cell directly pinning it.
+    fn directed_recovery_mark(
+        &self,
+        boxes: &[CellBox],
+        desired_slot: u8,
+        pos: Vec2,
+        r: f32,
+        min_y: Option<f32>,
+        advance_dir: Option<f32>,
+    ) -> Option<Target> {
+        let face_band_low = self.layout.digit_band()[0] - 0.5 * r;
+        let standing: Vec<CellBox> = boxes
+            .iter()
+            .copied()
+            .filter(|b| b.lo.y >= face_band_low)
+            .collect();
+        let mut slots = [0u8, 1, 2, 3];
+        slots.sort_by_key(|&s| s.abs_diff(desired_slot));
+        let search = |require_advance: bool| -> Option<Target> {
+            for try_slot in slots {
+                let mut marks = self.underside_marks(&standing, try_slot, pos, r);
+                marks.extend(self.side_marks(&standing, try_slot, pos, r));
+                if let Some(floor_y) = min_y {
+                    marks.retain(|m| m.point.y >= floor_y);
+                }
+                if require_advance && let Some(dir) = advance_dir {
+                    marks.retain(|m| (m.point.x - pos.x) * dir > 1.5 * r);
+                }
+                marks.sort_by(|a, b| {
+                    a.point
+                        .distance_to(pos)
+                        .total_cmp(&b.point.distance_to(pos))
+                });
+                if let Some(mark) = marks.first().copied() {
+                    return Some(mark);
+                }
+            }
+            None
+        };
+        if advance_dir.is_some() {
+            search(true).or_else(|| search(false))
+        } else {
+            search(false)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn decide_directed_move(
         &mut self,
@@ -1627,6 +1712,7 @@ impl SpiderVisit {
         slot: Option<u8>,
         arrival_radius: f32,
         require_support: bool,
+        floor_goal: bool,
         state: &SpiderFixtureState,
         published: &[DigitSurface],
         surroundings: Surroundings,
@@ -1641,15 +1727,19 @@ impl SpiderVisit {
             .map(|s| s.min(3))
             .unwrap_or_else(|| self.nearest_slot_for_x(&boxes, target.x));
         self.slot = desired_slot;
+        // Use standing (non-rigid) digit cells for the face underside so loose
+        // Tanks digit blocks resting on the hills never pull `digit_low_y` down.
+        let face_band_low = self.layout.digit_band()[0];
         let digit_low_y = boxes
             .iter()
-            .filter(|b| b.slot == desired_slot)
+            .filter(|b| b.slot == desired_slot && b.lo.y >= face_band_low - 0.5 * r)
             .map(|b| b.lo.y)
             .min_by(f32::total_cmp)
-            .unwrap_or_else(|| self.layout.digit_band()[0]);
-        let wants_floor = slot.is_none() && target.y <= self.layout.floor_y + 3.0 * r;
+            .unwrap_or(face_band_low);
+        let wants_floor =
+            floor_goal || (slot.is_none() && target.y <= self.layout.floor_y + 3.0 * r);
         let wants_dangle =
-            !require_support && slot.is_none() && target.y < digit_low_y - 1.5 * r && !wants_floor;
+            !require_support && !wants_floor && slot.is_none() && target.y < digit_low_y - 1.5 * r;
 
         if state.spider.shot.is_some() {
             return SpiderIntent {
@@ -1657,6 +1747,15 @@ impl SpiderVisit {
                 ..idle
             };
         }
+
+        let slot_far_from_target = |slot_id: u8| {
+            slot_id != desired_slot
+                && (Self::nearest_clear_underside_x(&boxes, slot_id, target.x, r) - target.x).abs()
+                    > (Self::nearest_clear_underside_x(&boxes, desired_slot, target.x, r)
+                        - target.x)
+                        .abs()
+                        + 4.0 * r
+        };
 
         // Case A: Hanging on a silk line.
         if state.support.is_none()
@@ -1678,7 +1777,16 @@ impl SpiderVisit {
 
             // Subcase A1: Descending to the floor from beam/ceiling or any
             // unobstructed digit underside, then crawling to `target.x`.
+            // Skip when actively climbing up off a floor/hill obstacle, or when
+            // hanging from a digit slot significantly farther from `target.x`
+            // than `desired_slot` over uneven Tanks hills / Duck courses (reel
+            // up and cross on digits first).
+            let reel_to_cross_first = self.duck_course
+                && Self::tied_to_digit(state)
+                && anchor_slot.is_some_and(slot_far_from_target);
             if wants_floor
+                && self.phase != ClockSpiderPhase::Climbing
+                && !reel_to_cross_first
                 && (anchor_is_ceiling
                     || (Self::tied_to_digit(state)
                         && (Self::drop_clear(&boxes, pos, r) || pos.y < digit_low_y)))
@@ -1694,8 +1802,13 @@ impl SpiderVisit {
                 {
                     return SpiderIntent { cut: true, ..grip };
                 }
+                // Pay silk all the way toward `floor_y` (not `target.y`) so an
+                // off-center higher hill never leaves the Spider dangling above
+                // lower local terrain beneath its current x. Engage grip once
+                // clearly below the digits so any raised Tanks hill catches it.
                 let desired_len = (line.anchor.y - self.layout.floor_y).max(min_len);
-                let near_floor = pos.y <= self.layout.floor_y + 3.0 * r;
+                let near_floor = pos.y <= self.layout.floor_y + 3.0 * r
+                    || (floor_goal && pos.y < digit_low_y - 1.5 * r);
                 if line.length < desired_len {
                     return SpiderIntent {
                         reel: -1.0,
@@ -1799,14 +1912,20 @@ impl SpiderVisit {
                     ..idle
                 };
             }
-            if wants_floor && pos.y <= self.layout.floor_y + 4.0 * r {
+            if wants_floor
+                && (pos.y <= self.layout.floor_y + 4.0 * r
+                    || (floor_goal && pos.y < digit_low_y - 1.5 * r))
+            {
                 return grip;
             }
-            let mut marks = self.underside_marks(&boxes, desired_slot, pos, r);
-            if marks.is_empty() {
-                marks = self.course_digit_marks(&boxes, pos, r, None);
-            }
-            let aim = marks.first().map_or(Vec2::Y, |mark| mark.point - pos);
+            let aim = self
+                .directed_recovery_mark(&boxes, desired_slot, pos, r, None, None)
+                .or_else(|| {
+                    self.course_digit_marks(&boxes, pos, r, None)
+                        .first()
+                        .copied()
+                })
+                .map_or(Vec2::Y, |mark| mark.point - pos);
             return SpiderIntent {
                 shoot: Some(aim),
                 ..grip
@@ -1816,6 +1935,15 @@ impl SpiderVisit {
         // Case C: Holding a digit cell.
         if Self::holds_digit(state) {
             let cur_slot = Self::held_box(&boxes, state).map(|b| b.slot);
+            // Going to the floor from a digit: on flat stages drop immediately
+            // and walk across; on uneven Tanks hills / Duck courses cross over
+            // to a closer digit slot first so Spider climbs over tanks and
+            // hill-vs-digit pinches before dropping down. Compare by slot
+            // underside rather than instantaneous `pos.x` so crawling around a
+            // slot near `target.x` never flip-flops across a distance threshold.
+            let cross_before_drop = self.duck_course && cur_slot.is_some_and(slot_far_from_target);
+            let drop_slot = cur_slot.unwrap_or(desired_slot);
+            let drop_x = Self::nearest_clear_underside_x(&boxes, drop_slot, target.x, r);
             if let Some(line) = state.spider.line
                 && let Some(Hold::Surface { id: anchor_id, .. }) = state.anchor
             {
@@ -1833,13 +1961,32 @@ impl SpiderVisit {
                     && !wants_floor
                     && target.y > pos.y + 2.5 * r
                     && line.anchor.y > pos.y + 1.6 * r;
-                let crossing_same_slot_closer = !wants_floor
-                    && anchor_slot == Some(desired_slot)
+                let floor_drop_pt = Vec2::new(drop_x, digit_low_y);
+                let crossing_same_slot_closer = line.distance > 1.8 * r
+                    && ((!wants_floor
+                        && anchor_slot == Some(desired_slot)
+                        && ((!wants_dangle
+                            && line.anchor.distance_to(target) + 1.2 * r
+                                < pos.distance_to(target))
+                            || (wants_dangle && line.anchor.y + 1.5 * r < pos.y)))
+                        || (wants_floor
+                            && !cross_before_drop
+                            && self.duck_course
+                            && anchor_slot == Some(drop_slot)
+                            && line.anchor.distance_to(floor_drop_pt) + 1.2 * r
+                                < pos.distance_to(floor_drop_pt)));
+                let bridging_cur_slot = (!wants_floor || cross_before_drop)
+                    && cur_slot.is_some()
+                    && cur_slot != Some(desired_slot)
+                    && anchor_slot == cur_slot
                     && line.distance > 1.8 * r
-                    && ((!wants_dangle
-                        && line.anchor.distance_to(target) + 1.2 * r < pos.distance_to(target))
-                        || (wants_dangle && line.anchor.y + 1.5 * r < pos.y));
-                if climbing_to_other_slot || climbing_higher || crossing_same_slot_closer {
+                    && Some(anchor_id) != Self::held_id(state)
+                    && line.anchor.y > pos.y + 1.5 * r;
+                if climbing_to_other_slot
+                    || climbing_higher
+                    || crossing_same_slot_closer
+                    || bridging_cur_slot
+                {
                     self.phase = ClockSpiderPhase::Climbing;
                     return self.climbing(line, pos, r);
                 }
@@ -1852,12 +1999,15 @@ impl SpiderVisit {
                 }
             }
 
-            // Going to the floor from ANY digit: drop directly from the first
-            // unobstructed bottom underside we hold/reach, then crawl on the
-            // floor to `target.x` (works cleanly for center-gap `floor(0)` too).
-            if wants_floor {
+            if wants_floor && !cross_before_drop {
                 let clear_below = Self::drop_clear(&boxes, pos, r);
-                if Self::under_cell(state) && clear_below && self.can_swing(state, &boxes) {
+                let near_drop_x = !self.duck_course || (pos.x - drop_x).abs() <= 3.0 * r;
+                let floor_drop_pt = Vec2::new(drop_x, digit_low_y);
+                if Self::under_cell(state)
+                    && near_drop_x
+                    && clear_below
+                    && self.can_swing(state, &boxes)
+                {
                     if let Some(line) = state.spider.line {
                         let tied_here = matches!(
                             (state.anchor, state.support),
@@ -1885,18 +2035,51 @@ impl SpiderVisit {
                         ..grip
                     };
                 }
+                let drop_dist = pos.distance_to(floor_drop_pt);
+                if drop_dist + 0.5 * r < self.direct_best_dist {
+                    self.direct_best_dist = drop_dist;
+                    self.direct_progress_since = self.age;
+                }
+                if self.duck_course
+                    && (!near_drop_x || !clear_below || pos.y > digit_low_y + 2.5 * r)
+                    && self.age >= self.direct_shot_cooldown_until
+                    && let Some(mark) = self.directed_same_slot_mark(
+                        &boxes,
+                        drop_slot,
+                        pos,
+                        floor_drop_pt,
+                        Self::held_id(state),
+                        state.spider.up,
+                        r,
+                    )
+                {
+                    self.phase = ClockSpiderPhase::Crossing;
+                    self.climb_from = pos;
+                    self.catch_all = false;
+                    self.direct_shot_cooldown_until = self.age + self.ticks(75);
+                    return SpiderIntent {
+                        shoot: Some(mark - pos),
+                        cut: state.spider.line.is_some(),
+                        ..grip
+                    };
+                }
                 self.phase = ClockSpiderPhase::Crawling;
-                if pos.distance_to(self.direct_stall_pos) > 1.5 * r {
-                    self.direct_stall_pos = pos;
-                    self.direct_stall_since = self.age;
-                }
-                if self.age >= self.direct_stall_since + self.ticks(75) {
-                    self.direct_crawl_dir = -self.direct_crawl_dir;
-                    self.direct_stall_pos = pos;
-                    self.direct_stall_since = self.age;
-                }
+                let crawl = if clear_below && Self::under_cell(state) {
+                    self.directed_crawl_toward(state, floor_drop_pt)
+                } else {
+                    if pos.distance_to(self.direct_stall_pos) > 1.5 * r {
+                        self.direct_stall_pos = pos;
+                        self.direct_stall_since = self.age;
+                    }
+                    if self.age >= self.direct_stall_since + self.ticks(75) {
+                        self.direct_crawl_dir = -self.direct_crawl_dir;
+                        self.direct_stall_pos = pos;
+                        self.direct_stall_since = self.age;
+                    }
+                    self.direct_crawl_dir
+                };
                 return SpiderIntent {
-                    crawl: self.direct_crawl_dir,
+                    crawl,
                     cut: state.spider.line.is_some(),
                     ..grip
                 };
@@ -1926,6 +2109,34 @@ impl SpiderVisit {
                                 ..grip
                             };
                         }
+                    }
+                    // When circling a disconnected bar of `cs` whose view of
+                    // `step_slot` is occluded by another bar of `cs` (e.g. the
+                    // bottom bar of Classic `2` blocked by its left vertical
+                    // bar), bridge onto a disconnected bar of `cs` closer to
+                    // `target` so the outer face toward `step_slot` opens up.
+                    let step_aim = Vec2::new(
+                        target.x,
+                        0.5 * (self.layout.digit_band()[0] + self.layout.digit_band()[1]),
+                    );
+                    if let Some(mark) = self.directed_same_slot_mark(
+                        &boxes,
+                        cs,
+                        pos,
+                        step_aim,
+                        held_id,
+                        state.spider.up,
+                        r,
+                    ) {
+                        self.phase = ClockSpiderPhase::Crossing;
+                        self.climb_from = pos;
+                        self.catch_all = false;
+                        self.direct_shot_cooldown_until = self.age + self.ticks(75);
+                        return SpiderIntent {
+                            shoot: Some(mark - pos),
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
                     }
                 }
                 // Walk continuously around the current digit's perimeter until
@@ -2149,10 +2360,20 @@ impl SpiderVisit {
 
         // Case D: On the floor / course platform or frame.
         // Consume any newly attached higher digit line before taking another
-        // floor or rail action (prevents cutting our own upward floor shot).
-        if !wants_floor
-            && let Some(line) = state.spider.line
+        // floor or rail action (prevents cutting our own upward floor shot,
+        // including obstacle-escape climbs during `wants_floor`). Never climb
+        // back up a rappel line (`Swinging`/`Descending`) after touching down
+        // on the floor during `wants_floor`.
+        if let Some(line) = state.spider.line
             && Self::tied_to_digit(state)
+            && (!wants_floor
+                || (self.duck_course
+                    && matches!(
+                        self.phase,
+                        ClockSpiderPhase::Crossing | ClockSpiderPhase::Climbing
+                    )
+                    && line.anchor.y > pos.y + 1.5 * r
+                    && (pos.x - target.x).abs() > arrival_radius))
         {
             self.phase = ClockSpiderPhase::Climbing;
             self.climb_from = pos;
@@ -2205,13 +2426,80 @@ impl SpiderVisit {
             };
         }
 
-        if matches!(state.support, Some(Hold::Floor)) && state.spider.up.y > 0.5 {
+        if matches!(state.support, Some(Hold::Floor))
+            && (state.spider.up.y > 0.5 || (wants_floor && state.spider.up.y > 0.25))
+        {
             if wants_floor {
                 let (low, high) = SpiderFixture::room(self.layout);
                 let floor_x = target.x.clamp(low.x + 1.5 * r, high.x - 1.5 * r);
                 let dx = floor_x - pos.x;
                 if dx.abs() <= stop_tol {
                     return SpiderIntent {
+                        cut: state.spider.line.is_some(),
+                        ..grip
+                    };
+                }
+                if self.age < self.floor_evade_until {
+                    // Backing out of a hill-vs-digit pinch into clear sky so
+                    // an upward digit-climb shot can open.
+                    if let Some(mark) = self.directed_recovery_mark(
+                        &boxes,
+                        desired_slot,
+                        pos,
+                        r,
+                        Some(pos.y + 0.5 * r),
+                        Some(dx.signum()),
+                    ) {
+                        self.floor_evade_until = 0;
+                        self.phase = ClockSpiderPhase::Crossing;
+                        self.climb_from = pos;
+                        self.catch_all = true;
+                        return SpiderIntent {
+                            shoot: Some(mark.point - pos),
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
+                    return SpiderIntent {
+                        crawl: self.floor_evade_dir,
+                        cut: state.spider.line.is_some(),
+                        ..grip
+                    };
+                }
+                if pos.distance_to(self.direct_stall_pos) > 1.5 * r {
+                    self.direct_stall_pos = pos;
+                    self.direct_stall_since = self.age;
+                }
+                if self.duck_course
+                    && dx.abs() > arrival_radius
+                    && self.age >= self.direct_stall_since + self.ticks(90)
+                {
+                    self.direct_stall_pos = pos;
+                    self.direct_stall_since = self.age;
+                    if let Some(mark) = self.directed_recovery_mark(
+                        &boxes,
+                        desired_slot,
+                        pos,
+                        r,
+                        Some(pos.y + 0.5 * r),
+                        Some(dx.signum()),
+                    ) {
+                        self.phase = ClockSpiderPhase::Crossing;
+                        self.climb_from = pos;
+                        self.catch_all = true;
+                        return SpiderIntent {
+                            shoot: Some(mark.point - pos),
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
+                    // No clear overhead shot (e.g. wedged directly beneath a
+                    // digit bar on a hill crest): back away from the pinch so
+                    // an upward climb shot opens cleanly.
+                    self.floor_evade_dir = -dx.signum();
+                    self.floor_evade_until = self.age + self.ticks(90);
+                    return SpiderIntent {
+                        crawl: self.floor_evade_dir,
                         cut: state.spider.line.is_some(),
                         ..grip
                     };
@@ -2228,19 +2516,64 @@ impl SpiderVisit {
                 .min_by(|a, b| a.lo.y.total_cmp(&b.lo.y))
             {
                 let dx = lowest.center().x - pos.x;
-                if dx.abs() > 0.5 * r {
+                if pos.distance_to(self.direct_stall_pos) > 1.5 * r {
+                    self.direct_stall_pos = pos;
+                    self.direct_stall_since = self.age;
+                }
+                let stalled = self.age >= self.direct_stall_since + self.ticks(60);
+                let distant_over_obstacles = self.duck_course && dx.abs() > 6.0 * r;
+                if !stalled && !distant_over_obstacles {
+                    if dx.abs() > 0.5 * r {
+                        return SpiderIntent {
+                            crawl: dx.signum(),
+                            cut: state.spider.line.is_some(),
+                            ..grip
+                        };
+                    }
                     return SpiderIntent {
-                        crawl: dx.signum(),
+                        shoot: Some(Vec2::Y),
                         cut: state.spider.line.is_some(),
                         ..grip
                     };
                 }
-                return SpiderIntent {
-                    shoot: Some(Vec2::Y),
-                    cut: state.spider.line.is_some(),
-                    ..grip
-                };
+                if let Some(mark) = self.directed_recovery_mark(
+                    &boxes,
+                    desired_slot,
+                    pos,
+                    r,
+                    Some(pos.y + 0.5 * r),
+                    None,
+                ) {
+                    self.phase = ClockSpiderPhase::Crossing;
+                    self.climb_from = pos;
+                    self.catch_all = true;
+                    return SpiderIntent {
+                        shoot: Some(mark.point - pos),
+                        cut: state.spider.line.is_some(),
+                        ..grip
+                    };
+                }
             }
+        }
+        if !wants_floor
+            && matches!(state.support, Some(Hold::Floor))
+            && let Some(mark) = self.directed_recovery_mark(
+                &boxes,
+                desired_slot,
+                pos,
+                r,
+                Some(pos.y + 0.5 * r),
+                None,
+            )
+        {
+            self.phase = ClockSpiderPhase::Crossing;
+            self.climb_from = pos;
+            self.catch_all = true;
+            return SpiderIntent {
+                shoot: Some(mark.point - pos),
+                cut: state.spider.line.is_some(),
+                ..grip
+            };
         }
         self.recover_with_mode(state, published, surroundings, false, false)
     }
@@ -2273,11 +2606,20 @@ impl SpiderVisit {
                     };
                 }
                 let radius = state.spider.radius;
+                let [digit_low, _] = self.layout.digit_band();
                 let startled = state.spider.position.y < self.layout.canopy_y - 3.0 * radius
                     && surroundings
                         .nearest(state.spider.position, 3.5 * radius)
                         .is_some();
+                let caught_on_terrain = self.duck_course
+                    && state.spider.position.y < digit_low
+                    && state.spider.velocity.y > -0.5 * radius
+                    && state
+                        .spider
+                        .line
+                        .is_some_and(|line| line.slack > 2.0 * radius);
                 if startled
+                    || caught_on_terrain
                     || state.spider.position.y <= self.drop_to
                     || self.phase_tick > self.ticks(STEP_LIMIT_TICKS)
                 {

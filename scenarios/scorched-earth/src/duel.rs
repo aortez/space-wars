@@ -212,6 +212,7 @@ impl Duel {
                 &geometry,
                 TerrainSpec {
                     surface: TerrainSurface::Interpolated,
+                    collision_groups: placement.terrain_collision_groups,
                     ..Default::default()
                 },
             )

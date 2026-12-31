@@ -2238,7 +2238,7 @@ impl ClockClientScenario {
         let raw = match &lease.goal.target {
             DirectorTarget::Floor { x } => {
                 let ground_y = if require_perch_support {
-                    self.state.scene_ground_y_at(*x)?
+                    self.state.scene_spider_ground_y_at(*x)?
                 } else {
                     self.state.scene_navigation_ground_y_at(*x)?
                 };
@@ -2304,7 +2304,15 @@ impl ClockClientScenario {
         let floor_y = self.state.scene_floor_y();
         let arrival_r = Self::spider_effective_arrival_radius(lease, slot);
         let dist = (goal_pos - pos).length();
-        let is_floor_goal = slot.is_none() && goal_pos.y <= floor_y + 3.0 * spider_r;
+        let is_floor_goal = matches!(
+            lease.goal.directive,
+            DirectorDirective::GoTo | DirectorDirective::Perch
+        ) && (matches!(
+            lease.goal.target,
+            spacewars_control::DirectorTarget::Floor { .. }
+        ) || (slot.is_none() && goal_pos.y <= floor_y + 3.0 * spider_r));
+        let on_upright_floor =
+            matches!(spider.support, Some(ClockSpiderHold::Floor)) && spider.up_milli[1] > 250;
         match lease.goal.directive {
             DirectorDirective::Hold => {
                 let visible_y = self.state.scene_spider_hatch_point().y - 4.0 * spider_r;
@@ -2331,13 +2339,15 @@ impl ClockClientScenario {
                 }
             }
             DirectorDirective::Perch => {
-                spider.support.is_some()
-                    && dist <= arrival_r
-                    && (!is_floor_goal || speed <= 2.5 * spider_r)
+                if is_floor_goal {
+                    on_upright_floor && dist <= arrival_r && speed <= 2.5 * spider_r
+                } else {
+                    spider.support.is_some() && dist <= arrival_r
+                }
             }
             DirectorDirective::GoTo => {
                 if is_floor_goal {
-                    spider.support.is_some() && dist <= arrival_r && speed <= 2.5 * spider_r
+                    on_upright_floor && dist <= arrival_r && speed <= 2.5 * spider_r
                 } else if slot.is_none() {
                     dist <= arrival_r && speed <= 4.0 * spider_r
                 } else {
@@ -2712,13 +2722,22 @@ impl ClockClientScenario {
                         return;
                     };
                     let arrival_radius = Self::spider_effective_arrival_radius(&lease, slot);
-                    let require_support = lease.goal.directive == DirectorDirective::Perch;
+                    let floor_goal = matches!(
+                        lease.goal.directive,
+                        DirectorDirective::GoTo | DirectorDirective::Perch
+                    ) && matches!(
+                        lease.goal.target,
+                        spacewars_control::DirectorTarget::Floor { .. }
+                    );
+                    let require_support =
+                        lease.goal.directive == DirectorDirective::Perch || floor_goal;
                     self.state
                         .direct_spider(Some(scenario_clock::ClockSpiderGoal::MoveTo {
                             target: goal_pos,
                             slot,
                             arrival_radius,
                             require_support,
+                            floor_goal,
                         }));
                     let arrived = self.spider_directive_arrived(&lease, &spider, goal_pos, slot);
                     self.leases.set_status(
@@ -3405,14 +3424,20 @@ impl ClockClientScenario {
                             {
                                 let arrival_radius =
                                     Self::spider_effective_arrival_radius(&lease, slot);
+                                let floor_goal =
+                                    matches!(
+                                        lease.goal.directive,
+                                        DirectorDirective::GoTo | DirectorDirective::Perch
+                                    ) && matches!(lease.goal.target, DirectorTarget::Floor { .. });
                                 let require_support =
-                                    lease.goal.directive == DirectorDirective::Perch;
+                                    lease.goal.directive == DirectorDirective::Perch || floor_goal;
                                 self.state.direct_spider(Some(
                                     scenario_clock::ClockSpiderGoal::MoveTo {
                                         target: goal_pos,
                                         slot,
                                         arrival_radius,
                                         require_support,
+                                        floor_goal,
                                     },
                                 ));
                                 let arrived =
@@ -9978,6 +10003,359 @@ mod tests {
                 active: false,
                 player_active: false,
             })
+        );
+    }
+
+    #[test]
+    fn clock_stage_session_co_stages_all_four_actors_with_tanks_and_spider_directing() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorGoal,
+            DirectorTarget, SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        };
+        let mut clock = live(
+            19,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 34, 56).unwrap(),
+            )))),
+        );
+        let dt = Duration::from_nanos(16_666_667);
+        clock.step(&[], dt);
+
+        // Stage Tanks first so raised hills are active, then join Duck, Crow, and Spider!
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Tanks,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        // Wait for actual Fighting phase (not Raising/BeamDown/Settling).
+        for _ in 0..420 {
+            clock.step(&[], dt);
+            if clock.state.event_phase() == Some(scenario_clock::EventPhase::Fighting) {
+                break;
+            }
+        }
+        assert_eq!(
+            clock.state.event_phase(),
+            Some(scenario_clock::EventPhase::Fighting),
+            "Tanks must reach Fighting before visitors join"
+        );
+        for (event, crow_count) in [
+            (engine_common::ClockEventKind::Duck, None),
+            (engine_common::ClockEventKind::Crow, Some(1)),
+            (engine_common::ClockEventKind::Spider, None),
+        ] {
+            assert!(
+                clock.trigger_clock_event_staged(&ClockTriggerRequest {
+                    schema_version: CLOCK_STATE_SCHEMA_VERSION,
+                    event,
+                    expected_scenario_revision: 1,
+                    expected_event_id: clock.state.event_id(),
+                    crow_count,
+                    flat_stage: None,
+                    entry_side: None,
+                }),
+                "co-staging {event:?} beside Tanks must succeed"
+            );
+        }
+
+        // Direct Tank 0 to hold weapons while targeting Spider, Tank 1 to hold,
+        // and Spider to follow Tank 0 overhead on silk.
+        let mut tank0_goal = DirectorGoal::new(
+            DirectorDirective::Engage,
+            DirectorTarget::Actor {
+                id: "clock.spider".into(),
+            },
+            90_000,
+        );
+        tank0_goal.weapons_free = Some(false);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:0", tank0_goal))
+            .expect("direct tank 0 toward spider");
+        let mut tank1_goal =
+            DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 90_000);
+        tank1_goal.weapons_free = Some(false);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:1", tank1_goal))
+            .expect("direct tank 1 hold");
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 3 },
+                    90_000,
+                ),
+            ))
+            .expect("direct crow perch digit 3");
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 90_000),
+            ))
+            .expect("direct duck hold");
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Actor {
+                        id: "clock.tank:0".into(),
+                    },
+                    90_000,
+                ),
+            ))
+            .expect("direct spider follow tank 0");
+
+        let mut min_dx_to_tank0 = f32::INFINITY;
+        for _ in 0..2400 {
+            clock.step(&[], dt);
+            if let (Some(sp), Some((tank_pos, _, _))) =
+                (clock.state.spider_state(), clock.state.tank_scene_pose(0))
+            {
+                let sx = sp.position_milli[0] as f32 / 1000.0;
+                let dx = (sx - tank_pos.x).abs();
+                min_dx_to_tank0 = min_dx_to_tank0.min(dx);
+                if dx < 8.0 {
+                    break;
+                }
+            }
+        }
+        assert!(
+            min_dx_to_tank0 < 10.0,
+            "Spider following Tank 0 during Fighting must cross over and approach Tank 0 (min_dx={min_dx_to_tank0:.2}m)"
+        );
+        let state = clock.scene_state().expect("clock scene state");
+        for id in [
+            "clock.duck",
+            "clock.crow:0",
+            "clock.spider",
+            "clock.tank:0",
+            "clock.tank:1",
+        ] {
+            assert!(
+                state.actors.iter().any(|a| a.id == id),
+                "expected {id} in co-staged 4-actor Clock scene: {:?}",
+                state.actors.iter().map(|a| &a.id).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            clock
+                .leases
+                .status("clock.tank:0")
+                .map(|s| s.status)
+                .as_deref(),
+            Some("active"),
+            "tank 0 engage actor(clock.spider) lease must stay active"
+        );
+
+        // Verify Spider Perch floor(0) resolves raised Tanks hills, does NOT
+        // self-occlude to target_lost, and arrives upright on ClockSpiderHold::Floor.
+        let flat_floor_y = clock.state.scene_floor_y();
+        let hill_y = clock
+            .state
+            .scene_spider_ground_y_at(0.0)
+            .expect("Tanks hill ground at x=0");
+        assert!(hill_y > flat_floor_y + 1.0);
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Floor { x: 0.0 },
+                    60_000,
+                ),
+            ))
+            .expect("direct spider perch on Tanks hill floor(0)");
+        let lease = clock.leases.get("clock.spider").expect("spider lease");
+        let (goal_pos, slot) = clock
+            .resolve_effective_spider_target(lease, None)
+            .expect("resolved spider hill floor target");
+        assert_eq!(slot, None);
+        assert!(
+            (goal_pos.y - (hill_y + clock.state.spider_body_radius())).abs() < 0.05,
+            "Spider floor(0) target must resolve Tanks hill height + radius (got {}, expected {})",
+            goal_pos.y,
+            hill_y + clock.state.spider_body_radius()
+        );
+        let mut arrived_hill = false;
+        let mut lost_target = false;
+        for _ in 0..3000 {
+            clock.step(&[], dt);
+            if let Some(st) = clock.leases.status("clock.spider") {
+                if st.status == "target_lost" {
+                    lost_target = true;
+                }
+                if st.status == "arrived" {
+                    let sp = clock.state.spider_state().expect("spider present");
+                    assert_eq!(
+                        sp.support,
+                        Some(engine_common::ClockSpiderHold::Floor),
+                        "floor(0) arrival must hold Floor, not a digit: {sp:?}"
+                    );
+                    assert!(
+                        sp.up_milli[1] > 250,
+                        "floor(0) arrival must be upright on hill: {sp:?}"
+                    );
+                    assert!(
+                        sp.position_milli[1] as f32 / 1000.0 > flat_floor_y + 1.0,
+                        "floor(0) arrival must stand on the raised Tanks hill above flat floor {flat_floor_y}: {sp:?}"
+                    );
+                    arrived_hill = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            !lost_target,
+            "Spider must not self-occlude its own Perch floor(0) query"
+        );
+        assert!(
+            arrived_hill,
+            "Spider perch floor(0) on raised Tanks hills must arrive cleanly: {:?}",
+            clock.state.spider_state()
+        );
+
+        // Regression for off-center higher hill GoTo + upright Floor arrival:
+        // seed 2 at 4:3, GoTo floor(-12) where destination hill is higher than x=0.
+        let viewport_43 = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 480.0,
+        };
+        let mut hill_clock = live(
+            2,
+            &settings,
+            viewport_43,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(23, 59, 58).unwrap(),
+            )))),
+        );
+        hill_clock.step(&[], dt);
+        assert!(hill_clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Tanks,
+            expected_scenario_revision: 1,
+            expected_event_id: hill_clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for _ in 0..420 {
+            hill_clock.step(&[], dt);
+            if hill_clock.state.event_phase() == Some(scenario_clock::EventPhase::Fighting) {
+                break;
+            }
+        }
+        assert!(hill_clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Spider,
+            expected_scenario_revision: 1,
+            expected_event_id: hill_clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for slot_i in 0..2 {
+            let mut hold_t =
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 90_000);
+            hold_t.weapons_free = Some(false);
+            hill_clock
+                .direct_scene(&SceneDirectRequest::new(
+                    format!("clock.tank:{slot_i}"),
+                    hold_t,
+                ))
+                .expect("hold tank");
+        }
+        hill_clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Floor { x: -12.0 },
+                    90_000,
+                ),
+            ))
+            .expect("go_to off-center hill floor(-12)");
+        let mut arrived_offcenter = false;
+        for _ in 0..1800 {
+            hill_clock.step(&[], dt);
+            if hill_clock
+                .leases
+                .status("clock.spider")
+                .is_some_and(|s| s.status == "arrived")
+            {
+                let sp = hill_clock.state.spider_state().expect("spider present");
+                assert_eq!(sp.support, Some(engine_common::ClockSpiderHold::Floor));
+                assert!(sp.up_milli[1] > 250);
+                arrived_offcenter = true;
+                break;
+            }
+        }
+        assert!(
+            arrived_offcenter,
+            "GoTo off-center higher hill floor(-12) must reach ground and crawl there: {:?}",
+            hill_clock.state.spider_state()
+        );
+
+        // Regression for solo Follow floor(-24): Follow must stay an overhead
+        // hover target (NOT require ground support) and traverse laterally.
+        let mut solo_clock = live(
+            5,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(23, 59, 58).unwrap(),
+            )))),
+        );
+        solo_clock.step(&[], dt);
+        assert!(solo_clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Spider,
+            expected_scenario_revision: 1,
+            expected_event_id: solo_clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        solo_clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::Follow,
+                    DirectorTarget::Floor { x: -24.0 },
+                    60_000,
+                ),
+            ))
+            .expect("solo follow floor(-24)");
+        let mut min_x = 0.0f32;
+        for _ in 0..1800 {
+            solo_clock.step(&[], dt);
+            if let Some(sp) = solo_clock.state.spider_state() {
+                min_x = min_x.min(sp.position_milli[0] as f32 / 1000.0);
+            }
+        }
+        assert!(
+            min_x < -16.0,
+            "solo Follow floor(-24) must traverse laterally toward x=-24 (min_x={min_x:.2}m)"
         );
     }
 }

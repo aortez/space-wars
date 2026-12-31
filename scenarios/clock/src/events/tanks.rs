@@ -647,7 +647,10 @@ impl TanksEvent {
             Vec2::ZERO,
             0.0,
             &polygons,
-            crate::arena::FRAME,
+            CollisionGroups::new(
+                u32::MAX,
+                !(crate::arena::BIRDS | crate::arena::SPIDER_BODY | crate::arena::SPIDER_SURFACE),
+            ),
             &excluded,
         );
         for (cell, (clear, blockers)) in upcoming.into_iter().zip(obstacles) {
@@ -836,6 +839,13 @@ impl TanksEvent {
                 ) {
                     self.duck_knocked = self.duck_knocked.saturating_add(1);
                 }
+                knock_spider_from_impact(
+                    world,
+                    impact.point,
+                    impact.velocity,
+                    impact.collider.entity,
+                    scale,
+                );
             }
         }
         if self.allows_face_breakup() {
@@ -1512,6 +1522,23 @@ impl TanksEvent {
         self.damage.cells(self.layout)
     }
 
+    /// Live terrain entity IDs that the Spider may hold as `Hold::Floor`.
+    /// Empty while withdrawing so the Spider releases the sinking hills and
+    /// lands cleanly on `ARENA_FLOOR` instead of being dragged downward.
+    pub(crate) fn terrain_ids(&self) -> Vec<PhysicsId> {
+        if self.phase == EventPhase::Withdrawing {
+            return Vec::new();
+        }
+        self.duel.terrain().iter().map(|f| f.id).collect()
+    }
+
+    /// Live world-space hull centers of both tanks, if present in view.
+    pub(crate) fn tank_positions(&self, world: &PhysicsWorld) -> [Option<Vec2>; 2] {
+        self.duel
+            .tanks(world)
+            .map(|tank| tank.present.then_some(tank.motion.position))
+    }
+
     pub(crate) fn standing_cells(
         &self,
     ) -> [Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT] {
@@ -1557,6 +1584,23 @@ impl TanksEvent {
     /// `None` if `x` is outside the room, blocked by a tank, or leaves too
     /// little headroom under the digits for a crow to stand.
     pub(crate) fn surface_y_at(&self, world: &PhysicsWorld, x: f32) -> Option<f32> {
+        self.surface_y_at_excluding(world, x, 0)
+    }
+
+    /// Live terrain/floor surface height at world `x` for Spider `perch
+    /// floor(x)` queries: applies the same tank/headroom checks as
+    /// [`Self::surface_y_at`] while filtering out `SPIDER_BODY` so the Spider
+    /// never obstructs its own downward raycast.
+    pub(crate) fn spider_surface_y_at(&self, world: &PhysicsWorld, x: f32) -> Option<f32> {
+        self.surface_y_at_excluding(world, x, crate::arena::SPIDER_BODY)
+    }
+
+    fn surface_y_at_excluding(
+        &self,
+        world: &PhysicsWorld,
+        x: f32,
+        extra_exclude: u32,
+    ) -> Option<f32> {
         let min_x = self.layout.bounds_min.x + self.layout.frame_width + self.layout.pitch * 0.5;
         let max_x = self.layout.bounds_max.x - self.layout.frame_width - self.layout.pitch * 0.5;
         if !(min_x..=max_x).contains(&x) {
@@ -1576,6 +1620,7 @@ impl TanksEvent {
                     u32::MAX,
                     !(crate::arena::BIRDS
                         | 1
+                        | extra_exclude
                         | scenario_scorched_earth::host::SHELL
                         | scenario_scorched_earth::host::SCENERY),
                 ),
@@ -1753,6 +1798,60 @@ fn knock_duck_from_impact(
         let away = if dist > 1e-4 { delta / dist } else { Vec2::Y };
         let dir = Vec2::new(away.x * 0.75, away.y.max(0.0) * 0.45 + 0.55).normalized();
         world.apply_velocity_delta(body, dir * (DUCK_BLAST_SPEED * scale * falloff), true);
+        return true;
+    }
+    false
+}
+
+/// Direct cannon shell knockback on a tough Clock Spider, in the duel's units.
+const SPIDER_DIRECT_KNOCK_SPEED: f32 = 24.0;
+/// Reach and peak gust speed of a nearby shell blast on a Clock Spider.
+const SPIDER_BLAST_REACH: f32 = 10.0;
+const SPIDER_BLAST_SPEED: f32 = 20.0;
+
+/// Knocks a live Clock Spider when a tank shell hits it directly or bursts
+/// nearby. The Spider is tough and invulnerable, so a shell pops it off its
+/// leg grip or whips it on its silk before it recovers.
+fn knock_spider_from_impact(
+    world: &mut PhysicsWorld,
+    point: Vec2,
+    shell_velocity: Vec2,
+    hit_entity: PhysicsId,
+    scale: f32,
+) -> bool {
+    let Some(body) = world
+        .body_ids()
+        .find(|body| canonical::SPIDER.contains(&body.entity.value()))
+    else {
+        return false;
+    };
+    let Some(motion) = world.motion(body) else {
+        return false;
+    };
+    if hit_entity == body.entity {
+        let along = if shell_velocity.length_squared() > 1e-6 {
+            shell_velocity.normalized()
+        } else {
+            Vec2::X
+        };
+        let dir = Vec2::new(along.x * 0.80, along.y.max(0.0) * 0.40 + 0.60).normalized();
+        world.apply_velocity_delta(body, dir * (SPIDER_DIRECT_KNOCK_SPEED * scale), true);
+        return true;
+    }
+    let reach = SPIDER_BLAST_REACH * scale;
+    let delta = motion.position - point;
+    let dist = delta.length();
+    if dist < reach {
+        let falloff = 1.0 - dist / reach;
+        let away = if dist > 1e-4 { delta / dist } else { Vec2::Y };
+        // Preserve downward blast vectors (e.g. a burst above an underside-
+        // gripping Spider) while still giving floor/side blasts a modest lift.
+        let dir = if away.y < -0.15 {
+            away
+        } else {
+            Vec2::new(away.x * 0.75, away.y.max(0.0) * 0.45 + 0.55).normalized()
+        };
+        world.apply_velocity_delta(body, dir * (SPIDER_BLAST_SPEED * scale * falloff), true);
         return true;
     }
     false

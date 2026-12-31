@@ -2,12 +2,13 @@ use super::*;
 
 pub const BEAM_HALF_WIDTH: f32 = 2.1;
 
-/// What the tanks' below-face lanes and hills need not be clear of: the floor,
-/// the event's own bodies, crows (whose ground excursions immediately lift off
-/// when Tanks starts), and a stranded spaceling with its perch, which its
-/// beam lifts out as the hills rise. A preview also skips the bodies that
-/// leave when this event replaces the current one.
-fn excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<PhysicsId> {
+/// What the tanks' below-face beam-down landing lanes need not be clear of:
+/// the floor, the event's own bodies, Spider's room frame and digit proxies
+/// (which tanks never collide with), crows (whose ground excursions immediately
+/// lift off when Tanks starts), and a stranded spaceling with its perch, which
+/// its beam lifts out as the hills rise. Spider's physical body is deliberately
+/// kept in lane checks so a tank never beams down on top of a floor Spider.
+fn lane_excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<PhysicsId> {
     world
         .into_iter()
         .flat_map(PhysicsWorld::entity_ids)
@@ -15,6 +16,8 @@ fn excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<Physics
             canonical::ARENA_FLOOR.contains(&id.value())
                 || canonical::TANKS.contains(&id.value())
                 || canonical::TANKS_DIGITS.contains(&id.value())
+                || canonical::SPIDER_FRAME.contains(&id.value())
+                || canonical::SPIDER_SURFACES.contains(&id.value())
                 || canonical::CROW.contains(&id.value())
                 || canonical::CROW_PERCHES.contains(&id.value())
                 || canonical::CROW_DIGITS.contains(&id.value())
@@ -24,6 +27,20 @@ fn excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<Physics
         })
         .chain(outgoing.iter().copied())
         .collect()
+}
+
+/// What the rising hills sweep need not be clear of: everything in
+/// [`lane_excluded`] plus Spider's dynamic body (rising hills smoothly lift a
+/// floor Spider while [`lanes`] still steers tank landings clear of it).
+fn hill_excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<PhysicsId> {
+    let mut ids = lane_excluded(world, outgoing);
+    if let Some(w) = world {
+        ids.extend(
+            w.entity_ids()
+                .filter(|id| canonical::SPIDER.contains(&id.value())),
+        );
+    }
+    ids
 }
 
 /// Below-face landing x coordinates for both tanks, preferring `±LANDING_X`
@@ -143,23 +160,25 @@ pub fn placement_excluding(
     }
     let low = Vec2::new(-width * 0.5, layout.floor_y + 0.1065);
     let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_TOP * scale);
-    let excluded = excluded(world, outgoing);
+    let hill_excl = hill_excluded(world, outgoing);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(
             (low + high) * 0.5,
             0.0,
             (high - low) * 0.5,
             CollisionGroups::ALL,
-            &excluded,
+            &hill_excl,
         )
     }) {
         return None;
     }
+    let lane_excl = lane_excluded(world, outgoing);
     let mut place = Placement::new(canonical::TANKS, BUDGET);
     place.scale = scale;
     place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);
     place.terrain_width = terrain_width;
-    let spawn_x = lanes(layout, world, &mut place, seed, &excluded)?.map(|x| x / scale);
+    place.terrain_collision_groups = CollisionGroups::new(u32::MAX, !crate::arena::SPIDER_SURFACE);
+    let spawn_x = lanes(layout, world, &mut place, seed, &lane_excl)?.map(|x| x / scale);
     place.spawn_x = spawn_x;
     place.reserved_grains = 2 * DIRT_PER_TANK;
     // A shell flies on in front of the face until it leaves the frame.
@@ -200,7 +219,7 @@ pub fn placement_on_duck_terrain(
     let hull_offset = (super::rebuild::RESTS + 0.25) * scale;
     let landing_ceiling = face_bottom
         - (hull_offset + (super::rebuild::ABOVE_HULL + super::BEAM_FACE_MARGIN) * scale);
-    let mut excluded = excluded(world, outgoing);
+    let mut excluded = lane_excluded(world, outgoing);
     if let Some(w) = world {
         excluded.extend(w.entity_ids().filter(|id| {
             let v = id.value();

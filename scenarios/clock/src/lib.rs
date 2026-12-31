@@ -1717,6 +1717,17 @@ impl ClockState {
         Some(self.scene_floor_y())
     }
 
+    /// Live walkable ground surface height at world `x` in meters for Spider
+    /// `perch floor(x)` queries: identical to [`Self::scene_ground_y_at`]
+    /// except it ignores `SPIDER_BODY` so the Spider never blocks its own ray.
+    pub fn scene_spider_ground_y_at(&self, x: f32) -> Option<f32> {
+        if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event {
+            let world = self.arena.world()?;
+            return tanks.spider_surface_y_at(world, x);
+        }
+        Some(self.scene_floor_y())
+    }
+
     /// Supporting ground surface height at world `x` for ground-actor
     /// navigation targets (`clock.duck` and `clock.tank:*`), immune to actors
     /// standing at `x` so `floor(x)` leases remain stable on arrival and dwell.
@@ -2246,7 +2257,9 @@ impl ClockState {
             &self.published,
             position,
         ) {
-            Ok(fixture) => {
+            Ok(mut fixture) => {
+                let terrain = self.active_tanks_terrain();
+                fixture.sync_terrain(&terrain);
                 self.spider = Some(fixture);
                 self.spider_accounting.admitted += 1;
                 self.sync_event_schedule();
@@ -3160,10 +3173,7 @@ impl ClockState {
     pub fn event_blocked_by_tanks(&self, kind: ClockEventKind) -> bool {
         matches!(
             kind,
-            ClockEventKind::Spider
-                | ClockEventKind::Chess
-                | ClockEventKind::Cocoa
-                | ClockEventKind::Santa
+            ClockEventKind::Chess | ClockEventKind::Cocoa | ClockEventKind::Santa
         ) && self.event_kind() == Some(ClockEventKind::Tanks)
     }
 
@@ -4608,8 +4618,10 @@ impl ClockState {
         // acts on its intent.
         if self.spider.is_some() {
             self.settle_surfaces();
+            let terrain = self.active_tanks_terrain();
             let surroundings = self.spider_surroundings(layout);
             let spider = self.spider.as_mut().expect("a spider");
+            spider.sync_terrain(&terrain);
             if let Some(visit) = &mut self.spider_visit {
                 let state = spider.state(&self.arena, &self.published);
                 spider.set_intent(visit.decide(&state, &self.published, surroundings));
@@ -5101,15 +5113,25 @@ impl ClockState {
             .and_then(|spider| spider.body_position(&self.arena))
     }
 
+    fn active_tanks_terrain(&self) -> Vec<engine_rapier::world::PhysicsId> {
+        match &self.active_event {
+            Some(ActiveEvent::Tanks(tanks)) => tanks.terrain_ids(),
+            _ => Vec::new(),
+        }
+    }
+
     fn spider_surroundings(&self, layout: Layout) -> spider::visit::Surroundings {
-        let mut actors = [None; 1 + crow::MAX_CROWS];
+        let mut actors = [None; 1 + crow::MAX_CROWS + 2];
         actors[0] = self.duck_visit.as_deref().and_then(|duck| {
             let world = self.arena.held(arena::Owner::Visit)?;
             duck.world_position(world)
         });
         let crow_radius = layout.pitch * crow::body::RADIUS_PITCH;
         if let Some(crow_visit) = &self.crow_visit {
-            for (slot, state) in actors[1..].iter_mut().zip(crow_visit.diagnostics()) {
+            for (slot, state) in actors[1..1 + crow::MAX_CROWS]
+                .iter_mut()
+                .zip(crow_visit.diagnostics())
+            {
                 *slot = Some(engine_core::Vec2::new(
                     state.position_milli[0] as f32 / 1000.0,
                     state.position_milli[1] as f32 / 1000.0 + crow_radius,
@@ -5118,9 +5140,18 @@ impl ClockState {
         } else if let Some(player_crow) = &self.player_crow {
             actors[1] = Some(player_crow.position + engine_core::Vec2::new(0.0, crow_radius));
         }
+        if let Some(ActiveEvent::Tanks(tanks)) = &self.active_event
+            && let Some(world) = self.arena.world()
+        {
+            let tank_pos = tanks.tank_positions(world);
+            actors[1 + crow::MAX_CROWS] = tank_pos[0];
+            actors[1 + crow::MAX_CROWS + 1] = tank_pos[1];
+        }
         spider::visit::Surroundings {
             actors,
-            duck_course: self.duck_visit.is_some(),
+            duck_course: self.duck_visit.is_some()
+                || self.arena.vacant.is_some()
+                || self.has_tanks_event(),
         }
     }
 

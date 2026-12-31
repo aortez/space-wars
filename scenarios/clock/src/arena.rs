@@ -394,14 +394,16 @@ const SHARED: Population = Owner::Visit
     });
 
 // Tanks has a separate reservation for chunked terrain and cannot share the
-// spider or the chess visit. Its larger collider allowance must not relax
-// admissions for the existing visitor/event combinations. Ducks (sharing
-// Tanks' hills or hosting Tanks on their own course), crows perching on the
-// digits, and a spaceling left behind as hills withdraw all keep reserved room.
+// chess visit. Its larger collider allowance must not relax admissions for the
+// existing visitor/event combinations. Ducks (sharing Tanks' hills or hosting
+// Tanks on their own course), crows perching on the digits, spiders climbing
+// the face and hills, and a spaceling left behind as hills withdraw all keep
+// reserved room.
 const TANKS_CAPACITY: Population = crate::events::tanks::POPULATION
     .plus(FLOOR_BUDGET)
     .plus(Owner::Visit.budget())
     .plus(Owner::Crow.budget())
+    .plus(Owner::Spider.budget())
     .plus(Owner::Stranded.budget())
     .plus(Owner::Soil.budget())
     .plus(Owner::Fixture(0).budget());
@@ -496,11 +498,14 @@ pub(crate) fn admits(owners: &[Owner]) -> Result<(), Unavailable> {
         return Err(Unavailable::Residents);
     }
     let tanks = held.contains(&Owner::Event(ClockEventKind::Tanks));
-    if tanks && (held.contains(&Owner::Spider) || held.contains(&Owner::Chess)) {
+    if tanks && held.contains(&Owner::Chess) {
         return Err(Unavailable::Capacity);
     }
     if !held.contains(&Owner::Crow) {
         held.push(Owner::Crow);
+    }
+    if tanks && !held.contains(&Owner::Spider) {
+        held.push(Owner::Spider);
     }
     if !tanks && !held.contains(&Owner::Chess) {
         held.push(Owner::Chess);
@@ -621,12 +626,6 @@ pub(crate) const fn crow(member: usize) -> CollisionGroups {
 pub(crate) const JOUST_CROW: CollisionGroups =
     CollisionGroups::new(FIRST_CROW | 1, (!BIRDS | FIRST_CROW) & !SPIDER_SURFACE);
 
-/// What meets everything but the birds, except the crows whose groups are in
-/// `crows`: a perch that holds only those crows.
-pub(crate) const fn holding(crows: u32) -> CollisionGroups {
-    CollisionGroups::new(u32::MAX, !BIRDS | crows)
-}
-
 /// Collision groups for a scripted crow perch when it holds every crow in the
 /// visit: excludes the spider body so the spider holds its own `SPIDER_SURFACES`
 /// digit proxy without colliding with a duplicate perch collider at the same cell.
@@ -643,30 +642,43 @@ pub(crate) const fn crow_perch(crows: u32) -> CollisionGroups {
 /// birds, which come and go over the frame from beyond it.
 pub(crate) const FRAME: CollisionGroups = CollisionGroups::new(u32::MAX, !BIRDS);
 
+/// Collision groups for Tanks' standing digit compound when no scripted crow is
+/// perched on the cell: collides with every Tanks actor (tanks, shells, loose
+/// blocks, dirt, wreck pieces, spacelings), ducks, and Joust crows, while
+/// excluding scripted crows (`!BIRDS`) and the spider body (`!SPIDER_BODY`) so
+/// the spider holds its own `SPIDER_SURFACES` proxies without colliding with
+/// duplicate standing face colliders.
+pub(crate) const TANKS_DIGIT_FRAME: CollisionGroups =
+    CollisionGroups::new(u32::MAX, !(BIRDS | SPIDER_BODY));
+
 /// Collision group bit reserved for snow-only catchers (`SNOW_DRIFT`,
 /// `SNOW_DIGITS`, and evergreen needle fans) that support snow and snowman
 /// tiers without obstructing duck clearance casts.
 pub(crate) const SNOW_CATCH: u32 = 1 << 14;
 
 /// Collision group bit reserved for the spider's room frame (`SPIDER_FRAME`)
-/// and digit-cell proxies (`SPIDER_SURFACES`) so the duck can enter and exit
-/// through its side doors and traverse courses without colliding with
-/// spider-only digit surfaces, while the spider's dynamic body itself still
-/// collides with both the duck and crows.
-pub(crate) const SPIDER_SURFACE: u32 = 1 << 15;
+/// and digit-cell proxies (`SPIDER_SURFACES`). Shares Scorched Earth's
+/// `SCENERY` bit so tanks, shells, wreck pieces, survivors, and aiming rays
+/// automatically ignore spider-only frame/digit proxies alongside ducks and
+/// Joust crows, while the spider's dynamic body itself still collides with
+/// tanks, shells, ducks, and crows.
+pub(crate) const SPIDER_SURFACE: u32 = scenario_scorched_earth::host::SCENERY;
 
 /// Collision group bit for the spider's dynamic body so overlapping duck edge
-/// walls (`ENTRANCE_WALL`/`FAR_WALL`) and scripted crow perches (`CROW_PERCHES`)
-/// ignore the spider and let it hold its own `SPIDER_FRAME` and `SPIDER_SURFACES`.
+/// walls (`ENTRANCE_WALL`/`FAR_WALL`), scripted crow perches (`CROW_PERCHES`),
+/// and Tanks' standing digit face (`TANKS_DIGITS`) ignore the spider and let it
+/// hold its own `SPIDER_FRAME` and `SPIDER_SURFACES`.
 pub(crate) const SPIDER_BODY: u32 = 1 << 16;
 
 /// Collision groups for the spider's dynamic body and silk/grip queries.
 pub(crate) const SPIDER_COLLISION: CollisionGroups = CollisionGroups::new(SPIDER_BODY, u32::MAX);
 
 /// Collision groups for the spider's frame rails/ceiling/beam and digit-cell
-/// proxies: transparent to scripted crows (`!BIRDS`) and to the duck body,
-/// duck clearance casts, and Joust crows (`!SPIDER_SURFACE`), while remaining
-/// solid to the spider, stranded spaceling, evergreen wood, and fixtures.
+/// proxies: transparent to scripted crows (`!BIRDS`), to ducks, duck clearance
+/// casts, and Joust crows (`!SPIDER_SURFACE`), and to Scorched Earth tanks,
+/// shells, loose digit blocks, wreck pieces, survivors, and aiming rays
+/// (`!SCENERY`), while remaining solid to the spider, stranded spaceling,
+/// evergreen wood, and fixtures.
 pub(crate) const SPIDER_SURFACE_COLLISION: CollisionGroups =
     CollisionGroups::new(SPIDER_SURFACE, !BIRDS);
 
@@ -1763,19 +1775,18 @@ mod tests {
                         Owner::Event(kind),
                         Owner::Visit,
                         Owner::Crow,
+                        Owner::Spider,
                         Owner::Stranded,
                         Owner::Soil,
                         Owner::Fixture(0),
                     ]),
                     Ok(())
                 );
-                for other in [Owner::Spider, Owner::Chess] {
-                    assert_eq!(
-                        admits(&[Owner::Event(kind), other]),
-                        Err(Unavailable::Capacity),
-                        "{other:?}"
-                    );
-                }
+                assert_eq!(
+                    admits(&[Owner::Event(kind), Owner::Chess]),
+                    Err(Unavailable::Capacity),
+                    "Chess remains excluded from Tanks"
+                );
                 continue;
             }
             let owners = [

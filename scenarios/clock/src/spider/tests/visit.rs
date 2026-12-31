@@ -284,14 +284,15 @@ fn manual_requests_add_one_spider_and_busy_ones_report_why() {
     // Next Event cycles the events that stay live beside it, and the rest
     // report the visit rather than evicting it.
     state.next_event();
-    assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Tanks));
     assert_eq!(state.spider_state(), before);
     preview(&mut state, ClockEventKind::Falling);
     assert_eq!(state.event_notice.unwrap().0, "Spider is visiting");
-    assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Tanks));
     assert_eq!(state.spider_state(), before);
     assert!(!state.event_blocked_by_spider(ClockEventKind::Duck));
     assert!(!state.event_blocked_by_spider(ClockEventKind::Crow));
+    assert!(!state.event_blocked_by_spider(ClockEventKind::Tanks));
     assert!(state.event_blocked_by_spider(ClockEventKind::Spider));
     assert!(!state.event_blocked_by_spider(ClockEventKind::DigitSlide));
     // A player's duck and crows can join beside the spider cleanly.

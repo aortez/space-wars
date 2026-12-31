@@ -441,9 +441,9 @@ fn tanks_and_a_players_duck_keep_what_they_hold() {
     let mut state = ready(19);
     choose_now(&mut state, 1, Event(Kind::Tanks));
     assert_eq!(
-        state.activity_outlook(Event(Kind::Spider)),
+        state.activity_outlook(Event(Kind::Cocoa)),
         Outlook::Refused(Refusal::Tanks),
-        "spider still stays excluded from Tanks"
+        "cocoa still stays excluded from Tanks"
     );
     for activity in [PlayDuck(1), PlayDuck(2), Event(Kind::Duck)] {
         assert_eq!(
@@ -452,11 +452,13 @@ fn tanks_and_a_players_duck_keep_what_they_hold() {
             "{activity:?} can join a live Tanks duel"
         );
     }
-    assert_eq!(
-        state.activity_outlook(Event(Kind::Crow)),
-        Outlook::Ready(Outcome::Start),
-        "crows can join a live Tanks duel"
-    );
+    for activity in [Event(Kind::Crow), Event(Kind::Spider)] {
+        assert_eq!(
+            state.activity_outlook(activity),
+            Outlook::Ready(Outcome::Start),
+            "{activity:?} can join a live Tanks duel"
+        );
+    }
 
     let mut state = ready(19);
     choose_now(&mut state, 1, PlayDuck(1));
