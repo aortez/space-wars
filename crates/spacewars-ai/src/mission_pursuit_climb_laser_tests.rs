@@ -43,10 +43,6 @@ fn fixture(enabled: bool) -> (MaterialMissionPilot, MissionObservationV1) {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        CombatBreakSettings {
-            interval_seconds: 1,
-            duration_seconds: 4,
-        },
         MissionPolicy::ValuePlanner,
     );
     bot.configure_pursuit_climb_laser(enabled);
@@ -112,39 +108,6 @@ fn both_climb_entries_add_only_laser_and_preserve_the_consumed_observation() {
         assert_eq!(enabled.patrol.telemetry(), disabled.patrol.telemetry());
         assert_eq!(o, before);
     }
-}
-
-#[test]
-fn explicit_break_stays_weapon_free_including_when_mission_climb_takes_over() {
-    let (mut enabled, mut o) = fixture(true);
-    let (mut disabled, _) = fixture(false);
-    o.local.combat.recovery.flight.pilot.ship.position.y = 300.0;
-    aim_ahead(&mut o);
-    let mut until = None;
-    for tick in 100..200 {
-        o.local.combat.recovery.flight.pilot.tick = tick;
-        assert_eq!(enabled.intent(&o), disabled.intent(&o));
-        until = enabled.patrol.telemetry().breaks.active_until_tick;
-        if until.is_some() {
-            break;
-        }
-    }
-    let until = until.expect("short scheduled break starts");
-    o.local.combat.recovery.flight.pilot.tick += 1;
-    o.local.combat.recovery.flight.pilot.ship.position.y = 110.0;
-    aim_ahead(&mut o);
-    assert_eq!(enabled.intent(&o), disabled.intent(&o));
-    assert_eq!(
-        last(&enabled).decision,
-        PursuitClimbLaserDecision::ScheduledBreak
-    );
-    assert_eq!(enabled.patrol.telemetry(), disabled.patrol.telemetry());
-    o.local.combat.recovery.flight.pilot.tick = until;
-    let changed = enabled.intent(&o);
-    let base = disabled.intent(&o);
-    assert!(changed.weapons.laser && !base.weapons.laser);
-    assert_eq!(changed.flight, base.flight);
-    assert_eq!(enabled.patrol.telemetry(), disabled.patrol.telemetry());
 }
 
 #[test]
@@ -246,7 +209,7 @@ fn default_and_non_v13_identities_do_not_silently_acquire_the_option() {
         episode_seed: 42,
     };
     for policy in MissionPolicy::ALL {
-        let bot = MissionBot::new(policy, context, Default::default());
+        let bot = MissionBot::new(policy, context);
         assert!(bot.telemetry().pursuit_climb_laser.is_none());
         assert!(
             serde_json::to_value(bot.telemetry())

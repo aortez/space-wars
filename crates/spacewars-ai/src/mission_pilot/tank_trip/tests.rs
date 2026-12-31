@@ -31,7 +31,6 @@ fn run_trip(seed: u64, dirt: DirtMode, learned: bool) -> [u64; 2] {
                 actor,
                 episode_seed: seed,
             },
-            Default::default(),
         )
         .with_learned_transfer(learned);
         let o = state.mission_observation(seat, None);
@@ -109,7 +108,7 @@ fn a_pending_request_a_blocked_exit_and_each_vehicle_loss_use_the_right_controls
         actor: PlayerId::PLAYER_1,
         episode_seed: 42,
     };
-    let mut bot = MissionBot::new(MissionPolicy::Legacy, context, Default::default());
+    let mut bot = MissionBot::new(MissionPolicy::Legacy, context);
     let initial = state.mission_observation(0, None);
     let id = initial
         .tanks
@@ -176,13 +175,10 @@ fn a_pending_request_a_blocked_exit_and_each_vehicle_loss_use_the_right_controls
 fn boarding_ends_a_ship_pursuit_even_when_the_tank_is_visible() {
     let state = SurfaceSortieScenario::init_tank_control_lab(42, DirtMode::Round).unwrap();
     let mut o = state.mission_observation(0, None);
-    let mut bot = MaterialMissionPilot::new(
-        BrainReset {
-            actor: PlayerId::PLAYER_1,
-            episode_seed: 42,
-        },
-        Default::default(),
-    );
+    let mut bot = MaterialMissionPilot::new(BrainReset {
+        actor: PlayerId::PLAYER_1,
+        episode_seed: 42,
+    });
     let tank = o.tanks.iter().find(|t| t.hostile).unwrap();
     let target = o.local.combat.target.as_mut().unwrap();
     target.tank = Some(tank.id);

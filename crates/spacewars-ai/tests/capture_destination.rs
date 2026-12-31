@@ -43,7 +43,6 @@ impl Run {
                     actor: PlayerId::from_index(seat).unwrap(),
                     episode_seed: 42,
                 },
-                Default::default(),
             ),
             evaluator: MissionEvaluator::new(2),
             surveys: LiveObjectivePlanner::new(2, WORK),
@@ -220,7 +219,6 @@ fn no_completed_comparison_is_exact_v10_fallback_through_flag_capture() {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            Default::default(),
         );
         let mut evaluator = MissionEvaluator::new(1);
         for _ in 0..90 * 60 {

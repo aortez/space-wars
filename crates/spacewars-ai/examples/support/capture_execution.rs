@@ -1,5 +1,5 @@
 //! Paired local controllers in independent physical clones of a recorded state.
-use engine_common::{CombatBreakSettings, Scenario};
+use engine_common::Scenario;
 use scenario_spacewars::{
     PlayerId, ShipForm,
     surface_sortie::{
@@ -25,7 +25,6 @@ const DT: Duration = Duration::from_nanos(16_666_667);
 #[derive(Clone, Copy, Serialize)]
 pub struct Settings {
     pub seed: u64,
-    pub breaks: CombatBreakSettings,
     pub cadence: LandingSurveyCadence,
     pub bounded_acquisition: bool,
     pub cover_retry: bool,
@@ -100,7 +99,6 @@ fn run(
             actor: initial.owner,
             episode_seed: settings.seed,
         },
-        settings.breaks,
         planning,
     )
     .with_bounded_acquisition(settings.bounded_acquisition)
@@ -279,7 +277,6 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         let settings = Settings {
             seed: 42,
-            breaks: Default::default(),
             cadence: Default::default(),
             bounded_acquisition: false,
             cover_retry: false,

@@ -57,7 +57,7 @@ fn attacking_with_opponent() -> (MaterialMissionPilot, MissionObservationV1, usi
         actor: owner,
         episode_seed: 42,
     };
-    let bot = MaterialMissionPilot::with_policy(context, Default::default(), MissionPolicy::Legacy);
+    let bot = MaterialMissionPilot::with_policy(context, MissionPolicy::Legacy);
     (bot, o, garrison)
 }
 

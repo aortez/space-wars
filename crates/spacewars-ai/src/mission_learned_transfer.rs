@@ -335,8 +335,7 @@ mod tests {
             actor: PlayerId::PLAYER_2,
             episode_seed: 43,
         };
-        let mut bot = MissionBot::new(MissionPolicy::Legacy, context, Default::default())
-            .with_learned_transfer(true);
+        let mut bot = MissionBot::new(MissionPolicy::Legacy, context).with_learned_transfer(true);
         assert_eq!(bot.telemetry().learned_transfer, Some(STACK_ID_V3));
         assert!(bot.learned_transfer());
         let mut host = LearnedTransferHost::new(2).unwrap();
@@ -459,8 +458,7 @@ mod tests {
             actor: PlayerId::PLAYER_2,
             episode_seed: 42,
         };
-        let mut bot = MissionBot::new(MissionPolicy::Legacy, context, Default::default())
-            .with_learned_transfer(true);
+        let mut bot = MissionBot::new(MissionPolicy::Legacy, context).with_learned_transfer(true);
         let mut host = LearnedTransferHost::new(2).unwrap();
         let margin = scenario_spacewars::tanks::GUARD_RANGE + 40.0;
         let mut legs = 0;

@@ -588,13 +588,10 @@ mod tests {
         p.ship.velocity = p.planet.motion.velocity;
         p.landing.supported_feet = 0;
 
-        let mut bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: p.owner,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut bot = MaterialMissionPilot::new(BrainReset {
+            actor: p.owner,
+            episode_seed: 42,
+        });
         bot.intent(&o);
         assert_eq!(bot.telemetry().goal, MissionGoal::Launch);
         let launch_orders = bot.ship_orders().expect("launch must emit ship orders");
@@ -627,13 +624,10 @@ mod tests {
             position: ship_pos - Vec2::X * 50.0,
             radius: 100.0,
         });
-        let mut bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: o.local.combat.recovery.flight.pilot.owner,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut bot = MaterialMissionPilot::new(BrainReset {
+            actor: o.local.combat.recovery.flight.pilot.owner,
+            episode_seed: 42,
+        });
         bot.intent(&o);
         assert_eq!(bot.telemetry().goal, MissionGoal::AvoidSun);
         let orders = bot.ship_orders().expect("avoid sun must emit ship orders");
@@ -684,13 +678,10 @@ mod tests {
             ground_occluded: false,
         });
 
-        let mut bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: owner,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut bot = MaterialMissionPilot::new(BrainReset {
+            actor: owner,
+            episode_seed: 42,
+        });
         bot.intent(&o);
         assert_eq!(bot.telemetry().goal, MissionGoal::Hunt);
         let orders = bot.ship_orders().expect("hunt must emit combat orders");
@@ -720,13 +711,10 @@ mod tests {
     fn hands_back_to_scripted_on_foot_escape_pod_or_landed_hatch_exit() {
         let mut o = fresh_match_observation();
         let owner = o.local.combat.recovery.flight.pilot.owner;
-        let mut bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: owner,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut bot = MaterialMissionPilot::new(BrainReset {
+            actor: owner,
+            episode_seed: 42,
+        });
 
         // On foot -> None.
         let mut on_foot = o.clone();
@@ -768,13 +756,10 @@ mod tests {
             hatch_position: site_pos + Vec2::X * 2.0,
             boarding_hatches: [Some(site_pos + Vec2::X * 2.0), None],
         }];
-        let mut landed_bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: owner,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut landed_bot = MaterialMissionPilot::new(BrainReset {
+            actor: owner,
+            episode_seed: 42,
+        });
         landed_bot.telemetry.target = Some(planet.index);
         landed_bot.capture = Some(landed_bot.new_capture_task(&o));
         landed_bot.intent(&o);
@@ -819,13 +804,10 @@ mod tests {
         o.local.combat.recovery.flight.pilot.landing.phase = LandingPhase::Flying;
         o.local.combat.recovery.flight.pilot.landing.supported_feet = 0;
 
-        let mut bot = MaterialMissionPilot::new(
-            BrainReset {
-                actor: owner,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let mut bot = MaterialMissionPilot::new(BrainReset {
+            actor: owner,
+            episode_seed: 42,
+        });
         bot.telemetry.target = Some(planet.index);
         bot.capture = Some(bot.new_capture_task(&o));
         bot.intent(&o);

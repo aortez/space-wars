@@ -7,7 +7,6 @@ use crate::{
     },
     tactical_sortie::{TacticalSortiePilot, TacticalTelemetry},
 };
-use engine_common::CombatBreakSettings;
 use scenario_spacewars::{
     ShipForm,
     surface_sortie::{
@@ -51,15 +50,11 @@ impl TacticalCapturePilot {
         self.base.selected_approach()
     }
 
-    pub fn new(context: BrainReset, breaks: CombatBreakSettings) -> Self {
-        Self::with_planning(context, breaks, ObjectivePlanning::Legacy)
+    pub fn new(context: BrainReset) -> Self {
+        Self::with_planning(context, ObjectivePlanning::Legacy)
     }
-    pub fn with_planning(
-        context: BrainReset,
-        breaks: CombatBreakSettings,
-        planning: ObjectivePlanning,
-    ) -> Self {
-        let base = TacticalSortiePilot::with_committed_descent(context, breaks);
+    pub fn with_planning(context: BrainReset, planning: ObjectivePlanning) -> Self {
+        let base = TacticalSortiePilot::with_committed_descent(context);
         let mut sortie = base.telemetry().clone();
         sortie.policy = Self::policy(planning);
         Self {
@@ -442,7 +437,7 @@ mod tests {
             } else if commitment == 2 {
                 p.landing.supported_feet = 1;
             }
-            let mut task = TacticalCapturePilot::new(context, CombatBreakSettings::default());
+            let mut task = TacticalCapturePilot::new(context);
             assert!(task.awaiting_first_site());
             task.intent(&o);
             if commitment == 0 {
@@ -478,11 +473,7 @@ mod tests {
                 if owned {
                     p.planet.claim.as_mut().unwrap().owner = Some(p.owner);
                 }
-                let mut task = TacticalCapturePilot::with_planning(
-                    context,
-                    CombatBreakSettings::default(),
-                    planning,
-                );
+                let mut task = TacticalCapturePilot::with_planning(context, planning);
                 task.intent(&o);
                 let ground = task.telemetry().ground.as_ref().unwrap();
                 let expected = planning == ObjectivePlanning::JetpackRoundTrip;
@@ -502,7 +493,7 @@ mod tests {
     #[test]
     fn capture_composition_preserves_versions_identity_replay_clone_and_reset() {
         let (context, mut o) = fixture();
-        let mut task = TacticalCapturePilot::new(context, CombatBreakSettings::default());
+        let mut task = TacticalCapturePilot::new(context);
         let first = task.intent(&o);
         assert!(task.telemetry().ground.is_some());
         assert_eq!(task.telemetry().policy, "tactical_sortie_v10");
@@ -531,7 +522,7 @@ mod tests {
         task.reset(context);
         assert_eq!(
             task.telemetry(),
-            TacticalCapturePilot::new(context, CombatBreakSettings::default()).telemetry()
+            TacticalCapturePilot::new(context).telemetry()
         );
         o.combat.recovery.flight.pilot.controls_armed = false;
         assert_eq!(task.intent(&o), CombatIntent::default());
@@ -541,7 +532,7 @@ mod tests {
     #[test]
     fn ground_failure_aborts_capture_once_and_retains_the_existing_recovery_fallback() {
         let (context, mut o) = fixture();
-        let mut task = TacticalCapturePilot::new(context, CombatBreakSettings::default());
+        let mut task = TacticalCapturePilot::new(context);
         task.intent(&o);
         o.combat.recovery.flight.pilot.tick = 90 * 60 + 1;
         task.intent(&o);

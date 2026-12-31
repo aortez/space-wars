@@ -205,7 +205,6 @@ mod tests {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            Default::default(),
         );
         let evaluator = MissionEvaluator::new(1);
         for finish in [false, true] {
@@ -273,7 +272,6 @@ mod tests {
                     actor: PlayerId::PLAYER_1,
                     episode_seed: 42,
                 },
-                Default::default(),
             );
             bot.intent(&o);
             o.local.combat.recovery.flight.pilot.tick = tick;

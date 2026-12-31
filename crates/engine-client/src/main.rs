@@ -1030,17 +1030,6 @@ fn show_launcher(
         engine_common::MaterialAsteroidSeverity::Mixed => "Mixed",
         engine_common::MaterialAsteroidSeverity::Heavy => "Heavy",
     }));
-    let breaks = settings.combat_breaks.normalized();
-    window.set_launcher_combat_break_interval(SharedString::from(
-        if breaks.interval_seconds == 0 {
-            "Off".to_owned()
-        } else {
-            breaks.interval_seconds.to_string()
-        },
-    ));
-    window.set_launcher_combat_break_duration(SharedString::from(
-        breaks.duration_seconds.to_string(),
-    ));
     window.set_launcher_match_length(
         match_world::length_label(settings.spacewars_match.normalized().time_limit_seconds).into(),
     );
@@ -1904,7 +1893,7 @@ pub(crate) fn launcher_settings_item_count_for(scenario: &str) -> i32 {
         "spacewars" => ui_inventory::material_match_setting_ids(2).len() as i32,
         "spacewars-classic" => 6,
         "pizza" => 5,
-        "spacewars-terrain-combat" | "spacewars-terrain-duel" => 7,
+        "spacewars-terrain-combat" | "spacewars-terrain-duel" => 5,
         "spacewars-terrain-travel"
         | "spacewars-terrain-travel-duel"
         | "spacewars-terrain-arena"
@@ -1935,7 +1924,7 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
     }
 
     let loose_focus = match window.get_launcher_scenario().as_str() {
-        "spacewars-terrain-combat" | "spacewars-terrain-duel" => Some(5),
+        "spacewars-terrain-combat" | "spacewars-terrain-duel" => Some(3),
         "spacewars-terrain-travel"
         | "spacewars-terrain-travel-duel"
         | "spacewars-terrain-arena"
@@ -1974,27 +1963,17 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
             window.set_launcher_expedition_players(SharedString::from(next));
         }
         "spacewars-terrain-combat" | "spacewars-terrain-duel" => match focus {
-            0 => window.set_launcher_combat_break_interval(SharedString::from(cycle_label(
-                window.get_launcher_combat_break_interval().as_str(),
-                &["Off", "8", "15", "30"],
-                delta,
-            ))),
-            1 => window.set_launcher_combat_break_duration(SharedString::from(cycle_label(
-                window.get_launcher_combat_break_duration().as_str(),
-                &["2", "4", "6", "8"],
-                delta,
-            ))),
-            2 => window.set_launcher_combat_mission(SharedString::from(cycle_label(
+            0 => window.set_launcher_combat_mission(SharedString::from(cycle_label(
                 window.get_launcher_combat_mission().as_str(),
                 &["Dogfight", "Capture"],
                 delta,
             ))),
-            3 => window.set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
+            1 => window.set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
                 window.get_launcher_combat_asteroid_interval().as_str(),
                 &["Off", "8", "3", "1"],
                 delta,
             ))),
-            4 => window.set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
+            2 => window.set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
                 window.get_launcher_combat_asteroid_strength().as_str(),
                 &["Light", "Mixed", "Heavy"],
                 delta,
@@ -2253,20 +2232,6 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
                 _ => window.set_launcher_p4_side(SharedString::from(side_label(next))),
             }
             sync_match_mode_from_sides(window);
-        }
-        "launcher.settings.match.break-interval" => {
-            window.set_launcher_combat_break_interval(SharedString::from(cycle_label(
-                window.get_launcher_combat_break_interval().as_str(),
-                &["Off", "8", "15", "30"],
-                delta,
-            )))
-        }
-        "launcher.settings.match.break-duration" => {
-            window.set_launcher_combat_break_duration(SharedString::from(cycle_label(
-                window.get_launcher_combat_break_duration().as_str(),
-                &["2", "4", "6", "8"],
-                delta,
-            )))
         }
         "launcher.settings.match.asteroid-interval" => window
             .set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
@@ -2663,7 +2628,6 @@ struct LauncherSelections {
     remote_seats: [Option<host::RemoteSeatSpec>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     pizza: PizzaSettings,
     surface_expedition: engine_common::SurfaceExpeditionSettings,
-    combat_breaks: engine_common::CombatBreakSettings,
     material_combat: engine_common::MaterialCombatSettings,
 }
 
@@ -2710,10 +2674,6 @@ fn apply_launcher_selections(settings: &mut Settings, selections: &LauncherSelec
     }
     if settings.material_combat != selections.material_combat {
         settings.material_combat = selections.material_combat;
-        changed = true;
-    }
-    if settings.combat_breaks != selections.combat_breaks.normalized() {
-        settings.combat_breaks = selections.combat_breaks.normalized();
         changed = true;
     }
     if settings.pizza != pizza {
@@ -2986,26 +2946,6 @@ fn launcher_selections_from_window(
     } else {
         current_settings.surface_expedition
     };
-    let combat_breaks = if matches!(
-        launch.scenario.as_str(),
-        "spacewars" | "spacewars-terrain-combat" | "spacewars-terrain-duel"
-    ) {
-        engine_common::CombatBreakSettings {
-            interval_seconds: match window.get_launcher_combat_break_interval().as_str() {
-                "Off" => 0,
-                value => value
-                    .parse()
-                    .map_err(|_| "Combat break interval must be seconds or Off.".to_owned())?,
-            },
-            duration_seconds: window
-                .get_launcher_combat_break_duration()
-                .parse()
-                .map_err(|_| "Combat break duration must be seconds.".to_owned())?,
-        }
-        .normalized()
-    } else {
-        current_settings.combat_breaks
-    };
     let material_combat = if matches!(
         launch.scenario.as_str(),
         "spacewars"
@@ -3076,7 +3016,6 @@ fn launcher_selections_from_window(
     Ok(LauncherSelections {
         spacewars_match,
         material_combat,
-        combat_breaks,
         surface_expedition,
         launch,
         nes_rom_id,
@@ -4910,10 +4849,6 @@ mod tests {
                     severity: engine_common::MaterialAsteroidSeverity::Heavy,
                 },
             },
-            combat_breaks: engine_common::CombatBreakSettings {
-                interval_seconds: 8,
-                duration_seconds: 6,
-            },
             surface_expedition: engine_common::SurfaceExpeditionSettings {
                 players: engine_common::SurfaceExpeditionPlayers::Two,
             },
@@ -5018,7 +4953,6 @@ mod tests {
             reloaded.settings.surface_expedition,
             selections.surface_expedition
         );
-        assert_eq!(reloaded.settings.combat_breaks, selections.combat_breaks);
         assert_eq!(
             reloaded.settings.material_combat,
             selections.material_combat

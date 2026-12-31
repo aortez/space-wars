@@ -3,7 +3,7 @@
 mod ground_distance;
 #[path = "support/live_planning.rs"]
 mod live_planning;
-use engine_common::{CombatBreakSettings, Scenario};
+use engine_common::Scenario;
 use scenario_spacewars::{
     PlayerId, ShipForm,
     surface_sortie::{
@@ -158,12 +158,8 @@ fn main() {
                 && mode == "capture"
                 && !policy.objective_planning().is_legacy())
     );
-    let mut capture = TacticalCapturePilot::with_planning(
-        context,
-        CombatBreakSettings::default(),
-        policy.objective_planning(),
-    )
-    .with_bounded_acquisition(arg("--bounded-acquisition", "false") == "true");
+    let mut capture = TacticalCapturePilot::with_planning(context, policy.objective_planning())
+        .with_bounded_acquisition(arg("--bounded-acquisition", "false") == "true");
     let mut defender_pilot = RulePilotV1::new(BrainReset {
         actor: defender,
         episode_seed: seed,

@@ -52,8 +52,6 @@ fn normal_spacewars_all_player_choices_persist_across_restart_and_both_renderers
                 assert_eq!(control_value(&state, control), Some(expected));
             }
             for (control, expected) in [
-                ("launcher.settings.match.break-interval.next", "8"),
-                ("launcher.settings.match.break-duration.next", "6"),
                 ("launcher.settings.match.asteroid-interval.next", "8"),
                 ("launcher.settings.match.asteroid-strength.next", "Heavy"),
                 ("launcher.settings.match.starfield.next", "Dim"),
@@ -134,8 +132,6 @@ fn normal_spacewars_all_player_choices_persist_across_restart_and_both_renderers
                 Some(p2)
             );
             for (control, expected) in [
-                ("launcher.settings.match.break-interval.next", "8"),
-                ("launcher.settings.match.break-duration.next", "6"),
                 ("launcher.settings.match.asteroid-interval.next", "8"),
                 ("launcher.settings.match.asteroid-strength.next", "Heavy"),
                 ("launcher.settings.match.starfield.next", "Dim"),
@@ -526,7 +522,6 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = harness.activate_guarded("launcher.settings", &state);
         state = harness.activate_guarded("launcher.settings.match.player-1.next", &state);
         state = harness.activate_guarded("launcher.settings.match.asteroid-interval.next", &state);
-        state = harness.activate_guarded("launcher.settings.match.break-interval.next", &state);
         let air = "launcher.settings.match.atmospheres.next";
         assert_eq!(control_value(&state, air), Some("On"));
         state = harness.activate_guarded("launcher.settings.match.water.next", &state);

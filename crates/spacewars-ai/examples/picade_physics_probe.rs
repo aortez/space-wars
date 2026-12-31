@@ -5,9 +5,7 @@
 //! plans, sight lines and shots, and their checks of the ground.
 //! `--garrison off` builds the match without its garrison, to measure what the
 //! garrison costs.
-use engine_common::{
-    CombatBreakSettings, DirtMode, MaterialAsteroidSettings, MaterialAsteroidSeverity, Scenario,
-};
+use engine_common::{DirtMode, MaterialAsteroidSettings, MaterialAsteroidSeverity, Scenario};
 use engine_core::planning::Work;
 use scenario_spacewars::{
     PlayerId,
@@ -105,10 +103,6 @@ fn main() {
                 actor: PlayerId::from_index(seat).unwrap(),
                 episode_seed: seed,
             },
-            CombatBreakSettings {
-                interval_seconds: 15,
-                duration_seconds: 4,
-            },
         )
     });
     let mut evaluation = MissionEvaluator::new(2);
@@ -122,7 +116,7 @@ fn main() {
         "seed": seed, "requested_ticks": ticks, "dt_nanos": STEP.as_nanos(), "match_seconds": 900,
         "policies": ["material_mission_v9", "material_mission_v10"], "experimental_recovery": false,
         "dirt_mode": "round", "loose_dirt": true, "asteroid_interval_seconds": 1, "asteroid_severity": "heavy", "garrison": garrison,
-        "combat_break_seconds": [15,4], "landing_survey_hz": 4, "work": {"graph": WORK.graph, "physics_queries": WORK.physics_queries},
+        "landing_survey_hz": 4, "work": {"graph": WORK.graph, "physics_queries": WORK.physics_queries},
         "scope": "headless recreation from seed/config; original live inputs and solver snapshot were not captured"
     })).unwrap()).unwrap();
 

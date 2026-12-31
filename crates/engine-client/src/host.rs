@@ -5148,7 +5148,6 @@ mod tests {
         let mut settings = Settings::default();
         settings.spacewars.player_1_controller = engine_common::SpacewarsController::RuleBot;
         settings.spacewars.player_2_controller = engine_common::SpacewarsController::Human;
-        settings.combat_breaks.interval_seconds = 8;
         settings.material_combat.asteroids.interval_seconds = 3;
         let mut seed = u64::MAX;
         let mut scenario = HostedScenario::new(

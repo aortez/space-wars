@@ -400,7 +400,6 @@ mod tests {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            CombatBreakSettings::default(),
             MissionPolicy::JetpackPlanner,
         );
         bot.enable_pursuit_disengagement(enabled);
@@ -558,7 +557,7 @@ mod tests {
             let (mut bot, mut o) = fixture(true);
             match case {
                 0 => o.local.combat.recovery.flight.pilot.landing.supported_feet = 2,
-                1 => bot.capture = Some(TacticalCapturePilot::new(bot.context, bot.breaks)),
+                1 => bot.capture = Some(TacticalCapturePilot::new(bot.context)),
                 2 => o.local.combat.target.as_mut().unwrap().ship_form = Some(ShipForm::EscapePod),
                 3 => o.match_rules = false,
                 4 => o.local.combat.target.as_mut().unwrap().ground_occluded = true,

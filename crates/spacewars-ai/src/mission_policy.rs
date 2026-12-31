@@ -1,6 +1,5 @@
 //! Material mission identities shared by interactive and headless hosts.
 use crate::{BrainReset, mission_pilot::MaterialMissionPilot};
-use engine_common::CombatBreakSettings;
 use scenario_spacewars::surface_sortie::landing_objective::ObjectivePlanning;
 use serde::Serialize;
 
@@ -137,8 +136,8 @@ pub struct PolicyDescriptor {
 #[derive(Debug, Clone)]
 pub struct MissionBot(MaterialMissionPilot);
 impl MissionBot {
-    pub fn new(policy: MissionPolicy, context: BrainReset, breaks: CombatBreakSettings) -> Self {
-        Self(MaterialMissionPilot::with_policy(context, breaks, policy))
+    pub fn new(policy: MissionPolicy, context: BrainReset) -> Self {
+        Self(MaterialMissionPilot::with_policy(context, policy))
     }
     /// Historical terrain switch; does not select supported hatch arrival.
     /// Use the paired mission decision driver for its native sensor options.
@@ -331,7 +330,7 @@ mod tests {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         };
-        let powered = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
+        let powered = MissionBot::new(MissionPolicy::ValuePlanner, context)
             .with_powered_capture(true)
             .with_active_flight_checks(true);
         assert!(!powered.telemetry().live_claim_stopping_disabled);
@@ -386,7 +385,6 @@ mod tests {
                 actor: PlayerId::PLAYER_1,
                 episode_seed: 42,
             },
-            Default::default(),
         )
         .with_live_claim_stopping(false);
     }
@@ -401,7 +399,7 @@ mod tests {
         };
         for policy in MissionPolicy::ALL {
             assert_eq!(policy.id().parse::<MissionPolicy>().unwrap(), policy);
-            let mut bot = MissionBot::new(policy, context, CombatBreakSettings::default());
+            let mut bot = MissionBot::new(policy, context);
             assert_eq!(
                 bot.sensor_request().objective_planning,
                 policy.objective_planning()
@@ -421,14 +419,12 @@ mod tests {
             );
             assert_eq!(
                 bot.telemetry(),
-                MissionBot::new(policy, context, CombatBreakSettings::default()).telemetry()
+                MissionBot::new(policy, context).telemetry()
             );
         }
         assert!("material_mission_latest".parse::<MissionPolicy>().is_err());
         assert_eq!(
-            MaterialMissionPilot::new(context, CombatBreakSettings::default())
-                .telemetry()
-                .policy,
+            MaterialMissionPilot::new(context).telemetry().policy,
             MissionPolicy::Legacy.id()
         );
     }

@@ -138,7 +138,7 @@ impl MissionMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_common::{CombatBreakSettings, Scenario};
+    use engine_common::Scenario;
     use scenario_spacewars::{PlayerId, surface_sortie::SurfaceSortieScenario};
     use spacewars_ai::{
         BrainReset,
@@ -151,13 +151,10 @@ mod tests {
         let mut state = SurfaceSortieScenario::init_material_travel(42, false);
         SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
         let mut o = state.mission_observation(0, None);
-        let brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let brain = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        });
         let mut mission = brain.telemetry().clone();
         let mut metrics = MissionMetrics::default();
         mission.events.push(MissionEvent {
@@ -216,7 +213,7 @@ mod tests {
             ("replan", None),
             ("departed", None),
         ] {
-            let brain = MaterialMissionPilot::new(context, Default::default());
+            let brain = MaterialMissionPilot::new(context);
             let mut mission = brain.telemetry().clone();
             let mut metrics = MissionMetrics::default();
             mission.target = Some(1);
@@ -269,10 +266,7 @@ mod tests {
                 kind: "departed",
                 reason: None,
             });
-            let capture = spacewars_ai::tactical_capture::TacticalCapturePilot::new(
-                context,
-                Default::default(),
-            );
+            let capture = spacewars_ai::tactical_capture::TacticalCapturePilot::new(context);
             let mut capture = capture.telemetry().clone();
             capture.sortie.landing.landed_tick = Some(4);
             capture.sortie.landing.claimed_tick = Some(4);
@@ -289,13 +283,10 @@ mod tests {
         let mut state = SurfaceSortieScenario::init_material_travel(42, false);
         SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
         let o = state.mission_observation(0, None);
-        let brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 42,
-            },
-            Default::default(),
-        );
+        let brain = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        });
         let mut mission = brain.telemetry().clone();
         mission.events.push(MissionEvent {
             tick: 1,
@@ -327,13 +318,10 @@ mod tests {
         let mut state = SurfaceSortieScenario::init_material_match(42);
         SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
         let o = state.mission_observation(0, None);
-        let brain = MaterialMissionPilot::new(
-            BrainReset {
-                actor: PlayerId::PLAYER_1,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        );
+        let brain = MaterialMissionPilot::new(BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        });
         let mut mission = brain.telemetry().clone();
         mission.goal = MissionGoal::Hunt;
         mission.pursuit = Some(spacewars_ai::mission_pilot::MissionPursuit {

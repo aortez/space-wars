@@ -14,13 +14,10 @@ fn native_transfers_require_explicit_scope_and_retain_physical_priorities() {
     p.queries_ready = true;
     p.landing.phase = LandingPhase::Flying;
     p.landing.supported_feet = 0;
-    let mut m = MaterialMissionPilot::new(
-        BrainReset {
-            actor: p.owner,
-            episode_seed: 42,
-        },
-        Default::default(),
-    )
+    let mut m = MaterialMissionPilot::new(BrainReset {
+        actor: p.owner,
+        episode_seed: 42,
+    })
     .telemetry()
     .clone();
     m.goal = MissionGoal::Transfer;

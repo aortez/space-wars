@@ -11,9 +11,7 @@ use crate::{
     c3_ship_host::{C3ShipHost, C3ShipSeatTelemetry},
     creature_brains::LiveCreatureDriver,
 };
-use engine_common::{
-    CombatBreakSettings, MatchClimate, MaterialCombatSettings, Scenario, SpacewarsController,
-};
+use engine_common::{MatchClimate, MaterialCombatSettings, Scenario, SpacewarsController};
 use engine_core::planning::Work;
 use rayon::prelude::*;
 use scenario_spacewars::{
@@ -400,7 +398,6 @@ pub fn run_single_match(
                 actor: PlayerId::from_index(seat).unwrap(),
                 episode_seed: seed,
             },
-            CombatBreakSettings::default(),
         )
         .with_recovery_profile(recovery_profiles[seat])
         .with_hunt_clearance_handoff(

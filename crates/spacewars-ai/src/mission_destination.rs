@@ -238,7 +238,6 @@ mod tests {
                 actor: p.owner,
                 episode_seed: 42,
             },
-            Default::default(),
             policy,
         );
         bot.telemetry.target = Some(1);

@@ -103,7 +103,6 @@ fn fixture(enabled: bool) -> (MaterialMissionPilot, MissionObservationV1, Actual
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        Default::default(),
         crate::mission_policy::MissionPolicy::ValuePlanner,
     );
     bot.configure_actual_route_recovery(true);

@@ -34,16 +34,10 @@ impl MatchCase {
             severity: MaterialAsteroidSeverity::Mixed,
         });
         let brains = [0, 1].map(|seat| {
-            let mut brain = RulePilotV4::with_combat_breaks(
-                BrainReset {
-                    actor: PlayerId::from_index(seat).unwrap(),
-                    episode_seed: self.seed,
-                },
-                CombatBreakSettings {
-                    interval_seconds: 15,
-                    duration_seconds: 4,
-                },
-            );
+            let mut brain = RulePilotV4::new(BrainReset {
+                actor: PlayerId::from_index(seat).unwrap(),
+                episode_seed: self.seed,
+            });
             brain.set_terrain_recovery(self.candidate_seat == Some(seat));
             brain
         });

@@ -981,7 +981,6 @@ fn with_seats(
                         actor: PlayerId::from_index(seat).unwrap(),
                         episode_seed: seed,
                     },
-                    settings.combat_breaks,
                 )
                 .with_recovery_profile(recovery_profiles[seat])
                 .with_hunt_clearance_handoff(
@@ -2236,7 +2235,6 @@ mod tests {
                         actor: PlayerId::from_index(seat).unwrap(),
                         episode_seed: 42,
                     },
-                    settings.combat_breaks,
                 )
                 .with_recovery_profile(recovery)
                 .with_hunt_clearance_handoff(matches!(controller, RecoveryBot | LearnedFlightBot))
@@ -2553,16 +2551,10 @@ mod tests {
         let mut state = SurfaceSortieScenario::init_material_combat(7);
         state.enable_match_rules();
         let mut fighters = [0, 1].map(|seat| {
-            RulePilotV4::with_combat_breaks(
-                BrainReset {
-                    actor: PlayerId::from_index(seat).unwrap(),
-                    episode_seed: 7,
-                },
-                engine_common::CombatBreakSettings {
-                    interval_seconds: 0,
-                    duration_seconds: 4,
-                },
-            )
+            RulePilotV4::new(BrainReset {
+                actor: PlayerId::from_index(seat).unwrap(),
+                episode_seed: 7,
+            })
         });
         for _ in 0..180 * 60 {
             let mut actions = Vec::new();

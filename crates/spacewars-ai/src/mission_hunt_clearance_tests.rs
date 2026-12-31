@@ -42,10 +42,6 @@ fn fixture(enabled: bool) -> (MaterialMissionPilot, MissionObservationV1) {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        CombatBreakSettings {
-            interval_seconds: 0,
-            ..Default::default()
-        },
         MissionPolicy::ValuePlanner,
     );
     bot.configure_hunt_clearance_handoff(enabled);
@@ -161,7 +157,7 @@ fn hunt_handoff_selection_survives_reset_without_preserving_a_stale_climb() {
         actor: PlayerId::PLAYER_1,
         episode_seed: 42,
     };
-    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default());
+    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context);
     assert!(bot.telemetry.hunt_clearance_handoff.is_none());
     assert!(
         serde_json::to_value(bot.telemetry())

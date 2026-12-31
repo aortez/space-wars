@@ -19,7 +19,6 @@ fn fixture() -> (
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        Default::default(),
     )
     .telemetry()
     .clone();

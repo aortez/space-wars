@@ -122,7 +122,6 @@ fn combat_opportunities_match() {
                     "local_position":position,"local_velocity":velocity})
             });
             let direct_window = aim.as_ref().is_some_and(|a| a["direct_window"] == true);
-            let break_until = pilot.patrol.telemetry().breaks.active_until_tick;
             let active_combat = b.combat.as_ref().is_some_and(|c| c.goal == "engage ship");
             let geometry: Vec<_> = o
                 .planets
@@ -139,7 +138,7 @@ fn combat_opportunities_match() {
                 "combat_goal":pilot.patrol.telemetry().goal,"combat_active":b.combat.is_some(),
                 "laser_window_profile":pilot.patrol.telemetry().laser_window_profile,
                 "pursuit":b.pursuit,"pursuit_climb":pilot.pursuit_climb,
-                "break_until":break_until,"avoidance":b.avoidance,
+                "avoidance":b.avoidance,
                 "capture_active":pilot.capture.is_some(),"recovery_active":pilot.recovery.is_some(),
                 "controls_armed":p.controls_armed,"queries_ready":p.queries_ready,
                 "ship_available":p.ship_available,"ship_form":p.ship_form,"location":p.location,
@@ -208,7 +207,7 @@ fn combat_opportunities_match() {
                     &mut probes,
                     &json!({"tick":tick,"seat":seat,
                     "active_combat":active_combat,"goal":b.goal,"reason":b.reason,
-                    "break_until":break_until,"aim":aim,"observation":o,
+                    "aim":aim,"observation":o,
                         "steps":probe_steps,
                         "control_weapons":control.state.combat_telemetry(seat),
                     "treatment_weapons":treatment.combat_telemetry(seat),

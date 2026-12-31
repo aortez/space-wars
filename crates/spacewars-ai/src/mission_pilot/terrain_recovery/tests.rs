@@ -20,7 +20,7 @@ fn disabled_driver_preserves_each_policy_and_its_observation_cadence() {
     for policy in MissionPolicy::ALL {
         let mut original = SurfaceSortieScenario::init_material_match(42);
         let mut candidate = original.clone();
-        let mut control = MissionBot::new(policy, context(), Default::default());
+        let mut control = MissionBot::new(policy, context());
         let mut paired = control.clone().with_terrain_recovery(false);
         let evaluation = MissionEvaluator::new(2);
         for _ in 0..32 {
@@ -55,8 +55,8 @@ fn mission_losses_create_configured_tasks_without_renewing_an_existing_task() {
     for profile in MissionRecoveryProfile::ALL {
         let enabled = profile != MissionRecoveryProfile::Standard;
         let hatch = profile.supported_hatch_arrival();
-        let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default())
-            .with_recovery_profile(profile);
+        let mut bot =
+            MissionBot::new(MissionPolicy::ValuePlanner, context()).with_recovery_profile(profile);
         for generation in 1..=2 {
             // Observation fixture isolates task ownership; physical recoveries
             // and mission continuation are exercised by the retained matrix.
@@ -96,8 +96,8 @@ fn mission_losses_create_configured_tasks_without_renewing_an_existing_task() {
 fn completion_clears_native_refinement_before_step_without_touching_the_other_seat() {
     let mut state = SurfaceSortieScenario::init_material_combat(42);
     SurfaceSortieScenario::step(&mut state, &[], DT);
-    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default())
-        .with_terrain_recovery(true);
+    let mut bot =
+        MissionBot::new(MissionPolicy::ValuePlanner, context()).with_terrain_recovery(true);
     bot.recovery = Some(RecoverShipTask::new(context()));
     bot.configure_recovery_task();
     assert!(state.set_rebuild_refinement(1, true));
@@ -125,7 +125,7 @@ fn enhanced_sensor_keeps_mission_context_and_defers_the_same_landing_survey() {
     for _ in 0..17 {
         SurfaceSortieScenario::step(&mut state, &[], DT);
     }
-    let bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default());
+    let bot = MissionBot::new(MissionPolicy::ValuePlanner, context());
     let pilot = state.pilot_observation(0, None);
     let request = MissionSensorRequest {
         site: None,
@@ -157,7 +157,7 @@ fn enhanced_sensor_keeps_mission_context_and_defers_the_same_landing_survey() {
 #[should_panic(expected = "configure before the first intent")]
 fn selecting_the_profile_mid_task_is_rejected() {
     let state = SurfaceSortieScenario::init_material_combat(42);
-    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default());
+    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context());
     bot.intent(&state.mission_observation(0, None));
     bot.configure_terrain_recovery(true);
 }
@@ -165,7 +165,7 @@ fn selecting_the_profile_mid_task_is_rejected() {
 #[test]
 fn hatch_arrival_selection_preserves_mission_memory_and_survives_reset() {
     let state = SurfaceSortieScenario::init_material_combat(42);
-    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default());
+    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context());
     let o = state.mission_observation(0, None);
     let action = bot.intent(&o);
     let original = format!("{bot:?}");
@@ -188,18 +188,15 @@ fn named_profiles_preserve_the_complete_qualified_initial_controllers() {
             episode_seed: 20202,
         };
         for profile in MissionRecoveryProfile::ALL {
-            let mut explicit =
-                MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
-                    .with_terrain_recovery(profile != MissionRecoveryProfile::Standard);
+            let mut explicit = MissionBot::new(MissionPolicy::ValuePlanner, context)
+                .with_terrain_recovery(profile != MissionRecoveryProfile::Standard);
             explicit.set_hatch_supported_arrival(profile.supported_hatch_arrival());
             explicit = explicit.with_native_rebuild_refinement(profile.native_refinement());
-            let selected =
-                MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default())
-                    .with_recovery_profile(profile);
+            let selected = MissionBot::new(MissionPolicy::ValuePlanner, context)
+                .with_recovery_profile(profile);
             assert_eq!(format!("{selected:?}"), format!("{explicit:?}"));
             let standard = selected.with_recovery_profile(MissionRecoveryProfile::Standard);
-            let ordinary =
-                MissionBot::new(MissionPolicy::ValuePlanner, context, Default::default());
+            let ordinary = MissionBot::new(MissionPolicy::ValuePlanner, context);
             assert_eq!(format!("{standard:?}"), format!("{ordinary:?}"));
         }
     }
@@ -215,8 +212,8 @@ fn ordinary_offsets_profile_preserves_sensing_but_clears_physical_refinement() {
     assert_eq!(serde_json::to_value(profile).unwrap(), profile.id());
     let mut state = SurfaceSortieScenario::init_material_combat(42);
     SurfaceSortieScenario::step(&mut state, &[], DT);
-    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default())
-        .with_recovery_profile(profile);
+    let mut bot =
+        MissionBot::new(MissionPolicy::ValuePlanner, context()).with_recovery_profile(profile);
     bot.recovery = Some(RecoverShipTask::new(context()));
     bot.configure_recovery_task();
     assert!(bot.terrain_recovery_active());
@@ -240,7 +237,7 @@ fn ordinary_offsets_profile_preserves_sensing_but_clears_physical_refinement() {
 #[should_panic(expected = "configure before the first intent")]
 fn native_refinement_selection_cannot_change_after_a_decision() {
     let state = SurfaceSortieScenario::init_material_combat(42);
-    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default())
+    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context())
         .with_recovery_profile(MissionRecoveryProfile::SupportedHatchV1);
     bot.intent(&state.mission_observation(0, None));
     let _ = bot.with_native_rebuild_refinement(false);
@@ -250,7 +247,7 @@ fn native_refinement_selection_cannot_change_after_a_decision() {
 #[should_panic(expected = "configure before the first intent")]
 fn named_profile_cannot_replace_configuration_after_a_decision() {
     let state = SurfaceSortieScenario::init_material_combat(42);
-    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context(), Default::default());
+    let mut bot = MissionBot::new(MissionPolicy::ValuePlanner, context());
     bot.intent(&state.mission_observation(0, None));
     let _ = bot.with_recovery_profile(MissionRecoveryProfile::SupportedHatchV1);
 }

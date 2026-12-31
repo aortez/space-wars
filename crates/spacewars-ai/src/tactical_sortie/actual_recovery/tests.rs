@@ -56,7 +56,7 @@ fn fixture() -> (TacticalSortiePilot, TacticalSortieObservationV1) {
     });
     o.objective_work = Some(ObjectiveWorkState::Pending);
     o.landing_objective = None;
-    let mut pilot = TacticalSortiePilot::with_committed_descent(context(), Default::default());
+    let mut pilot = TacticalSortiePilot::with_committed_descent(context());
     pilot.enable_actual_route_recovery(true);
     (pilot, o)
 }

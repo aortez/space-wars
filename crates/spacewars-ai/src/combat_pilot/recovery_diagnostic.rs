@@ -70,16 +70,10 @@ impl Run {
             severity: MaterialAsteroidSeverity::Heavy,
         });
         let brains = [0, 1].map(|seat| {
-            RulePilotV4::with_combat_breaks(
-                BrainReset {
-                    actor: PlayerId::from_index(seat).unwrap(),
-                    episode_seed: SEED,
-                },
-                CombatBreakSettings {
-                    interval_seconds: 15,
-                    duration_seconds: 4,
-                },
-            )
+            RulePilotV4::new(BrainReset {
+                actor: PlayerId::from_index(seat).unwrap(),
+                episode_seed: SEED,
+            })
         });
         Self { state, brains }
     }
@@ -374,7 +368,7 @@ fn run_case(root: &Path, case: Case) {
         "first_block_tick":case.blocked_tick, "blocking_reason":case.reason,
         "fork_tick":case.fork_tick, "end_tick":end_tick,
         "continuation_ticks":CONTINUATION_TICKS, "clone_control_ticks_checked":CONTINUATION_TICKS,
-        "policy": RULE_PILOT_V4_POLICY_ID, "break_interval_seconds":15, "break_duration_seconds":4,
+        "policy": RULE_PILOT_V4_POLICY_ID,
         "asteroid_interval_seconds":1, "asteroid_severity":"heavy", "match_finish_rules":false,
         "intervention":"replace subject RecoverShipTask only, before the next decision",
         "baseline_recoveries_at_fork":baseline_recoveries,

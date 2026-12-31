@@ -87,13 +87,10 @@ fn preference_matches_native_subset_for_permutations_ties_and_angular_boundaries
                     .map(|s| s.projected.unwrap())
                     .collect();
                 p.sites.sort_by_key(|s| s.id.bearing);
-                let pilot = TacticalSortiePilot::with_committed_descent(
-                    BrainReset {
-                        actor: p.owner,
-                        episode_seed: 42,
-                    },
-                    Default::default(),
-                );
+                let pilot = TacticalSortiePilot::with_committed_descent(BrainReset {
+                    actor: p.owner,
+                    episode_seed: 42,
+                });
                 // Test-only same-subset observation, never supplied to a playing
                 // controller or used to claim that a future survey is ready.
                 let (native, _) = select_for_test(&pilot, &local, None, None, false, |_| {});
@@ -262,13 +259,10 @@ fn preference_matches_native_unequal_sites_and_physical_solar_rejections() {
                 .map(|s| s.projected.unwrap())
                 .collect();
             p.sites.sort_by_key(|s| s.id.bearing);
-            let pilot = TacticalSortiePilot::with_committed_descent(
-                BrainReset {
-                    actor: p.owner,
-                    episode_seed: 42,
-                },
-                Default::default(),
-            );
+            let pilot = TacticalSortiePilot::with_committed_descent(BrainReset {
+                actor: p.owner,
+                episode_seed: 42,
+            });
             let (native, checks) = select_for_test(&pilot, &local, None, None, false, |_| {});
             let preferred = j.report.site_preference.unwrap().preferred;
             assert_eq!(

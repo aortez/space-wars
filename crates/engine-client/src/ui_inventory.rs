@@ -167,8 +167,6 @@ pub(crate) struct UiInventoryContext {
     pub(crate) match_wildlife: bool,
     pub(crate) match_climate: String,
     pub(crate) match_start: String,
-    pub(crate) combat_break_interval: String,
-    pub(crate) combat_break_duration: String,
     pub(crate) loose_dirt: bool,
     pub(crate) dirt_mode: String,
     pub(crate) combat_mission: String,
@@ -593,8 +591,6 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.side-2",
             "launcher.settings.match.player-3",
             "launcher.settings.match.side-3",
-            "launcher.settings.match.break-interval",
-            "launcher.settings.match.break-duration",
             "launcher.settings.match.asteroid-interval",
             "launcher.settings.match.asteroid-strength",
             "launcher.settings.match.length",
@@ -620,8 +616,6 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.side-3",
             "launcher.settings.match.player-4",
             "launcher.settings.match.side-4",
-            "launcher.settings.match.break-interval",
-            "launcher.settings.match.break-duration",
             "launcher.settings.match.asteroid-interval",
             "launcher.settings.match.asteroid-strength",
             "launcher.settings.match.length",
@@ -641,8 +635,6 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.mode",
             "launcher.settings.match.player-1",
             "launcher.settings.match.player-2",
-            "launcher.settings.match.break-interval",
-            "launcher.settings.match.break-duration",
             "launcher.settings.match.asteroid-interval",
             "launcher.settings.match.asteroid-strength",
             "launcher.settings.match.length",
@@ -683,12 +675,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                     "launcher.settings.match.side-3" => context.spacewars_sides[2].as_str(),
                     "launcher.settings.match.player-4" => context.spacewars_player_4.as_str(),
                     "launcher.settings.match.side-4" => context.spacewars_sides[3].as_str(),
-                    "launcher.settings.match.break-interval" => {
-                        context.combat_break_interval.as_str()
-                    }
-                    "launcher.settings.match.break-duration" => {
-                        context.combat_break_duration.as_str()
-                    }
                     "launcher.settings.match.asteroid-interval" => {
                         context.combat_asteroid_interval.as_str()
                     }
@@ -786,16 +772,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
         "spacewars-terrain-combat" | "spacewars-terrain-duel" => {
             push_choice(
                 &mut controls,
-                "launcher.settings.combat.break-interval",
-                &context.combat_break_interval,
-            );
-            push_choice(
-                &mut controls,
-                "launcher.settings.combat.break-duration",
-                &context.combat_break_duration,
-            );
-            push_choice(
-                &mut controls,
                 "launcher.settings.combat.mission",
                 &context.combat_mission,
             );
@@ -819,8 +795,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 },
             );
             &[
-                "launcher.settings.combat.break-interval",
-                "launcher.settings.combat.break-duration",
                 "launcher.settings.combat.mission",
                 "launcher.settings.combat.asteroid-interval",
                 "launcher.settings.combat.asteroid-strength",
@@ -1170,8 +1144,6 @@ mod tests {
             launch_available: true,
             match_start: "Ships".into(),
             match_climate: "Varied".into(),
-            combat_break_interval: "15".into(),
-            combat_break_duration: "4".into(),
             combat_mission: "Dogfight".into(),
             spacewars_preset: "Small Duel".into(),
             spacewars_planets: "on".into(),
@@ -1428,7 +1400,7 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 38, "launcher.settings.match.player-2"),
+            ("spacewars", 34, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
                 12,

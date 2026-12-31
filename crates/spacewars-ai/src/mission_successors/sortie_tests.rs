@@ -247,7 +247,6 @@ fn isolated_trip_physically_reaches_its_site_captures_returns_and_records_depart
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         },
-        engine_common::CombatBreakSettings::default(),
         crate::mission_policy::MissionPolicy::JetpackPlanner,
     );
     bot.enable_pursuit_disengagement(true);

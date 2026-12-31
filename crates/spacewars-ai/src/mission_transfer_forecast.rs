@@ -590,7 +590,6 @@ pub(super) mod tests {
                 actor: PlayerId::from_index(0).unwrap(),
                 episode_seed: seed,
             },
-            Default::default(),
             MissionPolicy::ValuePlanner,
         );
         let evaluator = MissionEvaluator::new(1);

@@ -517,10 +517,7 @@ mod tests {
             native.remote = false;
             native.tick = 5;
             native.choice = Some((1, 5));
-            let mut capture = crate::tactical_capture::TacticalCapturePilot::with_planning(
-            crate::BrainReset { actor: PlayerId::PLAYER_1, episode_seed: 42 }, Default::default(),
-            scenario_spacewars::surface_sortie::landing_objective::ObjectivePlanning::JointRoundTrip
-        ).telemetry().clone();
+            let mut capture = crate::tactical_capture::TacticalCapturePilot::with_planning(crate::BrainReset { actor: PlayerId::PLAYER_1, episode_seed: 42 }, scenario_spacewars::surface_sortie::landing_objective::ObjectivePlanning::JointRoundTrip).telemetry().clone();
             capture.sortie.site = Some(native.site);
             m.capture = Some(capture);
             assert!(supports_handoff(&m, &native));

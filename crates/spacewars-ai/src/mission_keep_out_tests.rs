@@ -41,7 +41,7 @@ pub(in crate::mission_pilot) fn beside_a_tank()
         actor: p.owner,
         episode_seed: 42,
     };
-    let bot = MaterialMissionPilot::with_policy(context, Default::default(), MissionPolicy::Legacy);
+    let bot = MaterialMissionPilot::with_policy(context, MissionPolicy::Legacy);
     (bot, o, garrison)
 }
 
@@ -448,8 +448,7 @@ fn a_capture_lands_at_no_site_a_tank_will_reach() {
         actor: p.owner,
         episode_seed: 42,
     };
-    let mut bot =
-        MaterialMissionPilot::with_policy(context, Default::default(), MissionPolicy::Legacy);
+    let mut bot = MaterialMissionPilot::with_policy(context, MissionPolicy::Legacy);
     bot.telemetry.target = Some(p.planet.index);
     bot.capture = Some(bot.new_capture_task(&o));
     bot.intent(&o);

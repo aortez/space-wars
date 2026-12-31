@@ -68,7 +68,6 @@ fn base_planetary_raid_fixture() -> (MaterialMissionPilot, MissionObservationV1,
             actor: owner,
             episode_seed: 42,
         },
-        Default::default(),
         MissionPolicy::Legacy,
     );
     (bot, o, target_planet)
@@ -484,7 +483,6 @@ fn live_asymmetric_planetary_start_orbital_bot_raids_fortified_rival_with_real_f
             actor: PlayerId::PLAYER_2,
             episode_seed: 42,
         },
-        Default::default(),
         MissionPolicy::Legacy,
     );
 

@@ -407,7 +407,6 @@ fn check_moving_crossings(active: bool) {
 
 #[test]
 fn prospective_flag_plan_exits_flies_captures_and_boards_using_ordinary_actions() {
-    use engine_common::CombatBreakSettings;
     use engine_core::planning::Work;
     use scenario_spacewars::surface_sortie::{
         landing_objective::ObjectivePlanning, live_planning::LiveObjectivePlanner,
@@ -435,7 +434,6 @@ fn prospective_flag_plan_exits_flies_captures_and_boards_using_ordinary_actions(
                     actor: owner,
                     episode_seed: 42,
                 },
-                CombatBreakSettings::default(),
                 ObjectivePlanning::JetpackRoundTrip,
             );
             let mut planner = LiveObjectivePlanner::new(

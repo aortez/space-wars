@@ -1,5 +1,5 @@
 //! Controller contracts; physical contested approaches run in surface_flag_soak.
-use engine_common::{CombatBreakSettings, Scenario};
+use engine_common::Scenario;
 use scenario_spacewars::spaceling_geometry::HALF_HEIGHT;
 use scenario_spacewars::{
     PlayerId,
@@ -72,13 +72,10 @@ fn fixture() -> (TacticalCapturePilot, TacticalSortieObservationV1) {
         actual: None,
     });
     (
-        TacticalCapturePilot::new(
-            BrainReset {
-                actor: p.owner,
-                episode_seed: 42,
-            },
-            CombatBreakSettings::default(),
-        ),
+        TacticalCapturePilot::new(BrainReset {
+            actor: p.owner,
+            episode_seed: 42,
+        }),
         o,
     )
 }
@@ -350,11 +347,7 @@ fn candidate_retains_actual_touchdown_endpoint_and_rejects_incomplete_profile() 
     for site in &mut survey.sites {
         site.endpoint = Some(endpoint);
     }
-    let mut pilot = TacticalCapturePilot::with_planning(
-        context,
-        CombatBreakSettings::default(),
-        ObjectivePlanning::JointRoundTrip,
-    );
+    let mut pilot = TacticalCapturePilot::with_planning(context, ObjectivePlanning::JointRoundTrip);
     pilot.intent(&o);
     assert!(pilot.site_request().is_some());
     let p = &mut o.combat.recovery.flight.pilot;

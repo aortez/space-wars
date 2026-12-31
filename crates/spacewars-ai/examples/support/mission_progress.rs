@@ -232,13 +232,9 @@ mod tests {
             actor: PlayerId::PLAYER_1,
             episode_seed: 42,
         };
-        let mut m = MaterialMissionPilot::new(context, Default::default())
-            .telemetry()
-            .clone();
+        let mut m = MaterialMissionPilot::new(context).telemetry().clone();
         m.goal = MissionGoal::Capture;
-        let mut capture = TacticalCapturePilot::new(context, Default::default())
-            .telemetry()
-            .clone();
+        let mut capture = TacticalCapturePilot::new(context).telemetry().clone();
         let mut ground = GroundNavigationTask::new(context, GroundDestination::Flag)
             .telemetry()
             .clone();

@@ -19,7 +19,7 @@ fn waiting() -> (TacticalSortiePilot, TacticalSortieObservationV1) {
     p.ship.velocity = p.planet.velocity_at(p.ship.position);
     p.sites.clear();
     p.site_query = LandingSiteQuery::Deferred { next_tick: 115 };
-    let mut pilot = TacticalSortiePilot::with_committed_descent(context(), Default::default());
+    let mut pilot = TacticalSortiePilot::with_committed_descent(context());
     pilot.enable_bounded_acquisition(true);
     (pilot, o)
 }

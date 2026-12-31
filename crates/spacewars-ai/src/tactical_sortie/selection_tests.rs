@@ -10,10 +10,7 @@ fn fixture() -> (TacticalSortiePilot, TacticalSortieObservationV1) {
     o.combat.recovery.flight.pilot.controls_armed = true;
     o.sun = None;
     o.landing_objective = None;
-    (
-        TacticalSortiePilot::with_committed_descent(context(), CombatBreakSettings::default()),
-        o,
-    )
+    (TacticalSortiePilot::with_committed_descent(context()), o)
 }
 
 fn assess(

@@ -129,8 +129,6 @@ fn run_terrain_passes(scenario: &'static str, backend: &'static str, passes: &[&
                     }
                 }
                 assert_eq!(control_value(&state, loose), Some("Weak · Angular"));
-                let interval = "launcher.settings.combat.break-interval.next";
-                let duration = "launcher.settings.combat.break-duration.next";
                 let mission = "launcher.settings.combat.mission.next";
                 let asteroids = "launcher.settings.combat.asteroid-interval.next";
                 let strength = "launcher.settings.combat.asteroid-strength.next";
@@ -145,14 +143,6 @@ fn run_terrain_passes(scenario: &'static str, backend: &'static str, passes: &[&
                     assert_eq!(control_value(&state, mission), Some("Dogfight"));
                     state = harness.activate_guarded(mission, &state);
                     assert_eq!(control_value(&state, mission), Some("Capture"));
-                    assert_eq!(control_value(&state, interval), Some("15"));
-                    assert_eq!(control_value(&state, duration), Some("4"));
-                    for expected in ["30", "Off", "8"] {
-                        state = harness.activate_guarded(interval, &state);
-                        assert_eq!(control_value(&state, interval), Some(expected));
-                    }
-                    state = harness.activate_guarded(duration, &state);
-                    assert_eq!(control_value(&state, duration), Some("6"));
                 } else {
                     assert_eq!(control_value(&state, asteroids), Some("3"));
                     assert_eq!(control_value(&state, strength), Some("Heavy"));
@@ -164,15 +154,8 @@ fn run_terrain_passes(scenario: &'static str, backend: &'static str, passes: &[&
                     assert_eq!(control_value(&state, mission), Some("Capture"));
                     state = harness.activate_guarded(mission, &state);
                     assert_eq!(control_value(&state, mission), Some("Dogfight"));
-                    assert_eq!(control_value(&state, interval), Some("8"));
-                    assert_eq!(control_value(&state, duration), Some("6"));
-                    state = harness.activate_guarded(
-                        "launcher.settings.combat.break-interval.previous",
-                        &state,
-                    );
-                    assert_eq!(control_value(&state, interval), Some("Off"));
                 }
-                harness.capture_screenshot(&format!("{scenario}-{renderer}-break-settings.png"));
+                harness.capture_screenshot(&format!("{scenario}-{renderer}-combat-settings.png"));
             }
             if scenario.starts_with("spacewars-terrain-travel")
                 || scenario.starts_with("spacewars-terrain-arena")

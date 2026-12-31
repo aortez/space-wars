@@ -2292,12 +2292,12 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             ("settings-1v1", 2, "1v1", 0),
             ("settings-3p-ffa", 3, "3P FFA", 6),
             ("settings-2v2-top", 4, "2v2 Teams", 0),
-            ("settings-2v2-wind", 4, "2v2 Teams", 18),
-            ("settings-2v2-storms", 4, "2v2 Teams", 19),
-            ("settings-2v2-start", 4, "2v2 Teams", 20),
-            ("settings-2v2-plants", 4, "2v2 Teams", 21),
-            ("settings-2v2-wildlife", 4, "2v2 Teams", 22),
-            ("settings-2v2-bottom", 4, "2v2 Teams", 23),
+            ("settings-2v2-wind", 4, "2v2 Teams", 16),
+            ("settings-2v2-storms", 4, "2v2 Teams", 17),
+            ("settings-2v2-start", 4, "2v2 Teams", 18),
+            ("settings-2v2-plants", 4, "2v2 Teams", 19),
+            ("settings-2v2-wildlife", 4, "2v2 Teams", 20),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 21),
         ] {
             reset_panels(&ui);
             ui.set_launcher_visible(true);
