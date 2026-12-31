@@ -330,9 +330,9 @@ impl FoundryLauncher {
     /// an infinite rebuild loop):
     ///
     /// - `Rusher`: skips homeworld defenses to maximize launch speed.
-    /// - `Balanced`: reacts once a rival reaches orbit—forging `FoundryCanopy`
-    ///   first (instant overhead blast shield over the hearth) and bolting
-    ///   `DefenseTurret` second underneath it before launch staging begins.
+    /// - `Balanced`: reacts once a rival reaches orbit—bolting an anti-air
+    ///   `DefenseTurret` first to contest incoming raids immediately, then
+    ///   forging overhead `FoundryCanopy` cover before launch staging begins.
     /// - `Fortifier`: proactively bolts an early `DefenseTurret` right after
     ///   anchoring sills & claiming bedrock (before `FrontPier`), then adds
     ///   reactive `FoundryCanopy` cover if a rival reaches orbit pre-staging.
@@ -405,19 +405,10 @@ impl FoundryLauncher {
                 FoundryRecipe::DefenseTurret,
             ));
         }
-        // Reactive defense once a rival is already in orbit: forge overhead
-        // `FoundryCanopy` first (instant bolted blast shield with no carry
-        // trip so the hearth survives the opening salvo), then bolt
-        // `DefenseTurret` underneath its cover.
-        if obs.rival_in_orbit && obs.canopy.is_none() && heavy.canopy_casts < MAX_AUTO_DEFENSE_CASTS
-        {
-            return Some(Self::foundry_stage_for(
-                state,
-                player,
-                foundry,
-                FoundryRecipe::FoundryCanopy,
-            ));
-        }
+        // Reactive defense once a rival is already in orbit: bolt anti-air
+        // `DefenseTurret` first so the pad can contest incoming orbital cannon
+        // salvos immediately (~16 s), then forge overhead `FoundryCanopy`
+        // blast armor over the hearth under its flak umbrella.
         if obs.rival_in_orbit && obs.turret.is_none() && heavy.turret_casts < MAX_AUTO_DEFENSE_CASTS
         {
             return Some(Self::foundry_stage_for(
@@ -425,6 +416,15 @@ impl FoundryLauncher {
                 player,
                 foundry,
                 FoundryRecipe::DefenseTurret,
+            ));
+        }
+        if obs.rival_in_orbit && obs.canopy.is_none() && heavy.canopy_casts < MAX_AUTO_DEFENSE_CASTS
+        {
+            return Some(Self::foundry_stage_for(
+                state,
+                player,
+                foundry,
+                FoundryRecipe::FoundryCanopy,
             ));
         }
         None
@@ -666,10 +666,13 @@ impl FoundryLauncher {
                 FoundryStage::SalvageWreck(_)
                 | FoundryStage::MineOreFor(_)
                 | FoundryStage::FeedFoundryFor(_)
-                | FoundryStage::Smelt(_)
-                | FoundryStage::PlaceTurret => {
+                | FoundryStage::Smelt(_) => {
                     !foundry.anchored || obs.sills[0].is_none() || obs.sills[1].is_none()
                 }
+                // Never abandon bolting an already-cast `DefenseTurret` if an
+                // orbital strike unbolts the foundry or sills mid-deployment;
+                // arming anti-air flak first protects subsequent pad repairs.
+                FoundryStage::PlaceTurret => false,
                 FoundryStage::AirliftCore | FoundryStage::MountCore => {
                     !foundry.anchored
                         || obs.sills[0].is_none()
@@ -1206,6 +1209,66 @@ impl FoundryLauncher {
                         SurfaceSortieAction {
                             horizontal: if climbing { 0.0 } else { -0.58 },
                             primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                // When mining ore for a proactive `DefenseTurret` (skies still
+                // clear, before `rival_in_orbit` activates apron preservation),
+                // stop at the anchored foundry hearth to dial `DefenseTurret`
+                // first so `nearest_surface_ore_cell_for` keeps the bedrock
+                // apron around `turret_target_x` intact instead of cratering it.
+                if state.combat_enabled()
+                    && !obs.rival_in_orbit
+                    && recipe == FoundryRecipe::DefenseTurret
+                    && foundry.active_recipe != Some(recipe)
+                    && self.stage_ticks < 600
+                {
+                    let stand_x = if shifted_foundry {
+                        fx + 1.45
+                    } else {
+                        SMELT_STAND_X
+                    };
+                    let in_reach = (on_left_sill || on_foundry)
+                        && suit.grounded()
+                        && suit.motion.position.distance_to(foundry.position)
+                            <= super::super::foundry::FOUNDRY_REACH_RANGE - 0.15;
+                    if in_reach {
+                        if suit.relative_speed.abs() > 0.14 {
+                            return Some(neutral());
+                        }
+                        let cycle = self.cycle_cooldown == 0;
+                        if cycle {
+                            self.cycle_cooldown = 4;
+                        }
+                        return Some(pack_action(
+                            SurfaceSortieAction::default(),
+                            false,
+                            SurfaceMiningAction {
+                                aim: Vec2::ZERO,
+                                held: false,
+                                cycle,
+                            },
+                        ));
+                    }
+                    let err = stand_x - here.x;
+                    let in_vent = !on_left_sill
+                        && here.x > -0.35
+                        && here.x < 0.40
+                        && here.y < SILL_TOP + half_h + 0.28;
+                    let gap_hop = !on_left_sill
+                        && !on_foundry
+                        && here.x < -4.25
+                        && here.x > fx - FOUNDRY_HALF.x - 0.55
+                        && here.y < SILL_TOP + half_h + 0.28;
+                    let brake = !suit.grounded() && vy < -2.2;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: (err * 2.0).clamp(-0.55, 0.55),
+                            primary_held: self
+                                .jump_if(in_vent || gap_hop || brake, suit.grounded()),
                             ..Default::default()
                         },
                         false,
@@ -2066,8 +2129,17 @@ impl FoundryLauncher {
                         } else {
                             let tx = target_x - 0.56;
                             let from_right_of_foundry = here.x > f_right - 0.20;
+                            // Stepping leftward off the foundry hearth onto
+                            // lower bedrock needs no tall upward `over_ledge`
+                            // climb; `Carry::default()` launches at 70% charge
+                            // instead of stalling at 99% under incoming raid fire.
+                            let carry = if state.combat_enabled() && !from_right_of_foundry {
+                                Carry::default()
+                            } else {
+                                Carry::over_ledge((here.x - tx).max(0.65))
+                            };
                             CarryHop {
-                                carry: Carry::over_ledge((here.x - tx).max(0.65)),
+                                carry,
                                 target_x: tx,
                                 base_y: rock_y + half_h,
                                 lip_x: (f_left - 0.10).min(-6.45),
@@ -2986,8 +3058,8 @@ impl FoundryLauncher {
                 // clears the intact rim height, then arc onto a nearby upper
                 // bench well clear of FOUNDRY's left steel wall.
                 let base_y = gy + half_h;
-                let lip_boost = if state.combat_enabled() && base_y - here.y > 1.2 {
-                    0.45
+                let lip_boost = if state.combat_enabled() && (deep_retry || base_y - here.y > 1.2) {
+                    if self.stage_ticks > 900 { 0.15 } else { 0.35 }
                 } else {
                     0.88
                 };
@@ -3095,6 +3167,13 @@ impl FoundryLauncher {
         // While airborne carrying a 75 kg boulder IN FRONT of a right-facing
         // hand (`facing > 0`), cap rightward air speed so inertial lag never
         // stretches the boulder behind the pilot past `grip::SLIP` (0.76 m).
+        let suit_right = Vec2::new(suit.up.y, -suit.up.x);
+        let frame_walk = if state.combat_enabled() {
+            (goal_vel - pack.reference_velocity).dot(suit_right)
+                / engine_rapier::spaceling::jetpack::AIR_SPEED
+        } else {
+            0.0
+        };
         let facing = state.pilots.get(player).map_or(1.0, |p| p.facing);
         let walk = if !launched
             && !on_foundry
@@ -3107,13 +3186,13 @@ impl FoundryLauncher {
             } else {
                 (-suit.relative_speed * 0.9).clamp(-0.30, 0.30)
             }
-        } else if launched && !suit.grounded() && facing > 0.0 && ctrl.walk > 0.0 {
+        } else if launched && !suit.grounded() && facing > 0.0 && ctrl.walk > frame_walk {
             let cap = if boulder_loc.x < here.x + 0.15 {
                 0.15
             } else {
                 0.42
             };
-            ctrl.walk.min(cap)
+            ctrl.walk.min((frame_walk + cap).clamp(-1.0, 1.0))
         } else {
             ctrl.walk
         };

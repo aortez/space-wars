@@ -15,8 +15,10 @@
 //!    (staggered by `SHELL_LASER_CLEARANCE_TICKS` so the ship's own beam never
 //!    intercepts its freshly fired shell) until the `140 HP` canopy shatters.
 //! 3. **Crater and unbolt the hearth (`RaidTargetKind::Foundry`):** Drops
-//!    cannon shells and laser fire onto the exposed Field Foundry hearth to
-//!    crater bedrock beneath it and stall the rival's rocket program.
+//!    cannon shells onto the exposed Field Foundry hearth to crater bedrock
+//!    beneath it and stall the rival's rocket program (holding ship lasers,
+//!    which deal zero damage to the hearth or planetary rock, so capacitor
+//!    energy stays reserved for cannon reloads).
 //!
 //! Honest break-off rules: the raid ends cleanly once the site is crippled,
 //! once the rival reaches orbit, if anti-air turret fire strips `>= 35%` of
@@ -67,6 +69,11 @@ const CANNON_GATE: f32 = 0.09;
 /// Hold ship laser fire briefly after firing a cannon round so the ship's own
 /// laser beam never shoots down its freshly launched shell.
 const SHELL_LASER_CLEARANCE_TICKS: u64 = 12;
+/// Hysteresis band on weapon capacitor energy during surface raids so laser
+/// fire against `Turret` / `Canopy` armor never starves `25%` cannon reloads
+/// or drains the capacitor empty before an orbital ambush.
+const RAID_LASER_ENERGY_PAUSE: f32 = 30.0;
+const RAID_LASER_ENERGY_RESUME: f32 = 45.0;
 /// Tangential thruster jink window right after firing a cannon shot against an
 /// armed `DefenseTurret`, throwing off the turret's constant-velocity lead.
 const JINK_TICKS: u64 = 24;
@@ -175,6 +182,8 @@ pub struct OrbitalRaid {
     pub cannon_shots: u32,
     pub jink_side: f32,
     pub hull: f32,
+    #[serde(skip)]
+    pub(crate) laser_conserving: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -435,6 +444,7 @@ impl MaterialMissionPilot {
                     cannon_shots: 0,
                     jink_side: 1.0,
                     hull: p.ship_health,
+                    laser_conserving: false,
                 };
                 self.telemetry.raid = Some(raid);
                 self.planet_event(p.tick, Some(site.planet), "raid_started", None);
@@ -658,14 +668,29 @@ impl MaterialMissionPilot {
             let cannon_err = shortest_heading_error(cannon_aim.rotate_radians(-p.ship.angle));
             let laser_err = shortest_heading_error(to_target.rotate_radians(-p.ship.angle));
 
+            if let Some(supply) = c.supply {
+                if supply.energy_percent < RAID_LASER_ENERGY_PAUSE {
+                    raid.laser_conserving = true;
+                } else if supply.energy_percent >= RAID_LASER_ENERGY_RESUME {
+                    raid.laser_conserving = false;
+                }
+            } else {
+                raid.laser_conserving = false;
+            }
             let cannon = c.cannon_ready
                 && aim.visible
                 && cannon_err.abs() < CANNON_GATE
                 && dist <= CANNON_RANGE;
             let laser_clear = raid.last_cannon_tick == 0
                 || p.tick.saturating_sub(raid.last_cannon_tick) >= SHELL_LASER_CLEARANCE_TICKS;
+            // Ship lasers deal zero damage to `FieldFoundry` or planetary rock;
+            // keep the beam off against an exposed hearth and pause bursts
+            // against `Turret` / `Canopy` below `RAID_LASER_ENERGY_PAUSE` so
+            // `25%` cannon reloads never starve.
             let laser = !cannon
                 && laser_clear
+                && aim.kind != RaidTargetKind::Foundry
+                && !raid.laser_conserving
                 && c.laser_available
                 && aim.visible
                 && laser_err.abs() < LASER_GATE

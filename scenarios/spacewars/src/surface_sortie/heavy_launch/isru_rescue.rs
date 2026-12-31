@@ -1976,7 +1976,8 @@ impl IsruRescueLauncher {
             -1.20
         };
         let surface_y = |x: f32| -(x * x) / (2.0 * surface_radius);
-        let (target_pilot_x, target_y, to_deck, ctrl, launched) = if !is_foundry {
+        let suit_right = Vec2::new(suit.up.y, -suit.up.x);
+        let (target_pilot_x, target_y, to_deck, ctrl, launched, frame_walk) = if !is_foundry {
             let distant_tank = target_load_x > -1.2 && here.x < -6.20;
             let (tx, ty, approach_side) = if distant_tank {
                 (-5.25, half_h - 0.15, -0.60)
@@ -2033,7 +2034,20 @@ impl IsruRescueLauncher {
                 },
                 STEP.as_secs_f32(),
             );
-            (tx, ty, !distant_tank, ctrl, hop.carry.launched())
+            let frame_walk = if state.combat_enabled() {
+                (goal_vel - pack.reference_velocity).dot(suit_right)
+                    / engine_rapier::spaceling::jetpack::AIR_SPEED
+            } else {
+                0.0
+            };
+            (
+                tx,
+                ty,
+                !distant_tank,
+                ctrl,
+                hop.carry.launched(),
+                frame_walk,
+            )
         } else {
             // Plan the multi-hop Carry destination ONCE while grounded so crossing
             // a staging threshold in mid-air never teleports the goal mid-flight.
@@ -2270,25 +2284,34 @@ impl IsruRescueLauncher {
                 },
                 STEP.as_secs_f32(),
             );
+            let frame_walk = if state.combat_enabled() {
+                (goal_vel - pack.reference_velocity).dot(suit_right)
+                    / engine_rapier::spaceling::jetpack::AIR_SPEED
+            } else {
+                0.0
+            };
             (
                 hop.target_x,
                 target_y,
                 hop.to_deck,
                 ctrl,
                 hop.carry.launched(),
+                frame_walk,
             )
         };
         let _ = (target_pilot_x, target_y, to_deck);
         // If a tilted or wedged load keeps `suit.relative_speed > 0.25` while
-        // fully charged and grounded off-deck, Carry's steady check never
-        // launches; release briefly so the load settles and can be regripped
-        // cleanly.
+        // fully charged and grounded off-deck—or bridges the pilot airborne
+        // inside a gap (e.g. between FOUNDRY and LEFT_SILL) before Carry ever
+        // launches—release briefly so the load settles and can be regripped
+        // cleanly from solid footing.
+        let wedged_pre_launch =
+            (suit.grounded() && suit.energy >= 0.99 && suit.relative_speed.abs() > 0.25)
+                || (state.combat_enabled() && !suit.grounded());
         if is_foundry
-            && suit.grounded()
             && !on_gantry
             && !launched
-            && suit.energy >= 0.99
-            && suit.relative_speed.abs() > 0.25
+            && wedged_pre_launch
             && self.stage_ticks >= 360
             && self.stage_ticks % 90 == 0
             && self.grip_cooldown == 0
@@ -2318,14 +2341,14 @@ impl IsruRescueLauncher {
             && launched
             && !suit.grounded()
             && facing > 0.0
-            && ctrl.walk > 0.0
+            && ctrl.walk > frame_walk
         {
             let cap = if load_loc.x < here.x + 0.15 {
                 0.15
             } else {
                 0.42
             };
-            ctrl.walk.min(cap)
+            ctrl.walk.min((frame_walk + cap).clamp(-1.0, 1.0))
         } else {
             ctrl.walk
         };

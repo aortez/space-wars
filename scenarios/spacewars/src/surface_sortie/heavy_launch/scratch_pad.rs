@@ -889,6 +889,13 @@ impl ScratchPadLauncher {
                 },
                 STEP.as_secs_f32(),
             );
+            let suit_right = Vec2::new(suit.up.y, -suit.up.x);
+            let frame_walk = if state.combat_enabled() {
+                (goal_vel - pack.reference_velocity).dot(suit_right)
+                    / engine_rapier::spaceling::jetpack::AIR_SPEED
+            } else {
+                0.0
+            };
             let launched = carry.launched();
             let facing = state.pilots[self.player].facing;
             let windy = state.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
@@ -909,9 +916,9 @@ impl ScratchPadLauncher {
                 && launched
                 && !suit.grounded()
                 && facing > 0.0
-                && ctrl.walk > 0.0
+                && ctrl.walk > frame_walk
             {
-                ctrl.walk.min(0.15)
+                ctrl.walk.min((frame_walk + 0.15).clamp(-1.0, 1.0))
             } else {
                 ctrl.walk
             };

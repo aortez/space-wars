@@ -4080,11 +4080,12 @@ fn planetary_doctrines_control_proactive_reactive_and_turret_first_fortification
     assert!(
         matches!(
             balanced.stage(),
-            FoundryStage::MineOreFor(FoundryRecipe::FoundryCanopy)
-                | FoundryStage::FeedFoundryFor(FoundryRecipe::FoundryCanopy)
-                | FoundryStage::Smelt(FoundryRecipe::FoundryCanopy)
+            FoundryStage::MineOreFor(FoundryRecipe::DefenseTurret)
+                | FoundryStage::FeedFoundryFor(FoundryRecipe::DefenseTurret)
+                | FoundryStage::Smelt(FoundryRecipe::DefenseTurret)
+                | FoundryStage::PlaceTurret
         ),
-        "Balanced must reactively shield the hearth with FoundryCanopy first when rival is already in orbit: stage={:?}",
+        "Balanced must reactively arm DefenseTurret first when rival is already in orbit: stage={:?}",
         balanced.stage()
     );
 
