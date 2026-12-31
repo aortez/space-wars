@@ -402,8 +402,44 @@ pub fn expected_legs_per_visit(
             }
         }
         CreatureTask::NesSmbGym => {
-            // T0 mixes 1-screen (1 zone) + 4-screen (~2.2 zones), T1 ~2.2 zones, T2 ~2.0 zones.
-            2.0
+            let pattern_legs = |p: engine_common::NesSmbGymCoursePattern| match p {
+                // T0: 100% 1-waypoint sprint basics rooms (1 leg per visit).
+                engine_common::NesSmbGymCoursePattern::GymBasics => 1.0,
+                // T1: balanced across 1-WP pit + 2-WP switchback + two 3-WP arenas (mean 2.25).
+                engine_common::NesSmbGymCoursePattern::GymRooms => 2.25,
+                // T2: 4-screen scrolling run to flagpole (~2.2 checkpoints).
+                engine_common::NesSmbGymCoursePattern::GymScroll => 2.2,
+                // T3: 4 combo motifs (~2.2 checkpoints / 2-WP overhang).
+                engine_common::NesSmbGymCoursePattern::GymCombos => 2.2,
+                // T4: 3–4 screen perturbed real-stage slices (~2.0 checkpoints).
+                engine_common::NesSmbGymCoursePattern::GymRealSlices => 2.0,
+            };
+            if !auto_curriculum {
+                let gym_patterns: Vec<engine_common::NesSmbGymCoursePattern> = case_mix
+                    .iter()
+                    .filter_map(|p| match p {
+                        CoursePattern::NesSmbGym(g) => Some(*g),
+                        _ => None,
+                    })
+                    .collect();
+                if !gym_patterns.is_empty() {
+                    let count = gym_patterns.len() as f64;
+                    let sum: f64 = gym_patterns.into_iter().map(pattern_legs).sum();
+                    return sum / count;
+                }
+            }
+            let active_tier = tier.unwrap_or_else(|| {
+                case_mix
+                    .first()
+                    .and_then(|p| match p {
+                        CoursePattern::NesSmbGym(g) => Some(g.tier()),
+                        _ => None,
+                    })
+                    .unwrap_or(0)
+            });
+            let p = engine_common::NesSmbGymCoursePattern::from_tier(active_tier)
+                .unwrap_or(engine_common::NesSmbGymCoursePattern::GymRealSlices);
+            pattern_legs(p)
         }
         CreatureTask::NesContra => {
             const LEGS_PER_STAGE: f64 = 7.0;

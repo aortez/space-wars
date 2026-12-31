@@ -4066,7 +4066,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::SpacewarsShip => "Flight (T0)",
             CreatureTask::NesFalling => "Falling 30s (T0)",
             CreatureTask::NesSmb => "SMB 1-1 (T0)",
-            CreatureTask::NesSmbGym => "SMB Gym Rooms (T0)",
+            CreatureTask::NesSmbGym => "SMB Gym Basics (T0)",
             CreatureTask::NesContra => "Jungle (T0)",
             CreatureTask::NesSmb2 => "SMB2 1-1 (T0)",
             CreatureTask::NesBubbleBobble => "Round 1 (T0)",
@@ -4506,7 +4506,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                 if new == auto_index {
                     config.auto_curriculum = true;
                     config.case_mix =
-                        vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymRooms)];
+                        vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)];
                 } else {
                     config.auto_curriculum = false;
                     config.case_mix = if new == 0 {

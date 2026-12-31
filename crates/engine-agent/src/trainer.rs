@@ -258,18 +258,18 @@ impl TrainerConfig {
         }
     }
 
-    /// Preset starting a procedural 4-tier SMB1 Gym curriculum run at Tier 0
-    /// (`GymRooms`: 100% 1-screen mirrored bidirectional rooms including pit,
-    /// pipe, 2-waypoint switchback, and 3-waypoint platform arena), advancing
-    /// through `GymScroll` (T1), `GymCombos` (T2), and `GymRealSlices` (T3)
-    /// inside the authentic NTSC SMB1 engine with identical sensors and controls
-    /// to unmodified `nes-smb`.
+    /// Preset starting a procedural 5-tier SMB1 Gym curriculum run at Tier 0
+    /// (`GymBasics`: 100% 1-screen mirrored bidirectional 1-waypoint sprint
+    /// rooms with narrow/wide pits and standard/`h=5` pipes), advancing through
+    /// `GymRooms` (T1), `GymScroll` (T2), `GymCombos` (T3), and `GymRealSlices`
+    /// (T4) inside the authentic NTSC SMB1 engine with identical sensors and
+    /// controls to unmodified `nes-smb`.
     pub fn nes_smb_gym(rom_path: Option<PathBuf>) -> Self {
         Self {
             task: CreatureTask::NesSmbGym,
             population: 100,
             islands: 4,
-            case_mix: vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymRooms)],
+            case_mix: vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics)],
             cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
@@ -947,8 +947,10 @@ fn meets_curriculum_grad_threshold(
 }
 
 /// Enforces per-category skill coverage during `NesSmbGym` graduation exams so
-/// an aggregate 75% score cannot graduate while failing every switchback (T0),
-/// underground corridor (T1), moving-lift stage (T1), or combo variant.
+/// an aggregate 75% score cannot graduate while failing any sprint-basic room
+/// (T0: narrow pit, wide sprint pit, pipe, tall `h=5` pipe), precision room
+/// (T1: low-ceiling pit, switchback, Zig-Zag, Dual-Wing), or combo variant
+/// (T3: underground `$1F` pipe, staircases, islands + lift, tight combos, overhang).
 /// Requires at least one full paired clear (both mirrored sides/phases `Exited`)
 /// in every obstacle category present in the exam; returns `true` for other tasks.
 pub(crate) fn graduation_exam_categories_met(task: CreatureTask, visits: &[Visit]) -> bool {

@@ -1102,7 +1102,7 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   through NES controller inputs, disallows warp-pipe skips, and progresses
   through 1-1, 1-2, 1-3, 1-4, the continuous World 1 gauntlet, underwater
   swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and all 32 levels.
-- **`nes-smb-gym`** is a separate 4-tier procedural SMB1 training mode that
+- **`nes-smb-gym`** is a separate 5-tier procedural SMB1 training mode that
   runs inside the same verified NTSC *Super Mario Bros.* engine (preserving
   authentic NES physics, controls, enemy AI, collision, and PPU rendering) and
   binds the exact same `creature_polar_v2` / `creature_controls_v1` genome
@@ -1112,34 +1112,41 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   `CartridgeImage::with_prg_edit` inside scratch spans (`$A1AF..$A68D` and
   `$9D70..$9F00`), keeping original `0x25` intact so underground `$1F` exit
   pipes still jump into the real flagpole room:
-  - **T0 (`smb-gym-rooms`)**: 100% 1-screen mirrored bidirectional rooms (exact
-    interior-layout L↔R mirror via `entrance_right` so constant-right play
-    scores zero worse-side exits and moving left has an immediate fitness
-    gradient from Gen 1), balanced across four room archetypes with dynamic sequential
-    multi-waypoint goals (`goal` sensor + `ClockExit` beacon flip live upon
-    each capture, matching Clock Duck's target-switching platform rooms):
-    bidirectional pit, bidirectional pipe vault, 2-waypoint switchback climb,
-    and 3-waypoint unbreakable-platform arena (Zig-Zag Tower and Dual-Wing
-    Bridge + Drop variants forcing repeated reversals, climbs, and drops).
-  - **T1 (`smb-gym-scroll`)**: 4-screen randomized scrolling obstacle runs
-    (pipes, pits, Goombas, Koopas, and 2-Goomba squads at irregular 6–10 tile
-    spacing) ending at a flagpole, with T0 bidirectional rooms automatically
-    retained in review.
-  - **T2 (`smb-gym-combos`)**: balanced across low brick ceilings + real
+  - **T0 (`smb-gym-basics`)**: 100% 1-screen mirrored bidirectional 1-waypoint
+    rooms (exact interior-layout L↔R mirror via `entrance_right` so
+    constant-right play scores zero worse-side exits), focused cleanly on
+    decisive bidirectional movement, jump timing, and mandatory `Run/B`
+    sprinting (no low ceilings or multi-waypoint switchbacks): narrow–medium
+    pits (`2–4` tiles), wide 7-tile sprint pits (strictly impossible walking),
+    standard pipe vaults (`h = 2–4`), and tall `h = 5` sprint pipes (`80 px`
+    tall, strictly impossible at walking jump height `71 px`).
+  - **T1 (`smb-gym-rooms`)**: 100% 1-screen mirrored bidirectional rooms for
+    precision jumping, reversals, and dynamic sequential multi-waypoint goals
+    (`goal` sensor + `ClockExit` beacon flip live upon each capture, guided by
+    a gravity-aware 15×13 BFS geodesic progress field so backing out around
+    overhangs and dividers improves progress smoothly): low-ceiling pit
+    clearance, 2-waypoint switchback climb, 3-waypoint Zig-Zag Tower, and
+    3-waypoint Dual-Wing Bridge + Drop, with T0 sprint rooms retained in review
+    so `Run/B` stays intact.
+  - **T2 (`smb-gym-scroll`)**: 4-screen randomized scrolling obstacle runs
+    (pipes `h = 2–5`, pits `w = 2–6`, Goombas, Koopas, and 2-Goomba squads at
+    irregular 6–10 tile spacing) ending at a flagpole.
+  - **T3 (`smb-gym-combos`)**: balanced across low brick ceilings + real
     underground `$1F` sideways exit pipes, staircases over pits, elevated
     islands + horizontal patrol lifts (`0x28`), and tight obstacle combos /
     2-waypoint overhang switchbacks (~20% Big Mario starts).
-  - **T3 (`smb-gym-real`)**: perturbed 3–4 screen slices drawn from all 19
+  - **T4 (`smb-gym-real`)**: perturbed 3–4 screen slices drawn from all 19
     unique dry non-maze Worlds 2–8 SMB1 stages (`2-1..8-3`, holding out World 1
     `1-1..1-4` for genuinely unseen zero-shot transfer, excluding water
     `2-2`/`7-2` and maze loops `4-4`/`7-4`/`8-4`, and skipping windows whose
     post-spawn opening starts with an impassable 5+ tile sheer wall), mixing
     ~70% sampled standable 2D waypoint targets with ~30% authentic stage endings.
   Graduation exams require both the overall 75% worse-side exit threshold and at
-  least one full paired clear in every major obstacle category (`T0`: pit, pipe,
-  2-waypoint switchback, 3-waypoint platform arena; `T2`: underground `$1F`
-  pipe, staircases, islands + lift, tight combos, 2-waypoint overhang
-  switchback). Both `nes-smb` and `nes-smb-gym` report jump-efficiency and
+  least one full paired clear in every major obstacle category (`T0`: narrow
+  pit, wide sprint pit, pipe vault, tall `h = 5` sprint pipe; `T1`: low-ceiling
+  pit, 2-waypoint switchback, 3-waypoint Zig-Zag arena, 3-waypoint Dual-Wing
+  arena; `T3`: underground `$1F` pipe, staircases, islands + lift, tight combos,
+  2-waypoint overhang switchback). Both `nes-smb` and `nes-smb-gym` report jump-efficiency and
   left-movement metrics (`jumps_per_visit`, `jumps_per_clear`,
   `left_move_fraction`) without penalizing the fitness score, and
   `engine-agent analyze` automatically appends a held-out zero-shot transfer
