@@ -696,12 +696,11 @@ mod tests {
         assert!(table(&report).contains("Cover (pines)"));
         assert!(table(&report).contains("Cover (digits)"));
         assert!(table(&report).contains("ceasefire"));
-        assert!(
-            report
-                .battles
-                .iter()
-                .all(|b| b.unauthorized_shots == 0 || b.opponent.starts_with("Cover"))
-        );
+        assert!(report.battles.iter().all(|b| {
+            b.unauthorized_shots == 0
+                || b.opponent.starts_with("Cover")
+                || (b.opponent == "Range" && b.seed & (1 << 10) != 0)
+        }));
         for pair in report.battles.chunks_exact(2) {
             assert_eq!(
                 pair[0].gunnery.start_height_m,

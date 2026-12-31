@@ -269,6 +269,93 @@ impl PartialOrd for Fitness {
     }
 }
 
+/// Context-aware strict total ordering over [`Fitness`] used during selection,
+/// robust validation, stagnation tracking, and Rank-NES updates.
+///
+/// With `review_needed == 0` (non-curriculum runs or Tier 0 with no review
+/// slots), this reduces identically to [`Fitness::cmp`].
+///
+/// On curriculum tiers with earlier-tier review slots (`review_needed > 0`),
+/// once a genome meets the primary graduation bar (`worse.exits >= primary_needed`),
+/// it enters a graduation-aligned band:
+/// - Band `0` (`worse.exits < primary_needed`): plain [`Fitness::cmp`], so
+///   easier review exits never interfere with learning the active primary tier.
+/// - Band `1` (`worse.exits >= primary_needed`, review worse exits `< review_needed`):
+///   ranks by earlier-tier review recovery ahead of extra primary clears above
+///   `primary_needed`, so a genome that already clears the primary bar can
+///   recover forgotten review drills instead of losing to a pure-primary overfitter.
+/// - Band `2` (`worse.exits >= primary_needed`, review worse exits `>= review_needed`):
+///   strictly outranks Band `1` (so a graduating `4/5 + 1/1` genome always beats
+///   a stuck `5/5 + 0/1` genome) and resumes plain [`Fitness::cmp`] within Band `2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FitnessOrder {
+    primary_needed: u32,
+    review_needed: u32,
+}
+
+impl FitnessOrder {
+    /// Default lexicographic ordering matching [`Fitness::cmp`].
+    pub const fn plain() -> Self {
+        Self {
+            primary_needed: 0,
+            review_needed: 0,
+        }
+    }
+
+    /// Graduation-aligned ordering for curriculum tiers with review slots.
+    pub const fn curriculum(primary_needed: u32, review_needed: u32) -> Self {
+        Self {
+            primary_needed,
+            review_needed,
+        }
+    }
+
+    pub fn cmp(self, a: &Fitness, b: &Fitness) -> Ordering {
+        if self.review_needed == 0 {
+            return a.cmp(b);
+        }
+        self.key(a).cmp(&self.key(b))
+    }
+
+    pub fn gt(self, a: &Fitness, b: &Fitness) -> bool {
+        self.cmp(a, b) == Ordering::Greater
+    }
+
+    pub fn le(self, a: &Fitness, b: &Fitness) -> bool {
+        self.cmp(a, b) != Ordering::Greater
+    }
+
+    fn key(
+        self,
+        f: &Fitness,
+    ) -> (
+        u8,
+        Option<(u32, u32, [u32; 3], [u32; 3], u32, u32)>,
+        Fitness,
+    ) {
+        if f.worse.exits < self.primary_needed {
+            return (0, None, *f);
+        }
+        if f.review
+            .is_some_and(|r| r.worse.exits >= self.review_needed)
+        {
+            (2, None, *f)
+        } else {
+            let review_progress = f.review.map(|r| {
+                (
+                    r.worse.exits,
+                    r.better.exits,
+                    r.worse.sub_milestones(),
+                    r.better.sub_milestones(),
+                    r.worse.progress,
+                    r.better.progress,
+                )
+            });
+            (1, review_progress, *f)
+        }
+    }
+}
+
 /// Totals each door's visits. Each pair is one course, left door first.
 pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
     let [left, right] = pairs

@@ -239,7 +239,10 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
                     })
                     .collect();
                 assert_eq!(check.samples, samples);
-                assert_eq!(check.fitness, selection::median(&samples));
+                assert_eq!(
+                    check.fitness,
+                    selection::median(&samples, FitnessOrder::plain())
+                );
                 let beat = held
                     .as_ref()
                     .is_none_or(|held| check.fitness > held.fitness);
@@ -271,7 +274,7 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
 fn adaptive_portfolio_scales_mutation_only_when_enabled() {
     let mut phase = selection::PhaseTracker::default();
     for _ in 0..10 {
-        phase.update(None);
+        phase.update(None, FitnessOrder::plain());
     }
     assert_eq!(phase.phase(), Phase::Stuck);
     let adaptive = TrainerConfig::default();
@@ -2636,4 +2639,58 @@ fn spacewars_ship_curriculum_balances_touchdown_liftoff_and_review_parity() {
         (2, 1, 1),
         "mixed qualification T2 cases must produce a 2/1/1 split (got {qual_t2:?})"
     );
+}
+
+#[test]
+fn curriculum_thresholds_fitness_order_promotes_graduating_review_retention_in_selection_and_nes() {
+    let score = |exits, crossings, progress, ticks| Score {
+        exits,
+        crossings,
+        gaps: 0,
+        gap_reached: 0,
+        progress,
+        ticks,
+    };
+    let t0 = CurriculumThresholds::new(CreatureTask::ClockTank, 0, 6);
+    assert_eq!(t0.fitness_order(), FitnessOrder::plain());
+
+    let t1 = CurriculumThresholds::new(CreatureTask::ClockTank, 1, 6);
+    assert_eq!((t1.primary_slots, t1.review_slots), (5, 1));
+    assert_eq!((t1.primary_needed, t1.review_needed), (4, 1));
+    let order = t1.fitness_order();
+
+    // Stuck 5/5 primary + 0/1 patrol vs graduating 4/5 primary + 1/1 patrol.
+    let stuck_five = duck_recipe::merged_with_review(
+        [[score(5, 0, 0, 12000), score(5, 0, 0, 12000)]],
+        [[score(0, 0, 3, 1500), score(0, 0, 3, 1500)]],
+    );
+    let grad_four = duck_recipe::merged_with_review(
+        [[score(4, 0, 100, 9000), score(4, 0, 100, 9000)]],
+        [[score(1, 0, 0, 2100), score(1, 0, 0, 2100)]],
+    );
+    let unready_three = duck_recipe::merged_with_review(
+        [[score(3, 0, 100, 7000), score(3, 0, 100, 7000)]],
+        [[score(1, 0, 0, 2500), score(1, 0, 0, 2500)]],
+    );
+
+    // Selection ranks graduating 4/5+1/1 ahead of stuck 5/5+0/1, and both ahead of 3/5+1/1.
+    let ranked = selection::rank(&[stuck_five, unready_three, grad_four], 3, order);
+    assert_eq!(ranked, [2, 0, 1]);
+
+    // Rank-NES points toward the graduating review-retaining probe instead of
+    // pushing back toward 5/5 + 0/1.
+    let eps = [1.0_f32, 0.0, 0.0, 0.0];
+    let grad = selection::rank_nes_gradient(&[(grad_four, stuck_five, &eps)], order)
+        .expect("non-tied NES gradient");
+    assert!(grad[0] > 0.0, "NES must point toward grad_four: {grad:?}");
+
+    // Phase tracker counts graduating 4/5+1/1 as an improvement over stuck 5/5+0/1.
+    let mut phase = selection::PhaseTracker::default();
+    phase.update(Some(stuck_five), order);
+    for _ in 0..5 {
+        phase.update(None, order);
+    }
+    assert_eq!(phase.phase(), Phase::Plateau);
+    phase.update(Some(grad_four), order);
+    assert_eq!(phase.phase(), Phase::Recovery);
 }

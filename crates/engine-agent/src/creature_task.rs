@@ -46,7 +46,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v2";
-pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v4";
+pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v5";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
