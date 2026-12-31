@@ -1,0 +1,31 @@
+[Unit]
+Description=Space-Wars bounded kiosk crash-loop reboot escalation
+After=spacewars-data-init.service spacewars-recovery.service dbus.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/engine-os-manager kiosk-escalate
+User=root
+Group=spacewars
+UMask=0077
+TimeoutStartSec=20
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/data/spacewars-system -/run/spacewars-install
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# Inspects logind/systemd over D-Bus and queues a normal reboot.target job as
+# UID 0 without modifying RebootParameter, /boot, or /dev/watchdog0.
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+SystemCallFilter=~@mount
+DevicePolicy=closed
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

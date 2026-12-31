@@ -86,6 +86,12 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
     if window.get_timezone_visible() {
         return crate::timezone_controls::activate(window, control_id);
     }
+    if window.get_power_visible() {
+        return crate::power_controls::activate(window, control_id);
+    }
+    if control_id == "launcher.quit" && !window.get_launcher_quit_available() {
+        return false;
+    }
     // The Clock's pages, in its pause menu and in its Scenario Settings, name
     // their controls from the page's rows: focus the row, then press there as
     // a key would.
@@ -236,6 +242,7 @@ fn activation_target(
         "settings.stations" => sound(10, UiAction::Confirm),
         "settings.network" => sound(8, UiAction::Confirm),
         "settings.updates" => sound(9, UiAction::Confirm),
+        "settings.power" => sound(12, UiAction::Confirm),
         "sound.back" => sound(5, UiAction::Confirm),
         "sound.retry" => sound(6, UiAction::Confirm),
         "autostart.activity.previous" => ActivationTarget {

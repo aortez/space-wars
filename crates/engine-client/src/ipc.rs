@@ -1915,6 +1915,7 @@ fn handle_host_launch(
     window.set_stations_visible(false);
     window.set_autostart_settings_visible(false);
     window.set_timezone_visible(false);
+    window.set_power_visible(false);
     window.set_launcher_controls_visible(false);
     window.set_launcher_settings_visible(false);
     window.set_touch_test_visible(false);
@@ -1983,6 +1984,7 @@ fn handle_host_training(
     window.set_stations_visible(false);
     window.set_autostart_settings_visible(false);
     window.set_timezone_visible(false);
+    window.set_power_visible(false);
     window.set_launcher_controls_visible(false);
     window.set_launcher_settings_visible(false);
     window.set_touch_test_visible(false);
@@ -2186,6 +2188,7 @@ fn ui_state(
         stations: window.get_stations_visible(),
         autostart: window.get_autostart_settings_visible(),
         timezone: window.get_timezone_visible(),
+        power: window.get_power_visible(),
         launcher: window.get_launcher_visible(),
         training: window.get_training_visible(),
         art_studio: window.get_art_visible(),
@@ -2263,6 +2266,21 @@ fn ui_state(
             } else {
                 None
             },
+            power_controls: if window.get_power_visible() {
+                crate::power_controls::inventory(window)
+            } else {
+                Vec::new()
+            },
+            power_selected: if window.get_power_visible() {
+                crate::power_controls::selected_control(window)
+            } else {
+                None
+            },
+            power_error: if window.get_power_visible() && window.get_power_error() {
+                non_empty(window.get_power_status().as_str())
+            } else {
+                None
+            },
             controller_controls: if window.get_controllers_visible() {
                 crate::controller_controls::inventory(window)
             } else {
@@ -2295,6 +2313,7 @@ fn ui_state(
             world_seed: window.get_launcher_seed_text().to_string(),
             launcher_focus_index: window.get_launcher_focus_index(),
             launcher_show_all: window.get_launcher_show_all(),
+            launcher_quit_hidden: !window.get_launcher_quit_available(),
             launcher_settings_focus_index: window.get_launcher_settings_focus_index(),
             launcher_controls_focus_index: window.get_launcher_controls_focus_index(),
             ingame_menu_focus_index: window.get_ingame_menu_focus_index(),

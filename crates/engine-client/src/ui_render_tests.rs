@@ -1835,6 +1835,7 @@ fn reset_panels(ui: &MainWindow) {
     ui.set_scoreboard_visible(false);
     ui.set_autostart_settings_visible(false);
     ui.set_timezone_visible(false);
+    ui.set_power_visible(false);
     ui.set_autostart_running(false);
     ui.set_autostart_caption("".into());
     ui.set_controller_disconnected_visible(false);

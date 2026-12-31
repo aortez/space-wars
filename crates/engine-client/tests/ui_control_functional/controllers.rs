@@ -27,9 +27,13 @@ fn controllers_are_reachable_from_launcher_and_pause_without_resuming() {
         assert_eq!(selected_control(&stations), "settings.stations");
         let updates = h.press_guarded(UiAction::Down, &stations);
         assert_eq!(selected_control(&updates), "settings.updates");
-        let back = h.press_guarded(UiAction::Down, &updates);
+        let power = h.press_guarded(UiAction::Down, &updates);
+        assert_eq!(selected_control(&power), "settings.power");
+        let back = h.press_guarded(UiAction::Down, &power);
         assert_eq!(selected_control(&back), "sound.back");
-        let updates = h.press_guarded(UiAction::Up, &back);
+        let power = h.press_guarded(UiAction::Up, &back);
+        assert_eq!(selected_control(&power), "settings.power");
+        let updates = h.press_guarded(UiAction::Up, &power);
         assert_eq!(selected_control(&updates), "settings.updates");
         let stations = h.press_guarded(UiAction::Up, &updates);
         assert_eq!(selected_control(&stations), "settings.stations");
