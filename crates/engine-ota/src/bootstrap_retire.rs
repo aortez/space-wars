@@ -19,9 +19,10 @@ use std::os::unix::fs::MetadataExt;
 pub(super) const DIRECTORY: &str = "spacewars-retired";
 /// Fresh images run these services before OTA is provisioned. Bootstrap keeps
 /// their stores; none grants recovery or signed-feed authority. The install
-/// policy and time zone are saved preferences and exist only once changed.
+/// policy, time zone, and kiosk recovery breaker exist only once written.
 pub(super) const PRESERVED: &[&str] = &[
     "install-policy",
+    "kiosk-recovery",
     "network",
     "time",
     "time-check",

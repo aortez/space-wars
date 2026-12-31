@@ -198,6 +198,8 @@ enum UiScreenArg {
     LauncherAutostart,
     #[value(name = "launcher.timezone")]
     LauncherTimezone,
+    #[value(name = "launcher.power")]
+    LauncherPower,
     #[value(name = "launcher.controllers")]
     LauncherControllers,
     #[value(name = "launcher.network")]
@@ -232,6 +234,8 @@ enum UiScreenArg {
     PauseAutostart,
     #[value(name = "pause.timezone")]
     PauseTimezone,
+    #[value(name = "pause.power")]
+    PausePower,
     #[value(name = "pause.controllers")]
     PauseControllers,
     #[value(name = "pause.network")]
@@ -279,6 +283,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::LauncherInfo => Self::LauncherInfo,
             UiScreenArg::LauncherAutostart => Self::LauncherAutostart,
             UiScreenArg::LauncherTimezone => Self::LauncherTimezone,
+            UiScreenArg::LauncherPower => Self::LauncherPower,
             UiScreenArg::LauncherControllers => Self::LauncherControllers,
             UiScreenArg::LauncherNetwork => Self::LauncherNetwork,
             UiScreenArg::LauncherStations => Self::LauncherStations,
@@ -296,6 +301,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::PauseInfo => Self::PauseInfo,
             UiScreenArg::PauseAutostart => Self::PauseAutostart,
             UiScreenArg::PauseTimezone => Self::PauseTimezone,
+            UiScreenArg::PausePower => Self::PausePower,
             UiScreenArg::PauseControllers => Self::PauseControllers,
             UiScreenArg::PauseNetwork => Self::PauseNetwork,
             UiScreenArg::PauseStations => Self::PauseStations,

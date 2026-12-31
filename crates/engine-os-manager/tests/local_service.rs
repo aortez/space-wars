@@ -556,3 +556,81 @@ fn status_round_trips_optional_network_summary() {
     let legacy: DeviceStatus = serde_json::from_value(value).unwrap();
     assert_eq!(legacy.network, None);
 }
+
+#[test]
+fn power_commands_validate_requests_propagate_refusals_and_authenticate_owner() {
+    use engine_os_manager::power::{PowerAccepted, PowerAction, PowerResult};
+    use std::sync::Mutex;
+
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("power.sock");
+    let uid = unsafe { libc::geteuid() };
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&received);
+    let _server = StatusServer::bind_with_all_actions(
+        &socket,
+        uid,
+        Arc::new(|| Ok(snapshot())),
+        None,
+        None,
+        None,
+        None,
+        Some(Arc::new(move |action| {
+            seen.lock().unwrap().push(action);
+            if action == PowerAction::ShutDown {
+                return Err(engine_os_manager::Error::Invalid(
+                    "an update is in progress".into(),
+                ));
+            }
+            Ok(PowerAccepted {
+                schema: 1,
+                power: PowerResult { action },
+            })
+        })),
+    )
+    .unwrap();
+
+    // Invalid action and unknown fields are rejected before reaching the handler.
+    assert!(
+        response(
+            &socket,
+            b"{\"schema\":1,\"command\":\"power\",\"action\":\"halt\"}\n"
+        )["error"]
+            .is_string()
+    );
+    assert!(
+        response(
+            &socket,
+            b"{\"schema\":1,\"command\":\"power\",\"action\":\"restart\",\"force\":true}\n"
+        )["error"]
+            .is_string()
+    );
+    assert!(received.lock().unwrap().is_empty());
+
+    // Valid Restart succeeds; refusal message propagates cleanly for ShutDown.
+    let ok_reply = response(
+        &socket,
+        b"{\"schema\":1,\"command\":\"power\",\"action\":\"restart\"}\n",
+    );
+    assert_eq!(ok_reply["schema"], 1);
+    assert_eq!(ok_reply["power"]["action"], "restart");
+
+    let refused = response(
+        &socket,
+        b"{\"schema\":1,\"command\":\"power\",\"action\":\"shut-down\"}\n",
+    );
+    assert_eq!(refused["error"], "an update is in progress");
+    assert_eq!(
+        *received.lock().unwrap(),
+        vec![PowerAction::Restart, PowerAction::ShutDown]
+    );
+
+    if uid != 0 {
+        assert!(engine_os_manager::service::request_power(&socket, PowerAction::Restart).is_err());
+        assert_eq!(
+            received.lock().unwrap().len(),
+            2,
+            "client authenticates root before sending power mutation"
+        );
+    }
+}

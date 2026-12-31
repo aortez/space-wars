@@ -53,6 +53,7 @@ mod pizza_lab;
 mod planetary_grass_visual_tests;
 #[cfg(test)]
 mod planetary_moss_visual_tests;
+mod power_controls;
 mod presentation_probe;
 mod raster;
 mod render;
@@ -64,6 +65,7 @@ mod sound_controls;
 #[cfg(test)]
 mod spider_visual_tests;
 mod station_controls;
+mod systemd_watchdog;
 mod timezone_controls;
 use engine_client::stations;
 #[cfg(test)]
@@ -529,6 +531,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Headless conversion returned above and never opens a graphics device.
     select_slint_backend(&args)?;
     let window = MainWindow::new()?;
+    window.set_launcher_quit_available(launcher_quit_available());
     let startup_required = updates::startup_required();
     window.set_install_fenced(startup_required);
     if startup_required {
@@ -736,6 +739,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .to_path_buf(),
     )?;
     timezone_controls::install(&window, Arc::clone(&settings))?;
+    power_controls::install(&window)?;
+    let _systemd_watchdog = systemd_watchdog::install(&window);
     clock_art::install(
         &window,
         clock_art::folder(args.clock_art.as_deref(), config_directory),
@@ -1342,7 +1347,14 @@ fn install_launcher_callbacks(
         handle_launcher_zoom(&weak, 1, false);
     });
 
+    let weak = window.as_weak();
     window.on_launcher_quit(move || {
+        if weak
+            .upgrade()
+            .is_some_and(|w| !w.get_launcher_quit_available())
+        {
+            return;
+        }
         if let Err(err) = slint::quit_event_loop() {
             tracing::error!(error = %err, "failed to quit event loop.");
         }
@@ -1616,6 +1628,8 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
         controller_controls::handle_action(window, action);
     } else if window.get_timezone_visible() && window.get_sound_visible() {
         timezone_controls::handle_action(window, action);
+    } else if window.get_power_visible() && window.get_sound_visible() {
+        power_controls::handle_action(window, action);
     } else if window.get_autostart_settings_visible() && window.get_sound_visible() {
         autostart::handle_action(window, action);
     } else if window.get_device_info_visible() && window.get_sound_visible() {
@@ -1702,14 +1716,18 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
         return;
     }
 
+    let quit_available = window.get_launcher_quit_available();
     let move_selection = if window.get_launcher_scenario() == "spacewars" {
-        ui_navigation::moved_match_launcher_selection
+        ui_navigation::moved_match_launcher_selection_with_quit
     } else {
-        ui_navigation::moved_launcher_selection
+        ui_navigation::moved_launcher_selection_with_quit
     };
     match action {
-        UiAction::Up | UiAction::Down => window
-            .set_launcher_focus_index(move_selection(window.get_launcher_focus_index(), action)),
+        UiAction::Up | UiAction::Down => window.set_launcher_focus_index(move_selection(
+            window.get_launcher_focus_index(),
+            action,
+            quit_available,
+        )),
         UiAction::Left => {
             if window.get_launcher_focus_index() == 0 {
                 cycle_launcher_scenario(window, -1);
@@ -1717,6 +1735,7 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
                 window.set_launcher_focus_index(move_selection(
                     window.get_launcher_focus_index(),
                     action,
+                    quit_available,
                 ));
             }
         }
@@ -1727,6 +1746,7 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
                 window.set_launcher_focus_index(move_selection(
                     window.get_launcher_focus_index(),
                     action,
+                    quit_available,
                 ));
             }
         }
@@ -1735,7 +1755,7 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
             1 => window.invoke_launcher_start_game(),
             2 => window.set_launcher_settings_visible(true),
             3 => window.set_launcher_controls_visible(true),
-            4 => window.invoke_launcher_quit(),
+            4 if quit_available => window.invoke_launcher_quit(),
             5 => window.invoke_sound_open(),
             7 => window.invoke_training_open(),
             9 => window.invoke_launcher_toggle_show_all(),
@@ -2646,10 +2666,16 @@ fn clear_runtime_diagnostics(window: &MainWindow) {
     window.set_performance_overlay_details("".into());
 }
 
+fn launcher_quit_available() -> bool {
+    !cfg!(feature = "pi-kiosk")
+        && !std::env::var_os("SPACEWARS_KIOSK_MODE").is_some_and(|v| v == "1")
+}
+
 fn hide_launcher_surfaces(window: &MainWindow) {
     window.set_art_visible(false);
     window.set_autostart_settings_visible(false);
     window.set_timezone_visible(false);
+    window.set_power_visible(false);
     window.set_sound_visible(false);
     window.set_stations_visible(false);
     window.set_launcher_visible(false);

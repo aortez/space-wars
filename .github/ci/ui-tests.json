@@ -42,6 +42,7 @@
     "network::network_settings_handle_missing_service_and_preserve_paused_session",
     "performance::fps_counter_is_shared_by_scene_and_native_video_lifecycles",
     "pizza::pizza_event_controls_settings_and_lifecycle_smoke",
+    "power::power_controls_kiosk_quit_and_systemd_notify_smoke",
     "sound::sound_controls_persist_across_scenarios_restart_and_process_restart",
     "spaceling_lab::material_expedition_two_players_settings_and_lifecycle",
     "spaceling_lab::spaceling_lab_launch_pause_restart_and_both_renderers",

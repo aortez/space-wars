@@ -3,9 +3,13 @@ Description=Space-Wars kiosk
 Requires=spacewars-data-init.service spacewars-hardware.service
 Wants=spacewars-seatd.service
 After=spacewars-data-init.service spacewars-hardware.service spacewars-seatd.service systemd-user-sessions.service
+# Keep the base unit trial-safe; spacewars-kiosk-watchdog-generator enables
+# WatchdogSec, StartLimitBurst, and OnFailure only on positively identified
+# normal boots (firmware tryboot == 00000000).
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
 User=spacewars
 Group=spacewars
 SupplementaryGroups=input video audio
@@ -19,8 +23,9 @@ EnvironmentFile=/run/spacewars-hardware/hardware.env
 EnvironmentFile=-/boot/spacewars-kiosk.env
 WorkingDirectory=/data/spacewars
 ExecStart=/usr/bin/engine-client --fullscreen --config-dir /var/lib/spacewars
-Restart=on-failure
+Restart=always
 RestartSec=2
+RestartMode=direct
 NoNewPrivileges=true
 # Never leave the display backlight asleep or blanked if the kiosk stops or crashes (#1283).
 ExecStopPost=-/bin/sh -c 'b=/sys/class/backlight/backlight; if [ -w "$b/bl_power" ]; then printf "0\n" > "$b/bl_power"; fi; if [ -w "$b/brightness" ] && [ -r "$b/max_brightness" ]; then cat "$b/max_brightness" > "$b/brightness"; fi'

@@ -1481,3 +1481,205 @@ fn directed_spider_reaches_60_digit_and_floor_targets_across_timings() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn directed_spider_hold_from_hatch_descends_into_view_and_floor_dive_climbs_first() {
+    let layout = Layout::new(ASPECT);
+    let r = SpiderFixture::spec(layout).radius;
+    let mut state = visited(ASPECT, ClockFont::Classic, 42);
+    sync(&mut state, &[ClockAction::set_reading(reading(12, 34, 0))]);
+    preview(&mut state, ClockEventKind::Spider);
+
+    // 1. Hold immediately after spawn descends below canopy_y - 4.0*r and settles in place.
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::Hold)));
+    let mut descended_into_view = false;
+    for _ in 0..600 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            let py = s.position_milli[1] as f32 / 1000.0;
+            let vy = s.velocity_milli[1] as f32 / 1000.0;
+            if py <= layout.canopy_y - 4.0 * r
+                && vy.abs() <= 2.0 * r
+                && s.line_length_milli.is_some()
+            {
+                descended_into_view = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        descended_into_view,
+        "Hold at spawn should descend visibly into view and settle: {:?}",
+        state.spider_state()
+    );
+    let held_y = state.spider_state().unwrap().position_milli[1] as f32 / 1000.0;
+    for _ in 0..120 {
+        tick(&mut state, &[]);
+    }
+    let after_y = state.spider_state().unwrap().position_milli[1] as f32 / 1000.0;
+    assert!(
+        (after_y - held_y).abs() < 1.5,
+        "Hold should stay pinned once settled in view (held_y={held_y:.2}, after_y={after_y:.2})"
+    );
+
+    // 2. Move to floor(0), assert arrival, then issue Emote { dive: true }:
+    // spider must genuinely acquire digit support before entering Swinging.
+    let floor_center = Vec2::new(0.0, layout.floor_y + r);
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+        target: floor_center,
+        slot: None,
+        arrival_radius: 3.0,
+        require_support: true,
+    })));
+    let mut reached_floor = false;
+    for _ in 0..1800 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            let pos = Vec2::new(
+                s.position_milli[0] as f32 / 1000.0,
+                s.position_milli[1] as f32 / 1000.0,
+            );
+            if s.support.is_some() && (pos - floor_center).length() <= 3.0 {
+                reached_floor = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        reached_floor,
+        "spider should reach floor(0) before testing floor dive: {:?}",
+        state.spider_state()
+    );
+    assert!(state.direct_spider(Some(crate::ClockSpiderGoal::Emote { dive: true })));
+    let mut acquired_digit = false;
+    let mut swung_high = false;
+    for _ in 0..1800 {
+        tick(&mut state, &[]);
+        if let Some(s) = state.spider_state() {
+            if matches!(
+                s.support,
+                Some(engine_common::ClockSpiderHold::Surface { .. })
+            ) {
+                acquired_digit = true;
+            }
+            let py = s.position_milli[1] as f32 / 1000.0;
+            let len = s.line_length_milli.unwrap_or(0) as f32 / 1000.0;
+            if s.phase == ClockSpiderPhase::Swinging
+                && s.support.is_none()
+                && py > layout.floor_y + 2.5 * r
+                && len >= 2.0 * r
+            {
+                assert!(
+                    acquired_digit,
+                    "B1: floor-origin Dive entered Swinging without first gripping a digit: {s:?}"
+                );
+                swung_high = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        acquired_digit && swung_high,
+        "Emote dive from floor should acquire a digit and swing off the floor: {:?}",
+        state.spider_state()
+    );
+
+    // 3. B2: Floor Dive on non-flat Duck courses (Steps & Platforms) reuses
+    // course-aware recovery and reaches a digit + swings cleanly without looping.
+    for (pattern, seed) in [
+        (ClockDuckCoursePattern::Steps, 8u64),
+        (ClockDuckCoursePattern::Platforms, 14u64),
+    ] {
+        let mut cfg = config(ASPECT, ClockFont::Classic, FixtureStart::None);
+        cfg.events.spider = true;
+        cfg.events.duck = true;
+        cfg.duck_course_pattern = Some(pattern);
+        let mut cstate = ClockScenario::init(cfg, seed);
+        sync(&mut cstate, &[ClockAction::set_reading(reading(12, 34, 0))]);
+        preview(&mut cstate, ClockEventKind::Duck);
+        for _ in 0..80 {
+            tick(&mut cstate, &[]);
+        }
+        preview(&mut cstate, ClockEventKind::Spider);
+        assert!(cstate.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
+            target: floor_center,
+            slot: None,
+            arrival_radius: 4.0,
+            require_support: true,
+        })));
+        for _ in 0..1200 {
+            tick(&mut cstate, &[]);
+            if let Some(s) = cstate.spider_state()
+                && matches!(s.support, Some(engine_common::ClockSpiderHold::Floor))
+            {
+                break;
+            }
+        }
+        assert!(cstate.direct_spider(Some(crate::ClockSpiderGoal::Emote { dive: true })));
+        let mut course_digit = false;
+        let mut course_swung = false;
+        for _ in 0..2400 {
+            tick(&mut cstate, &[]);
+            if let Some(s) = cstate.spider_state() {
+                if matches!(
+                    s.support,
+                    Some(engine_common::ClockSpiderHold::Surface { .. })
+                ) {
+                    course_digit = true;
+                }
+                if s.phase == ClockSpiderPhase::Swinging && s.support.is_none() {
+                    assert!(
+                        course_digit,
+                        "B2 ({pattern:?} seed={seed}): Swinging before acquiring digit: {s:?}"
+                    );
+                    course_swung = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            course_digit && course_swung,
+            "B2 ({pattern:?} seed={seed}): course-floor Dive should acquire digit and swing: {:?}",
+            cstate.spider_state()
+        );
+    }
+
+    // 4. B3: Hold interrupting Exit while Spider is on the vertical hatch wall
+    // crawls smoothly down out of the hatch into visible view (tested on seed 1
+    // matching Codex's exact reproduction).
+    let mut hstate = visited(ASPECT, ClockFont::Classic, 1);
+    sync(&mut hstate, &[ClockAction::set_reading(reading(12, 34, 0))]);
+    preview(&mut hstate, ClockEventKind::Spider);
+    for _ in 0..380 {
+        tick(&mut hstate, &[]);
+    }
+    assert!(hstate.direct_spider(Some(crate::ClockSpiderGoal::Exit)));
+    for _ in 0..584 {
+        tick(&mut hstate, &[]);
+    }
+    assert!(
+        hstate.spider_state().is_some(),
+        "spider should still be inside/above hatch before Hold interrupt"
+    );
+    assert!(hstate.direct_spider(Some(crate::ClockSpiderGoal::Hold)));
+    let mut escaped_hatch = false;
+    for _ in 0..1800 {
+        tick(&mut hstate, &[]);
+        if let Some(s) = hstate.spider_state() {
+            let py = s.position_milli[1] as f32 / 1000.0;
+            let vy = s.velocity_milli[1] as f32 / 1000.0;
+            if py <= layout.canopy_y - 4.0 * r
+                && vy.abs() <= 2.5 * r
+                && (s.support.is_some() || s.line_length_milli.is_some())
+            {
+                escaped_hatch = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        escaped_hatch,
+        "B3: Hold interrupting Exit on vertical hatch wall should descend into view: {:?}",
+        hstate.spider_state()
+    );
+}

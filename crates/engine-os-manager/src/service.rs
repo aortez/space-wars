@@ -111,6 +111,8 @@ pub type InstallPolicy = Arc<
     dyn Fn(crate::install_policy::Change) -> Result<crate::install_policy::Status> + Send + Sync,
 >;
 pub type Timezone = Arc<dyn Fn(&str) -> Result<crate::timezone::Status> + Send + Sync>;
+pub type Power =
+    Arc<dyn Fn(crate::power::PowerAction) -> Result<crate::power::PowerAccepted> + Send + Sync>;
 
 /// The preference as saved, returned only after it is durable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,6 +163,11 @@ enum Request {
         schema: u32,
         zone: String,
     },
+    /// Request a clean device restart or shut down through systemd/logind.
+    Power {
+        schema: u32,
+        action: crate::power::PowerAction,
+    },
 }
 
 pub struct StatusServer {
@@ -204,6 +211,20 @@ impl StatusServer {
         policy: Option<InstallPolicy>,
         timezone: Option<Timezone>,
     ) -> Result<Self> {
+        Self::bind_with_all_actions(path, kiosk_uid, read, sync, update, policy, timezone, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_with_all_actions(
+        path: &Path,
+        kiosk_uid: u32,
+        read: StatusReader,
+        sync: Option<SyncNow>,
+        update: Option<Update>,
+        policy: Option<InstallPolicy>,
+        timezone: Option<Timezone>,
+        power: Option<Power>,
+    ) -> Result<Self> {
         let listener = UnixListener::bind(path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
         listener.set_nonblocking(true)?;
@@ -234,6 +255,7 @@ impl StatusServer {
                         let update = update.clone();
                         let policy = policy.clone();
                         let timezone = timezone.clone();
+                        let power = power.clone();
                         let stop = stopped.clone();
                         workers.push(thread::spawn(move || {
                             let _ = handle(
@@ -243,6 +265,7 @@ impl StatusServer {
                                 update.as_ref(),
                                 policy.as_ref(),
                                 timezone.as_ref(),
+                                power.as_ref(),
                                 &stop,
                             );
                         }));
@@ -300,6 +323,7 @@ pub(crate) fn peer_credentials(stream: &UnixStream) -> Result<libc::ucred> {
     Ok(credentials)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle(
     mut stream: UnixStream,
     read: &StatusReader,
@@ -307,6 +331,7 @@ fn handle(
     update: Option<&Update>,
     policy: Option<&InstallPolicy>,
     timezone: Option<&Timezone>,
+    power: Option<&Power>,
     stop: &AtomicBool,
 ) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -385,6 +410,24 @@ fn handle(
                         timezone,
                     },
                 ),
+                None => write_json(
+                    &mut stream,
+                    &serde_json::json!({"schema":1,"error":"unavailable"}),
+                ),
+            };
+        }
+        Request::Power { schema: 1, action } => {
+            return match power.filter(|_| !stop.load(Ordering::Relaxed)) {
+                Some(power) => match power(action) {
+                    Ok(accepted) => write_json(&mut stream, &accepted),
+                    Err(error) => {
+                        let message: String = error.to_string().chars().take(256).collect();
+                        write_json(
+                            &mut stream,
+                            &serde_json::json!({"schema":1,"error":message}),
+                        )
+                    }
+                },
                 None => write_json(
                     &mut stream,
                     &serde_json::json!({"schema":1,"error":"unavailable"}),
@@ -554,6 +597,31 @@ pub fn set_timezone(path: &Path, zone: &str) -> Result<crate::timezone::Status> 
         return Err(Error::Invalid("unsupported time zone reply".into()));
     }
     Ok(saved.timezone)
+}
+
+/// Requests a clean device restart or shut down through the root-owned service.
+pub fn request_power(
+    path: &Path,
+    action: crate::power::PowerAction,
+) -> Result<crate::power::PowerAccepted> {
+    let mut stream = connect(path)?;
+    if peer_credentials(&stream)?.uid != 0 {
+        return Err(Error::Invalid("unexpected device service owner".into()));
+    }
+    write_json(&mut stream, &Request::Power { schema: 1, action })?;
+    let response = read_frame(&mut stream, MAX_RESPONSE, REQUEST_DEADLINE)?;
+    if let Ok(accepted) = serde_json::from_slice::<crate::power::PowerAccepted>(&response) {
+        if accepted.schema != 1 {
+            return Err(Error::Invalid("unsupported power reply".into()));
+        }
+        return Ok(accepted);
+    }
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response)
+        && let Some(message) = value.get("error").and_then(serde_json::Value::as_str)
+    {
+        return Err(Error::Invalid(message.to_owned()));
+    }
+    Err(Error::Invalid("power request was not accepted".into()))
 }
 
 fn connect(path: &Path) -> Result<UnixStream> {

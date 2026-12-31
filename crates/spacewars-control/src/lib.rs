@@ -108,6 +108,8 @@ pub enum UiScreen {
     LauncherAutostart,
     #[serde(rename = "launcher.timezone")]
     LauncherTimezone,
+    #[serde(rename = "launcher.power")]
+    LauncherPower,
     #[serde(rename = "launcher.controllers")]
     LauncherControllers,
     #[serde(rename = "launcher.network")]
@@ -142,6 +144,8 @@ pub enum UiScreen {
     PauseAutostart,
     #[serde(rename = "pause.timezone")]
     PauseTimezone,
+    #[serde(rename = "pause.power")]
+    PausePower,
     #[serde(rename = "pause.controllers")]
     PauseControllers,
     #[serde(rename = "pause.network")]
@@ -194,6 +198,7 @@ impl UiScreen {
             Self::LauncherInfo => "launcher.info",
             Self::LauncherAutostart => "launcher.autostart",
             Self::LauncherTimezone => "launcher.timezone",
+            Self::LauncherPower => "launcher.power",
             Self::LauncherControllers => "launcher.controllers",
             Self::LauncherNetwork => "launcher.network",
             Self::LauncherStations => "launcher.stations",
@@ -211,6 +216,7 @@ impl UiScreen {
             Self::PauseInfo => "pause.info",
             Self::PauseAutostart => "pause.autostart",
             Self::PauseTimezone => "pause.timezone",
+            Self::PausePower => "pause.power",
             Self::PauseControllers => "pause.controllers",
             Self::PauseNetwork => "pause.network",
             Self::PauseStations => "pause.stations",
@@ -242,6 +248,7 @@ impl UiScreen {
                 | Self::LauncherInfo
                 | Self::LauncherAutostart
                 | Self::LauncherTimezone
+                | Self::LauncherPower
                 | Self::LauncherControllers
                 | Self::LauncherClockEvents
                 | Self::LauncherClockFonts
@@ -954,6 +961,7 @@ mod tests {
             (UiScreen::LauncherSound, "launcher.sound"),
             (UiScreen::LauncherInfo, "launcher.info"),
             (UiScreen::LauncherTimezone, "launcher.timezone"),
+            (UiScreen::LauncherPower, "launcher.power"),
             (UiScreen::LauncherSettings, "launcher.settings"),
             (UiScreen::LauncherClockLook, "launcher.clock-look"),
             (UiScreen::LauncherClockBedtime, "launcher.clock-bedtime"),
@@ -966,6 +974,7 @@ mod tests {
             (UiScreen::PauseSound, "pause.sound"),
             (UiScreen::PauseInfo, "pause.info"),
             (UiScreen::PauseTimezone, "pause.timezone"),
+            (UiScreen::PausePower, "pause.power"),
             (UiScreen::PauseControls, "pause.controls"),
             (UiScreen::PauseMore, "pause.more"),
             (UiScreen::PausePlay, "pause.play"),
