@@ -180,6 +180,13 @@ impl Bird {
         })
     }
 
+    /// True while the bird's feet maintain a load-bearing upward surface contact
+    /// against any solid collider (used on curved Tanks hills where 1-tick
+    /// contact-push impulses can momentarily dip below `HELD`).
+    pub(crate) fn on_ground_support(self, world: &PhysicsWorld) -> bool {
+        self.standing_on(world, |_| true)
+    }
+
     fn standing_on(self, world: &PhysicsWorld, accepts: impl Fn(ColliderId) -> bool) -> bool {
         let work = std::cell::Cell::new(64);
         world

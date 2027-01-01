@@ -59,6 +59,10 @@ pub const STAGE_NARRATION_DEFAULT_PAD_SECONDS: f32 = 0.35;
 pub const STAGE_CAMERA_MIN_ZOOM: f32 = 1.0;
 pub const STAGE_CAMERA_MAX_ZOOM: f32 = 4.0;
 pub const STAGE_CAMERA_DEFAULT_FOCUS_ZOOM: f32 = 1.8;
+pub const STAGE_CAMERA_DEFAULT_FIT_MAX_ZOOM: f32 = 2.4;
+pub const STAGE_CAMERA_DEFAULT_FIT_PADDING: f32 = 8.0;
+pub const STAGE_CAMERA_MAX_FIT_PADDING: f32 = 60.0;
+pub const STAGE_CAMERA_MAX_FIT_TARGETS: usize = 16;
 pub const STAGE_CAMERA_MAX_EASE_SECONDS: f32 = 10.0;
 pub const STAGE_CAMERA_DEFAULT_EASE_SECONDS: f32 = 0.6;
 pub const STAGE_CAMERA_MAX_OFFSET: f32 = 500.0;
@@ -229,6 +233,9 @@ pub enum StageCameraMode {
     Focus,
     /// Pan and zoom while continuously tracking `target` on every 60 Hz tick.
     Follow,
+    /// Continuously pan and zoom every 60 Hz tick to keep all resolved
+    /// `targets` cleanly framed inside the viewport with margin.
+    Fit,
 }
 
 impl StageCameraMode {
@@ -237,21 +244,25 @@ impl StageCameraMode {
             Self::Wide => "wide",
             Self::Focus => "focus",
             Self::Follow => "follow",
+            Self::Fit => "fit",
         }
     }
 
     /// Resolves an optional camera `mode` consistently across schema validation,
     /// timeline history summaries, and runtime execution: omitting `mode`
-    /// selects `Focus` when any framing parameter (`target`, `zoom`, or
-    /// `offset`) is provided, and `Wide` otherwise.
+    /// selects `Fit` when `targets` is non-empty, `Focus` when any single-target
+    /// framing parameter (`target`, `zoom`, or `offset`) is provided, and `Wide`
+    /// otherwise.
     pub const fn resolve(
         mode: Option<Self>,
         has_target: bool,
+        has_targets: bool,
         has_zoom: bool,
         has_offset: bool,
     ) -> Self {
         match mode {
             Some(mode) => mode,
+            None if has_targets => Self::Fit,
             None if has_target || has_zoom || has_offset => Self::Focus,
             None => Self::Wide,
         }
@@ -1366,16 +1377,20 @@ pub enum StageBeat {
     },
     /// Hot-swap a live actor's brain (`scripted`, `mix`, `neural`, or trained slug).
     Brain { actor: String, brain: String },
-    /// Purely visual headless stage camera cut, pan, zoom, or actor follow beat
-    /// (never alters gameplay physics or world scale). Allowed standalone or
-    /// once inside `parallel`.
+    /// Purely visual headless stage camera cut, pan, zoom, follow, or multi-target
+    /// ensemble `fit` beat (never alters gameplay physics or world scale). Allowed
+    /// standalone or once inside `parallel`.
     Camera {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<StageCameraMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<DirectorTarget>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        targets: Vec<DirectorTarget>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zoom: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offset: Option<[f32; 2]>,
         #[serde(default = "default_stage_camera_ease_seconds")]
@@ -1923,13 +1938,16 @@ impl StagePlayScript {
             StageBeat::Camera {
                 mode,
                 target,
+                targets,
                 zoom,
+                padding,
                 offset,
                 ease_seconds,
             } => {
                 let resolved_mode = StageCameraMode::resolve(
                     *mode,
                     target.is_some(),
+                    !targets.is_empty(),
                     zoom.is_some(),
                     offset.is_some(),
                 );
@@ -1948,6 +1966,13 @@ impl StagePlayScript {
                         "beat {index}: camera zoom {z} out of range ({STAGE_CAMERA_MIN_ZOOM}..={STAGE_CAMERA_MAX_ZOOM})"
                     )));
                 }
+                if let Some(p) = padding
+                    && (!p.is_finite() || !(0.0..=STAGE_CAMERA_MAX_FIT_PADDING).contains(p))
+                {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: camera padding {p} out of range (0.0..={STAGE_CAMERA_MAX_FIT_PADDING})"
+                    )));
+                }
                 if let Some([dx, dy]) = offset
                     && (!dx.is_finite()
                         || !dy.is_finite()
@@ -1956,6 +1981,12 @@ impl StagePlayScript {
                 {
                     return Err(ProtocolError::InvalidInput(format!(
                         "beat {index}: camera offset [{dx}, {dy}] must be finite within -{STAGE_CAMERA_MAX_OFFSET}..={STAGE_CAMERA_MAX_OFFSET}"
+                    )));
+                }
+                if targets.len() > STAGE_CAMERA_MAX_FIT_TARGETS {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: camera targets count {} exceeds maximum {STAGE_CAMERA_MAX_FIT_TARGETS}",
+                        targets.len()
                     )));
                 }
                 if let Some(t) = target {
@@ -1974,11 +2005,32 @@ impl StagePlayScript {
                         index,
                     )?;
                 }
+                for (t_idx, t) in targets.iter().enumerate() {
+                    t.validate()?;
+                    if matches!(t, DirectorTarget::SelfPos | DirectorTarget::Exit { .. }) {
+                        return Err(ProtocolError::InvalidInput(format!(
+                            "beat {index}: camera targets[{t_idx}] {} is not a valid framing target (use actor, floor, digit, point, or planet)",
+                            t.format_compact()
+                        )));
+                    }
+                    validate_target_capabilities(
+                        t,
+                        "camera.targets",
+                        capabilities,
+                        &self.scenario,
+                        index,
+                    )?;
+                }
                 match resolved_mode {
                     StageCameraMode::Wide => {
-                        if target.is_some() {
+                        if target.is_some() || !targets.is_empty() {
                             return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"wide\" does not accept `target`"
+                                "beat {index}: camera mode \"wide\" does not accept `target` or `targets`"
+                            )));
+                        }
+                        if padding.is_some() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"wide\" does not accept `padding`"
                             )));
                         }
                         if offset.is_some() {
@@ -1995,13 +2047,46 @@ impl StagePlayScript {
                         }
                     }
                     StageCameraMode::Follow => {
+                        if !targets.is_empty() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"follow\" does not accept `targets` (use mode \"fit\")"
+                            )));
+                        }
+                        if padding.is_some() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"follow\" does not accept `padding` (use mode \"fit\")"
+                            )));
+                        }
                         if target.is_none() {
                             return Err(ProtocolError::InvalidInput(format!(
                                 "beat {index}: camera mode \"follow\" requires `target`"
                             )));
                         }
                     }
-                    StageCameraMode::Focus => {}
+                    StageCameraMode::Focus => {
+                        if !targets.is_empty() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"focus\" does not accept `targets` (use mode \"fit\")"
+                            )));
+                        }
+                        if padding.is_some() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"focus\" does not accept `padding` (use mode \"fit\")"
+                            )));
+                        }
+                    }
+                    StageCameraMode::Fit => {
+                        if target.is_some() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"fit\" accepts `targets` array, not singular `target`"
+                            )));
+                        }
+                        if targets.is_empty() {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: camera mode \"fit\" requires non-empty `targets`"
+                            )));
+                        }
+                    }
                 }
             }
             StageBeat::Sfx {
@@ -2496,7 +2581,7 @@ impl StagePlayScript {
                 "say: { type, actor, text, ttl_ms?=4000, style?=\"speech\"|\"thought\"|\"shout\", voice?, rate_wpm?, wait?=false, hold_seconds? }",
                 "clear: { type, actor? }",
                 "brain: { type, actor, brain }",
-                "camera: { type, mode?:'wide'|'focus'|'follow', target?:'actor(id)'|'floor(x)'|'digit(0..3)'|'point(x,y)', zoom?(1..=4), offset?:[dx,dy](+y=up), ease_seconds?(0..=10,0=cut) }",
+                "camera: { type, mode?:'wide'|'focus'|'follow'|'fit', target?, targets?:[...](fit), zoom?(1..=4,cap on fit), padding?(0..=60,fit), offset?:[dx,dy], ease_seconds?(0..=10) }",
                 "sfx: { type, sound:'rimshot'|'sad_trombone'|'boing'|'thunder'|'chime'|'fanfare'|'dramatic_sting'|'whoosh'|'spotlight'|'quack'|'caw'|'applause', volume?(0.05..=1.5), pitch?(0.5..=2), wait?=false }",
                 "wait: { type, condition: { all?, any?, actor?, actor_present?:'<id>', actor_absent?:'<id>', lease_ref?, lease_status?, posture?, controller?, brain?, event_kind?, event_idle?:bool, clock_lifecycle?, clock_phase?, planet_id?, planet_owner?, match_over?:bool }, timeout_seconds?=20.0, label? }",
                 "hold: { type, seconds }",
@@ -2523,7 +2608,7 @@ impl StagePlayScript {
                     "tips": [
                         "Co-stage duck+crow+spider+tanks (tanks first + wait clock_phase='fighting' for hills; duck flat_stage:true first for flat floor; crow_count:1..4). direct nests goal:{...}.",
                         "Targets: floor(x), digit(0..3), actor(id) follow/peck/face/engage, exit(left|right|auto), hold. actor.detail shows silk/pecks/tank aim.",
-                        "Tanks: engage digit(0..3)|actor(id)|floor(x) aims+fires (weapons_free:false aims only); go_to floor(x) drives (face aims; +weapons_free:true fires).",
+                        "Tanks: direct hold w/ weapons_free:false & ttl_ms:60000 right after trigger tanks to prevent opening fire; engage aims+fires (weapons_free:false aims only); go_to drives (face aims; +weapons_free:true fires).",
                         "Spider: hold pauses; go_to/perch digit(0..3)|floor(x); follow actor(id) hovers on silk; emote dive|hop; clear lets Crows startle & Spider evade; ttl_ms>=15000; exit climbs hatch.",
                         "Lamps (clock.lamp:left|right): follow actor(id)|floor(x)|digit(slot); narrow=0..1, brightness=0..1.2."
                     ]
@@ -3649,16 +3734,36 @@ mod tests {
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Wide),
                 target: None,
+                targets: Vec::new(),
                 zoom: None,
+                padding: None,
                 offset: None,
                 ease_seconds: 0.0,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Focus),
                 target: Some(DirectorTarget::Floor { x: -10.0 }),
+                targets: Vec::new(),
                 zoom: Some(2.0),
+                padding: None,
                 offset: Some([0.0, 2.0]),
                 ease_seconds: 0.8,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Fit),
+                target: None,
+                targets: vec![
+                    DirectorTarget::Actor {
+                        id: "clock.duck".into(),
+                    },
+                    DirectorTarget::Actor {
+                        id: "clock.crow:0".into(),
+                    },
+                ],
+                zoom: Some(2.2),
+                padding: Some(10.0),
+                offset: None,
+                ease_seconds: 0.6,
             },
             StageBeat::Parallel {
                 beats: vec![
@@ -3676,7 +3781,9 @@ mod tests {
                         target: Some(DirectorTarget::Actor {
                             id: "clock.duck".into(),
                         }),
+                        targets: Vec::new(),
                         zoom: Some(2.2),
+                        padding: None,
                         offset: None,
                         ease_seconds: 0.5,
                     },
@@ -3691,53 +3798,75 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.kind_name(), "camera");
 
+        let parsed_fit: StageBeat = serde_json::from_str(
+            r#"{"type":"camera","targets":["actor(clock.duck)","actor(clock.spider)"],"padding":12.0}"#,
+        )
+        .unwrap();
+        let mut fit_play = play.clone();
+        fit_play.beats = vec![parsed_fit];
+        fit_play.validate().unwrap();
+
         for bad_beat in [
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Wide),
                 target: Some(DirectorTarget::Floor { x: 0.0 }),
+                targets: Vec::new(),
                 zoom: None,
+                padding: None,
                 offset: None,
                 ease_seconds: 0.5,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Wide),
                 target: None,
+                targets: Vec::new(),
                 zoom: Some(1.5),
+                padding: None,
                 offset: None,
                 ease_seconds: 0.5,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Wide),
                 target: None,
+                targets: Vec::new(),
                 zoom: None,
+                padding: None,
                 offset: Some([1.0, 0.0]),
                 ease_seconds: 0.5,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Follow),
                 target: None,
+                targets: Vec::new(),
                 zoom: Some(2.0),
+                padding: None,
                 offset: None,
                 ease_seconds: 0.5,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Focus),
                 target: None,
+                targets: Vec::new(),
                 zoom: Some(5.0),
+                padding: None,
                 offset: None,
                 ease_seconds: 0.5,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Focus),
                 target: None,
+                targets: Vec::new(),
                 zoom: Some(1.5),
+                padding: None,
                 offset: None,
                 ease_seconds: -0.1,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Focus),
                 target: Some(DirectorTarget::SelfPos),
+                targets: Vec::new(),
                 zoom: Some(1.5),
+                padding: None,
                 offset: None,
                 ease_seconds: 0.5,
             },
@@ -3746,14 +3875,58 @@ mod tests {
                 target: Some(DirectorTarget::Exit {
                     side: DirectorExitSide::Left,
                 }),
+                targets: Vec::new(),
                 zoom: Some(1.5),
+                padding: None,
                 offset: None,
                 ease_seconds: 0.5,
             },
             StageBeat::Camera {
                 mode: Some(StageCameraMode::Focus),
                 target: Some(DirectorTarget::Planet { id: 0 }),
+                targets: Vec::new(),
                 zoom: Some(1.5),
+                padding: None,
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Fit),
+                target: None,
+                targets: Vec::new(),
+                zoom: None,
+                padding: None,
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Fit),
+                target: Some(DirectorTarget::Floor { x: 0.0 }),
+                targets: vec![DirectorTarget::Actor {
+                    id: "clock.duck".into(),
+                }],
+                zoom: None,
+                padding: None,
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Fit),
+                target: None,
+                targets: vec![DirectorTarget::Actor {
+                    id: "clock.duck".into(),
+                }],
+                zoom: None,
+                padding: Some(-1.0),
+                offset: None,
+                ease_seconds: 0.5,
+            },
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: Some(DirectorTarget::Floor { x: 0.0 }),
+                targets: Vec::new(),
+                zoom: Some(1.5),
+                padding: Some(8.0),
                 offset: None,
                 ease_seconds: 0.5,
             },
@@ -3762,14 +3935,18 @@ mod tests {
                     StageBeat::Camera {
                         mode: Some(StageCameraMode::Wide),
                         target: None,
+                        targets: Vec::new(),
                         zoom: None,
+                        padding: None,
                         offset: None,
                         ease_seconds: 0.5,
                     },
                     StageBeat::Camera {
                         mode: Some(StageCameraMode::Focus),
                         target: Some(DirectorTarget::Floor { x: 0.0 }),
+                        targets: Vec::new(),
                         zoom: Some(2.0),
+                        padding: None,
                         offset: None,
                         ease_seconds: 0.5,
                     },

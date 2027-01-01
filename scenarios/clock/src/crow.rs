@@ -364,6 +364,8 @@ pub(crate) struct Crow {
     on_snow: bool,
     /// Active executive director override for this scripted crow, if any.
     directed_mode: Option<DirectedCrowMode>,
+    /// Lease identity of the currently tracked executive directive, if any.
+    directed_lease_id: Option<u64>,
     /// Optional facing override while landed under a director lease.
     directed_face: Option<bool>,
     /// One-shot expressive beat requested by an active director lease.
@@ -434,6 +436,7 @@ impl Crow {
             wet_departures: 0,
             on_snow: false,
             directed_mode: None,
+            directed_lease_id: None,
             directed_face: None,
             directed_emote: None,
             directed_flap_ticks: 0,
@@ -602,20 +605,46 @@ impl Crow {
     /// Steers a scripted crow toward an arbitrary world-space point `point`
     /// without respawning or disturbing sibling birds. `peck` distinguishes
     /// `Perch` (`Phase::Perched`) from `Peck` (`Phase::Pecking`).
-    pub(crate) fn direct_to_point(&mut self, point: Vec2, peck: bool) {
+    ///
+    /// Chase hysteresis applies only to updates of the same moving-actor `Peck`
+    /// lease so a pecking crow completes its active strike cycle while a target
+    /// actor drifts a meter or two, whereas static targets and replacement
+    /// leases outside `arrival_radius` reposition promptly.
+    pub(crate) fn direct_to_point(
+        &mut self,
+        point: Vec2,
+        peck: bool,
+        lease_id: Option<u64>,
+        moving_target: bool,
+        arrival_radius: f32,
+    ) {
         let mode = if peck {
             DirectedCrowMode::Peck
         } else {
             DirectedCrowMode::Perch
         };
+        let same_lease = lease_id.is_some() && self.directed_lease_id == lease_id;
         self.directed_mode = Some(mode);
+        self.directed_lease_id = lease_id;
         let desired_landed_phase = if peck { Phase::Pecking } else { Phase::Perched };
-        let same_target = (self.to - point).length_squared() <= 1.0;
+        let tol = arrival_radius.clamp(0.25, 2.0);
+        let same_target = (self.to - point).length_squared() <= tol.min(1.0).powi(2);
         let already_landed = matches!(self.phase, Phase::Perched | Phase::Pecking)
-            && (self.position - point).length_squared() <= 4.0;
+            && (self.position - point).length_squared() <= tol * tol;
+        let dist_sq = (self.position - point).length_squared();
+        let chase_r = arrival_radius.max(1.0);
+        let pecking_in_chase_band = peck
+            && moving_target
+            && same_lease
+            && self.phase == Phase::Pecking
+            && (dist_sq <= chase_r * chase_r
+                || (self.phase_tick < PECK_PERIOD && dist_sq <= (chase_r + 2.0).powi(2)));
         let hopping_in_place =
             self.phase == Phase::Hopping && (self.to - point).length_squared() <= 4.0;
         if same_target && hopping_in_place {
+            return;
+        }
+        if pecking_in_chase_band {
             return;
         }
         if same_target && already_landed {
@@ -640,12 +669,21 @@ impl Crow {
         if self.knocked_ticks > 0 {
             return;
         }
+        let short_level_hop = grounded
+            && (point.y - self.position.y).abs() <= self.layout.pitch * 0.35
+            && (point.x - self.position.x).abs() <= self.layout.pitch * 2.1;
         if need_retarget {
             self.from = self.position;
-            self.phase = Phase::Flying;
+            self.facing_right = point.x >= self.position.x;
             self.phase_tick = 0;
-            self.duration = self.hard_deadline.saturating_sub(self.age).max(180);
-            self.flight.retarget(self.position, grounded, self.layout);
+            if short_level_hop {
+                self.phase = Phase::Hopping;
+                self.duration = HOP_TICKS;
+            } else {
+                self.phase = Phase::Flying;
+                self.duration = self.hard_deadline.saturating_sub(self.age).max(180);
+                self.flight.retarget(self.position, grounded, self.layout);
+            }
         }
     }
 
@@ -664,6 +702,7 @@ impl Crow {
 
     pub(crate) fn direct_exit(&mut self, right: bool) {
         self.directed_mode = Some(DirectedCrowMode::Exit);
+        self.directed_lease_id = None;
         self.directed_face = None;
         self.directed_emote = None;
         self.directed_flap_ticks = 0;
@@ -687,6 +726,7 @@ impl Crow {
     /// so the next `synchronize` immediately replans an autonomous perch.
     pub(crate) fn clear_directed(&mut self) {
         if self.directed_mode.take().is_some() {
+            self.directed_lease_id = None;
             self.directed_face = None;
             self.directed_emote = None;
             self.directed_flap_ticks = 0;
@@ -1081,7 +1121,7 @@ impl Crow {
         {
             // Directed crows landing on sloped Scorched Earth hills rest on
             // curved terrain where the disc sits slightly above centerline y.
-            footing
+            footing || self.body.on_ground_support(world)
         } else {
             !falling_bodies
                 || self.on_snow
@@ -1089,9 +1129,10 @@ impl Crow {
                     (self.position.y - p.feet().y).abs() < self.layout.pitch * 0.01
                 })
         };
+        let on_spot = self.on_spot_for(event);
         let slipped = (was_on_snow && !self.on_snow && !footing)
             || !supported
-            || (falling_bodies && !self.on_spot());
+            || (falling_bodies && !on_spot);
         if matches!(self.phase, Phase::Perched | Phase::Pecking)
             && (slipped
                 || self.knocked_off(footing)
@@ -1209,7 +1250,7 @@ impl Crow {
         if self.phase == Phase::Hopping {
             if self.phase_tick < self.duration {
                 self.hop();
-            } else if self.on_spot() && supported && (!falling_bodies || footing) {
+            } else if on_spot && supported && (!falling_bodies || footing) {
                 self.land();
             } else if let Some(target) = self.target {
                 // Something stopped the hop short. The wings take it the rest
@@ -1220,7 +1261,7 @@ impl Crow {
         }
         let leaving = self.phase == Phase::Leaving;
         if footing {
-            if !leaving && supported && self.on_spot() && self.flight.touchdown(self.layout) {
+            if !leaving && supported && on_spot && self.flight.touchdown(self.layout) {
                 self.land();
                 return CrowStepOutcome::Active;
             }
@@ -1228,7 +1269,7 @@ impl Crow {
             // feet came down on holds them: a perch, the floor or whatever
             // else is there. The wings start again from there. On its own
             // spot, a crow still too quick to stand settles first.
-            if leaving || !self.on_spot() {
+            if leaving || !on_spot {
                 self.flight.retarget(self.position, true, self.layout);
             }
         }
@@ -1314,6 +1355,21 @@ impl Crow {
     fn on_spot(&self) -> bool {
         (self.position.x - self.to.x).abs() <= self.layout.pitch * SPOT_REACH
             && (self.position.y - self.to.y).abs() <= self.layout.pitch * SPOT_DEPTH
+    }
+
+    /// Like [`Self::on_spot`], plus curved-hillside tolerance when a directed
+    /// crow lands on Scorched Earth terrain below the clock face (leaving digit
+    /// perch tolerances unchanged).
+    fn on_spot_for(&self, event: Option<ClockEventKind>) -> bool {
+        if self.on_spot() {
+            return true;
+        }
+        self.directed_mode.is_some()
+            && event == Some(ClockEventKind::Tanks)
+            && matches!(self.target, Some(Target::Ground(_)))
+            && self.to.y < self.layout.face_origin.y
+            && (self.position.x - self.to.x).abs() <= self.layout.pitch * 0.95
+            && (self.position.y - self.to.y).abs() <= self.layout.pitch * 0.7
     }
 
     /// A standing crow that nothing holds up any more, and that has fallen or
@@ -1455,6 +1511,9 @@ impl Crow {
     /// where the step left it, and looks about or pecks.
     fn land(&mut self) {
         self.flight = Flight::default();
+        // Keep the bird's downward weight on its support from the very first
+        // landed step so load-bearing footing stays true on sloped Tanks hills.
+        self.stand();
         self.phase_tick = 0;
         let should_peck = match self.directed_mode {
             Some(DirectedCrowMode::Peck) => true,
@@ -1471,6 +1530,9 @@ impl Crow {
                 self.facing_right = self.position.x < 0.0;
             }
             self.duration = self.rng.random_range(LOOK_TICKS);
+        }
+        if let Some(facing_right) = self.directed_face {
+            self.facing_right = facing_right;
         }
     }
 
@@ -1700,6 +1762,9 @@ impl CrowVisit {
         member: usize,
         point: Vec2,
         peck: bool,
+        lease_id: Option<u64>,
+        moving_target: bool,
+        arrival_radius: f32,
     ) -> bool {
         let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
             return false;
@@ -1707,7 +1772,7 @@ impl CrowVisit {
         let Some(crow) = crows.get_mut(member).and_then(Option::as_mut) else {
             return false;
         };
-        crow.direct_to_point(point, peck);
+        crow.direct_to_point(point, peck, lease_id, moving_target, arrival_radius);
         true
     }
 

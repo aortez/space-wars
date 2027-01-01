@@ -6,8 +6,10 @@
 
 use engine_common::{Camera2, RenderPoint};
 use spacewars_control::{
-    DirectorTarget, STAGE_CAMERA_DEFAULT_FOCUS_ZOOM, STAGE_CAMERA_MAX_ZOOM, STAGE_CAMERA_MIN_ZOOM,
-    SceneState, StageCameraMode, StageSessionCameraSummary, actor_id_matches,
+    DirectorTarget, STAGE_CAMERA_DEFAULT_FIT_MAX_ZOOM, STAGE_CAMERA_DEFAULT_FIT_PADDING,
+    STAGE_CAMERA_DEFAULT_FOCUS_ZOOM, STAGE_CAMERA_MAX_FIT_PADDING, STAGE_CAMERA_MAX_ZOOM,
+    STAGE_CAMERA_MIN_ZOOM, SceneState, StageCameraMode, StageSessionCameraSummary,
+    actor_id_matches,
 };
 
 use crate::render::Viewport;
@@ -18,13 +20,34 @@ use engine_client::film_media::audio::seconds_to_sim_ticks;
 /// steady cinema pan.
 const FOLLOW_SMOOTH_ALPHA: f64 = 0.18;
 
+/// Minimum effective zoom allowed in unbounded scenarios (e.g. Spacewars) when
+/// `Fit` must zoom wider than the native camera to keep widely separated actors
+/// inside the viewport.
+const MIN_UNBOUNDED_FIT_ZOOM: f64 = 0.01;
+
 /// Per-pane starting framing captured when a camera ease begins so multi-pane
 /// scenarios (such as split-screen Spacewars) transition each pane smoothly
 /// from its own on-screen camera without snapping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PaneCameraStart {
     pub(crate) center: [f64; 2],
-    pub(crate) zoom: f64,
+    /// Effective world-space visible height captured at ease start (unclamped
+    /// above `base_camera.height` so unbounded `Fit` transitions stay seamless).
+    pub(crate) height: f64,
+}
+
+/// World-space center and visible height computed for one player pane in `Fit`
+/// mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PaneFitFrame {
+    pub(crate) center: [f64; 2],
+    pub(crate) height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PaneFitState {
+    goal: PaneFitFrame,
+    current: PaneFitFrame,
 }
 
 /// Immutable visual camera transform applied when rendering a single frame.
@@ -35,15 +58,25 @@ pub(crate) struct StageCameraTransform {
     /// pane index).
     pub(crate) pane_starts: Vec<PaneCameraStart>,
     /// Active smoothstep progress `0.0..=1.0`, or `None` once an ease has
-    /// finished (steady `Focus` or post-ease `Follow` tracking).
+    /// finished (steady `Focus` or post-ease `Follow`/`Fit` tracking).
     pub(crate) ease_progress: Option<f64>,
     /// World center used either as ease destination (`Focus`/`Follow` while
     /// easing) or steady/tracked center once easing finishes.
     pub(crate) center: [f64; 2],
-    /// Zoom factor (`1.0..=4.0`) used as ease destination or steady zoom.
+    /// Zoom factor (`1.0..=4.0`) used as ease destination or steady zoom in
+    /// `Focus`/`Follow` modes.
     pub(crate) zoom: f64,
+    /// Per-pane world framings for `Fit` mode (ease destination while easing,
+    /// or smoothed/steady framing post-ease).
+    pub(crate) fit_panes: Vec<PaneFitFrame>,
+    /// Latest resolved world points and constraints used as fallback if `apply`
+    /// renders a pane index not yet in `fit_panes`.
+    pub(crate) fit_points: Vec<[f64; 2]>,
+    pub(crate) fit_padding: f64,
+    pub(crate) fit_max_zoom: f64,
+    pub(crate) fit_offset: [f64; 2],
     /// When `true` (Clock bounded room), clamp zoomed center inside the base
-    /// camera rectangle so no empty void appears past the stage frame.
+    /// camera rectangle and never zoom wider than `1.0x`.
     pub(crate) clamp_to_base_bounds: bool,
 }
 
@@ -54,6 +87,7 @@ impl StageCameraTransform {
         if !base_camera.height.is_finite() || base_camera.height <= 1e-3 {
             return base_camera;
         }
+        let base_h = f64::from(base_camera.height);
         let start = self
             .pane_starts
             .get(pane_index)
@@ -63,10 +97,10 @@ impl StageCameraTransform {
                     f64::from(base_camera.center.x),
                     f64::from(base_camera.center.y),
                 ],
-                zoom: f64::from(STAGE_CAMERA_MIN_ZOOM),
+                height: base_h,
             });
 
-        let (raw_x, raw_y, eff_zoom) = match self.mode {
+        let (raw_x, raw_y, raw_height) = match self.mode {
             StageCameraMode::Wide => {
                 let Some(u) = self.ease_progress else {
                     return base_camera;
@@ -74,27 +108,68 @@ impl StageCameraTransform {
                 let u = u.clamp(0.0, 1.0);
                 let x = lerp_f64(start.center[0], f64::from(base_camera.center.x), u);
                 let y = lerp_f64(start.center[1], f64::from(base_camera.center.y), u);
-                let z = lerp_f64(start.zoom, f64::from(STAGE_CAMERA_MIN_ZOOM), u);
-                (x, y, z)
+                let h = lerp_reciprocal_height(start.height, base_h, u);
+                (x, y, h)
             }
             StageCameraMode::Focus | StageCameraMode::Follow => {
+                let eff_zoom = self.zoom.clamp(
+                    f64::from(STAGE_CAMERA_MIN_ZOOM),
+                    f64::from(STAGE_CAMERA_MAX_ZOOM),
+                );
+                let goal_h = (base_h / eff_zoom).max(1e-3);
                 if let Some(u) = self.ease_progress {
                     let u = u.clamp(0.0, 1.0);
                     let x = lerp_f64(start.center[0], self.center[0], u);
                     let y = lerp_f64(start.center[1], self.center[1], u);
-                    let z = lerp_f64(start.zoom, self.zoom, u);
-                    (x, y, z)
+                    let h = lerp_reciprocal_height(start.height, goal_h, u);
+                    (x, y, h)
                 } else {
-                    (self.center[0], self.center[1], self.zoom)
+                    (self.center[0], self.center[1], goal_h)
+                }
+            }
+            StageCameraMode::Fit => {
+                let fit_frame = self.fit_panes.get(pane_index).copied().unwrap_or_else(|| {
+                    solve_fit_for_pane(
+                        &self.fit_points,
+                        self.fit_padding,
+                        self.fit_max_zoom,
+                        self.fit_offset,
+                        base_camera,
+                        pane,
+                        self.clamp_to_base_bounds,
+                    )
+                    .unwrap_or(PaneFitFrame {
+                        center: [
+                            f64::from(base_camera.center.x) + self.fit_offset[0],
+                            f64::from(base_camera.center.y) + self.fit_offset[1],
+                        ],
+                        height: base_h,
+                    })
+                });
+                if let Some(u) = self.ease_progress {
+                    let u = u.clamp(0.0, 1.0);
+                    let x = lerp_f64(start.center[0], fit_frame.center[0], u);
+                    let y = lerp_f64(start.center[1], fit_frame.center[1], u);
+                    let h = lerp_reciprocal_height(start.height, fit_frame.height, u);
+                    (x, y, h)
+                } else {
+                    (fit_frame.center[0], fit_frame.center[1], fit_frame.height)
                 }
             }
         };
 
-        let eff_zoom = eff_zoom.clamp(
-            f64::from(STAGE_CAMERA_MIN_ZOOM),
-            f64::from(STAGE_CAMERA_MAX_ZOOM),
-        );
-        let zoomed_height = (f64::from(base_camera.height) / eff_zoom).max(1e-3);
+        let min_zoom = if self.clamp_to_base_bounds {
+            f64::from(STAGE_CAMERA_MIN_ZOOM)
+        } else {
+            MIN_UNBOUNDED_FIT_ZOOM
+        };
+        let min_height = (base_h / f64::from(STAGE_CAMERA_MAX_ZOOM)).max(1e-3);
+        let max_height = (base_h / min_zoom).max(min_height);
+        let zoomed_height = if raw_height.is_finite() {
+            raw_height.clamp(min_height, max_height)
+        } else {
+            base_h
+        };
         let mut cx = if raw_x.is_finite() {
             raw_x
         } else {
@@ -107,6 +182,10 @@ impl StageCameraTransform {
         };
 
         if self.clamp_to_base_bounds {
+            let eff_zoom = (base_h / zoomed_height).clamp(
+                f64::from(STAGE_CAMERA_MIN_ZOOM),
+                f64::from(STAGE_CAMERA_MAX_ZOOM),
+            );
             [cx, cy] = clamp_center_to_stage_f64([cx, cy], eff_zoom, base_camera, pane);
         }
 
@@ -123,6 +202,11 @@ impl StageCameraTransform {
 pub(crate) struct StageCameraController {
     mode: StageCameraMode,
     follow_target: Option<DirectorTarget>,
+    fit_targets: Vec<DirectorTarget>,
+    fit_points: Vec<[f64; 2]>,
+    fit_panes: Vec<PaneFitState>,
+    fit_padding: f64,
+    fit_max_zoom: f64,
     offset: [f64; 2],
     pane_starts: Vec<PaneCameraStart>,
     goal_center: [f64; 2],
@@ -151,6 +235,11 @@ impl StageCameraController {
         Self {
             mode: StageCameraMode::Wide,
             follow_target: None,
+            fit_targets: Vec::new(),
+            fit_points: Vec::new(),
+            fit_panes: Vec::new(),
+            fit_padding: f64::from(STAGE_CAMERA_DEFAULT_FIT_PADDING),
+            fit_max_zoom: f64::from(STAGE_CAMERA_DEFAULT_FIT_MAX_ZOOM),
             offset: [0.0, 0.0],
             pane_starts: Vec::new(),
             goal_center: base_center,
@@ -173,12 +262,26 @@ impl StageCameraController {
         self.mode == StageCameraMode::Wide && self.ease_duration_ticks == 0
     }
 
+    /// Returns `true` when `step_tick_with_panes` needs each player pane's live
+    /// `(Camera2, Viewport)` to recompute dynamic per-pane `Fit` framing.
+    pub(crate) fn needs_live_panes_on_step(&self) -> bool {
+        self.mode == StageCameraMode::Fit
+    }
+
     /// Returns the active visual transform, or `None` when native framing applies.
     pub(crate) fn active_transform(&self) -> Option<StageCameraTransform> {
         if self.is_resting_wide() {
             return None;
         }
         let easing = self.ease_duration_ticks > 0;
+        let fit_panes = if self.mode == StageCameraMode::Fit {
+            self.fit_panes
+                .iter()
+                .map(|p| if easing { p.goal } else { p.current })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(StageCameraTransform {
             mode: self.mode,
             pane_starts: if easing {
@@ -197,6 +300,15 @@ impl StageCameraController {
             } else {
                 self.current_zoom
             },
+            fit_panes,
+            fit_points: if self.mode == StageCameraMode::Fit {
+                self.fit_points.clone()
+            } else {
+                Vec::new()
+            },
+            fit_padding: self.fit_padding,
+            fit_max_zoom: self.fit_max_zoom,
+            fit_offset: self.offset,
             clamp_to_base_bounds: self.clamp_to_base_bounds,
         })
     }
@@ -212,11 +324,14 @@ impl StageCameraController {
     ) -> Option<StageSessionCameraSummary> {
         let transform = self.active_transform()?;
         let effective = transform.apply(0, live_primary_base, live_primary_pane);
+        let min_zoom = if self.clamp_to_base_bounds {
+            f64::from(STAGE_CAMERA_MIN_ZOOM)
+        } else {
+            MIN_UNBOUNDED_FIT_ZOOM
+        };
         let zoom = if effective.height > 1e-3 && live_primary_base.height.is_finite() {
-            (f64::from(live_primary_base.height) / f64::from(effective.height)).clamp(
-                f64::from(STAGE_CAMERA_MIN_ZOOM),
-                f64::from(STAGE_CAMERA_MAX_ZOOM),
-            )
+            (f64::from(live_primary_base.height) / f64::from(effective.height))
+                .clamp(min_zoom, f64::from(STAGE_CAMERA_MAX_ZOOM))
         } else {
             self.current_zoom
         };
@@ -227,7 +342,7 @@ impl StageCameraController {
                     .saturating_add(self.ease_duration_ticks);
         Some(StageSessionCameraSummary {
             mode: self.mode,
-            zoom: round_2(zoom),
+            zoom: round_zoom(zoom, min_zoom),
             center: [
                 round_1(f64::from(effective.center.x)),
                 round_1(f64::from(effective.center.y)),
@@ -245,7 +360,9 @@ impl StageCameraController {
         &mut self,
         mode: Option<StageCameraMode>,
         target: Option<&DirectorTarget>,
+        targets: &[DirectorTarget],
         zoom: Option<f32>,
+        padding: Option<f32>,
         offset: Option<[f32; 2]>,
         ease_seconds: f32,
         sim_tick: u64,
@@ -259,8 +376,13 @@ impl StageCameraController {
         self.primary_base_camera = primary_base;
         self.primary_viewport = primary_pane;
 
-        let resolved_mode =
-            StageCameraMode::resolve(mode, target.is_some(), zoom.is_some(), offset.is_some());
+        let resolved_mode = StageCameraMode::resolve(
+            mode,
+            target.is_some(),
+            !targets.is_empty(),
+            zoom.is_some(),
+            offset.is_some(),
+        );
 
         // Calling `wide` while already resting at native `wide` framing is a
         // pure no-op so neither pane ever starts a spurious transition.
@@ -290,6 +412,11 @@ impl StageCameraController {
                 .collect()
         };
         let primary_start = pane_starts[0];
+        let primary_start_zoom = if primary_start.height > 1e-3 && primary_base.height.is_finite() {
+            f64::from(primary_base.height) / primary_start.height
+        } else {
+            f64::from(STAGE_CAMERA_MIN_ZOOM)
+        };
 
         let offset_f64 = offset.map_or([0.0, 0.0], |[dx, dy]| [f64::from(dx), f64::from(dy)]);
         let ease_ticks = if ease_seconds <= 0.0 {
@@ -302,6 +429,9 @@ impl StageCameraController {
             StageCameraMode::Wide => {
                 self.mode = StageCameraMode::Wide;
                 self.follow_target = None;
+                self.fit_targets.clear();
+                self.fit_points.clear();
+                self.fit_panes.clear();
                 self.offset = [0.0, 0.0];
                 self.goal_center = [
                     f64::from(primary_base.center.x),
@@ -320,7 +450,7 @@ impl StageCameraController {
                     self.pane_starts = pane_starts;
                     self.ease_u = 0.0;
                     self.current_center = primary_start.center;
-                    self.current_zoom = primary_start.zoom;
+                    self.current_zoom = primary_start_zoom;
                 }
                 Ok(())
             }
@@ -360,6 +490,9 @@ impl StageCameraController {
 
                 self.mode = StageCameraMode::Focus;
                 self.follow_target = None;
+                self.fit_targets.clear();
+                self.fit_points.clear();
+                self.fit_panes.clear();
                 self.offset = offset_f64;
                 self.goal_center = goal_center;
                 self.goal_zoom = goal_zoom;
@@ -375,7 +508,7 @@ impl StageCameraController {
                     self.pane_starts = pane_starts;
                     self.ease_u = 0.0;
                     self.current_center = primary_start.center;
-                    self.current_zoom = primary_start.zoom;
+                    self.current_zoom = primary_start_zoom;
                 }
                 Ok(())
             }
@@ -405,6 +538,9 @@ impl StageCameraController {
 
                 self.mode = StageCameraMode::Follow;
                 self.follow_target = Some(t.clone());
+                self.fit_targets.clear();
+                self.fit_points.clear();
+                self.fit_panes.clear();
                 self.offset = offset_f64;
                 self.goal_center = goal_center;
                 self.goal_zoom = goal_zoom;
@@ -420,17 +556,124 @@ impl StageCameraController {
                     self.pane_starts = pane_starts;
                     self.ease_u = 0.0;
                     self.current_center = primary_start.center;
-                    self.current_zoom = primary_start.zoom;
+                    self.current_zoom = primary_start_zoom;
+                }
+                Ok(())
+            }
+            StageCameraMode::Fit => {
+                if targets.is_empty() {
+                    return Err("camera mode \"fit\" requires non-empty `targets`".into());
+                }
+                let fit_padding = f64::from(padding.unwrap_or(STAGE_CAMERA_DEFAULT_FIT_PADDING))
+                    .clamp(0.0, f64::from(STAGE_CAMERA_MAX_FIT_PADDING));
+                let fit_max_zoom = f64::from(zoom.unwrap_or(STAGE_CAMERA_DEFAULT_FIT_MAX_ZOOM))
+                    .clamp(
+                        f64::from(STAGE_CAMERA_MIN_ZOOM),
+                        f64::from(STAGE_CAMERA_MAX_ZOOM),
+                    );
+                let resolved_points = resolve_fit_points(targets, scene, primary_base);
+                let found = !resolved_points.is_empty();
+                let effective_panes: Vec<(Camera2, Viewport)> = if live_panes.is_empty() {
+                    vec![(primary_base, primary_pane)]
+                } else {
+                    live_panes.to_vec()
+                };
+                let fit_panes: Vec<PaneFitState> = effective_panes
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &(base, pane))| {
+                        let goal = solve_fit_for_pane(
+                            &resolved_points,
+                            fit_padding,
+                            fit_max_zoom,
+                            offset_f64,
+                            base,
+                            pane,
+                            self.clamp_to_base_bounds,
+                        )
+                        .unwrap_or(PaneFitFrame {
+                            center: [
+                                f64::from(base.center.x) + offset_f64[0],
+                                f64::from(base.center.y) + offset_f64[1],
+                            ],
+                            height: f64::from(base.height).max(1e-3),
+                        });
+                        let start = pane_starts.get(idx).copied().unwrap_or(PaneCameraStart {
+                            center: goal.center,
+                            height: goal.height,
+                        });
+                        let current = if ease_ticks == 0 {
+                            goal
+                        } else {
+                            PaneFitFrame {
+                                center: start.center,
+                                height: start.height,
+                            }
+                        };
+                        PaneFitState { goal, current }
+                    })
+                    .collect();
+                let primary_goal = fit_panes[0].goal;
+                let primary_goal_zoom =
+                    if primary_goal.height > 1e-3 && primary_base.height.is_finite() {
+                        f64::from(primary_base.height) / primary_goal.height
+                    } else {
+                        f64::from(STAGE_CAMERA_MIN_ZOOM)
+                    };
+
+                self.mode = StageCameraMode::Fit;
+                self.follow_target = None;
+                self.fit_targets = targets.to_vec();
+                self.fit_points = resolved_points;
+                self.fit_panes = fit_panes;
+                self.fit_padding = fit_padding;
+                self.fit_max_zoom = fit_max_zoom;
+                self.offset = offset_f64;
+                self.goal_center = primary_goal.center;
+                self.goal_zoom = primary_goal_zoom;
+                self.ease_start_tick = sim_tick;
+                self.ease_duration_ticks = ease_ticks;
+                self.target_found = Some(found);
+                if ease_ticks == 0 {
+                    self.pane_starts.clear();
+                    self.ease_u = 1.0;
+                    self.current_center = primary_goal.center;
+                    self.current_zoom = primary_goal_zoom;
+                } else {
+                    self.pane_starts = pane_starts;
+                    self.ease_u = 0.0;
+                    self.current_center = primary_start.center;
+                    self.current_zoom = primary_start_zoom;
                 }
                 Ok(())
             }
         }
     }
 
-    /// Advances active camera easing and follow tracking by one 60 Hz tick.
+    /// Advances active camera easing and follow/fit tracking by one 60 Hz tick
+    /// using the cached primary pane geometry (convenience wrapper for fixed-camera
+    /// scenarios and unit tests).
     pub(crate) fn step_tick(&mut self, sim_tick: u64, scene: &SceneState) {
+        let fallback = [(self.primary_base_camera, self.primary_viewport)];
+        self.step_tick_with_panes(sim_tick, scene, &fallback);
+    }
+
+    /// Advances active camera easing and follow/fit tracking by one 60 Hz tick
+    /// using each player pane's live `(Camera2, Viewport)` so dynamic multi-pane
+    /// scenarios (like Spacewars) keep every target framed across camera zoom
+    /// and rotation changes.
+    pub(crate) fn step_tick_with_panes(
+        &mut self,
+        sim_tick: u64,
+        scene: &SceneState,
+        live_panes: &[(Camera2, Viewport)],
+    ) {
         if self.is_resting_wide() {
             return;
+        }
+        if let Some(&(primary_base, primary_pane)) = live_panes.first() {
+            self.primary_base_camera = primary_base;
+            self.primary_viewport = primary_pane;
         }
 
         if self.mode == StageCameraMode::Follow
@@ -452,6 +695,65 @@ impl StageCameraController {
             } else {
                 self.target_found = Some(false);
             }
+        } else if self.mode == StageCameraMode::Fit && !self.fit_targets.is_empty() {
+            let resolved = resolve_fit_points(&self.fit_targets, scene, self.primary_base_camera);
+            if !resolved.is_empty() {
+                self.fit_points = resolved;
+                self.target_found = Some(true);
+            } else {
+                self.target_found = Some(false);
+            }
+            if !self.fit_points.is_empty() {
+                let effective_panes: &[(Camera2, Viewport)] = if live_panes.is_empty() {
+                    &[(self.primary_base_camera, self.primary_viewport)]
+                } else {
+                    live_panes
+                };
+                if self.fit_panes.len() < effective_panes.len() {
+                    for &(base, pane) in &effective_panes[self.fit_panes.len()..] {
+                        let goal = solve_fit_for_pane(
+                            &self.fit_points,
+                            self.fit_padding,
+                            self.fit_max_zoom,
+                            self.offset,
+                            base,
+                            pane,
+                            self.clamp_to_base_bounds,
+                        )
+                        .unwrap_or(PaneFitFrame {
+                            center: [
+                                f64::from(base.center.x) + self.offset[0],
+                                f64::from(base.center.y) + self.offset[1],
+                            ],
+                            height: f64::from(base.height).max(1e-3),
+                        });
+                        self.fit_panes.push(PaneFitState {
+                            goal,
+                            current: goal,
+                        });
+                    }
+                }
+                for (idx, &(base, pane)) in effective_panes.iter().enumerate() {
+                    if let Some(goal) = solve_fit_for_pane(
+                        &self.fit_points,
+                        self.fit_padding,
+                        self.fit_max_zoom,
+                        self.offset,
+                        base,
+                        pane,
+                        self.clamp_to_base_bounds,
+                    ) {
+                        self.fit_panes[idx].goal = goal;
+                    }
+                }
+                if let Some(primary) = self.fit_panes.first() {
+                    self.goal_center = primary.goal.center;
+                    if primary.goal.height > 1e-3 && self.primary_base_camera.height.is_finite() {
+                        self.goal_zoom =
+                            f64::from(self.primary_base_camera.height) / primary.goal.height;
+                    }
+                }
+            }
         }
 
         if self.ease_duration_ticks > 0 {
@@ -462,12 +764,37 @@ impl StageCameraController {
                 let elapsed = sim_tick.saturating_sub(self.ease_start_tick) as f64;
                 let u = smoothstep_f64(elapsed / self.ease_duration_ticks as f64);
                 self.ease_u = u;
-                if let Some(start) = self.pane_starts.first() {
-                    let target_zoom = match self.mode {
-                        StageCameraMode::Wide => f64::from(STAGE_CAMERA_MIN_ZOOM),
-                        StageCameraMode::Focus | StageCameraMode::Follow => self.goal_zoom,
+                if self.mode == StageCameraMode::Fit {
+                    for (idx, pane_state) in self.fit_panes.iter_mut().enumerate() {
+                        if let Some(start) = self.pane_starts.get(idx) {
+                            pane_state.current.center = [
+                                lerp_f64(start.center[0], pane_state.goal.center[0], u),
+                                lerp_f64(start.center[1], pane_state.goal.center[1], u),
+                            ];
+                            pane_state.current.height =
+                                lerp_reciprocal_height(start.height, pane_state.goal.height, u);
+                        }
+                    }
+                    if let Some(primary) = self.fit_panes.first() {
+                        self.current_center = primary.current.center;
+                        if primary.current.height > 1e-3
+                            && self.primary_base_camera.height.is_finite()
+                        {
+                            self.current_zoom =
+                                f64::from(self.primary_base_camera.height) / primary.current.height;
+                        }
+                    }
+                } else if let Some(start) = self.pane_starts.first() {
+                    let base_h = f64::from(self.primary_base_camera.height).max(1e-3);
+                    let target_h = match self.mode {
+                        StageCameraMode::Wide => base_h,
+                        StageCameraMode::Focus | StageCameraMode::Follow => {
+                            (base_h / self.goal_zoom.max(1e-3)).max(1e-3)
+                        }
+                        StageCameraMode::Fit => unreachable!(),
                     };
-                    self.current_zoom = lerp_f64(start.zoom, target_zoom, u);
+                    let cur_h = lerp_reciprocal_height(start.height, target_h, u);
+                    self.current_zoom = base_h / cur_h;
                     self.current_center = [
                         lerp_f64(start.center[0], self.goal_center[0], u),
                         lerp_f64(start.center[1], self.goal_center[1], u),
@@ -475,7 +802,7 @@ impl StageCameraController {
                 }
             } else {
                 // Complete smoothstep cleanly at u = 1.0 on the exact ending
-                // tick before switching Follow into exponential chase on
+                // tick before switching Follow/Fit into exponential chase on
                 // subsequent ticks.
                 self.ease_duration_ticks = 0;
                 self.ease_u = 1.0;
@@ -486,6 +813,13 @@ impl StageCameraController {
                         self.current_center = self.goal_center;
                     }
                     StageCameraMode::Focus | StageCameraMode::Follow => {
+                        self.current_zoom = self.goal_zoom;
+                        self.current_center = self.goal_center;
+                    }
+                    StageCameraMode::Fit => {
+                        for pane_state in &mut self.fit_panes {
+                            pane_state.current = pane_state.goal;
+                        }
                         self.current_zoom = self.goal_zoom;
                         self.current_center = self.goal_center;
                     }
@@ -511,6 +845,39 @@ impl StageCameraController {
                     }
                 }
             }
+            StageCameraMode::Fit => {
+                for pane_state in &mut self.fit_panes {
+                    let h_delta = pane_state.goal.height - pane_state.current.height;
+                    if h_delta.abs() <= 1e-3 {
+                        pane_state.current.height = pane_state.goal.height;
+                    } else {
+                        let inv_cur = 1.0 / pane_state.current.height.max(1e-3);
+                        let inv_goal = 1.0 / pane_state.goal.height.max(1e-3);
+                        let next_inv = inv_cur + (inv_goal - inv_cur) * FOLLOW_SMOOTH_ALPHA;
+                        pane_state.current.height = if next_inv.is_finite() && next_inv > 1e-9 {
+                            (1.0 / next_inv).max(1e-3)
+                        } else {
+                            pane_state.goal.height
+                        };
+                    }
+                    for axis in 0..2 {
+                        let delta = pane_state.goal.center[axis] - pane_state.current.center[axis];
+                        if delta.abs() <= 1e-3 {
+                            pane_state.current.center[axis] = pane_state.goal.center[axis];
+                        } else {
+                            pane_state.current.center[axis] += delta * FOLLOW_SMOOTH_ALPHA;
+                        }
+                    }
+                }
+                if let Some(primary) = self.fit_panes.first() {
+                    self.current_center = primary.current.center;
+                    if primary.current.height > 1e-3 && self.primary_base_camera.height.is_finite()
+                    {
+                        self.current_zoom =
+                            f64::from(self.primary_base_camera.height) / primary.current.height;
+                    }
+                }
+            }
         }
     }
 }
@@ -525,17 +892,112 @@ fn snapshot_pane_start(
         Some(transform) => transform.apply(pane_index, base_camera, pane),
         None => base_camera,
     };
-    let eff_zoom = if eff.height > 1e-3 && base_camera.height.is_finite() {
-        (f64::from(base_camera.height) / f64::from(eff.height)).clamp(
-            f64::from(STAGE_CAMERA_MIN_ZOOM),
-            f64::from(STAGE_CAMERA_MAX_ZOOM),
-        )
+    let eff_height = if eff.height.is_finite() && eff.height > 1e-3 {
+        f64::from(eff.height)
     } else {
-        f64::from(STAGE_CAMERA_MIN_ZOOM)
+        f64::from(base_camera.height).max(1e-3)
     };
     PaneCameraStart {
         center: [f64::from(eff.center.x), f64::from(eff.center.y)],
-        zoom: eff_zoom,
+        height: eff_height,
+    }
+}
+
+fn resolve_fit_points(
+    targets: &[DirectorTarget],
+    scene: &SceneState,
+    base_camera: Camera2,
+) -> Vec<[f64; 2]> {
+    targets
+        .iter()
+        .filter_map(|t| resolve_camera_target(t, scene, base_camera))
+        .collect()
+}
+
+fn solve_fit_for_pane(
+    points: &[[f64; 2]],
+    padding: f64,
+    max_zoom: f64,
+    offset: [f64; 2],
+    base_camera: Camera2,
+    pane: Viewport,
+    clamp_to_base_bounds: bool,
+) -> Option<PaneFitFrame> {
+    if points.is_empty() || !base_camera.height.is_finite() || base_camera.height <= 1e-3 {
+        return None;
+    }
+    let rot = f64::from(base_camera.rotation);
+    let (sin, cos) = (rot.sin(), rot.cos());
+    let mut min_lx = f64::INFINITY;
+    let mut max_lx = f64::NEG_INFINITY;
+    let mut min_ly = f64::INFINITY;
+    let mut max_ly = f64::NEG_INFINITY;
+    for &[px, py] in points {
+        let lx = px * cos + py * sin;
+        let ly = -px * sin + py * cos;
+        min_lx = min_lx.min(lx);
+        max_lx = max_lx.max(lx);
+        min_ly = min_ly.min(ly);
+        max_ly = max_ly.max(ly);
+    }
+    let mid_lx = (min_lx + max_lx) * 0.5;
+    let mid_ly = (min_ly + max_ly) * 0.5;
+    let mid_world_x = mid_lx * cos - mid_ly * sin;
+    let mid_world_y = mid_lx * sin + mid_ly * cos;
+    let raw_center = [mid_world_x + offset[0], mid_world_y + offset[1]];
+
+    // Measure required half-extents from the shifted center along the pane's
+    // rotated screen axes so valid `offset` shifts never push targets outside
+    // the viewport.
+    let mut max_abs_dx = 0.0_f64;
+    let mut max_abs_dy = 0.0_f64;
+    for &[px, py] in points {
+        let dx = px - raw_center[0];
+        let dy = py - raw_center[1];
+        let local_dx = dx * cos + dy * sin;
+        let local_dy = -dx * sin + dy * cos;
+        max_abs_dx = max_abs_dx.max(local_dx.abs());
+        max_abs_dy = max_abs_dy.max(local_dy.abs());
+    }
+
+    let aspect = (f64::from(pane.width) / f64::from(pane.height).max(1.0)).max(0.1);
+    let req_h = (2.0 * (max_abs_dy + padding))
+        .max((2.0 * (max_abs_dx + padding)) / aspect)
+        .max(1e-3);
+
+    let base_h = f64::from(base_camera.height);
+    let cap_zoom = max_zoom.clamp(
+        f64::from(STAGE_CAMERA_MIN_ZOOM),
+        f64::from(STAGE_CAMERA_MAX_ZOOM),
+    );
+    let min_height = (base_h / cap_zoom).max(1e-3);
+    let max_height = if clamp_to_base_bounds {
+        base_h
+    } else {
+        (base_h / MIN_UNBOUNDED_FIT_ZOOM).max(min_height)
+    };
+    let height = req_h.clamp(min_height, max_height);
+    let center = if clamp_to_base_bounds {
+        let eff_zoom = (base_h / height).clamp(
+            f64::from(STAGE_CAMERA_MIN_ZOOM),
+            f64::from(STAGE_CAMERA_MAX_ZOOM),
+        );
+        clamp_center_to_stage_f64(raw_center, eff_zoom, base_camera, pane)
+    } else {
+        raw_center
+    };
+    Some(PaneFitFrame { center, height })
+}
+
+fn lerp_reciprocal_height(h0: f64, h1: f64, u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    let h0 = h0.max(1e-3);
+    let h1 = h1.max(1e-3);
+    let inv = lerp_f64(1.0 / h0, 1.0 / h1, u);
+    if inv.is_finite() && inv > 1e-9 {
+        (1.0 / inv).max(1e-3)
+    } else {
+        lerp_f64(h0, h1, u).max(1e-3)
     }
 }
 
@@ -598,9 +1060,14 @@ fn resolve_camera_target(
                 .then_some([f64::from(pos[0]), f64::from(pos[1])])
         }
         DirectorTarget::Actor { id } => {
-            let exact = scene.actors.iter().find(|a| a.id == *id);
-            let actor =
-                exact.or_else(|| scene.actors.iter().find(|a| actor_id_matches(&a.id, id)))?;
+            let trimmed = id.trim();
+            let exact = scene.actors.iter().find(|a| a.id == trimmed);
+            let actor = exact.or_else(|| {
+                scene
+                    .actors
+                    .iter()
+                    .find(|a| actor_id_matches(&a.id, trimmed))
+            })?;
             (actor.pos[0].is_finite() && actor.pos[1].is_finite())
                 .then_some([f64::from(actor.pos[0]), f64::from(actor.pos[1])])
         }
@@ -661,14 +1128,11 @@ fn round_1(v: f64) -> f32 {
     clamp_finite_f32((v * 10.0).round() / 10.0)
 }
 
-fn round_2(v: f64) -> f32 {
+fn round_zoom(v: f64, min_zoom: f64) -> f32 {
     if !v.is_finite() {
         return STAGE_CAMERA_MIN_ZOOM;
     }
-    ((v * 100.0).round() / 100.0).clamp(
-        f64::from(STAGE_CAMERA_MIN_ZOOM),
-        f64::from(STAGE_CAMERA_MAX_ZOOM),
-    ) as f32
+    ((v * 100.0).round() / 100.0).clamp(min_zoom, f64::from(STAGE_CAMERA_MAX_ZOOM)) as f32
 }
 
 #[cfg(test)]
@@ -747,7 +1211,9 @@ mod tests {
             Some(&DirectorTarget::Actor {
                 id: "clock.duck".into(),
             }),
+            &[],
             Some(2.0),
+            None,
             None,
             0.0,
             0,
@@ -767,6 +1233,8 @@ mod tests {
         // Ease back to Wide over 0.5s (30 ticks): midpoint is halfway, tick 30 returns to resting Wide.
         cam.apply_beat(
             Some(StageCameraMode::Wide),
+            None,
+            &[],
             None,
             None,
             None,
@@ -798,7 +1266,9 @@ mod tests {
             Some(&DirectorTarget::Actor {
                 id: "clock.duck".into(),
             }),
+            &[],
             Some(2.0),
+            None,
             None,
             0.0,
             0,
@@ -842,7 +1312,9 @@ mod tests {
                 Some(&DirectorTarget::Actor {
                     id: "clock.duck".into(),
                 }),
+                &[],
                 Some(2.0),
+                None,
                 None,
                 0.5,
                 0,
@@ -867,7 +1339,9 @@ mod tests {
             Some(&DirectorTarget::Actor {
                 id: "clock.duck".into(),
             }),
+            &[],
             Some(2.0),
+            None,
             None,
             1.0 / 60.0,
             0,
@@ -892,7 +1366,9 @@ mod tests {
             Some(&DirectorTarget::Actor {
                 id: "clock.duck".into(),
             }),
+            &[],
             Some(2.0),
+            None,
             None,
             2.0 / 60.0,
             0,
@@ -912,6 +1388,8 @@ mod tests {
         // 10.0s wide ease (600 ticks) stays active at tick 599 and rests at tick 600.
         cam2.apply_beat(
             Some(StageCameraMode::Wide),
+            None,
+            &[],
             None,
             None,
             None,
@@ -940,7 +1418,9 @@ mod tests {
         cam.apply_beat(
             Some(StageCameraMode::Focus),
             Some(&DirectorTarget::Point { pos: [-500.0, 0.0] }),
+            &[],
             Some(2.0),
+            None,
             None,
             0.0,
             0,
@@ -955,7 +1435,9 @@ mod tests {
         cam.apply_beat(
             Some(StageCameraMode::Focus),
             Some(&DirectorTarget::Point { pos: [500.0, 0.0] }),
+            &[],
             Some(2.0),
+            None,
             None,
             1.0,
             0,
@@ -996,6 +1478,8 @@ mod tests {
         cam.apply_beat(
             Some(StageCameraMode::Wide),
             None,
+            &[],
+            None,
             None,
             None,
             0.5,
@@ -1013,7 +1497,9 @@ mod tests {
             Some(&DirectorTarget::Point {
                 pos: [500.0, 100.0],
             }),
+            &[],
             Some(2.0),
+            None,
             None,
             0.5,
             0,
@@ -1030,6 +1516,8 @@ mod tests {
         cam.step_tick(30, &scene);
         cam.apply_beat(
             Some(StageCameraMode::Wide),
+            None,
+            &[],
             None,
             None,
             None,
@@ -1050,7 +1538,9 @@ mod tests {
             Some(&DirectorTarget::Point {
                 pos: [-200.0, 50.0],
             }),
+            &[],
             Some(1.5),
+            None,
             None,
             0.5,
             45,
@@ -1079,7 +1569,9 @@ mod tests {
         cam.apply_beat(
             Some(StageCameraMode::Focus),
             Some(&DirectorTarget::Point { pos: [2e38, -2e38] }),
+            &[],
             Some(2.0),
+            None,
             None,
             0.5,
             0,
@@ -1113,7 +1605,9 @@ mod tests {
         cam.apply_beat(
             Some(StageCameraMode::Focus),
             Some(&DirectorTarget::Point { pos: [0.0, 0.0] }),
+            &[],
             Some(2.0),
+            None,
             None,
             0.0,
             0,
@@ -1123,6 +1617,8 @@ mod tests {
         .unwrap();
         cam.apply_beat(
             Some(StageCameraMode::Wide),
+            None,
+            &[],
             None,
             None,
             None,
@@ -1148,5 +1644,314 @@ mod tests {
             summary.center[1],
             rendered.center.y
         );
+    }
+
+    #[test]
+    fn fit_frames_multiple_actors_respects_padding_zoom_cap_and_tracks_spread() {
+        let base = Camera2::new(RenderPoint::ZERO, 76.0);
+        let vp = Viewport::new(1280.0, 720.0);
+        let mut scene = clock_scene_with_duck([20.0, -24.0]);
+        scene.actors.push(SceneActor {
+            id: "clock.crow:0".into(),
+            kind: SceneActorKind::Crow,
+            seat: None,
+            pos: [30.0, 16.0],
+            vel: [0.0, 0.0],
+            posture: "perched".into(),
+            health: None,
+            energy: None,
+            controller: SceneActorController::Scripted,
+            brain: Some("scripted".into()),
+            facing: Some("left".into()),
+            saying: None,
+            detail: None,
+            current_goal: None,
+            lease: None,
+        });
+
+        let targets = vec![
+            DirectorTarget::Actor {
+                id: "clock.duck".into(),
+            },
+            DirectorTarget::Actor {
+                id: "clock.crow:0".into(),
+            },
+        ];
+        let mut cam = StageCameraController::new(base, vp, true);
+        // Span y = 40 m + 2*8 m padding = 56 m -> zoom = 76 / 56 = 1.357x.
+        cam.apply_beat(
+            None,
+            None,
+            &targets,
+            Some(2.5),
+            Some(8.0),
+            None,
+            0.0,
+            0,
+            &scene,
+            &[(base, vp)],
+        )
+        .unwrap();
+        let framed = cam.active_transform().unwrap().apply(0, base, vp);
+        let aspect = vp.width / vp.height;
+        let half_h = framed.height * 0.5;
+        let half_w = half_h * aspect;
+        // Both actors must lie well inside the framed viewport with padding.
+        for actor in &scene.actors {
+            assert!(
+                (actor.pos[0] - framed.center.x).abs() <= half_w - 7.5
+                    && (actor.pos[1] - framed.center.y).abs() <= half_h - 7.5,
+                "actor {} at {:?} must fit with padding inside center={:?} half=({half_w:.1},{half_h:.1})",
+                actor.id,
+                actor.pos,
+                framed.center
+            );
+        }
+        let summary = cam.summary(0, base, vp).unwrap();
+        assert_eq!(summary.mode, StageCameraMode::Fit);
+        assert_eq!(summary.target_found, Some(true));
+        assert!(summary.zoom > 1.25 && summary.zoom < 1.50);
+
+        // Spread actors far apart across the stage: camera smoothly zooms out toward 1.0x.
+        scene.actors[0].pos = [-55.0, -28.0];
+        scene.actors[1].pos = [55.0, 18.0];
+        for tick in 1..=35 {
+            cam.step_tick(tick, &scene);
+        }
+        let wide_summary = cam.summary(35, base, vp).unwrap();
+        assert!(
+            wide_summary.zoom < 1.10,
+            "widely spread ensemble must zoom out toward wide, got {}",
+            wide_summary.zoom
+        );
+
+        // Bring both actors right next to each other: zoom caps cleanly at requested max (2.5x).
+        scene.actors[0].pos = [0.0, 0.0];
+        scene.actors[1].pos = [2.0, 1.0];
+        for tick in 36..=80 {
+            cam.step_tick(tick, &scene);
+        }
+        let tight_summary = cam.summary(80, base, vp).unwrap();
+        assert!(
+            (tight_summary.zoom - 2.5).abs() < 0.05,
+            "close pair should cap at requested fit max zoom 2.5x, got {}",
+            tight_summary.zoom
+        );
+
+        // If all targets disappear, hold last framing and flag target_found = false.
+        scene.actors.clear();
+        cam.step_tick(81, &scene);
+        let lost = cam.summary(81, base, vp).unwrap();
+        assert_eq!(lost.target_found, Some(false));
+        assert!((lost.zoom - tight_summary.zoom).abs() < 0.05);
+    }
+
+    #[test]
+    fn fit_frames_dynamic_rotated_unbounded_panes_offsets_and_trimmed_actor_ids() {
+        let assert_in_view = |cam: Camera2, aspect: f32, pt: [f32; 2], label: &str| {
+            let uv = cam.world_to_viewport(RenderPoint::new(pt[0], pt[1]), aspect);
+            assert!(
+                uv.x > 0.005 && uv.x < 0.995 && uv.y > 0.005 && uv.y < 0.995,
+                "{label}: world point {pt:?} projected outside viewport at uv=({:.3},{:.3}) (cam={cam:?}, aspect={aspect:.3})",
+                uv.x,
+                uv.y
+            );
+        };
+
+        // B5: Clock bounded room with vertical offset still keeps both targets inside viewport.
+        let clock_base = Camera2::new(RenderPoint::ZERO, 76.8);
+        let clock_vp = Viewport::new(1280.0, 720.0);
+        let clock_aspect = clock_vp.width / clock_vp.height;
+        let clock_scene = clock_scene_with_duck([0.0, -20.0]);
+        let mut clock_cam = StageCameraController::new(clock_base, clock_vp, true);
+        clock_cam
+            .apply_beat(
+                None,
+                None,
+                &[
+                    DirectorTarget::Point { pos: [0.0, -20.0] },
+                    DirectorTarget::Point { pos: [0.0, 20.0] },
+                ],
+                None,
+                Some(4.0),
+                Some([0.0, 8.0]),
+                0.0,
+                0,
+                &clock_scene,
+                &[(clock_base, clock_vp)],
+            )
+            .unwrap();
+        let clock_framed = clock_cam
+            .active_transform()
+            .unwrap()
+            .apply(0, clock_base, clock_vp);
+        assert_in_view(clock_framed, clock_aspect, [0.0, -20.0], "B5 bottom target");
+        assert_in_view(clock_framed, clock_aspect, [0.0, 20.0], "B5 top target");
+
+        // N3: Tagged JSON actor target with surrounding whitespace matches trimmed ID.
+        clock_cam
+            .apply_beat(
+                None,
+                None,
+                &[
+                    DirectorTarget::Actor {
+                        id: " clock.duck ".into(),
+                    },
+                    DirectorTarget::Point { pos: [20.0, 10.0] },
+                ],
+                Some(2.4),
+                Some(4.0),
+                None,
+                0.0,
+                1,
+                &clock_scene,
+                &[(clock_base, clock_vp)],
+            )
+            .unwrap();
+        let trimmed_framed = clock_cam
+            .active_transform()
+            .unwrap()
+            .apply(0, clock_base, clock_vp);
+        assert_in_view(
+            trimmed_framed,
+            clock_aspect,
+            [0.0, -20.0],
+            "N3 trimmed duck",
+        );
+        assert_in_view(
+            trimmed_framed,
+            clock_aspect,
+            [20.0, 10.0],
+            "N3 second point",
+        );
+
+        // B2: Unbounded Spacewars split-screen panes frame two ships 835 m apart (< 1.0x zoom)
+        // and ease cleanly back to Wide with zero same-tick jump.
+        let pane_vp = Viewport::new(320.0, 360.0);
+        let pane_aspect = pane_vp.width / pane_vp.height;
+        let base0 = Camera2::new(RenderPoint::new(203.0, 1251.0), 260.0);
+        let base1 = Camera2::new(RenderPoint::new(1038.0, 1251.0), 140.0).rotated(0.65);
+        let mut sw_scene = clock_scene_with_duck([203.0, 1251.0]);
+        sw_scene.scenario = "spacewars".into();
+        sw_scene.clock = None;
+        sw_scene.actors[0].id = "spacewars.ship:0".into();
+        sw_scene.actors.push(SceneActor {
+            id: "spacewars.ship:1".into(),
+            kind: SceneActorKind::Ship,
+            seat: Some(1),
+            pos: [1038.0, 1251.0],
+            vel: [0.0, 0.0],
+            posture: "landed".into(),
+            health: Some(1.0),
+            energy: Some(1.0),
+            controller: SceneActorController::Scripted,
+            brain: None,
+            facing: None,
+            saying: None,
+            detail: None,
+            current_goal: None,
+            lease: None,
+        });
+        let mut sw_cam = StageCameraController::new(base0, pane_vp, false);
+        sw_cam
+            .apply_beat(
+                None,
+                None,
+                &[
+                    DirectorTarget::Actor {
+                        id: "spacewars.ship:0".into(),
+                    },
+                    DirectorTarget::Actor {
+                        id: "spacewars.ship:1".into(),
+                    },
+                ],
+                None,
+                Some(8.0),
+                None,
+                0.0,
+                0,
+                &sw_scene,
+                &[(base0, pane_vp), (base1, pane_vp)],
+            )
+            .unwrap();
+        let tr = sw_cam.active_transform().unwrap();
+        let p0 = tr.apply(0, base0, pane_vp);
+        let p1 = tr.apply(1, base1, pane_vp);
+        assert_in_view(p0, pane_aspect, [203.0, 1251.0], "B2 pane0 ship0");
+        assert_in_view(p0, pane_aspect, [1038.0, 1251.0], "B2 pane0 ship1");
+        assert_in_view(p1, pane_aspect, [203.0, 1251.0], "B2 rotated pane1 ship0");
+        assert_in_view(p1, pane_aspect, [1038.0, 1251.0], "B2 rotated pane1 ship1");
+        let wide_fit_summary = sw_cam.summary(0, base0, pane_vp).unwrap();
+        assert!(
+            wide_fit_summary.zoom < 0.5,
+            "unbounded 835m Fit must report zoom < 0.5x, got {}",
+            wide_fit_summary.zoom
+        );
+        // Easing out of unbounded Fit back to Wide starts with zero same-tick jump.
+        sw_cam
+            .apply_beat(
+                Some(StageCameraMode::Wide),
+                None,
+                &[],
+                None,
+                None,
+                None,
+                0.5,
+                0,
+                &sw_scene,
+                &[(base0, pane_vp), (base1, pane_vp)],
+            )
+            .unwrap();
+        let ease0 = sw_cam.active_transform().unwrap().apply(0, base0, pane_vp);
+        assert!(
+            (ease0.height - p0.height).abs() < 1e-2,
+            "Wide ease from unbounded Fit must not jump on tick 0 (was {}, got {})",
+            p0.height,
+            ease0.height
+        );
+
+        // B1: Live Spacewars camera shrinking from height=260 to height=44 while Fit runs
+        // keeps both subjects inside BOTH panes with differing native heights/rotations.
+        sw_scene.actors[0].pos = [970.0, 1340.0];
+        let b1_targets = [
+            DirectorTarget::Actor {
+                id: "spacewars.ship:0".into(),
+            },
+            DirectorTarget::Point {
+                pos: [984.0, 1358.0],
+            },
+        ];
+        sw_cam
+            .apply_beat(
+                None,
+                None,
+                &b1_targets,
+                Some(4.0),
+                Some(2.0),
+                None,
+                0.0,
+                1,
+                &sw_scene,
+                &[(base0, pane_vp), (base1, pane_vp)],
+            )
+            .unwrap();
+        for tick in 2..=240 {
+            let frac = (tick - 1) as f32 / 239.0;
+            let live0 = Camera2::new(
+                RenderPoint::new(970.0, 1340.0),
+                260.0 + (44.0 - 260.0) * frac,
+            );
+            let live1 = Camera2::new(RenderPoint::new(1038.0, 1251.0), 80.0).rotated(0.9 * frac);
+            sw_cam.step_tick_with_panes(tick, &sw_scene, &[(live0, pane_vp), (live1, pane_vp)]);
+        }
+        let live0_end = Camera2::new(RenderPoint::new(970.0, 1340.0), 44.0);
+        let live1_end = Camera2::new(RenderPoint::new(1038.0, 1251.0), 80.0).rotated(0.9);
+        let tr_end = sw_cam.active_transform().unwrap();
+        let end0 = tr_end.apply(0, live0_end, pane_vp);
+        let end1 = tr_end.apply(1, live1_end, pane_vp);
+        assert_in_view(end0, pane_aspect, [970.0, 1340.0], "B1 end pane0 ship0");
+        assert_in_view(end0, pane_aspect, [984.0, 1358.0], "B1 end pane0 pt");
+        assert_in_view(end1, pane_aspect, [970.0, 1340.0], "B1 end pane1 ship0");
+        assert_in_view(end1, pane_aspect, [984.0, 1358.0], "B1 end pane1 pt");
     }
 }

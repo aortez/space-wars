@@ -853,12 +853,34 @@ impl crate::ClockState {
     /// Steers a live scripted crow member toward `point` in canonical meters.
     /// `peck` distinguishes `Perch` (`Phase::Perched`) from `Peck` (`Phase::Pecking`).
     pub fn direct_scripted_crow(&mut self, member: usize, point: Vec2, peck: bool) -> bool {
+        self.direct_scripted_crow_tracked(member, point, peck, None, false, 2.5)
+    }
+
+    /// Like [`Self::direct_scripted_crow`], carrying lease identity, moving-target
+    /// flag, and arrival radius so chase hysteresis applies only to updates of
+    /// the same moving-actor `Peck` lease.
+    pub fn direct_scripted_crow_tracked(
+        &mut self,
+        member: usize,
+        point: Vec2,
+        peck: bool,
+        lease_id: Option<u64>,
+        moving_target: bool,
+        arrival_radius: f32,
+    ) -> bool {
         if self.player_crow.is_some() {
             return false;
         }
-        self.crow_visit
-            .as_mut()
-            .is_some_and(|visit| visit.direct_scripted_member(member, point, peck))
+        self.crow_visit.as_mut().is_some_and(|visit| {
+            visit.direct_scripted_member(
+                member,
+                point,
+                peck,
+                lease_id,
+                moving_target,
+                arrival_radius,
+            )
+        })
     }
 
     /// Records or clears an executive directed goal on live neural crow `member`

@@ -445,7 +445,7 @@ impl StageSessionRequest {
             "clock_config": "start.clock?: { time?:'HH:MM:SS' (default '20:00:00'; '00:00:00'=midnight), date?:'YYYY-MM-DD', time_format?:'12-hour'|'24-hour', show_date?:bool, theme?:'auto'|'normal'|'christmas', lamps?:'steady'|'lively' }",
             "workflow_tips": [
                 "Time freezes between calls. Watch lease_alerts (expired/disturbed/low-TTL) & active_audio. Use snapshot_strip=3..4 on multi-tick say/hold/step cues.",
-                "camera(wide/focus/follow, zoom 1..4, offset +y=up, ease 0=cut) & sfx(starts now over speech; wait=true steps clip). Bookmark before retakes."
+                "camera(wide/focus/follow/fit, zoom 1..4, offset +y=up, ease 0=cut) & sfx(starts now over speech; wait=true steps clip). Bookmark before retakes."
             ],
             "example_cues": [
                 {"op": "start", "title": "Midnight Stage", "scenario": "clock", "clock": {"time": "00:00:00"}, "snapshot": true},

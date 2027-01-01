@@ -691,19 +691,34 @@ fn execute_live_beat(
         StageBeat::Camera {
             mode,
             target,
+            targets,
             zoom,
+            padding,
+            offset,
             ease_seconds,
-            ..
         } => {
             if !json {
-                let mode_str = mode.map_or("auto", |m| m.as_str());
-                let target_str = target
-                    .as_ref()
-                    .map(|t| format!(" {}", t.format_compact()))
-                    .unwrap_or_default();
+                let resolved = spacewars_control::StageCameraMode::resolve(
+                    *mode,
+                    target.is_some(),
+                    !targets.is_empty(),
+                    zoom.is_some(),
+                    offset.is_some(),
+                );
+                let target_str = if !targets.is_empty() {
+                    let joined: Vec<String> = targets.iter().map(|t| t.format_compact()).collect();
+                    format!(" [{}]", joined.join(","))
+                } else {
+                    target
+                        .as_ref()
+                        .map(|t| format!(" {}", t.format_compact()))
+                        .unwrap_or_default()
+                };
                 let zoom_str = zoom.map(|z| format!(" zoom={z:.2}x")).unwrap_or_default();
+                let pad_str = padding.map(|p| format!(" pad={p:.1}m")).unwrap_or_default();
                 eprintln!(
-                    "[camera] {mode_str}{target_str}{zoom_str} (ease {ease_seconds:.2}s; applied in --film/--stage-session)"
+                    "[camera] {}{target_str}{zoom_str}{pad_str} (ease {ease_seconds:.2}s; applied in --film/--stage-session)",
+                    resolved.as_str()
                 );
             }
             Ok(())
