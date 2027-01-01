@@ -813,6 +813,10 @@ pub struct SceneActor {
     /// Active ephemeral speech bubble text anchored to this actor, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saying: Option<String>,
+    /// Optional compact per-actor physics/action telemetry (e.g., Spider silk
+    /// attachment and support, Crow digit/peck count, Tank barrel aim/reload/shots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_goal: Option<SceneGoalSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1765,6 +1769,7 @@ mod tests {
                     brain: Some("duck-champion".into()),
                     facing: Some("right".into()),
                     saying: None,
+                    detail: None,
                     current_goal: Some(SceneGoalSummary {
                         kind: "navigate".into(),
                         pos: Some([64.0, -36.0]),
@@ -1791,6 +1796,7 @@ mod tests {
                     brain: Some("scripted".into()),
                     facing: Some("left".into()),
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: None,
                 },
@@ -1857,6 +1863,7 @@ mod tests {
                 brain: None,
                 facing: None,
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: None,
             }],

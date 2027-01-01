@@ -1043,21 +1043,122 @@ fn estimate_speech_line_width(line: &str, font_px: f32) -> f32 {
     units * font_px * 1.10
 }
 
+/// Reachability classification for a ballistic cannon solution relative to the
+/// cannon's `[min_power, max_power]` launch-speed limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BallisticReach {
+    /// Solved launch speed lies within `min_power..=max_power`.
+    InRange,
+    /// Target is too close (or too low at close range) — every valid candidate
+    /// arc needs speed below `min_power`; backing away opens a valid arc.
+    TooClose,
+    /// Target is beyond maximum ballistic reach — every valid candidate arc
+    /// needs speed above `max_power`; advancing brings it into range.
+    TooFar,
+}
+
+/// Solves a physically achievable ballistic `(elevation_rad, launch_speed, reach)`
+/// for a Scorched Earth tank muzzle firing under discrete symplectic-Euler
+/// integration (inheriting `carried_velocity`) toward `target`.
+///
+/// Returns `None` when `target` is behind the barrel (`dx_forward <= 0.5`) or
+/// steeper than the turret's maximum elevation (`84°`) so no candidate arc can
+/// climb to it.
+pub(crate) fn solve_tank_ballistic_aim(
+    muzzle: Vec2,
+    facing: f32,
+    carried_velocity: Vec2,
+    target: Vec2,
+    min_power: f32,
+    max_power: f32,
+) -> Option<(f32, f32, BallisticReach)> {
+    let delta = target - muzzle;
+    let dx_forward = delta.x * facing;
+    if dx_forward <= 0.5 {
+        return None;
+    }
+    let los = delta.y.atan2(dx_forward);
+    let min_elev = 6.0_f32.to_radians();
+    let max_elev = 84.0_f32.to_radians();
+    let opt_elev = (std::f32::consts::FRAC_PI_4 + 0.5 * los).clamp(min_elev, max_elev);
+    let (primary_arc, secondary_arc) = if los < 10.0_f32.to_radians() {
+        (24.0_f32.to_radians(), 14.0_f32.to_radians())
+    } else {
+        (14.0_f32.to_radians(), 24.0_f32.to_radians())
+    };
+    let candidates = [
+        (los + primary_arc).clamp(min_elev, max_elev),
+        (los + secondary_arc).clamp(min_elev, max_elev),
+        opt_elev,
+        (los + 36.0_f32.to_radians()).clamp(min_elev, max_elev),
+        68.0_f32.to_radians(),
+        78.0_f32.to_radians(),
+    ];
+
+    let mut fallback: Option<(f32, f32, BallisticReach, f32)> = None;
+    for elev in candidates {
+        let dir = Vec2::new(facing * elev.cos(), elev.sin());
+        let Some(speed) = scenario_scorched_earth::host::solve_firing_power(
+            muzzle,
+            dir,
+            carried_velocity,
+            target,
+            max_power,
+        ) else {
+            continue;
+        };
+        if !speed.is_finite() {
+            continue;
+        }
+        if (min_power..=max_power).contains(&speed) {
+            return Some((elev, speed, BallisticReach::InRange));
+        }
+        let reach = if speed < min_power {
+            BallisticReach::TooClose
+        } else {
+            BallisticReach::TooFar
+        };
+        let clamped = speed.clamp(min_power, max_power);
+        let err = (speed - clamped).abs();
+        let prefer = match fallback {
+            None => true,
+            Some((_, _, best_reach, best_err)) => {
+                (reach == BallisticReach::TooClose && best_reach == BallisticReach::TooFar)
+                    || (reach == best_reach && err < best_err)
+            }
+        };
+        if prefer {
+            fallback = Some((elev, clamped, reach, err));
+        }
+    }
+    fallback.map(|(elev, speed, reach, _)| (elev, speed, reach))
+}
+
 /// Scripted testbed Clock Tank controller translating a world-space move goal
-/// and optional fire target into ordinary [`TankControls`].
+/// and optional aim/fire target into ordinary [`TankControls`].
 ///
 /// Uses the Scorched Earth turret convention (`barrel_dir = (facing * cos(elev), sin(elev))`
-/// where positive `aim_milli` increases `elevation` regardless of `facing`).
+/// where positive `aim_milli` increases `elevation` regardless of `facing`) and
+/// closed-loop elevation (`±40°/s`) + launch-speed (`±12 m/s²`) slewing,
+/// accounting for the hull's `carried_velocity` at the barrel pivot.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scripted_tank_controls(
     pos: Vec2,
+    muzzle: Vec2,
+    carried_velocity: Vec2,
     elevation: f32,
     facing: f32,
+    speed: f32,
+    min_power: f32,
+    max_power: f32,
+    reload_ready: bool,
     goal_pos: Option<Vec2>,
-    fire_target: Option<Vec2>,
+    aim_target: Option<Vec2>,
     weapons_free: bool,
     arrival_radius: f32,
+    arena_x_bounds: Option<[f32; 2]>,
 ) -> TankControls {
-    let drive_milli = if let Some(goal) = goal_pos {
+    let mut drive_milli = if let Some(goal) = goal_pos {
         let dx = goal.x - pos.x;
         if dx.abs() <= arrival_radius {
             0
@@ -1068,28 +1169,71 @@ pub(crate) fn scripted_tank_controls(
         0
     };
 
-    let (aim_milli, power_milli, fire) = if weapons_free && let Some(target) = fire_target {
-        let delta = target - pos;
-        let dx_forward = delta.x * facing;
-        let dist = delta.length().max(1.0);
-        if dx_forward > 0.5 {
-            // Simple ballistic lob along the tank's firing hemisphere:
-            // loft slightly above direct line of sight, clamped to valid barrel elevation.
-            let desired_elev = (delta.y + 0.28 * dist)
-                .atan2(dx_forward)
-                .clamp(6.0_f32.to_radians(), 84.0_f32.to_radians());
+    let (aim_milli, power_milli, fire) = if let Some(target) = aim_target {
+        let dx_forward = (target.x - muzzle.x) * facing;
+        let can_step_dir = |dir: f32| {
+            arena_x_bounds.is_none_or(|[min_x, max_x]| {
+                if dir < 0.0 {
+                    pos.x > min_x + 6.0
+                } else {
+                    pos.x < max_x - 6.0
+                }
+            })
+        };
+        if let Some((desired_elev, desired_speed, reach)) = solve_tank_ballistic_aim(
+            muzzle,
+            facing,
+            carried_velocity,
+            target,
+            min_power,
+            max_power,
+        ) {
+            let backing_clear = match reach {
+                BallisticReach::InRange => {
+                    dx_forward < 4.5 && goal_pos.is_none() && can_step_dir(-facing)
+                }
+                BallisticReach::TooClose => goal_pos.is_none() && can_step_dir(-facing),
+                BallisticReach::TooFar => false,
+            };
+            if backing_clear {
+                // Back away from close targets until a safe in-range arc opens
+                // outside self-blast distance.
+                drive_milli = (-facing * 750.0).round() as i16;
+            } else if reach == BallisticReach::TooFar
+                && dx_forward >= 4.5
+                && goal_pos.is_none()
+                && can_step_dir(facing)
+            {
+                // Target is past maximum ballistic reach: advance into range.
+                drive_milli = (facing * 750.0).round() as i16;
+            }
             let elev_err = desired_elev - elevation;
-            let aim_cmd = (elev_err * 3.0).clamp(-1.0, 1.0);
-            let desired_power = (dist / 85.0).clamp(0.25, 1.0);
-            let power_cmd = ((desired_power - 0.5) * 2.0).clamp(-1.0, 1.0);
-            let aligned = elev_err.abs() < 0.14;
+            let speed_err = desired_speed - speed;
+            let aim_cmd = (elev_err * 24.0).clamp(-1.0, 1.0);
+            let power_cmd = (speed_err * 2.5).clamp(-1.0, 1.0);
+            let aligned = elev_err.abs() < 0.012
+                && speed_err.abs() < 0.40
+                && reach == BallisticReach::InRange
+                && !backing_clear;
             (
                 (aim_cmd * 1000.0).round() as i16,
                 (power_cmd * 1000.0).round() as i16,
-                aligned,
+                weapons_free && reload_ready && aligned,
             )
         } else {
-            (0, 0, false)
+            // Target is behind the barrel or steeper than max elevation: back up
+            // (preserving any explicit move goal) to bring it into the firing cone.
+            if goal_pos.is_none() && can_step_dir(-facing) {
+                drive_milli = (-facing * 750.0).round() as i16;
+            }
+            let target_elev = if dx_forward > 0.5 {
+                84.0_f32.to_radians()
+            } else {
+                75.0_f32.to_radians()
+            };
+            let elev_err = target_elev - elevation;
+            let aim_cmd = (elev_err * 3.0).clamp(-1.0, 1.0);
+            ((aim_cmd * 1000.0).round() as i16, 0, false)
         }
     } else {
         (0, 0, false)
@@ -1467,27 +1611,59 @@ mod tests {
 
     #[test]
     fn scripted_tank_controls_aims_and_fires_for_both_left_and_right_facing_tanks() {
+        let min_p = engine_rapier::cannon::MIN_POWER;
+        let max_p = engine_rapier::cannon::MAX_POWER;
+        let (desired_elev, desired_speed, reach) = solve_tank_ballistic_aim(
+            Vec2::new(-20.0, -30.0),
+            1.0,
+            Vec2::ZERO,
+            Vec2::new(20.0, -30.0),
+            min_p,
+            max_p,
+        )
+        .expect("solvable flat shot");
+        assert_eq!(reach, BallisticReach::InRange);
+
         // Right-facing tank (slot 0, facing +1) engaging target to its right.
         let right_low = scripted_tank_controls(
             Vec2::new(-20.0, -30.0),
+            Vec2::new(-20.0, -30.0),
+            Vec2::ZERO,
             0.1,
             1.0,
+            min_p,
+            min_p,
+            max_p,
+            true,
             None,
             Some(Vec2::new(20.0, -30.0)),
             true,
             2.5,
+            None,
         );
-        assert!(right_low.aim_milli > 0, "must elevate toward higher arc");
+        assert!(right_low.aim_milli > 0, "must elevate toward ballistic arc");
+        assert!(
+            right_low.power_milli > 0,
+            "must slew power up toward solution"
+        );
+        assert!(!right_low.fire, "must wait until aligned before firing");
 
         // Left-facing tank (slot 1, facing -1) engaging target to its left (B9).
         let left_low = scripted_tank_controls(
             Vec2::new(20.0, -30.0),
+            Vec2::new(20.0, -30.0),
+            Vec2::ZERO,
             0.1,
             -1.0,
+            min_p,
+            min_p,
+            max_p,
+            true,
             None,
             Some(Vec2::new(-20.0, -30.0)),
             true,
             2.5,
+            None,
         );
         assert!(
             left_low.aim_milli > 0,
@@ -1495,28 +1671,224 @@ mod tests {
             left_low.aim_milli
         );
         assert_eq!(left_low.aim_milli, right_low.aim_milli);
+        assert_eq!(left_low.power_milli, right_low.power_milli);
 
-        // When aligned in elevation, both facing directions fire.
-        let desired_elev = (0.28_f32 * 40.0).atan2(40.0);
-        let right_aligned = scripted_tank_controls(
+        // Aim-only (weapons_free: false) still slews turret and power but never fires.
+        let aim_only = scripted_tank_controls(
             Vec2::new(-20.0, -30.0),
+            Vec2::new(-20.0, -30.0),
+            Vec2::ZERO,
             desired_elev,
             1.0,
+            desired_speed,
+            min_p,
+            max_p,
+            true,
+            None,
+            Some(Vec2::new(20.0, -30.0)),
+            false,
+            2.5,
+            None,
+        );
+        assert!(!aim_only.fire, "weapons_free=false must hold fire");
+
+        // When aligned in elevation and speed, both facing directions fire.
+        let right_aligned = scripted_tank_controls(
+            Vec2::new(-20.0, -30.0),
+            Vec2::new(-20.0, -30.0),
+            Vec2::ZERO,
+            desired_elev,
+            1.0,
+            desired_speed,
+            min_p,
+            max_p,
+            true,
             None,
             Some(Vec2::new(20.0, -30.0)),
             true,
             2.5,
+            None,
         );
         let left_aligned = scripted_tank_controls(
             Vec2::new(20.0, -30.0),
+            Vec2::new(20.0, -30.0),
+            Vec2::ZERO,
             desired_elev,
             -1.0,
+            desired_speed,
+            min_p,
+            max_p,
+            true,
             None,
             Some(Vec2::new(-20.0, -30.0)),
             true,
             2.5,
+            None,
         );
         assert!(right_aligned.fire && left_aligned.fire);
+
+        // B1: Close floor target below min_power (12 m/s) classifies as TooClose
+        // and backs away instead of driving forward for BOTH facings.
+        for facing in [1.0_f32, -1.0_f32] {
+            let pos = Vec2::new(-40.0 * facing, -30.5);
+            let muzzle = pos + Vec2::new(1.8 * facing, 1.5);
+            let close_target = Vec2::new(-36.0 * facing, -32.2);
+            let (_, _, close_reach) =
+                solve_tank_ballistic_aim(muzzle, facing, Vec2::ZERO, close_target, min_p, max_p)
+                    .expect("close floor target yields TooClose fallback");
+            assert_eq!(
+                close_reach,
+                BallisticReach::TooClose,
+                "facing={facing} close floor target must classify as TooClose"
+            );
+            let ctrl = scripted_tank_controls(
+                pos,
+                muzzle,
+                Vec2::ZERO,
+                0.4,
+                facing,
+                min_p,
+                min_p,
+                max_p,
+                true,
+                None,
+                Some(close_target),
+                true,
+                2.5,
+                Some([-65.0, 65.0]),
+            );
+            assert!(
+                f32::from(ctrl.drive_milli) * facing < 0.0 && !ctrl.fire,
+                "B1: facing={facing} close Engage must back up without firing, got {ctrl:?}"
+            );
+
+            // Explicit move goal must NOT be overwritten by TooClose backoff.
+            let hold_close = scripted_tank_controls(
+                pos,
+                muzzle,
+                Vec2::ZERO,
+                0.4,
+                facing,
+                min_p,
+                min_p,
+                max_p,
+                true,
+                Some(pos),
+                Some(close_target),
+                true,
+                2.5,
+                Some([-65.0, 65.0]),
+            );
+            assert_eq!(
+                hold_close.drive_milli, 0,
+                "explicit Hold goal must never be overwritten by ballistic backoff"
+            );
+        }
+
+        // B1: Steep overhead target beyond 84 deg (even with dx_forward >= 4.5 m)
+        // returns None and backs up cleanly to widen the horizontal stand-off.
+        let steep = scripted_tank_controls(
+            Vec2::new(-40.0, -30.0),
+            Vec2::new(-38.2, -28.5),
+            Vec2::ZERO,
+            0.5,
+            1.0,
+            25.0,
+            min_p,
+            max_p,
+            true,
+            None,
+            Some(Vec2::new(-33.0, 31.0)),
+            true,
+            2.5,
+            Some([-65.0, 65.0]),
+        );
+        assert!(
+            steep.drive_milli < 0 && !steep.fire,
+            "B1: steep overhead target beyond max elevation must back up, got {steep:?}"
+        );
+
+        // Far out-of-range target classifies as TooFar and advances forward.
+        let far = scripted_tank_controls(
+            Vec2::new(-50.0, -30.0),
+            Vec2::new(-48.2, -28.5),
+            Vec2::ZERO,
+            0.5,
+            1.0,
+            max_p,
+            min_p,
+            max_p,
+            true,
+            None,
+            Some(Vec2::new(120.0, -30.0)),
+            true,
+            2.5,
+            Some([-65.0, 65.0]),
+        );
+        assert!(
+            far.drive_milli > 0 && !far.fire,
+            "out-of-range TooFar target must advance into range, got {far:?}"
+        );
+
+        // Target behind a right-facing tank rolls it backward to open firing arc.
+        let behind = scripted_tank_controls(
+            Vec2::new(-20.0, -30.0),
+            Vec2::new(-20.0, -30.0),
+            Vec2::ZERO,
+            0.4,
+            1.0,
+            25.0,
+            min_p,
+            max_p,
+            true,
+            None,
+            Some(Vec2::new(-30.0, -10.0)),
+            true,
+            2.5,
+            Some([-65.0, 65.0]),
+        );
+        assert!(behind.drive_milli < 0 && !behind.fire);
+
+        // N3: Carried pivot velocity compensation hits the target accurately
+        // under Scorched Earth's discrete symplectic-Euler shell integration.
+        let muzzle = Vec2::new(-38.0, -30.0);
+        let target = Vec2::new(0.0, -32.2);
+        let dt = 1.0_f32 / 60.0;
+        let g = engine_rapier::SURFACE_GRAVITY;
+        let mut solved_speeds = Vec::new();
+        for vx in [-2.5_f32, 0.0, 2.5] {
+            let carried = Vec2::new(vx, 0.0);
+            let (elev, speed, r) =
+                solve_tank_ballistic_aim(muzzle, 1.0, carried, target, min_p, max_p)
+                    .expect("moving shot solvable");
+            assert_eq!(r, BallisticReach::InRange);
+            solved_speeds.push(speed);
+            let dir = Vec2::new(elev.cos(), elev.sin());
+            let mut p = muzzle;
+            let mut v = dir * speed + carried;
+            let mut min_dist = f32::INFINITY;
+            for _ in 0..300 {
+                let prev = p;
+                v.y -= g * dt;
+                p += v * dt;
+                // Closest point on discrete segment prev -> p to target.
+                let seg = p - prev;
+                let t = ((target - prev).dot(seg) / seg.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                let closest = prev + seg * t;
+                min_dist = min_dist.min((closest - target).length());
+                if p.y < target.y - 5.0 {
+                    break;
+                }
+            }
+            assert!(
+                min_dist < 0.12,
+                "N3: symplectic-Euler trajectory with vx={vx} must pass through target (min_dist={min_dist:.3}m)"
+            );
+        }
+        assert!(
+            solved_speeds[0] > solved_speeds[1] && solved_speeds[1] > solved_speeds[2],
+            "N3: backward hull motion must raise launch speed and forward motion must lower it: {solved_speeds:?}"
+        );
     }
 
     #[test]
@@ -1641,6 +2013,7 @@ mod tests {
                     brain: Some("scripted".into()),
                     facing: Some("right".into()),
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: None,
                 },
@@ -1657,6 +2030,7 @@ mod tests {
                     brain: Some("scripted".into()),
                     facing: Some("left".into()),
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: None,
                 },
@@ -1753,6 +2127,7 @@ mod tests {
                 brain: None,
                 facing: None,
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: None,
             }],

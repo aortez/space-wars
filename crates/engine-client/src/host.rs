@@ -6376,6 +6376,7 @@ mod tests {
                         brain: None,
                         facing: None,
                         saying: None,
+                        detail: None,
                         current_goal: None,
                         lease: None,
                     }],

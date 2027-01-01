@@ -100,7 +100,7 @@ pub(crate) fn observe_joust_crow_into(
         world,
         sensor,
         context,
-        crate::arena::DUCK_COLLISION,
+        crate::arena::JOUST_CROW,
         &[landmark],
         |_| ObjectKind::OtherSolid,
         out,

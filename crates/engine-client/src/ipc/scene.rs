@@ -262,6 +262,7 @@ mod tests {
                 brain: brain.map(str::to_owned),
                 facing: None,
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: None,
             }],

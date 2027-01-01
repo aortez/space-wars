@@ -1380,6 +1380,7 @@ mod tests {
                 brain: Some("duck-champion".into()),
                 facing: Some("right".into()),
                 saying: Some("Quack!".into()),
+                detail: None,
                 current_goal: None,
                 lease: None,
             }],

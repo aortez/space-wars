@@ -1923,10 +1923,16 @@ enum ScriptedCrowOrder {
 #[derive(Debug, Clone, Copy)]
 struct ScriptedTankOrder {
     pos: engine_core::Vec2,
+    muzzle: engine_core::Vec2,
+    carried_velocity: engine_core::Vec2,
     elevation: f32,
     facing: f32,
+    speed: f32,
+    min_power: f32,
+    max_power: f32,
+    reload_ready: bool,
     move_goal: Option<engine_core::Vec2>,
-    fire_target: Option<engine_core::Vec2>,
+    aim_target: Option<engine_core::Vec2>,
     weapons_free: bool,
     arrival: f32,
 }
@@ -3487,6 +3493,16 @@ impl ClockClientScenario {
         // 3. Tanks: active lease (C3 or scripted) > autonomous fallback.
         let mut tank_orders: [Option<(Option<Vec2>, bool, Option<Vec2>)>; 2] = [None, None];
         let mut scripted_tank_orders: [Option<ScriptedTankOrder>; 2] = [None, None];
+        let [arena_min_x, _, arena_max_x, _] = self.state.scene_arena_bounds();
+        let tank_aim_adjust = |target: &DirectorTarget, mut pt: Vec2| {
+            // When aiming a tank cannon at a digit slot, target the top cell's
+            // body (~1.5 m below the perch top edge) so ballistic arcs strike
+            // the digit cells solidly instead of skimming just over the top.
+            if matches!(target, DirectorTarget::Digit { .. }) {
+                pt.y -= 1.5;
+            }
+            pt
+        };
         for slot in 0..2 {
             let key = format!("clock.tank:{slot}");
             let Some(mut lease) = self.leases.get(&key).filter(|l| l.is_executing()).cloned()
@@ -3499,13 +3515,17 @@ impl ClockClientScenario {
                 self.scripted_tank_lease_claimed[slot] = false;
                 continue;
             }
-            let Some((pos, elevation, facing)) = self.state.tank_scene_pose(slot) else {
+            let Some(aim) = self.state.tank_scene_aim_state(slot) else {
                 self.leases.set_status(&key, LeaseEvalStatus::Blocked);
                 if !weapons_free {
                     tank_orders[slot] = Some((None, false, None));
                 }
                 continue;
             };
+            let pos = aim.pos;
+            let muzzle = aim.muzzle;
+            let carried_velocity = aim.carried_velocity;
+            let ctrl = aim.control;
             // N3: Latch `self` position when tank first spawns.
             if lease.goal.target == DirectorTarget::SelfPos && lease.latched_self_pos.is_none() {
                 let p = [pos.x, pos.y];
@@ -3521,10 +3541,16 @@ impl ClockClientScenario {
                 tank_orders[slot] = Some((None, false, None));
                 scripted_tank_orders[slot] = Some(ScriptedTankOrder {
                     pos,
-                    elevation,
-                    facing,
+                    muzzle,
+                    carried_velocity,
+                    elevation: ctrl.elevation,
+                    facing: ctrl.facing,
+                    speed: ctrl.speed,
+                    min_power: ctrl.min_power,
+                    max_power: ctrl.max_power,
+                    reload_ready: ctrl.reload_ready,
                     move_goal: None,
-                    fire_target: None,
+                    aim_target: None,
                     weapons_free: false,
                     arrival: 2.5,
                 });
@@ -3532,13 +3558,20 @@ impl ClockClientScenario {
             };
             if lease.goal.directive == DirectorDirective::Engage {
                 self.leases.set_status(&key, LeaseEvalStatus::Active);
-                tank_orders[slot] = Some((None, weapons_free, weapons_free.then_some(raw_target)));
+                let aim_pt = tank_aim_adjust(&lease.goal.target, raw_target);
+                tank_orders[slot] = Some((None, weapons_free, weapons_free.then_some(aim_pt)));
                 scripted_tank_orders[slot] = Some(ScriptedTankOrder {
                     pos,
-                    elevation,
-                    facing,
+                    muzzle,
+                    carried_velocity,
+                    elevation: ctrl.elevation,
+                    facing: ctrl.facing,
+                    speed: ctrl.speed,
+                    min_power: ctrl.min_power,
+                    max_power: ctrl.max_power,
+                    reload_ready: ctrl.reload_ready,
                     move_goal: None,
-                    fire_target: weapons_free.then_some(raw_target),
+                    aim_target: Some(aim_pt),
                     weapons_free,
                     arrival: 2.5,
                 });
@@ -3558,17 +3591,43 @@ impl ClockClientScenario {
                         LeaseEvalStatus::Active
                     },
                 );
-                let fire_target = weapons_free
-                    .then(|| self.state.tank_scene_pose(1 - slot).map(|(p, _, _)| p))
-                    .flatten();
-                tank_orders[slot] = Some((Some(goal_pos), weapons_free, fire_target));
+                // N2: Only fall back to the opposing tank when `face` is omitted.
+                // An explicit `face` that cannot resolve preserves the move goal
+                // and inhibits fire on both scripted and C3 paths.
+                let (aim_target, effective_weapons_free) = if let Some(face_target) =
+                    lease.goal.face.as_ref()
+                {
+                    match self.resolve_clock_target_spec(
+                        face_target,
+                        Some(&lease),
+                        true,
+                        None,
+                        false,
+                    ) {
+                        Some(pt) => (Some(tank_aim_adjust(face_target, pt)), weapons_free),
+                        None => (None, false),
+                    }
+                } else if weapons_free {
+                    let fallback_enemy = self.state.tank_scene_pose(1 - slot).map(|(p, _, _)| p);
+                    (fallback_enemy, fallback_enemy.is_some())
+                } else {
+                    (None, false)
+                };
+                let c3_fire_target = effective_weapons_free.then_some(aim_target).flatten();
+                tank_orders[slot] = Some((Some(goal_pos), effective_weapons_free, c3_fire_target));
                 scripted_tank_orders[slot] = Some(ScriptedTankOrder {
                     pos,
-                    elevation,
-                    facing,
+                    muzzle,
+                    carried_velocity,
+                    elevation: ctrl.elevation,
+                    facing: ctrl.facing,
+                    speed: ctrl.speed,
+                    min_power: ctrl.min_power,
+                    max_power: ctrl.max_power,
+                    reload_ready: ctrl.reload_ready,
                     move_goal: Some(goal_pos),
-                    fire_target,
-                    weapons_free,
+                    aim_target,
+                    weapons_free: effective_weapons_free,
                     arrival,
                 });
             }
@@ -3584,12 +3643,19 @@ impl ClockClientScenario {
             {
                 let mut controls = crate::director::scripted_tank_controls(
                     order.pos,
+                    order.muzzle,
+                    order.carried_velocity,
                     order.elevation,
                     order.facing,
+                    order.speed,
+                    order.min_power,
+                    order.max_power,
+                    order.reload_ready,
                     order.move_goal,
-                    order.fire_target,
+                    order.aim_target,
                     order.weapons_free,
                     order.arrival,
+                    Some([arena_min_x, arena_max_x]),
                 );
                 if !order.weapons_free {
                     controls.fire = false;
@@ -4580,6 +4646,7 @@ impl ClientScenario for ClockClientScenario {
                         .duck_facing_right()
                         .map(|r| if r { "right" } else { "left" }.into()),
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: self.leases.status("clock.duck"),
                 });
@@ -4649,6 +4716,7 @@ impl ClientScenario for ClockClientScenario {
                     .duck_facing_right()
                     .map(|r| if r { "right" } else { "left" }.into()),
                 saying: None,
+                detail: None,
                 current_goal,
                 lease: self.leases.status("clock.duck"),
             });
@@ -4682,6 +4750,7 @@ impl ClientScenario for ClockClientScenario {
                     .into(),
                 ),
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: self
                     .leases
@@ -4745,10 +4814,84 @@ impl ClientScenario for ClockClientScenario {
                         Some("scripted".into()),
                     )
                 };
+                let active_lease = self
+                    .leases
+                    .get(&member_id)
+                    .or_else(|| self.leases.get("clock.crow"))
+                    .filter(|l| l.is_executing());
                 let lease = self
                     .leases
                     .status(&member_id)
                     .or_else(|| self.leases.status("clock.crow"));
+                let floor_y = self.state.scene_floor_y();
+                let digit_bounds = self.state.scene_digit_bounds();
+                let digit_band_bottom = digit_bounds
+                    .iter()
+                    .map(|b| b[1])
+                    .fold(f32::INFINITY, f32::min);
+                let digit_slot_for_point = |pt: [f32; 2]| -> Option<usize> {
+                    (pt[1] > floor_y + 12.0).then(|| {
+                        digit_bounds.iter().enumerate().find_map(|(slot, b)| {
+                            (pt[0] >= b[0] - 2.5
+                                && pt[0] <= b[2] + 2.5
+                                && pt[1] >= b[1] - 2.5
+                                && pt[1] <= b[3] + 3.0)
+                                .then_some(slot)
+                        })
+                    })?
+                };
+                // N5: Only emit confirmed physical support (`digit={s}` / `ground`)
+                // when the crow is actually perched or pecking. While airborne,
+                // report an unambiguous `to=...` destination from the active lease
+                // or autonomous target and omit the location when ambiguous.
+                let crow_location = match crow.phase {
+                    engine_common::ClockCrowPhase::Perched
+                    | engine_common::ClockCrowPhase::Pecking => digit_slot_for_point(pos)
+                        .or_else(|| {
+                            (pos[1] > floor_y + 12.0)
+                                .then(|| crow.target.map(|t| usize::from(t[0])))
+                                .flatten()
+                        })
+                        .map(|slot| format!("digit={slot}"))
+                        .or_else(|| (pos[1] < digit_band_bottom - 1.0).then(|| "ground".into())),
+                    _ => {
+                        if let Some(l) = active_lease {
+                            match &l.goal.target {
+                                spacewars_control::DirectorTarget::Digit { slot } => {
+                                    Some(format!("to=digit({slot})"))
+                                }
+                                spacewars_control::DirectorTarget::Floor { .. } => {
+                                    Some("to=ground".into())
+                                }
+                                spacewars_control::DirectorTarget::Exit { .. } => {
+                                    Some(format!("to={}", l.goal.target.format_compact()))
+                                }
+                                _ => current_goal
+                                    .as_ref()
+                                    .and_then(|g| g.pos)
+                                    .and_then(digit_slot_for_point)
+                                    .map(|slot| format!("to=digit({slot})")),
+                            }
+                        } else if crow.phase == engine_common::ClockCrowPhase::Leaving {
+                            None
+                        } else if let Some(t) = crow.target {
+                            Some(format!("to=digit({})", t[0]))
+                        } else if let Some(gt) = crow.ground_target_milli {
+                            let pt = [gt[0] as f32 / 1000.0, gt[1] as f32 / 1000.0];
+                            digit_slot_for_point(pt)
+                                .map(|slot| format!("to=digit({slot})"))
+                                .or_else(|| {
+                                    (pt[1] < digit_band_bottom - 1.0).then(|| "to=ground".into())
+                                })
+                        } else {
+                            None
+                        }
+                    }
+                };
+                let crow_detail = match crow_location {
+                    Some(loc) => format!("{loc} pecks={}", crow.pecks),
+                    None => format!("pecks={}", crow.pecks),
+                };
                 actors.push(spacewars_control::SceneActor {
                     id: member_id,
                     kind: spacewars_control::SceneActorKind::Crow,
@@ -4762,6 +4905,7 @@ impl ClientScenario for ClockClientScenario {
                     brain,
                     facing: Some(if crow.facing_right { "right" } else { "left" }.into()),
                     saying: None,
+                    detail: Some(crow_detail),
                     current_goal,
                     lease,
                 });
@@ -4824,6 +4968,29 @@ impl ClientScenario for ClockClientScenario {
                                 label: Some(lease.goal.target.format_compact()),
                             })
                     });
+                let aim_state = self.state.tank_scene_aim_state(slot).map(|aim| aim.control);
+                let tank_facing =
+                    aim_state.map(|ctrl| if ctrl.facing >= 0.0 { "right" } else { "left" }.into());
+                let tank_detail = aim_state.map(|ctrl| {
+                    let elev_deg = ctrl.elevation.to_degrees().round() as i32;
+                    let pwr_pct = (ctrl.power_fraction * 100.0).round() as i32;
+                    let reload_str = if ctrl.reload_ready {
+                        "ready".to_owned()
+                    } else {
+                        format!("reload={}%", (ctrl.reload_progress * 100.0).round() as i32)
+                    };
+                    if ctrl.own_shells_in_flight > 0 {
+                        format!(
+                            "elev={elev_deg}deg power={pwr_pct}% {reload_str} shots={} shells={}",
+                            ctrl.shots, ctrl.own_shells_in_flight
+                        )
+                    } else {
+                        format!(
+                            "elev={elev_deg}deg power={pwr_pct}% {reload_str} shots={}",
+                            ctrl.shots
+                        )
+                    }
+                });
                 actors.push(spacewars_control::SceneActor {
                     id: tank_id.clone(),
                     kind: spacewars_control::SceneActorKind::Tank,
@@ -4835,8 +5002,9 @@ impl ClientScenario for ClockClientScenario {
                     energy: None,
                     controller,
                     brain,
-                    facing: None,
+                    facing: tank_facing,
                     saying: None,
+                    detail: tank_detail,
                     current_goal,
                     lease: self.leases.status(&tank_id),
                 });
@@ -4861,6 +5029,7 @@ impl ClientScenario for ClockClientScenario {
                 brain: Some("stranded".into()),
                 facing: None,
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: None,
             });
@@ -4892,6 +5061,25 @@ impl ClientScenario for ClockClientScenario {
                     label: Some(lease.goal.target.format_compact()),
                 }
             });
+            let hold_label = |hold: Option<engine_common::ClockSpiderHold>| match hold {
+                None => "none",
+                Some(engine_common::ClockSpiderHold::Floor) => "floor",
+                Some(engine_common::ClockSpiderHold::Surface { .. }) => "digit",
+                Some(engine_common::ClockSpiderHold::Frame { .. }) => "frame",
+                Some(engine_common::ClockSpiderHold::Rigid { .. }) => "body",
+            };
+            let silk_desc = if let Some(len_mm) = spider.line_length_milli {
+                format!(
+                    "{:.1}m->{}",
+                    len_mm as f32 / 1000.0,
+                    hold_label(spider.anchor)
+                )
+            } else if spider.shooting {
+                "shooting".to_owned()
+            } else {
+                "none".to_owned()
+            };
+            let spider_detail = format!("support={} silk={silk_desc}", hold_label(spider.support));
             actors.push(spacewars_control::SceneActor {
                 id: "clock.spider".into(),
                 kind: spacewars_control::SceneActorKind::Spider,
@@ -4905,6 +5093,7 @@ impl ClientScenario for ClockClientScenario {
                 brain: Some("spider-visit".into()),
                 facing: None,
                 saying: None,
+                detail: Some(spider_detail),
                 current_goal,
                 lease: live_lease.map(crate::director::ActiveLease::to_status),
             });
@@ -4933,6 +5122,7 @@ impl ClientScenario for ClockClientScenario {
                 brain: Some(if directed { "director" } else { "lamp-brain" }.into()),
                 facing: None,
                 saying: None,
+                detail: None,
                 current_goal: goal,
                 lease: self.leases.status(lamp_id),
             });
@@ -10356,6 +10546,553 @@ mod tests {
         assert!(
             min_x < -16.0,
             "solo Follow floor(-24) must traverse laterally toward x=-24 (min_x={min_x:.2}m)"
+        );
+    }
+
+    #[test]
+    fn clock_tank_ballistic_engage_digit_aim_only_face_and_actor_detail_telemetry() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorGoal,
+            DirectorTarget, SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        };
+        let mut clock = live(
+            19,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 34, 56).unwrap(),
+            )))),
+        );
+        let dt = Duration::from_nanos(16_666_667);
+        clock.step(&[], dt);
+
+        // Stage Tanks to Fighting, then join Duck, Crow, and Spider.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Tanks,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for _ in 0..420 {
+            clock.step(&[], dt);
+            if clock.state.event_phase() == Some(scenario_clock::EventPhase::Fighting) {
+                break;
+            }
+        }
+        for (event, crow_count) in [
+            (engine_common::ClockEventKind::Duck, None),
+            (engine_common::ClockEventKind::Crow, Some(1)),
+            (engine_common::ClockEventKind::Spider, None),
+        ] {
+            assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+                schema_version: CLOCK_STATE_SCHEMA_VERSION,
+                event,
+                expected_scenario_revision: 1,
+                expected_event_id: clock.state.event_id(),
+                crow_count,
+                flat_stage: None,
+                entry_side: None,
+            }));
+        }
+        for _ in 0..60 {
+            clock.step(&[], dt);
+        }
+
+        // 1. Verify compact `detail` & tank `facing` telemetry on `scene_state()`.
+        let scene = clock.scene_state().expect("clock scene state");
+        let tank0 = scene
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.tank:0")
+            .expect("tank 0 actor");
+        let tank1 = scene
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.tank:1")
+            .expect("tank 1 actor");
+        let spider = scene
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.spider")
+            .expect("spider actor");
+        let crow0 = scene
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.crow:0")
+            .expect("crow 0 actor");
+        assert_eq!(tank0.facing.as_deref(), Some("right"));
+        assert_eq!(tank1.facing.as_deref(), Some("left"));
+        assert!(
+            tank0.detail.as_deref().is_some_and(|d| d.contains("elev=")
+                && d.contains("power=")
+                && d.contains("shots=")),
+            "tank 0 detail should report aim/power/shots, got {:?}",
+            tank0.detail
+        );
+        assert!(
+            spider
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("support=") && d.contains("silk=")),
+            "spider detail should report support/silk, got {:?}",
+            spider.detail
+        );
+        assert!(
+            crow0
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("pecks=")),
+            "crow 0 detail should report pecks, got {:?}",
+            crow0.detail
+        );
+
+        // Hold both tanks first so autonomous shots never pollute the face.
+        for slot in 0..2 {
+            let mut hold =
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 60_000);
+            hold.weapons_free = Some(false);
+            clock
+                .direct_scene(&SceneDirectRequest::new(format!("clock.tank:{slot}"), hold))
+                .expect("hold tank");
+        }
+        // N5: Direct crow toward digit(2) and verify airborne detail never claims
+        // confirmed `ground` while flying toward an elevated digit.
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 2 },
+                    60_000,
+                ),
+            ))
+            .expect("crow perch digit(2)");
+        for _ in 0..10 {
+            clock.step(&[], dt);
+        }
+        let airborne_scene = clock.scene_state().expect("airborne crow scene");
+        let airborne_crow = airborne_scene
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.crow:0")
+            .expect("crow 0");
+        if airborne_crow.posture != "perched" && airborne_crow.posture != "pecking" {
+            let detail = airborne_crow.detail.as_deref().unwrap_or("");
+            assert!(
+                detail.contains("to=digit(2)") && !detail.contains("ground"),
+                "N5: airborne crow flying to digit(2) must report to=digit(2), not ground: {detail:?}"
+            );
+        }
+
+        // 2. Aim-only Engage (`weapons_free: false`) on unobstructed `digit(0)`:
+        // Tank 0 spawns to the left of all four digits, so `digit(0)` ('1') has
+        // a clean line of fire with no intervening digits or colon. Verify it
+        // converges to the exact ballistic solution without firing.
+        let shots_before = clock
+            .state
+            .tank_scene_aim_state(0)
+            .expect("tank 0 aim state")
+            .control
+            .shots;
+        let damaged_before = clock
+            .state
+            .tanks_damaged_digit_counts()
+            .expect("damaged digit counts");
+        assert_eq!(
+            damaged_before,
+            [0, 0, 0, 0],
+            "precondition: clock face undamaged before ballistic digit test"
+        );
+        let mut aim_only = DirectorGoal::new(
+            DirectorDirective::Engage,
+            DirectorTarget::Digit { slot: 0 },
+            60_000,
+        );
+        aim_only.weapons_free = Some(false);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:0", aim_only))
+            .expect("aim-only engage digit(0)");
+        for _ in 0..240 {
+            clock.step(&[], dt);
+        }
+        let aim_after = clock
+            .state
+            .tank_scene_aim_state(0)
+            .expect("tank 0 after aim");
+        assert_eq!(
+            aim_after.control.shots, shots_before,
+            "weapons_free=false must not fire"
+        );
+        let digit0_perches = clock.state.scene_digit_perches(0);
+        let mut digit0_target = digit0_perches[digit0_perches.len() / 2];
+        digit0_target.y -= 1.5;
+        let (expected_elev, expected_speed, expected_reach) =
+            crate::director::solve_tank_ballistic_aim(
+                aim_after.muzzle,
+                aim_after.control.facing,
+                aim_after.carried_velocity,
+                digit0_target,
+                aim_after.control.min_power,
+                aim_after.control.max_power,
+            )
+            .expect("digit(0) ballistic solution");
+        assert_eq!(expected_reach, crate::director::BallisticReach::InRange);
+        assert!(
+            (aim_after.control.elevation - expected_elev).abs() < 0.03
+                && (aim_after.control.speed - expected_speed).abs() < 0.8,
+            "N7: aim-only Engage digit(0) must converge to ballistic solution (got elev={:.3} speed={:.2}, expected elev={expected_elev:.3} speed={expected_speed:.2})",
+            aim_after.control.elevation,
+            aim_after.control.speed
+        );
+
+        // 3. Flip `weapons_free: true` on `Engage digit(0)`: Tank 0 fires and
+        // specifically knocks cells off digit slot 0 (not any other digit).
+        let mut fire_digit = DirectorGoal::new(
+            DirectorDirective::Engage,
+            DirectorTarget::Digit { slot: 0 },
+            60_000,
+        );
+        fire_digit.weapons_free = Some(true);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:0", fire_digit))
+            .expect("fire engage digit(0)");
+        let mut hit_digit_0 = false;
+        for _ in 0..420 {
+            clock.step(&[], dt);
+            let fired = clock
+                .state
+                .tank_scene_aim_state(0)
+                .is_some_and(|a| a.control.shots > shots_before);
+            let counts = clock
+                .state
+                .tanks_damaged_digit_counts()
+                .expect("damaged digit counts");
+            if fired && counts[0] > damaged_before[0] {
+                assert_eq!(
+                    [counts[1], counts[2], counts[3]],
+                    [damaged_before[1], damaged_before[2], damaged_before[3]],
+                    "N7: shot aimed at digit(0) must not damage other slots first: {counts:?}"
+                );
+                hit_digit_0 = true;
+                break;
+            }
+        }
+        assert!(
+            hit_digit_0,
+            "N7: ballistic Engage digit(0) must specifically damage digit slot 0 (before={damaged_before:?}, after={:?}, aim={:?}, tanks={:?})",
+            clock.state.tanks_damaged_digit_counts(),
+            clock.state.tank_scene_aim_state(0),
+            clock.state.tanks_state()
+        );
+
+        // 4. Verify GoTo, Follow, and Hold with distinct `face` targets produce
+        // measurably different turret elevations without firing when held.
+        let tank1_before = clock.state.tank_scene_aim_state(1).expect("tank 1 before");
+        let mut goto_face_high = DirectorGoal::new(
+            DirectorDirective::GoTo,
+            DirectorTarget::Floor { x: 20.0 },
+            60_000,
+        );
+        goto_face_high.weapons_free = Some(false);
+        goto_face_high.face = Some(DirectorTarget::Digit { slot: 2 });
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:1", goto_face_high))
+            .expect("tank 1 go_to floor(20) face digit(2)");
+        for _ in 0..240 {
+            clock.step(&[], dt);
+        }
+        let tank1_high = clock
+            .state
+            .tank_scene_aim_state(1)
+            .expect("tank 1 high face");
+        assert_eq!(
+            tank1_high.control.shots, tank1_before.control.shots,
+            "GoTo with weapons_free=false must not fire"
+        );
+        assert!(
+            (tank1_high.pos.x - 20.0).abs() + 1.0 < (tank1_before.pos.x - 20.0).abs(),
+            "Tank 1 must physically roll toward floor(20) (before_x={:.2}, after_x={:.2})",
+            tank1_before.pos.x,
+            tank1_high.pos.x
+        );
+
+        let mut follow_face_low = DirectorGoal::new(
+            DirectorDirective::Follow,
+            DirectorTarget::Actor {
+                id: "clock.duck".into(),
+            },
+            60_000,
+        );
+        follow_face_low.weapons_free = Some(false);
+        follow_face_low.face = Some(DirectorTarget::Floor { x: -30.0 });
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:1", follow_face_low))
+            .expect("tank 1 follow duck face floor(-30)");
+        for _ in 0..180 {
+            clock.step(&[], dt);
+        }
+        let tank1_low = clock
+            .state
+            .tank_scene_aim_state(1)
+            .expect("tank 1 low face");
+        assert_eq!(tank1_low.control.shots, tank1_before.control.shots);
+        assert!(
+            tank1_high.control.elevation > tank1_low.control.elevation + 0.15,
+            "N7: face digit(2) must aim noticeably higher than face floor(-30) (high={:.3}, low={:.3})",
+            tank1_high.control.elevation,
+            tank1_low.control.elevation
+        );
+
+        let mut hold_face_high =
+            DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 60_000);
+        hold_face_high.weapons_free = Some(false);
+        hold_face_high.face = Some(DirectorTarget::Digit { slot: 2 });
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:1", hold_face_high))
+            .expect("tank 1 hold face digit(2)");
+        for _ in 0..180 {
+            clock.step(&[], dt);
+        }
+        let tank1_hold_high = clock
+            .state
+            .tank_scene_aim_state(1)
+            .expect("tank 1 hold high face");
+        assert_eq!(tank1_hold_high.control.shots, tank1_before.control.shots);
+        assert!(
+            tank1_hold_high.control.elevation > tank1_low.control.elevation + 0.15,
+            "N7: Hold with face digit(2) must elevate back above low floor aim (hold_high={:.3}, low={:.3})",
+            tank1_hold_high.control.elevation,
+            tank1_low.control.elevation
+        );
+    }
+
+    #[test]
+    fn clock_tank_close_engage_backs_up_unresolved_face_holds_fire_and_moving_shot_hits() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorExitSide,
+            DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        };
+        let mut clock = live(
+            19,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(12, 35, 0).unwrap(),
+            )))),
+        );
+        let dt = Duration::from_nanos(16_666_667);
+        clock.step(&[], dt);
+
+        // Stage flat-stage Duck first so Tanks fights on an unobstructed flat floor.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Duck,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: Some(true),
+            entry_side: Some(DirectorExitSide::Left),
+        }));
+        for _ in 0..90 {
+            clock.step(&[], dt);
+        }
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Tanks,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for _ in 0..360 {
+            clock.step(&[], dt);
+            if clock.state.event_phase() == Some(scenario_clock::EventPhase::Fighting) {
+                break;
+            }
+        }
+        for slot in 0..2 {
+            let mut hold =
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 60_000);
+            hold.weapons_free = Some(false);
+            clock
+                .direct_scene(&SceneDirectRequest::new(format!("clock.tank:{slot}"), hold))
+                .expect("hold tank");
+        }
+        for _ in 0..90 {
+            clock.step(&[], dt);
+        }
+
+        // N2 (missing target): Hold with explicit `face: actor(clock.spider)` and
+        // `weapons_free: true` when no Spider exists must fire ZERO shots.
+        let shots_n2 = clock.state.tank_scene_aim_state(0).unwrap().control.shots;
+        let mut hold_missing_face =
+            DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 60_000);
+        hold_missing_face.weapons_free = Some(true);
+        hold_missing_face.face = Some(DirectorTarget::Actor {
+            id: "clock.spider".into(),
+        });
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:0", hold_missing_face))
+            .expect("hold with missing spider face");
+        for _ in 0..240 {
+            clock.step(&[], dt);
+        }
+        assert_eq!(
+            clock.state.tank_scene_aim_state(0).unwrap().control.shots,
+            shots_n2,
+            "N2: unresolved explicit face must inhibit fire instead of targeting opposing tank"
+        );
+
+        // N2 (disappearing target): Once Spider joins, Hold+face+weapons_free may
+        // fire at Spider; as soon as Spider leaves, Tank 0 must immediately stop
+        // firing rather than switching fire to Tank 1.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Spider,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for _ in 0..90 {
+            clock.step(&[], dt);
+        }
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(DirectorDirective::Exit, DirectorTarget::SelfPos, 60_000),
+            ))
+            .expect("spider exit");
+        let mut spider_departed = false;
+        for _ in 0..900 {
+            clock.step(&[], dt);
+            if clock.state.spider_state().is_none() {
+                spider_departed = true;
+                break;
+            }
+        }
+        assert!(spider_departed, "spider should exit cleanly");
+        let shots_after_depart = clock.state.tank_scene_aim_state(0).unwrap().control.shots;
+        for _ in 0..240 {
+            clock.step(&[], dt);
+        }
+        assert_eq!(
+            clock.state.tank_scene_aim_state(0).unwrap().control.shots,
+            shots_after_depart,
+            "N2: once explicit face actor departs, Tank 0 must stop firing"
+        );
+
+        // B1: Close-range `Engage floor(-36)` from Tank 0 (~ -40 m) must back up
+        // out of TooClose and fire instead of oscillating with zero shots.
+        let t0_before_close = clock.state.tank_scene_aim_state(0).unwrap();
+        let close_x = t0_before_close.pos.x + 4.0;
+        let mut close_engage = DirectorGoal::new(
+            DirectorDirective::Engage,
+            DirectorTarget::Floor { x: close_x },
+            60_000,
+        );
+        close_engage.weapons_free = Some(true);
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:0", close_engage))
+            .expect("close engage");
+        let mut min_x = t0_before_close.pos.x;
+        let mut fired_close = false;
+        for _ in 0..420 {
+            clock.step(&[], dt);
+            let a = clock.state.tank_scene_aim_state(0).unwrap();
+            min_x = min_x.min(a.pos.x);
+            if a.control.shots > t0_before_close.control.shots {
+                fired_close = true;
+                break;
+            }
+        }
+        assert!(
+            min_x < t0_before_close.pos.x - 1.5 && fired_close,
+            "B1: close Engage must back up (start_x={:.2}, min_x={min_x:.2}) and fire (fired={fired_close})",
+            t0_before_close.pos.x
+        );
+
+        // N3: Moving tank firing on flat unobstructed floor (`GoTo floor(0)` +
+        // `face: actor(clock.tank:1)` + `weapons_free: true`) compensates for
+        // carried hull velocity and lands a shell on Tank 1 while driving!
+        // Keep Duck parked off to the far left so the firing lane is clear.
+        let _ = clock.direct_scene(&SceneDirectRequest::new(
+            "clock.duck",
+            DirectorGoal::new(
+                DirectorDirective::GoTo,
+                DirectorTarget::Floor { x: -58.0 },
+                60_000,
+            ),
+        ));
+        let tank1_health_before = clock.state.tanks_state().unwrap().health_milli[1];
+        let mut drive_and_shoot = DirectorGoal::new(
+            DirectorDirective::GoTo,
+            DirectorTarget::Floor { x: 0.0 },
+            60_000,
+        );
+        drive_and_shoot.weapons_free = Some(true);
+        drive_and_shoot.face = Some(DirectorTarget::Actor {
+            id: "clock.tank:1".into(),
+        });
+        clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:0", drive_and_shoot))
+            .expect("moving drive and shoot");
+        let mut fired_while_moving = false;
+        let mut hit_tank1 = false;
+        let mut prev_shots = clock.state.tank_scene_aim_state(0).unwrap().control.shots;
+        for _ in 0..600 {
+            clock.step(&[], dt);
+            let Some(aim) = clock.state.tank_scene_aim_state(0) else {
+                break;
+            };
+            if aim.control.shots > prev_shots {
+                if aim.carried_velocity.x > 1.0 {
+                    fired_while_moving = true;
+                }
+                prev_shots = aim.control.shots;
+            }
+            if clock
+                .state
+                .tanks_state()
+                .is_some_and(|t| t.health_milli[1] < tank1_health_before)
+            {
+                hit_tank1 = true;
+                if fired_while_moving {
+                    break;
+                }
+            }
+        }
+        assert!(
+            fired_while_moving && hit_tank1,
+            "N3: moving Tank 0 must fire while driving (fired_while_moving={fired_while_moving}) and hit Tank 1 (hit={hit_tank1}, t0={:?}, t1={:?}, tanks={:?})",
+            clock.state.tank_scene_aim_state(0),
+            clock.state.tank_scene_aim_state(1),
+            clock.state.tanks_state()
         );
     }
 }

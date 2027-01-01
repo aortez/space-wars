@@ -878,8 +878,15 @@ fn directed_spider_crosses_over_hills_to_hover_above_tank_zero_during_fighting()
         Duration::ZERO,
     );
     start_fighting(&mut state);
-    event(&mut state).duel.set_firing(false);
-    event(&mut state).duel.set_driving(false);
+    // Hold both tanks' fire/drive via ordinary zero `TankControls` so the duel
+    // stays in live `Fighting` on the raised hills while testing Spider crossing
+    // and floor-perch navigation.
+    for slot in 0..2 {
+        assert!(state.set_brain_tank_controls(
+            slot,
+            Some(engine_common::brain_controls::TankControls::default()),
+        ));
+    }
     assert!(state.trigger_staged_event(ClockEventKind::Duck, None, false, None));
     assert!(state.trigger_staged_event(ClockEventKind::Crow, Some(1), false, None));
     assert!(state.trigger_staged_event(ClockEventKind::Spider, None, false, None));
@@ -907,6 +914,9 @@ fn directed_spider_crosses_over_hills_to_hover_above_tank_zero_during_fighting()
         if let Some(f) = state.spider_fixture_state() {
             let dx = (f.spider.position.x - tank_pos.x).abs();
             min_dx = min_dx.min(dx);
+            if dx < 8.0 {
+                break;
+            }
         }
     }
     assert!(
@@ -917,9 +927,11 @@ fn directed_spider_crosses_over_hills_to_hover_above_tank_zero_during_fighting()
 
     // Follow up immediately with Perch floor(0) from slot 0 across the raised
     // Tanks hills (matching the multi-step director rehearsal).
+    let flat_floor_y = state.scene_floor_y();
     let hill_y = state
         .scene_spider_ground_y_at(0.0)
         .expect("Tanks hill ground at x=0");
+    assert!(hill_y > flat_floor_y + 1.0);
     assert!(state.direct_spider(Some(crate::ClockSpiderGoal::MoveTo {
         target: Vec2::new(0.0, hill_y + r),
         slot: None,
@@ -933,6 +945,7 @@ fn directed_spider_crosses_over_hills_to_hover_above_tank_zero_during_fighting()
                 f.support == Some(Hold::Floor)
                     && f.spider.up.y > 0.25
                     && f.spider.position.x.abs() <= 3.0
+                    && f.spider.position.y > flat_floor_y + 1.0
             })
         }),
         "Spider should transition from Tank 0 hover to upright floor(0) on raised Tanks hills: {:?}",

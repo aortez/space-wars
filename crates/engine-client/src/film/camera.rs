@@ -724,6 +724,7 @@ mod tests {
                 brain: Some("scripted".into()),
                 facing: Some("right".into()),
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: None,
             }],

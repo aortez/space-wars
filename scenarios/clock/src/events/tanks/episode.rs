@@ -48,6 +48,16 @@ const DIGIT_CREDIT_WINDOW_TICKS: u64 = 300;
 const SELF_KILL_DAMAGE_FRACTION: f32 = 0.40;
 const MIN_KILL_DAMAGE: f32 = 10.0;
 
+/// Live hull, muzzle, carried pivot velocity, and turret control telemetry for
+/// one active Clock tank slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClockTankAimState {
+    pub pos: Vec2,
+    pub muzzle: Vec2,
+    pub carried_velocity: Vec2,
+    pub control: scenario_scorched_earth::host::TankControlState,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TankCase {
@@ -1640,6 +1650,13 @@ impl ClockState {
     /// in the active live Tanks event, matching the simulation's exact turret
     /// elevation and facing convention.
     pub fn tank_scene_pose(&self, slot: usize) -> Option<(Vec2, f32, f32)> {
+        let aim = self.tank_scene_aim_state(slot)?;
+        Some((aim.pos, aim.control.elevation, aim.control.facing))
+    }
+
+    /// Returns hull position, muzzle position, carried pivot velocity, and live
+    /// control state for tank `slot` (0 or 1) in the active Tanks event.
+    pub fn tank_scene_aim_state(&self, slot: usize) -> Option<ClockTankAimState> {
         if slot >= 2 {
             return None;
         }
@@ -1649,8 +1666,18 @@ impl ClockState {
         if !tank.present || tank.health <= 0.0 {
             return None;
         }
-        let ctrl = event.duel.tank_control_state(slot);
-        Some((tank.motion.position, ctrl.elevation, ctrl.facing))
+        let center = world
+            .center_of_mass(tank.body)
+            .unwrap_or(tank.motion.position);
+        let carriage = engine_rapier::cannon::Carriage::new(tank.motion, center);
+        let carried_velocity = carriage.velocity_at(tank.barrel[0]);
+        let control = event.duel.tank_control_state(slot);
+        Some(ClockTankAimState {
+            pos: tank.motion.position,
+            muzzle: tank.barrel[1],
+            carried_velocity,
+            control,
+        })
     }
 
     /// Populates a `tank_polar_v5` observation for live Clock tank `slot` (0 or 1),

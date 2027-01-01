@@ -1182,6 +1182,10 @@ enum LeaseAlertKind {
 struct LeaseAlertTracker {
     prev: BTreeMap<String, TrackedLease>,
     events: BTreeMap<(u64, LeaseAlertKind), BTreeSet<String>>,
+    /// First-observed posture/position context per `(lease_id, status, actor_id)`
+    /// when a settled lease is disturbed so distinct disturbances report their
+    /// own posture and position (e.g. `posture=flying` vs `posture=falling`).
+    disturbed_context: BTreeMap<(u64, String, String), String>,
 }
 
 impl LeaseAlertTracker {
@@ -1189,6 +1193,7 @@ impl LeaseAlertTracker {
         Self {
             prev: snapshot_live_leases(pre_scene),
             events: BTreeMap::new(),
+            disturbed_context: BTreeMap::new(),
         }
     }
 
@@ -1211,6 +1216,20 @@ impl LeaseAlertTracker {
                 Some(cur_lease) if cur_lease.lease_id == prev_lease.lease_id => {
                     if prev_lease.directive != "emote" {
                         if prev_lease.status == "arrived" && cur_lease.status != "arrived" {
+                            if let Some(actor) = scene.actors.iter().find(|a| a.id == *actor_id) {
+                                self.disturbed_context
+                                    .entry((
+                                        cur_lease.lease_id,
+                                        cur_lease.status.clone(),
+                                        actor_id.clone(),
+                                    ))
+                                    .or_insert_with(|| {
+                                        format!(
+                                            "posture={} at [{:.1},{:.1}]",
+                                            actor.posture, actor.pos[0], actor.pos[1]
+                                        )
+                                    });
+                            }
                             self.record_event(
                                 cur_lease.lease_id,
                                 LeaseAlertKind::Disturbed(cur_lease.status.clone()),
@@ -1292,8 +1311,24 @@ impl LeaseAlertTracker {
                 }
                 LeaseAlertKind::Disturbed(status) => {
                     if !ended_ids.contains(lease_id) {
+                        let context = if actors.len() == 1 {
+                            actors
+                                .iter()
+                                .next()
+                                .and_then(|aid| {
+                                    self.disturbed_context.get(&(
+                                        *lease_id,
+                                        status.clone(),
+                                        aid.clone(),
+                                    ))
+                                })
+                                .map(|ctx| format!(", {ctx}"))
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                         status_alerts.push(format!(
-                            "{actor_label} lease #{lease_id} disturbed (arrived -> {status})"
+                            "{actor_label} lease #{lease_id} disturbed (arrived -> {status}{context})"
                         ));
                     }
                 }
@@ -3880,6 +3915,60 @@ mod tests {
             live_wait.condition_matched,
             Some(false),
             "B6: historical completed Exit must not satisfy status-only wait on new spider"
+        );
+    }
+
+    #[test]
+    fn disturbed_lease_alert_includes_actor_posture_and_position_context() {
+        let mk_scene = |status: &str, posture: &str, pos: [f32; 2]| SceneState {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            scenario: "clock".into(),
+            scenario_revision: 1,
+            tick: 100,
+            paused: false,
+            game_over: false,
+            clock: None,
+            spacewars: None,
+            actors: vec![spacewars_control::SceneActor {
+                id: "clock.crow:0".into(),
+                kind: spacewars_control::SceneActorKind::Crow,
+                seat: None,
+                pos,
+                vel: [0.0, 0.0],
+                posture: posture.into(),
+                health: None,
+                energy: Some(1.0),
+                controller: spacewars_control::SceneActorController::Scripted,
+                brain: Some("scripted".into()),
+                facing: Some("right".into()),
+                saying: None,
+                detail: Some("digit=2 pecks=0".into()),
+                current_goal: None,
+                lease: Some(spacewars_control::SceneLeaseStatus {
+                    lease_id: 9,
+                    directive: "perch".into(),
+                    target: "digit(2)".into(),
+                    status: status.into(),
+                    remaining_ms: 15_000,
+                }),
+            }],
+            completed_leases: Vec::new(),
+        };
+        let pre = mk_scene("arrived", "perched", [18.0, 17.6]);
+        let disturbed_active = mk_scene("active", "flying", [14.5, 21.2]);
+        let resettled = mk_scene("arrived", "perched", [18.0, 17.6]);
+        let disturbed_lost = mk_scene("target_lost", "falling", [-10.0, 3.0]);
+        let mut tracker = LeaseAlertTracker::new(&pre);
+        tracker.observe_scene(&disturbed_active);
+        tracker.observe_scene(&resettled);
+        tracker.observe_scene(&disturbed_lost);
+        let alerts = tracker.finalize_alerts(&disturbed_lost);
+        assert_eq!(
+            alerts,
+            vec![
+                "clock.crow:0 lease #9 disturbed (arrived -> active, posture=flying at [14.5,21.2])",
+                "clock.crow:0 lease #9 disturbed (arrived -> target_lost, posture=falling at [-10.0,3.0])",
+            ]
         );
     }
 }

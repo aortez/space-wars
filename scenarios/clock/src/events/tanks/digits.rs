@@ -262,7 +262,7 @@ impl Solids {
                         Some(perch) if perch.key == [slot, grid.x as u8, grid.y as u8] => {
                             let held =
                                 crate::crow::body::crows_holding_perch(crows, perch.feet, layout);
-                            crate::arena::crow_perch(held)
+                            crate::arena::tanks_crow_perch(held)
                         }
                         _ => crate::arena::TANKS_DIGIT_FRAME,
                     }

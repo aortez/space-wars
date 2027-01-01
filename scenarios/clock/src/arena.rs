@@ -631,10 +631,17 @@ pub(crate) const JOUST_CROW: CollisionGroups =
 /// digit proxy without colliding with a duplicate perch collider at the same cell.
 pub(crate) const CROW_PERCH_ALL: CollisionGroups = CollisionGroups::new(u32::MAX, !SPIDER_BODY);
 
-/// Collision groups for a scripted crow perch holding only the crows in `crows`,
-/// while remaining invisible to the spider body.
+/// Collision groups for an ordinary non-Tanks scripted crow perch holding only
+/// the crows in `crows`, while remaining invisible to the spider body.
 pub(crate) const fn crow_perch(crows: u32) -> CollisionGroups {
     CollisionGroups::new(u32::MAX, (!BIRDS | crows) & !SPIDER_BODY)
+}
+
+/// Collision groups for a Tanks standing-digit cell held by the scripted crows
+/// in `crows`, keeping the spider body (`!SPIDER_BODY`) and duck hull
+/// (`!DUCK_BODY`) excluded while Tanks owns the face.
+pub(crate) const fn tanks_crow_perch(crows: u32) -> CollisionGroups {
+    CollisionGroups::new(u32::MAX, (!BIRDS | crows) & !(SPIDER_BODY | DUCK_BODY))
 }
 
 /// What stands for the edges of the view: the walls at its sides and the
@@ -644,12 +651,13 @@ pub(crate) const FRAME: CollisionGroups = CollisionGroups::new(u32::MAX, !BIRDS)
 
 /// Collision groups for Tanks' standing digit compound when no scripted crow is
 /// perched on the cell: collides with every Tanks actor (tanks, shells, loose
-/// blocks, dirt, wreck pieces, spacelings), ducks, and Joust crows, while
-/// excluding scripted crows (`!BIRDS`) and the spider body (`!SPIDER_BODY`) so
-/// the spider holds its own `SPIDER_SURFACES` proxies without colliding with
-/// duplicate standing face colliders.
+/// blocks, dirt, wreck pieces, spacelings) and Joust crows, while excluding
+/// scripted crows (`!BIRDS`), the spider body (`!SPIDER_BODY`), and the duck
+/// hull (`!DUCK_BODY`) so standing clock digits never pinch a duck against
+/// raised Tanks hill crests (loose shell-blasted `TANKS_CELLS` still collide
+/// with the duck normally).
 pub(crate) const TANKS_DIGIT_FRAME: CollisionGroups =
-    CollisionGroups::new(u32::MAX, !(BIRDS | SPIDER_BODY));
+    CollisionGroups::new(u32::MAX, !(BIRDS | SPIDER_BODY | DUCK_BODY));
 
 /// Collision group bit reserved for snow-only catchers (`SNOW_DRIFT`,
 /// `SNOW_DIGITS`, and evergreen needle fans) that support snow and snowman
@@ -682,20 +690,29 @@ pub(crate) const SPIDER_COLLISION: CollisionGroups = CollisionGroups::new(SPIDER
 pub(crate) const SPIDER_SURFACE_COLLISION: CollisionGroups =
     CollisionGroups::new(SPIDER_SURFACE, !BIRDS);
 
+/// Collision group bit for the duck's dynamic hull and clearance queries so
+/// standing `TANKS_DIGITS` ignore the duck (preventing impassable pinches
+/// between raised Tanks hill crests and digit bottom bars) while loose
+/// shell-blasted `TANKS_CELLS`, tanks, shells, hills, spider, and crows stay
+/// physically solid to the duck.
+pub(crate) const DUCK_BODY: u32 = 1 << 17;
+
 /// Collision groups for the duck's dynamic hull: collides with every ordinary
-/// body (including the spider body and crows) while passing through the
-/// spider's frame rails and digit-cell proxies.
-pub(crate) const DUCK_COLLISION: CollisionGroups = CollisionGroups::new(u32::MAX, !SPIDER_SURFACE);
+/// body (including tanks, shells, loose blasted digit blocks, spider body, and
+/// crows) while passing in front of spider-only frame/digit proxies and
+/// standing `TANKS_DIGITS`.
+pub(crate) const DUCK_COLLISION: CollisionGroups = CollisionGroups::new(DUCK_BODY, !SPIDER_SURFACE);
 
 /// Collision groups for snow-only catchers: visible to snow/snowman bodies and
 /// default `CollisionGroups::ALL` colliders, excluded from `DUCK_CLEARANCE_GROUPS`.
 pub(crate) const SNOW_CATCH_COLLISION: CollisionGroups = CollisionGroups::new(SNOW_CATCH, u32::MAX);
 
 /// Collision filter for duck ledge and clearance queries: sees all solid
-/// terrain, walls, flaps, and solid snowman tiers, while ignoring snow-only
-/// catchers and spider-only frame/digit proxies that cannot push a duck.
+/// terrain, walls, flaps, loose blasted digit blocks, and solid snowman tiers,
+/// while ignoring snow-only catchers, spider-only frame/digit proxies, and
+/// standing `TANKS_DIGITS` that cannot push a duck.
 pub(crate) const DUCK_CLEARANCE_GROUPS: CollisionGroups =
-    CollisionGroups::new(u32::MAX, !(SNOW_CATCH | SPIDER_SURFACE));
+    CollisionGroups::new(DUCK_BODY, !(SNOW_CATCH | SPIDER_SURFACE));
 
 /// Exchange a closed bank for its drain panels, or back again. The
 /// house pegs stay with the ground while there is still a bearing face.
