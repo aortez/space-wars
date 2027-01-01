@@ -888,6 +888,14 @@ impl TankEpisode {
             let dist = own.motion.position.distance_to(*goal);
             *min_dist = min_dist.min(dist);
             let approach = (1.0 - *min_dist / *initial_dist).clamp(0.0, 1.0);
+            if enemy.health <= 0.0 || !enemy.present {
+                if self.unauthorized_shots != 0 {
+                    self.best_progress_milli =
+                        ((approach * 99.0) / (1.0 + self.unauthorized_shots as f32)).round() as u32;
+                }
+                self.outcome = Some(ClockDuckOutcome::TimedOut);
+                return;
+            }
             if self.unauthorized_shots != 0 {
                 self.best_progress_milli =
                     ((approach * 99.0) / (1.0 + self.unauthorized_shots as f32)).round() as u32;
@@ -2546,6 +2554,35 @@ mod tests {
                 "early fire during Variant 1 ceasefire must prevent Exited ({case:?})"
             );
         }
+    }
+
+    #[test]
+    fn patrol_ends_cleanly_if_unauthorized_fire_destroys_enemy() {
+        let case = TankCase::seeded(42, ClockTankCoursePattern::TankPatrol, false);
+        let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+        let sensor = ep.shared_sensor().unwrap();
+        let mut obs = CreatureObservation::default();
+        // Aim and fire directly at the dummy enemy on the exact patrol terrain
+        // until the enemy is destroyed, confirming the patrol terminates
+        // cleanly instead of running past duel aftermath/withdrawal.
+        while ep.controls_active() {
+            ep.observation_into(&sensor, &mut obs).unwrap();
+            let saved_drill = std::mem::replace(&mut ep.drill, RangeDrill::Combat);
+            let controls = ep.scripted_controls();
+            ep.drill = saved_drill;
+            ep.step(controls);
+            assert!(
+                ep.duel().is_some(),
+                "duel must remain attached through patrol completion"
+            );
+        }
+        assert!(ep.unauthorized_shots() > 0);
+        assert!(
+            ep.progress().tick < VISIT_TICKS,
+            "patrol should end promptly once unauthorized fire destroys the enemy (ended at tick {})",
+            ep.progress().tick
+        );
+        assert_eq!(ep.progress().outcome, Some(ClockDuckOutcome::TimedOut));
     }
 
     #[test]

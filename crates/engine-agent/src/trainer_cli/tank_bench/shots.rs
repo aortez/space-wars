@@ -45,6 +45,8 @@ pub(super) struct Gunnery {
     pub start_height_m: f32,
     pub rounds: Vec<Round>,
     pub after_self_hit: Option<Response>,
+    #[serde(skip)]
+    last_tick: Option<u64>,
 }
 
 impl Gunnery {
@@ -53,6 +55,7 @@ impl Gunnery {
             start_height_m: height,
             rounds: Vec::new(),
             after_self_hit: None,
+            last_tick: None,
         }
     }
 
@@ -93,13 +96,18 @@ impl Gunnery {
 
     // Long standalone matches can exceed the duel's 64-result history.
     pub fn observe(&mut self, duel: &Duel, seat: usize, start: u64, digit: impl Fn(u64) -> bool) {
+        let prev = self.last_tick.unwrap_or(start);
+        if duel.tick <= prev {
+            return;
+        }
+        self.last_tick = Some(duel.tick);
         for shot in duel
             .shot_observations()
             .iter()
             .rev()
-            .take_while(|s| s.tick + 1 == duel.tick)
+            .take_while(|s| s.tick >= prev && s.tick < duel.tick)
         {
-            if shot.launch.owner != seat {
+            if shot.launch.owner != seat || self.rounds.iter().any(|r| r.id == shot.launch.id) {
                 continue;
             }
             self.record(
@@ -124,9 +132,11 @@ impl Gunnery {
 
     pub fn finish(mut self, duel: &Duel, seat: usize, start: u64) -> Result<Self, String> {
         for launch in duel.pending_launches().filter(|l| l.owner == seat) {
-            self.record(duel, launch, start, None);
+            if self.rounds.iter().all(|r| r.id != launch.id) {
+                self.record(duel, launch, start, None);
+            }
         }
-        self.rounds.sort_by_key(|s| s.tick);
+        self.rounds.sort_by_key(|s| (s.tick, s.id));
         if self.rounds.len() as u64 != duel.pilot_control(seat).shots {
             return Err("Incomplete tank launch history".into());
         }
@@ -204,5 +214,52 @@ mod tests {
             first_response(&gunnery.rounds).unwrap().hurt_again,
             Some(true)
         );
+    }
+
+    #[test]
+    fn observe_ignores_frozen_duel_tick_without_duplicating_shots() {
+        let mut state = scenario_scorched_earth::ScorchedState::new(
+            scenario_scorched_earth::ScorchedConfig {
+                demo: true,
+                ..scenario_scorched_earth::ScorchedConfig::playable()
+            },
+            42,
+        );
+        state.enable_pilots(engine_common::ClockTankBrainMode::Mix);
+        let dt = std::time::Duration::from_secs_f64(1.0 / 60.0);
+        let mut gunnery = Gunnery::start(0.0);
+        let fire = engine_common::brain_controls::TankControls {
+            drive_milli: 0,
+            aim_milli: -1000,
+            power_milli: 1000,
+            fire: true,
+        };
+        let idle = engine_common::brain_controls::TankControls::default();
+        while state.shot_observations().is_empty() && state.tick < 600 {
+            let controls = [
+                Some(if state.pilot_control(0).shots == 0 {
+                    fire
+                } else {
+                    idle
+                }),
+                Some(idle),
+            ];
+            scenario_scorched_earth::ScorchedScenario::step_with_pilots(
+                &mut state,
+                &[],
+                dt,
+                |_| controls,
+            );
+            gunnery.observe(&state, 0, 0, |_| false);
+        }
+        assert_eq!(state.pilot_control(0).shots, 1);
+        assert_eq!(gunnery.rounds.len(), 1);
+        // Repeating observe() while duel.tick is frozen (as during Clock aftermath)
+        // must not duplicate the resolved shot or break finish().
+        for _ in 0..5 {
+            gunnery.observe(&state, 0, 0, |_| false);
+        }
+        let finished = gunnery.finish(&state, 0, 0).unwrap();
+        assert_eq!(finished.rounds.len(), 1);
     }
 }

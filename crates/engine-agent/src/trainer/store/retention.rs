@@ -14,8 +14,8 @@ pub(super) fn valid(archive: &[Champion], completed: u32) -> bool {
         })
 }
 
-/// Keeps a promoted champion, ranked by plain robust [`Fitness`] across
-/// historical entries that may span different curriculum tiers.
+/// Keeps a promoted champion, ranked by plain robust [`crate::duck_recipe::Fitness`]
+/// across historical entries that may span different curriculum tiers.
 pub(super) fn remember(archive: &mut Vec<Champion>, champion: &Champion) {
     archive.retain(|c| c.genome != champion.genome);
     archive.push(champion.clone());

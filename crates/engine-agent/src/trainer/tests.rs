@@ -2734,4 +2734,70 @@ fn curriculum_thresholds_fitness_order_promotes_graduating_review_retention_in_s
     let t2_order = fitness_order(CreatureTask::ClockTank, Some(2), 6);
     assert!(t1_order.gt(&four_no_review, &unready_three));
     assert!(t2_order.gt(&unready_three, &four_no_review));
+
+    // Direct Trainer::breed() regression across a T1 -> T2 graduation boundary:
+    // saved parent fitnesses from T1 must be ordered by T1's thresholds (so
+    // slot 1 = 4/5+0/1 beats slot 0 = 3/5+1/1), even after state.curriculum_tier
+    // and next_config have already advanced to T2 (where slot 0 would beat slot 1).
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        islands: 1,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 1,
+        case_mix: vec![CoursePattern::ClockTank(
+            engine_common::ClockTankCoursePattern::TankRange,
+        )],
+        ..TrainerConfig::clock_tank()
+    };
+    let mut job = Trainer::new(config, dir).unwrap();
+    let _g1 = job.run_generation().unwrap();
+    let latest = job.latest.as_mut().unwrap();
+    latest.report.curriculum_tier = Some(1);
+    latest.report.config.cases_per_generation = 6;
+    job.state.curriculum_tier = Some(2);
+    job.state.fitness = vec![unready_three, four_no_review];
+
+    let next_config = TrainerConfig {
+        population: 24,
+        tournament: 24,
+        islands: 1,
+        generations: 2,
+        cases_per_generation: 6,
+        workers: 1,
+        case_mix: vec![CoursePattern::ClockTank(
+            engine_common::ClockTankCoursePattern::TankHills,
+        )],
+        ..TrainerConfig::clock_tank()
+    };
+    let plan = job
+        .breed(&next_config, 2, &selection::NesState::default())
+        .unwrap();
+    let nes_children: Vec<_> = plan
+        .children
+        .iter()
+        .filter(|c| c.arm == MutationArm::Nes)
+        .collect();
+    assert!(!nes_children.is_empty(), "expected NES children in plan");
+    assert!(
+        nes_children.iter().all(|c| c.parent_slot == 1),
+        "NES leader across T1->T2 must use T1 prev_order (slot 1), got {:?}",
+        nes_children
+            .iter()
+            .map(|c| c.parent_slot)
+            .collect::<Vec<_>>()
+    );
+    let non_nes: Vec<_> = plan
+        .children
+        .iter()
+        .filter(|c| c.arm != MutationArm::Nes)
+        .collect();
+    assert!(
+        non_nes.iter().all(|c| c.parent_slot == 1),
+        "24-way tournament across T1->T2 must pick T1 winner (slot 1), got {:?}",
+        non_nes.iter().map(|c| c.parent_slot).collect::<Vec<_>>()
+    );
 }
