@@ -1914,6 +1914,9 @@ enum ScriptedCrowOrder {
     Point {
         point: engine_core::Vec2,
         peck: bool,
+        lease_id: u64,
+        moving_target: bool,
+        arrival_radius: f32,
         face_right: Option<bool>,
         emote: Option<(String, scenario_clock::ClockCrowEmote)>,
     },
@@ -2211,12 +2214,80 @@ impl ClockClientScenario {
             DirectorDirective::Perch | DirectorDirective::Peck
         ) && matches!(lease.goal.target, DirectorTarget::Actor { .. })
         {
-            let stand_off = lease.stand_off(6.0);
-            let side = crow_pos.map_or(1.0, |pos| if pos.x >= raw.x { 1.0 } else { -1.0 });
-            Some(engine_core::Vec2::new(
-                raw.x + side * stand_off,
-                self.state.scene_floor_y(),
-            ))
+            let floor_y = self.state.scene_floor_y();
+            let [min_x, _, max_x, _] = self.state.scene_arena_bounds();
+            let ground_at_actor = self
+                .state
+                .scene_navigation_ground_y_at(raw.x)
+                .unwrap_or(floor_y);
+            let all_perches: Vec<engine_core::Vec2> = (0..4)
+                .flat_map(|slot| self.state.scene_digit_perches(slot))
+                .collect();
+            let nearest_perch = all_perches.iter().copied().min_by(|a, b| {
+                (*a - raw)
+                    .length_squared()
+                    .total_cmp(&(*b - raw).length_squared())
+            });
+            let default_standoff = if lease.goal.directive == DirectorDirective::Peck {
+                // Clear of Duck (1.4 m) + Crow (1.6 m) disc radii so Crow
+                // lands cleanly nose-to-beak without collider overlap.
+                3.6
+            } else {
+                5.0
+            };
+            let stand_off = lease.stand_off(default_standoff).max(0.0);
+            if raw.y > ground_at_actor + 8.0
+                && let Some(closest) = nearest_perch
+                && (closest.y - raw.y).abs() < (raw.y - ground_at_actor).abs()
+            {
+                // Target actor is elevated near the clock digits (e.g. Spider
+                // or Crow on/near a digit): choose a standing digit perch that
+                // maintains physical body clearance (>= 2.5 m) and honors any
+                // requested `stand_off`, never stacking onto the target actor.
+                const MIN_ELEVATED_CLEARANCE: f32 = 2.5;
+                let max_perch_dist = stand_off.max(16.0) + 20.0;
+                let ranked = all_perches
+                    .into_iter()
+                    .filter(|p| {
+                        let d = (*p - raw).length();
+                        d >= MIN_ELEVATED_CLEARANCE && d <= max_perch_dist
+                    })
+                    .min_by(|a, b| {
+                        let da = ((*a - raw).length() - stand_off).abs();
+                        let db = ((*b - raw).length() - stand_off).abs();
+                        da.total_cmp(&db).then_with(|| {
+                            if let Some(cp) = crow_pos {
+                                (*a - cp)
+                                    .length_squared()
+                                    .total_cmp(&(*b - cp).length_squared())
+                            } else {
+                                (*a - raw)
+                                    .length_squared()
+                                    .total_cmp(&(*b - raw).length_squared())
+                            }
+                        })
+                    });
+                ranked
+            } else {
+                let side = crow_pos.map_or(1.0, |pos| if pos.x >= raw.x { 1.0 } else { -1.0 });
+                let primary_x = (raw.x + side * stand_off).clamp(min_x + 4.0, max_x - 4.0);
+                let alt_x = (raw.x - side * stand_off).clamp(min_x + 4.0, max_x - 4.0);
+                // Resolve onto the live ground/hill surface (not flat `floor_y`,
+                // which lies underground beneath raised Tanks hills!).
+                let (land_x, land_y) = if let Some(y) = self.state.scene_ground_y_at(primary_x) {
+                    (primary_x, y)
+                } else if let Some(y) = self.state.scene_ground_y_at(alt_x) {
+                    (alt_x, y)
+                } else {
+                    (
+                        primary_x,
+                        self.state
+                            .scene_navigation_ground_y_at(primary_x)
+                            .unwrap_or(floor_y),
+                    )
+                };
+                Some(engine_core::Vec2::new(land_x, land_y))
+            }
         } else {
             Some(raw)
         }
@@ -2628,6 +2699,20 @@ impl ClockClientScenario {
             if !self.state.has_tanks_event() {
                 self.leases
                     .set_status(canonical_actor, LeaseEvalStatus::Blocked);
+                return;
+            }
+            if matches!(
+                self.state.event_phase(),
+                Some(
+                    scenario_clock::EventPhase::Raising
+                        | scenario_clock::EventPhase::BeamDown
+                        | scenario_clock::EventPhase::Settling
+                )
+            ) {
+                // Tank lease queued during entry carries cleanly into Fighting
+                // without reporting premature arrival while airborne.
+                self.leases
+                    .set_status(canonical_actor, LeaseEvalStatus::Active);
                 return;
             }
             let Some((pos, _, _)) = self.state.tank_scene_pose(slot) else {
@@ -3180,6 +3265,14 @@ impl ClockClientScenario {
                 } else {
                     scenario_clock::crow_training::StageKind::Perch
                 };
+                let landed_now = matches!(
+                    self.crow_phase(member),
+                    Some(
+                        engine_common::ClockCrowPhase::Perched
+                            | engine_common::ClockCrowPhase::Pecking
+                    )
+                );
+                let face_origin_x = if landed_now { pos.x } else { goal_pos.x };
                 let face_right = lease
                     .goal
                     .face
@@ -3193,7 +3286,12 @@ impl ClockClientScenario {
                             false,
                         )
                     })
-                    .map(|fp| fp.x >= pos.x);
+                    .or_else(|| {
+                        (peck && matches!(lease.goal.target, DirectorTarget::Actor { .. }))
+                            .then(|| self.resolve_clock_target(&lease, false, Some(member), true))
+                            .flatten()
+                    })
+                    .map(|fp| fp.x >= face_origin_x);
                 let member_bit = 1u8 << member;
                 let emote = if lease.goal.directive == DirectorDirective::Emote
                     && (lease.emote_dispatched_mask & member_bit) == 0
@@ -3229,6 +3327,9 @@ impl ClockClientScenario {
                 scripted_crow_orders[member] = Some(ScriptedCrowOrder::Point {
                     point: goal_pos,
                     peck,
+                    lease_id: lease.lease_id,
+                    moving_target: matches!(lease.goal.target, DirectorTarget::Actor { .. }),
+                    arrival_radius: lease.arrival_radius(2.5),
                     face_right,
                     emote,
                 });
@@ -3257,10 +3358,20 @@ impl ClockClientScenario {
                     ScriptedCrowOrder::Point {
                         point,
                         peck,
+                        lease_id,
+                        moving_target,
+                        arrival_radius,
                         face_right,
                         emote,
                     } => {
-                        let ok = self.state.direct_scripted_crow(member, point, peck);
+                        let ok = self.state.direct_scripted_crow_tracked(
+                            member,
+                            point,
+                            peck,
+                            Some(lease_id),
+                            moving_target,
+                            arrival_radius,
+                        );
                         if ok {
                             self.state.direct_scripted_crow_face(member, face_right);
                             if let Some((lease_key, crow_emote)) = emote
@@ -3503,6 +3614,14 @@ impl ClockClientScenario {
             }
             pt
         };
+        let tanks_entering = matches!(
+            self.state.event_phase(),
+            Some(
+                scenario_clock::EventPhase::Raising
+                    | scenario_clock::EventPhase::BeamDown
+                    | scenario_clock::EventPhase::Settling
+            )
+        );
         for slot in 0..2 {
             let key = format!("clock.tank:{slot}");
             let Some(mut lease) = self.leases.get(&key).filter(|l| l.is_executing()).cloned()
@@ -3526,8 +3645,33 @@ impl ClockClientScenario {
             let muzzle = aim.muzzle;
             let carried_velocity = aim.carried_velocity;
             let ctrl = aim.control;
-            // N3: Latch `self` position when tank first spawns.
-            if lease.goal.target == DirectorTarget::SelfPos && lease.latched_self_pos.is_none() {
+            if tanks_entering {
+                // Keep queued leases Active (deferring `self` latch until tanks
+                // settle into Fighting) and hold neutral controls so autonomous
+                // Tanks cannot ambush the opening beat on tick 0 of Fighting.
+                self.leases.set_status(&key, LeaseEvalStatus::Active);
+                tank_orders[slot] = Some((None, false, None));
+                scripted_tank_orders[slot] = Some(ScriptedTankOrder {
+                    pos,
+                    muzzle,
+                    carried_velocity,
+                    elevation: ctrl.elevation,
+                    facing: ctrl.facing,
+                    speed: ctrl.speed,
+                    min_power: ctrl.min_power,
+                    max_power: ctrl.max_power,
+                    reload_ready: ctrl.reload_ready,
+                    move_goal: None,
+                    aim_target: None,
+                    weapons_free: false,
+                    arrival: 2.5,
+                });
+                continue;
+            }
+            // Latch settled Fighting origin for any lease queued before
+            // Fighting so both `target: "self"` and `face: "self"` resolve
+            // identically to a Fighting-time directive.
+            if lease.latched_self_pos.is_none() {
                 let p = [pos.x, pos.y];
                 lease.latched_self_pos = Some(p);
                 if let Some(live) = self.leases.get_mut(&key) {
@@ -5500,7 +5644,11 @@ impl ClientScenario for ClockClientScenario {
                     directive.as_str()
                 )));
             }
-            let pos = self.state.tank_scene_pose(slot).map(|(p, _, _)| [p.x, p.y]);
+            // Defer latching `self` until Tanks has settled into Fighting so a
+            // Hold lease queued during Raising/BeamDown anchors on the ground.
+            let pos = (self.state.event_phase() == Some(scenario_clock::EventPhase::Fighting))
+                .then(|| self.state.tank_scene_pose(slot).map(|(p, _, _)| [p.x, p.y]))
+                .flatten();
             (format!("clock.tank:{slot}"), pos)
         } else {
             return Err(super::SceneBrainError::InvalidRequest(format!(
@@ -11093,6 +11241,541 @@ mod tests {
             clock.state.tank_scene_aim_state(0),
             clock.state.tank_scene_aim_state(1),
             clock.state.tanks_state()
+        );
+    }
+
+    #[test]
+    fn clock_pre_fighting_tank_hold_prevents_opening_shots_and_crow_pecks_duck_on_hills() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorExitSide,
+            DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        };
+        let mut clock = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(11, 59, 0).unwrap(),
+            )))),
+        );
+        let dt = Duration::from_nanos(16_666_667);
+        clock.step(&[], dt);
+
+        // 1. Trigger Tanks and immediately queue `Hold` + `weapons_free: false`
+        // during Raising (before BeamDown/Settling/Fighting).
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Tanks,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        assert_eq!(
+            clock.state.event_phase(),
+            Some(scenario_clock::EventPhase::Raising)
+        );
+        for slot in 0..2 {
+            let mut hold =
+                DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 120_000);
+            hold.weapons_free = Some(false);
+            let res = clock
+                .direct_scene(&SceneDirectRequest::new(format!("clock.tank:{slot}"), hold))
+                .expect("queue pre-fighting tank hold");
+            assert_eq!(
+                res.lease.status, "active",
+                "tank {slot} hold during Raising must stay active (not premature arrived)"
+            );
+            assert!(
+                clock
+                    .leases
+                    .get(&format!("clock.tank:{slot}"))
+                    .unwrap()
+                    .latched_self_pos
+                    .is_none(),
+                "tank {slot} must not latch airborne spawn pose during Raising"
+            );
+        }
+
+        // Step all the way through Raising -> BeamDown -> Settling -> Fighting
+        // plus 240 ticks of Fighting: zero autonomous shots may be fired, and
+        // both tanks must latch their real settled hill poses and reach Arrived.
+        let mut reached_fighting = false;
+        for _ in 0..420 {
+            clock.step(&[], dt);
+            if clock.state.event_phase() == Some(scenario_clock::EventPhase::Fighting) {
+                reached_fighting = true;
+                break;
+            }
+        }
+        assert!(reached_fighting, "Tanks must reach Fighting cleanly");
+        for _ in 0..240 {
+            clock.step(&[], dt);
+        }
+        let tanks_after = clock.state.tanks_state().expect("tanks active");
+        assert_eq!(
+            tanks_after.shots, 0,
+            "pre-Fighting weapons_free=false holds must prevent any opening autonomous shots"
+        );
+        for slot in 0..2 {
+            let key = format!("clock.tank:{slot}");
+            let lease = clock.leases.get(&key).expect("tank lease active");
+            assert_eq!(
+                lease.status,
+                crate::director::LeaseEvalStatus::Arrived,
+                "tank {slot} hold must settle to Arrived in Fighting"
+            );
+            let latched = lease.latched_self_pos.expect("latched settled pose");
+            assert!(
+                latched[1] < -15.0,
+                "tank {slot} latched self pose must be on settled hills, not sky spawn: {latched:?}"
+            );
+        }
+
+        // 2. Join Duck and Crow onto Tanks' raised hills and direct Crow to
+        // `Peck actor(clock.duck)`: Crow must resolve onto the live raised hill
+        // surface (not underground `floor_y`), land beside Duck, face Duck, and
+        // increment `pecks >= 1`.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Duck,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: Some(DirectorExitSide::Left),
+        }));
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        }));
+        for _ in 0..90 {
+            clock.step(&[], dt);
+        }
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.duck",
+                DirectorGoal::new(
+                    DirectorDirective::GoTo,
+                    DirectorTarget::Floor { x: 8.0 },
+                    120_000,
+                ),
+            ))
+            .expect("duck go_to floor(8)");
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Peck,
+                    DirectorTarget::Actor {
+                        id: "clock.duck".into(),
+                    },
+                    120_000,
+                ),
+            ))
+            .expect("crow peck duck");
+        let floor_y = clock.state.scene_floor_y();
+        let mut pecked_on_hill = false;
+        let mut facing_duck = false;
+        for _ in 0..900 {
+            clock.step(&[], dt);
+            if let Some(c) = clock.state.crow_state()
+                && c.phase == engine_common::ClockCrowPhase::Pecking
+                && c.pecks >= 1
+            {
+                let cy = c.position_milli[1] as f32 / 1000.0;
+                let cx = c.position_milli[0] as f32 / 1000.0;
+                if cy > floor_y + 1.0 {
+                    pecked_on_hill = true;
+                }
+                if let Some(pos) = clock.state.duck_state().and_then(|d| d.position_milli) {
+                    let duck_x = pos[0] as f32 / 1000.0;
+                    facing_duck = c.facing_right == (duck_x >= cx);
+                }
+                break;
+            }
+        }
+        assert!(
+            pecked_on_hill && facing_duck,
+            "Crow `peck actor(clock.duck)` on raised Tanks hills must land on hill, face Duck, and increment pecks (pecked_on_hill={pecked_on_hill}, facing_duck={facing_duck}, crow={:?}, duck={:?})",
+            clock.state.crow_state(),
+            clock.state.duck_state()
+        );
+
+        // 3. Elevated actor target: join Spider on digit(2) and direct Crow to
+        // `Peck actor(clock.spider)` — resolved crow target must stay on the
+        // clock digits rather than dropping to the floor.
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Spider,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: None,
+            flat_stage: None,
+            entry_side: None,
+        }));
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.spider",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 2 },
+                    60_000,
+                ),
+            ))
+            .expect("spider perch digit(2)");
+        let mut spider_arrived = false;
+        for _ in 0..1800 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .get("clock.spider")
+                .is_some_and(|l| l.status == crate::director::LeaseEvalStatus::Arrived)
+            {
+                spider_arrived = true;
+                break;
+            }
+        }
+        assert!(
+            spider_arrived,
+            "precondition: Spider must reach digit(2) before testing elevated Peck (spider={:?})",
+            clock.state.spider_state()
+        );
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Peck,
+                    DirectorTarget::Actor {
+                        id: "clock.spider".into(),
+                    },
+                    60_000,
+                ),
+            ))
+            .expect("crow peck elevated spider");
+        let crow_lease = clock.leases.get("clock.crow:0").unwrap().clone();
+        let resolved = clock
+            .resolve_effective_crow_target(&crow_lease, Some(0), None)
+            .expect("resolved elevated peck target");
+        assert!(
+            resolved.y > floor_y + 20.0,
+            "Peck against elevated Spider on digit must resolve onto digit perch, not floor (resolved={resolved:?}, floor_y={floor_y:.1})"
+        );
+    }
+
+    #[test]
+    fn clock_crow_peck_retargeting_elevated_clearance_arrival_facing_and_tank_face_self() {
+        use spacewars_control::{
+            CLOCK_STATE_SCHEMA_VERSION, ClockTriggerRequest, DirectorDirective, DirectorGoal,
+            DirectorTarget, SceneDirectRequest,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.lamps = engine_common::ClockLampMode::Lively;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 360.0,
+        };
+        let dt = Duration::from_nanos(16_666_667);
+
+        // B3: Replacing `peck floor(0)` with `peck floor(3.5)` must reposition
+        // and arrive at floor(3.5) rather than staying stuck pecking x=0.
+        let mut clock = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(20, 0, 0).unwrap(),
+            )))),
+        );
+        clock.step(&[], dt);
+        assert!(clock.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock.state.event_id(),
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        }));
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Peck,
+                    DirectorTarget::Floor { x: 0.0 },
+                    60_000,
+                ),
+            ))
+            .expect("peck floor(0)");
+        let mut arrived0 = false;
+        for _ in 0..900 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .get("clock.crow:0")
+                .is_some_and(|l| l.status == crate::director::LeaseEvalStatus::Arrived)
+            {
+                arrived0 = true;
+                break;
+            }
+        }
+        assert!(arrived0, "precondition: crow must arrive at floor(0)");
+        for _ in 0..70 {
+            clock.step(&[], dt);
+        }
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Peck,
+                    DirectorTarget::Floor { x: 3.5 },
+                    60_000,
+                ),
+            ))
+            .expect("replace with peck floor(3.5)");
+        let mut arrived35 = false;
+        for _ in 0..600 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .get("clock.crow:0")
+                .is_some_and(|l| l.status == crate::director::LeaseEvalStatus::Arrived)
+            {
+                arrived35 = true;
+                break;
+            }
+        }
+        assert!(
+            arrived35,
+            "B3: replacement peck floor(3.5) must reposition and arrive (crow={:?})",
+            clock.state.crow_states()
+        );
+        let crow_x = clock.state.crow_scene_kinematics(0).unwrap().0[0];
+        assert!(
+            (crow_x - 3.5).abs() <= 2.5,
+            "crow must actually stand near x=3.5, got x={crow_x:.2}"
+        );
+
+        // B4 (stand_off on 20:00:00): elevated Peck honors explicit stand_off=8.
+        clock
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 2 },
+                    60_000,
+                ),
+            ))
+            .expect("crow0 perch digit(2)");
+        for _ in 0..720 {
+            clock.step(&[], dt);
+            if clock
+                .leases
+                .get("clock.crow:0")
+                .is_some_and(|l| l.status == crate::director::LeaseEvalStatus::Arrived)
+            {
+                break;
+            }
+        }
+        let crow0_pos = clock.state.crow_scene_kinematics(0).unwrap().0;
+        let mut wide_standoff_goal = DirectorGoal::new(
+            DirectorDirective::Peck,
+            DirectorTarget::Actor {
+                id: "clock.crow:0".into(),
+            },
+            60_000,
+        );
+        wide_standoff_goal.stand_off = Some(8.0);
+        let synthetic_lease = crate::director::ActiveLease::new(99, wide_standoff_goal, None);
+        let chosen = clock
+            .resolve_effective_crow_target(&synthetic_lease, None, None)
+            .expect("elevated stand_off=8 perch");
+        let chosen_dist = (chosen - engine_core::Vec2::new(crow0_pos[0], crow0_pos[1])).length();
+        assert!(
+            chosen_dist >= 6.0 && chosen_dist <= 11.5,
+            "B4: stand_off=8 on 20:00:00 should pick perch ~8 m away, got dist={chosen_dist:.2} (chosen={chosen:?}, crow0={crow0_pos:?})"
+        );
+
+        // B4 + N2 on 11:11:00 (single-perch '1' digits): Peck against perched
+        // crow:0 never stacks on crow:0 and faces crow:0 on the exact arrival tick.
+        let mut clock11 = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(11, 11, 0).unwrap(),
+            )))),
+        );
+        clock11.step(&[], dt);
+        assert!(clock11.trigger_clock_event_staged(&ClockTriggerRequest {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            event: engine_common::ClockEventKind::Crow,
+            expected_scenario_revision: 1,
+            expected_event_id: clock11.state.event_id(),
+            crow_count: Some(2),
+            flat_stage: None,
+            entry_side: None,
+        }));
+        clock11
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:0",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 0 },
+                    60_000,
+                ),
+            ))
+            .expect("crow0 perch digit(0)");
+        clock11
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:1",
+                DirectorGoal::new(
+                    DirectorDirective::Perch,
+                    DirectorTarget::Digit { slot: 2 },
+                    60_000,
+                ),
+            ))
+            .expect("crow1 perch digit(2)");
+        for _ in 0..900 {
+            clock11.step(&[], dt);
+            let a0 = clock11
+                .leases
+                .get("clock.crow:0")
+                .is_some_and(|l| l.status == crate::director::LeaseEvalStatus::Arrived);
+            let a1 = clock11
+                .leases
+                .get("clock.crow:1")
+                .is_some_and(|l| l.status == crate::director::LeaseEvalStatus::Arrived);
+            if a0 && a1 {
+                break;
+            }
+        }
+        clock11
+            .direct_scene(&SceneDirectRequest::new(
+                "clock.crow:1",
+                DirectorGoal::new(
+                    DirectorDirective::Peck,
+                    DirectorTarget::Actor {
+                        id: "clock.crow:0".into(),
+                    },
+                    60_000,
+                ),
+            ))
+            .expect("crow1 peck crow0 on 11:11");
+        let mut arrived11 = false;
+        for _ in 0..900 {
+            clock11.step(&[], dt);
+            if clock11
+                .leases
+                .get("clock.crow:1")
+                .is_some_and(|l| l.status == crate::director::LeaseEvalStatus::Arrived)
+            {
+                let c0 = clock11.state.crow_scene_kinematics(0).unwrap().0;
+                let c1 = clock11.state.crow_scene_kinematics(1).unwrap().0;
+                let sep = ((c0[0] - c1[0]).powi(2) + (c0[1] - c1[1]).powi(2)).sqrt();
+                assert!(
+                    sep >= 2.5,
+                    "B4: crow:1 must maintain >=2.5m clearance on single-perch digit, got sep={sep:.2} (c0={c0:?}, c1={c1:?})"
+                );
+                let c1_state = clock11
+                    .state
+                    .crow_states()
+                    .into_iter()
+                    .find(|c| c.member == 1)
+                    .unwrap();
+                let expect_right = c0[0] >= c1[0];
+                assert_eq!(
+                    c1_state.facing_right, expect_right,
+                    "N2: crow:1 must already face crow:0 on exact arrival tick (c0={c0:?}, c1={c1:?})"
+                );
+                arrived11 = true;
+                break;
+            }
+        }
+        assert!(
+            arrived11,
+            "crow:1 must reach cleared adjacent perch on 11:11"
+        );
+
+        // N1: Pre-Fighting Tank `go_to floor(-58)` + `face: "self"` + `weapons_free: true`
+        // latches its settled origin at Fighting and fires.
+        let mut tanks_clock = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Scripted(Arc::new(std::sync::Mutex::new(Some(
+                ClockReading::new(20, 0, 0).unwrap(),
+            )))),
+        );
+        tanks_clock.step(&[], dt);
+        assert!(
+            tanks_clock.trigger_clock_event_staged(&ClockTriggerRequest {
+                schema_version: CLOCK_STATE_SCHEMA_VERSION,
+                event: engine_common::ClockEventKind::Tanks,
+                expected_scenario_revision: 1,
+                expected_event_id: tanks_clock.state.event_id(),
+                crow_count: None,
+                flat_stage: None,
+                entry_side: None,
+            })
+        );
+        let mut go_face_self = DirectorGoal::new(
+            DirectorDirective::GoTo,
+            DirectorTarget::Floor { x: -58.0 },
+            60_000,
+        );
+        go_face_self.face = Some(DirectorTarget::SelfPos);
+        go_face_self.weapons_free = Some(true);
+        tanks_clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:0", go_face_self))
+            .expect("queue go_to + face:self during Raising");
+        let mut hold1 = DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 60_000);
+        hold1.weapons_free = Some(false);
+        tanks_clock
+            .direct_scene(&SceneDirectRequest::new("clock.tank:1", hold1))
+            .expect("hold tank 1");
+        for _ in 0..720 {
+            tanks_clock.step(&[], dt);
+        }
+        let latched0 = tanks_clock
+            .leases
+            .get("clock.tank:0")
+            .unwrap()
+            .latched_self_pos;
+        assert!(
+            latched0.is_some(),
+            "N1: go_to + face:self queued during Raising must latch settled Fighting origin"
+        );
+        let aim0 = tanks_clock
+            .state
+            .tank_scene_aim_state(0)
+            .expect("tank 0 aim state");
+        assert!(
+            aim0.control.shots >= 1,
+            "N1: go_to + face:self + weapons_free=true queued during Raising must aim and fire (shots={})",
+            aim0.control.shots
         );
     }
 }

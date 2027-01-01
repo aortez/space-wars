@@ -810,7 +810,13 @@ impl StageWorld {
         self.bubbles.sync(self.video_tick, &mut bubble_host)?;
         if !self.camera.is_resting_wide() {
             let scene = self.scenario.scene_state_snapshot(1, false);
-            self.camera.step_tick(self.sim_tick, &scene);
+            if self.camera.needs_live_panes_on_step() {
+                let live_panes = live_player_panes(&self.scenario, self.viewport);
+                self.camera
+                    .step_tick_with_panes(self.sim_tick, &scene, &live_panes);
+            } else {
+                self.camera.step_tick(self.sim_tick, &scene);
+            }
         }
 
         if let Some(obs) = observer {
@@ -1472,7 +1478,9 @@ fn execute_instant_beat(
         StageBeat::Camera {
             mode,
             target,
+            targets,
             zoom,
+            padding,
             offset,
             ease_seconds,
         } => {
@@ -1481,7 +1489,9 @@ fn execute_instant_beat(
             camera.apply_beat(
                 *mode,
                 target.as_ref(),
+                targets,
                 *zoom,
+                *padding,
                 *offset,
                 *ease_seconds,
                 sim_tick,

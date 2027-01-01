@@ -378,26 +378,35 @@ pub fn summarize_beat(beat: &StageBeat) -> String {
         StageBeat::Camera {
             mode,
             target,
+            targets,
             zoom,
+            padding,
             offset,
             ease_seconds,
         } => {
             let resolved = spacewars_control::StageCameraMode::resolve(
                 *mode,
                 target.is_some(),
+                !targets.is_empty(),
                 zoom.is_some(),
                 offset.is_some(),
             );
-            let target_str = target
-                .as_ref()
-                .map(|t| format!(" {}", t.format_compact()))
-                .unwrap_or_default();
+            let target_str = if !targets.is_empty() {
+                let joined: Vec<String> = targets.iter().map(|t| t.format_compact()).collect();
+                format!(" [{}]", joined.join(","))
+            } else {
+                target
+                    .as_ref()
+                    .map(|t| format!(" {}", t.format_compact()))
+                    .unwrap_or_default()
+            };
             let zoom_str = zoom.map(|z| format!(" {z:.2}x")).unwrap_or_default();
+            let pad_str = padding.map(|p| format!(" pad={p:.1}m")).unwrap_or_default();
             let offset_str = offset
                 .map(|[dx, dy]| format!(" offset=[{dx:.1},{dy:.1}]"))
                 .unwrap_or_default();
             format!(
-                "camera {}{target_str}{zoom_str}{offset_str} ({ease_seconds:.2}s)",
+                "camera {}{target_str}{zoom_str}{pad_str}{offset_str} ({ease_seconds:.2}s)",
                 resolved.as_str()
             )
         }
@@ -571,7 +580,9 @@ mod tests {
         let offset_only = StageBeat::Camera {
             mode: None,
             target: None,
+            targets: Vec::new(),
             zoom: None,
+            padding: None,
             offset: Some([12.5, -4.0]),
             ease_seconds: 0.4,
         };
@@ -583,11 +594,34 @@ mod tests {
         let bare_wide = StageBeat::Camera {
             mode: None,
             target: None,
+            targets: Vec::new(),
             zoom: None,
+            padding: None,
             offset: None,
             ease_seconds: 0.6,
         };
         assert_eq!(summarize_beat(&bare_wide), "camera wide (0.60s)");
+
+        let fit = StageBeat::Camera {
+            mode: None,
+            target: None,
+            targets: vec![
+                spacewars_control::DirectorTarget::Actor {
+                    id: "clock.duck".into(),
+                },
+                spacewars_control::DirectorTarget::Actor {
+                    id: "clock.crow:0".into(),
+                },
+            ],
+            zoom: Some(2.0),
+            padding: Some(10.0),
+            offset: None,
+            ease_seconds: 0.5,
+        };
+        assert_eq!(
+            summarize_beat(&fit),
+            "camera fit [actor(clock.duck),actor(clock.crow:0)] 2.00x pad=10.0m (0.50s)"
+        );
 
         let sfx = StageBeat::Sfx {
             sound: spacewars_control::StageSfxKind::Thunder,

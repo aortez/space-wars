@@ -3971,4 +3971,177 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn stage_session_camera_fit_tracks_ensemble_and_rewinds_deterministically() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"Fit Test","scenario":"clock","seed":42,"width":640,"height":360,"fps":30,"title_card_seconds":0.0,"narration":{"enabled":false}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+        let (staged, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[{"type":"parallel","beats":[{"type":"trigger","event":"duck","flat_stage":true,"entry_side":"left"},{"type":"trigger","event":"crow","crow_count":1}]}]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(staged.ok, "{:?}", staged.error);
+        let (entered, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":2.0}"#).unwrap(),
+        );
+        assert!(entered.ok, "{:?}", entered.error);
+        assert!(entered.camera.is_none());
+
+        let (bm, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"bookmark","name":"before_fit"}"#)
+                .unwrap(),
+        );
+        assert!(bm.ok, "{:?}", bm.error);
+
+        let (fitted, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[{"type":"camera","mode":"fit","targets":["actor(clock.duck)","actor(clock.crow:0)"],"padding":10.0,"zoom":2.4,"ease_seconds":0.3}]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(fitted.ok, "{:?}", fitted.error);
+        let (stepped, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","seconds":0.5}"#).unwrap(),
+        );
+        assert!(stepped.ok, "{:?}", stepped.error);
+        let cam = stepped.camera.as_ref().expect("fit camera summary");
+        assert_eq!(cam.mode, spacewars_control::StageCameraMode::Fit);
+        assert_eq!(cam.target_found, Some(true));
+        assert!(!cam.easing);
+
+        // Rewind to before_fit cleanly restores native wide camera.
+        let (rewound, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"rewind","to_bookmark":"before_fit"}"#)
+                .unwrap(),
+        );
+        assert!(rewound.ok, "{:?}", rewound.error);
+        assert!(
+            rewound.camera.is_none(),
+            "rewind before camera fit must restore resting wide framing"
+        );
+    }
+
+    #[test]
+    fn spacewars_stage_session_camera_fit_keeps_both_ships_visible_and_tracks_zoom_changes() {
+        let mut host = StageSessionHost::new(TtsConfig::default(), true, None);
+        let (start, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"start","title":"SW Fit","scenario":"spacewars","seed":42,"width":640,"height":360,"fps":30,"title_card_seconds":0.0,"narration":{"enabled":false}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(start.ok, "{:?}", start.error);
+
+        // B2: Fit both starting ships across split-screen panes (~835 m apart).
+        let (fit_both, _) = host.handle_request(
+            StageSessionRequest::from_json_line(
+                r#"{"op":"cue","beats":[{"type":"camera","targets":["actor(spacewars.ship:0)","actor(spacewars.ship:1)"],"ease_seconds":0.0}]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(fit_both.ok, "{:?}", fit_both.error);
+        let cam = fit_both.camera.as_ref().expect("fit summary");
+        assert_eq!(cam.mode, spacewars_control::StageCameraMode::Fit);
+        assert_eq!(cam.target_found, Some(true));
+        assert!(
+            cam.zoom < 0.8,
+            "unbounded Spacewars two-ship Fit must zoom below 1.0x, got {}",
+            cam.zoom
+        );
+        let world = &host.active.as_ref().unwrap().world;
+        let transform = world.camera_transform().expect("active fit transform");
+        let frames = world
+            .scenario()
+            .render_frames(crate::render::Viewport::new(640.0, 360.0));
+        let layout = world.scenario().frame_layout();
+        let panes = crate::render::frame_viewports(
+            crate::render::Viewport::new(640.0, 360.0),
+            frames.len(),
+            layout,
+        );
+        let scene = fit_both.scene.as_ref().unwrap();
+        let ships: Vec<[f32; 2]> = scene
+            .actors
+            .iter()
+            .filter(|a| a.id == "spacewars.ship:0" || a.id == "spacewars.ship:1")
+            .map(|a| a.pos)
+            .collect();
+        assert_eq!(ships.len(), 2);
+        for (idx, (frame, pane)) in frames.iter().zip(panes.iter()).enumerate() {
+            if layout.is_minimap(frames.len(), idx) {
+                continue;
+            }
+            let applied = transform.apply(idx, frame.camera, *pane);
+            let aspect = pane.width / pane.height;
+            for pos in &ships {
+                let uv = applied
+                    .world_to_viewport(engine_common::RenderPoint::new(pos[0], pos[1]), aspect);
+                assert!(
+                    uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0,
+                    "pane {idx} must show ship at {pos:?}, projected to uv=({:.3},{:.3})",
+                    uv.x,
+                    uv.y
+                );
+            }
+        }
+
+        // B1: Fit ship 0 + nearby point and step 240 ticks as native camera zooms in.
+        let ship0 = ships[0];
+        let pt = [ship0[0] + 18.0, ship0[1] + 16.0];
+        let cue = format!(
+            r#"{{"op":"cue","beats":[{{"type":"camera","targets":["actor(spacewars.ship:0)","point({:.1},{:.1})"],"padding":2.0,"zoom":4.0,"ease_seconds":0.0}}]}}"#,
+            pt[0], pt[1]
+        );
+        let (fit_near, _) = host.handle_request(StageSessionRequest::from_json_line(&cue).unwrap());
+        assert!(fit_near.ok, "{:?}", fit_near.error);
+        let (stepped, _) = host.handle_request(
+            StageSessionRequest::from_json_line(r#"{"op":"step","ticks":240}"#).unwrap(),
+        );
+        assert!(stepped.ok, "{:?}", stepped.error);
+        let world = &host.active.as_ref().unwrap().world;
+        let transform = world.camera_transform().expect("active fit transform");
+        let frames = world
+            .scenario()
+            .render_frames(crate::render::Viewport::new(640.0, 360.0));
+        let layout = world.scenario().frame_layout();
+        let panes = crate::render::frame_viewports(
+            crate::render::Viewport::new(640.0, 360.0),
+            frames.len(),
+            layout,
+        );
+        let ship0_now = stepped
+            .scene
+            .as_ref()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:0")
+            .unwrap()
+            .pos;
+        for (idx, (frame, pane)) in frames.iter().zip(panes.iter()).enumerate() {
+            if layout.is_minimap(frames.len(), idx) {
+                continue;
+            }
+            let applied = transform.apply(idx, frame.camera, *pane);
+            let aspect = pane.width / pane.height;
+            for pos in [ship0_now, pt] {
+                let uv = applied
+                    .world_to_viewport(engine_common::RenderPoint::new(pos[0], pos[1]), aspect);
+                assert!(
+                    uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0,
+                    "after 240 ticks pane {idx} must still show {pos:?}, projected to uv=({:.3},{:.3})",
+                    uv.x,
+                    uv.y
+                );
+            }
+        }
+    }
 }
