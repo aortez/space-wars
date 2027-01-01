@@ -393,7 +393,9 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
 - **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
   mirrored dense perturbations `leader ± δ` (`0.08 × σ × √(64/fan_in)` across
   every layer), aggregates tie-averaged centered lexicographic ranks from
-  `Fitness::cmp` into a consensus direction + evolution-path momentum (`β = 0.25`,
+  `Fitness::cmp` (or graduation-aligned `FitnessOrder` on Clock Tank tiers with
+  review slots; see [clock-tanks-brain.md](clock-tanks-brain.md#scoring-and-live-duels))
+  into a consensus direction + evolution-path momentum (`β = 0.25`,
   idle decay `0.90` expiring below `0.25` RMS), and proposes up to two
   consensus/path children while reserving at least one mirrored pair whenever
   an island receives `≥ 2` local NES slots (falling back to a single proposal
