@@ -61,6 +61,11 @@ const TRAVEL_SPEED: f32 = 60.0;
 const SUN_MARGIN: f32 = 60.0;
 const GLIDE_DECELERATION: f32 = 12.0;
 const GLIDE_GAIN: f32 = 0.7;
+/// Lateral aim offsets from a `FieldFoundry` hearth center (`FOUNDRY_HALF.x = 0.85 m`)
+/// so cannon shells clear the rigid hearth slab and strike exposed planetary
+/// bedrock immediately beside its footing, carving a crater beneath its anchor pin.
+const FOUNDRY_FOOTING_OFFSET: f32 = 1.08;
+const FOUNDRY_FOOTING_WIDE_OFFSET: f32 = 1.24;
 /// Weapon engagement gates while on station.
 const LASER_RANGE: f32 = 235.0;
 const CANNON_RANGE: f32 = 215.0;
@@ -193,6 +198,24 @@ struct RaidAim {
     velocity: Vec2,
     visible: bool,
     post_range: f32,
+}
+
+/// Aim point on exposed planetary bedrock immediately beside a `FieldFoundry`
+/// hearth (`FOUNDRY_HALF.x = 0.85 m`) so cannon shells hit terrain rock rather
+/// than stopping on the rigid hearth slab, alternating sides across shots.
+fn foundry_footing_aim(hearth_position: Vec2, up: Vec2, cannon_shots: u32) -> Vec2 {
+    let pad_right = Vec2::new(up.y, -up.x);
+    let side = if cannon_shots.is_multiple_of(2) {
+        -1.0
+    } else {
+        1.0
+    };
+    let offset = if cannon_shots >= 2 {
+        FOUNDRY_FOOTING_WIDE_OFFSET
+    } else {
+        FOUNDRY_FOOTING_OFFSET
+    };
+    hearth_position + pad_right * (side * offset) - up * 0.12
 }
 
 fn raid_aim_for(site: &MissionLaunchSite) -> Option<RaidAim> {
@@ -607,7 +630,12 @@ impl MaterialMissionPilot {
         raid.tick = p.tick;
 
         if raid.holding {
-            let to_target = aim.position - ship;
+            let aim_pos = if aim.kind == RaidTargetKind::Foundry {
+                foundry_footing_aim(aim.position, up, raid.cannon_shots)
+            } else {
+                aim.position
+            };
+            let to_target = aim_pos - ship;
             let dist = to_target.length().max(0.1);
             let outward = (ship - center).normalized();
             let tangent = Vec2::new(-outward.y, outward.x);
@@ -656,7 +684,7 @@ impl MaterialMissionPilot {
             let mut cannon_aim = to_target + (aim.velocity - p.ship.velocity) * t_flight;
             if let Some(air) = &p.atmosphere {
                 let target_motion = PilotMotion {
-                    position: aim.position,
+                    position: aim_pos,
                     velocity: aim.velocity,
                     angle: 0.0,
                     spin: 0.0,

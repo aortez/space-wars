@@ -732,3 +732,128 @@ fn live_asymmetric_planetary_start_orbital_bot_raids_fortified_rival_with_real_f
         "live orbital raid duel must register real physical weapon hits on either defenses or raiding ship"
     );
 }
+
+#[test]
+fn grounded_pre_launch_worker_does_not_preempt_raid_into_hunt() {
+    use scenario_spacewars::surface_sortie::combat::CombatTarget;
+
+    let (mut bot, mut o, _) = base_planetary_raid_fixture();
+    let (site_owner, pad_up, hearth, hearth_vel) = {
+        let site = o.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
+        site.pre_launch = true;
+        site.foundry_anchored = true;
+        site.foundry_visible = true;
+        site.turret = None;
+        site.canopy = None;
+        (
+            site.owner,
+            site.pad_up,
+            site.foundry_position,
+            site.foundry_velocity,
+        )
+    };
+    // Expose the rival spaceling working on foot right beside its pre-launch
+    // foundry (`ship_form: None`, distance ~104 m < 400 m).
+    o.local.combat.target = Some(CombatTarget {
+        owner: site_owner,
+        health: 100.0,
+        health_fraction: 1.0,
+        ship_form: None,
+        tank: None,
+        visible: true,
+        ground_occluded: false,
+        motion: PilotMotion {
+            position: hearth,
+            velocity: hearth_vel,
+            angle: 0.0,
+            spin: 0.0,
+        },
+    });
+
+    let _ = bot.intent(&o);
+    assert_eq!(
+        bot.telemetry.goal,
+        MissionGoal::Raid,
+        "orbital raider must stay on Raid instead of chasing a grounded pre-launch worker with Hunt"
+    );
+    assert!(
+        bot.telemetry.pursuit.is_none(),
+        "grounded pre-launch worker must not trigger orbital Hunt pursuit"
+    );
+
+    // Once that rival reaches space in an escape pod / ship (`pre_launch = false`,
+    // `ship_form = Some(EscapePod)`), ordinary pursuit resumes cleanly.
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    o.launch_sites
+        .iter_mut()
+        .find(|s| s.hostile && s.owner == site_owner)
+        .unwrap()
+        .pre_launch = false;
+    let target = o.local.combat.target.as_mut().unwrap();
+    target.ship_form = Some(ShipForm::EscapePod);
+    target.motion.position = hearth + pad_up * 60.0;
+    let _ = bot.intent(&o);
+    assert!(
+        bot.telemetry.pursuit.is_some()
+            && matches!(bot.telemetry.goal, MissionGoal::Hunt | MissionGoal::Watch),
+        "airborne escape pod after pre-launch must still trigger orbital pursuit: goal={:?}, pursuit={:?}",
+        bot.telemetry.goal,
+        bot.telemetry.pursuit
+    );
+}
+
+#[test]
+fn foundry_raid_aims_beside_hearth_footing_and_alternates_sides() {
+    // 1. Unit geometry: footing aim clears the 0.85 m hearth half-width and
+    //    alternates open quarry side (-pad_right) then opposite side (+pad_right).
+    let up = Vec2::Y;
+    let hearth = Vec2::new(10.0, 20.0);
+    let a0 = foundry_footing_aim(hearth, up, 0);
+    let a1 = foundry_footing_aim(hearth, up, 1);
+    let a2 = foundry_footing_aim(hearth, up, 2);
+    assert!(a0.x < hearth.x - 0.85 && a0.y < hearth.y);
+    assert!(a1.x > hearth.x + 0.85 && a1.y < hearth.y);
+    assert!(a2.x < a0.x);
+
+    // 2. Live `MaterialMissionPilot` raid against an exposed anchored
+    //    FieldFoundry steers off-center toward `-pad_right` on shot 0 and
+    //    flips toward `+pad_right` after firing its first cannon shot.
+    let (mut bot, mut o, _) = base_planetary_raid_fixture();
+    let (pad_up, hearth, hearth_vel) = {
+        let site = o.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
+        site.foundry_anchored = true;
+        site.foundry_visible = true;
+        site.turret = None;
+        site.canopy = None;
+        (site.pad_up, site.foundry_position, site.foundry_velocity)
+    };
+    {
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.ship.position = hearth + pad_up * CANOPY_POST_RANGE;
+        p.ship.velocity = hearth_vel;
+        // Point dead straight down at the hearth center (`-pad_up`).
+        let straight_down = (-pad_up).normalized();
+        p.ship.angle = libm::atan2f(-straight_down.x, straight_down.y);
+        p.ship.spin = 0.0;
+    }
+    o.local.combat.cannon_ready = true;
+    o.local.combat.laser_available = true;
+
+    let shot0 = bot.intent(&o);
+    assert_eq!(bot.telemetry.goal, MissionGoal::Raid);
+    assert_eq!(bot.telemetry.raid.unwrap().phase, RaidTargetKind::Foundry);
+    assert!(shot0.weapons.cannon && !shot0.weapons.laser);
+    let turn0 = shot0.flight.controls.horizontal;
+    assert!(
+        turn0.abs() > 1e-4,
+        "shot 0 should steer off dead-center hearth toward the exposed bedrock footing"
+    );
+
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    let shot1 = bot.intent(&o);
+    let turn1 = shot1.flight.controls.horizontal;
+    assert!(
+        turn0 * turn1 < 0.0,
+        "shot 1 should alternate to the opposite bedrock footing side: turn0={turn0}, turn1={turn1}"
+    );
+}

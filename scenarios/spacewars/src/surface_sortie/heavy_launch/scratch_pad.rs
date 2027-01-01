@@ -63,6 +63,7 @@ pub struct ScratchPadLauncher {
     settle_ticks: u16,
     deck_stall_ticks: u16,
     grip_cooldown: u8,
+    pier_retries: u8,
     prev_jump: bool,
 }
 
@@ -81,6 +82,7 @@ impl ScratchPadLauncher {
             settle_ticks: 0,
             deck_stall_ticks: 0,
             grip_cooldown: 0,
+            pier_retries: 0,
             prev_jump: false,
         }
     }
@@ -99,6 +101,7 @@ impl ScratchPadLauncher {
             settle_ticks: 0,
             deck_stall_ticks: 0,
             grip_cooldown: 0,
+            pier_retries: 0,
             prev_jump: false,
         };
         if obs.broken || (!obs.boarded && obs.target_ship.is_none() && !obs.scratch_ship) {
@@ -366,6 +369,7 @@ impl ScratchPadLauncher {
                 if !(-0.990..=-0.952).contains(&pier_loc.x)
                     || (pier_loc.y - (SILL_TOP + SCRATCH_PIER_HALF.y)).abs() > 0.04
                 {
+                    self.pier_retries = self.pier_retries.saturating_add(1);
                     self.enter(ScratchPadStage::PlaceFrontPier);
                     return Some(neutral());
                 }
@@ -377,6 +381,17 @@ impl ScratchPadLauncher {
                 let err = stand_x - here.x;
                 if on_left_sill && err.abs() <= 0.25 {
                     if suit.relative_speed.abs() > 0.14 {
+                        let windy = state.combat_enabled()
+                            && state.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
+                        if windy {
+                            return Some(pack_action(
+                                SurfaceSortieAction {
+                                    horizontal: (-suit.relative_speed * 1.4).clamp(-0.22, 0.22),
+                                    ..Default::default()
+                                },
+                                false,
+                            ));
+                        }
                         return Some(neutral());
                     }
                     return Some(pack_action(SurfaceSortieAction::default(), true));
@@ -443,6 +458,17 @@ impl ScratchPadLauncher {
                 let err = stand_x - here.x;
                 if on_left_sill && err.abs() <= 0.25 {
                     if suit.relative_speed.abs() > 0.14 {
+                        let windy = state.combat_enabled()
+                            && state.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
+                        if windy {
+                            return Some(pack_action(
+                                SurfaceSortieAction {
+                                    horizontal: (-suit.relative_speed * 1.4).clamp(-0.22, 0.22),
+                                    ..Default::default()
+                                },
+                                false,
+                            ));
+                        }
                         return Some(neutral());
                     }
                     return Some(pack_action(SurfaceSortieAction::default(), true));
@@ -459,8 +485,16 @@ impl ScratchPadLauncher {
             ScratchPadStage::LaunchDeck => {
                 let front_x =
                     to_local(state.world.physics.world.motion(front_pier.body)?.position).x;
+                let wind = state.planet_winds().get(heavy.planet).copied().unwrap_or(0);
                 let target_deck_x = if state.has_foundry_for(self.player) {
-                    front_x - 0.869
+                    if state.combat_enabled() && wind != 0 {
+                        // Center inside the physical `[-0.880, -0.838]` deck bolt
+                        // window with a 6 mm upwind bias so gusts cannot slide the
+                        // unbolted deck past the edge while the pilot hops aboard.
+                        front_x - 0.859 + if wind < 0 { 0.006 } else { -0.006 }
+                    } else {
+                        front_x - 0.869
+                    }
                 } else {
                     front_x - 0.850
                 };
@@ -621,12 +655,23 @@ impl ScratchPadLauncher {
                 let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
                 let expected_deck_y = SILL_TOP + 2.0 * SCRATCH_PIER_HALF.y + deck_h;
                 let deck_level = Vec2::Y.rotate_radians(deck_pose.angle).dot(pad_up) >= 0.992;
+                let windy = state.combat_enabled()
+                    && state.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
                 let deck_x_min = if state.has_foundry_for(self.player) {
-                    front_x - 0.878
+                    if windy {
+                        front_x - 0.880
+                    } else {
+                        front_x - 0.878
+                    }
                 } else {
                     front_x - 0.862
                 };
-                if !(deck_x_min..=(front_x - 0.840)).contains(&deck_loc.x)
+                let deck_x_max = if windy && state.has_foundry_for(self.player) {
+                    front_x - 0.838
+                } else {
+                    front_x - 0.840
+                };
+                if !(deck_x_min..=deck_x_max).contains(&deck_loc.x)
                     || (deck_loc.y - expected_deck_y).abs() > 0.045
                     || !deck_level
                 {
@@ -638,6 +683,15 @@ impl ScratchPadLauncher {
                 // right overhang) and drop vertically with zero shear impulse.
                 if on_deck {
                     if suit.relative_speed.abs() > 0.14 {
+                        if windy {
+                            return Some(pack_action(
+                                SurfaceSortieAction {
+                                    horizontal: (-suit.relative_speed * 1.4).clamp(-0.22, 0.22),
+                                    ..Default::default()
+                                },
+                                false,
+                            ));
+                        }
                         return Some(neutral());
                     }
                     return Some(pack_action(SurfaceSortieAction::default(), true));
@@ -647,7 +701,10 @@ impl ScratchPadLauncher {
                 }
                 let target_x = -1.65;
                 let climbing = here.x > -0.25 && here.y < gantry_top + half_h + 0.25;
-                let brake = !suit.grounded() && here.x <= -1.25 && vy < -1.8;
+                let brake = !suit.grounded()
+                    && here.x <= -1.25
+                    && vy < -1.8
+                    && (!windy || here.y < gantry_top + half_h + 1.05);
                 let need_lift = (here.x > -1.25 && here.y < gantry_top + half_h + 0.35) || brake;
                 let walk = if climbing || (!suit.grounded() && here.x <= -1.45) {
                     0.0
@@ -774,8 +831,26 @@ impl ScratchPadLauncher {
                     && bolt_stage == ScratchPadStage::BoltFrontPier
                     && self.stage_ticks > 600
                     && (-0.980..=-0.962).contains(&settled_x);
+                let combat_pier_damp = state.combat_enabled()
+                    && state.has_foundry_for(self.player)
+                    && bolt_stage == ScratchPadStage::BoltFrontPier
+                    && (self.pier_retries >= 1
+                        || state
+                            .world
+                            .terrain
+                            .heavy_launch(self.player)
+                            .is_some_and(|h| {
+                                state.planet_winds().get(h.planet).copied().unwrap_or(0) != 0
+                            }));
                 if err.abs() > release_tol && !in_bolt_window {
                     self.settle_ticks = 0;
+                    if combat_pier_damp
+                        && err.abs() < 0.08
+                        && suit.relative_speed * err.signum()
+                            > if err.abs() < 0.03 { 0.16 } else { 0.30 }
+                    {
+                        return pack_action(SurfaceSortieAction::default());
+                    }
                     let stuck = suit.relative_speed.abs() < 0.06;
                     let mag: f32 = if state.has_foundry_for(self.player) {
                         if err.abs() > 0.18 || (stuck && self.stage_ticks > 700) {
@@ -799,7 +874,25 @@ impl ScratchPadLauncher {
                         ..Default::default()
                     });
                 }
-                if suit.relative_speed.abs() <= 0.16 {
+                let pier_calm = if combat_pier_damp
+                    && let Some(heavy) = state.world.terrain.heavy_launch(self.player)
+                    && let Some(pose) = state.world.physics.world.motion(pier.body)
+                    && let Some(sill_vel) = state
+                        .world
+                        .physics
+                        .world
+                        .velocity_at_point(heavy.sills[0].timber.body, pose.position)
+                    && let Some(pier_vel) = state
+                        .world
+                        .physics
+                        .world
+                        .velocity_at_point(pier.body, pose.position)
+                {
+                    (pier_vel - sill_vel).length() <= 0.14
+                } else {
+                    true
+                };
+                if suit.relative_speed.abs() <= 0.16 && pier_calm {
                     self.settle_ticks = self.settle_ticks.saturating_add(1);
                 } else {
                     self.settle_ticks = 0;

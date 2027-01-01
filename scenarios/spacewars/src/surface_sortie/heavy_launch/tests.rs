@@ -4103,3 +4103,42 @@ fn planetary_doctrines_control_proactive_reactive_and_turret_first_fortification
         rusher.stage()
     );
 }
+
+#[test]
+fn dead_pre_launch_pilot_clears_pre_launch_flag_in_mission_observation() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+    SurfaceSortieScenario::step(&mut state, &[], STEP);
+
+    let before = state
+        .mission_observation(1, None)
+        .launch_sites
+        .into_iter()
+        .find(|s| s.hostile)
+        .expect("hostile site before death");
+    assert!(
+        before.pre_launch,
+        "living pre-launch rival must report pre_launch=true"
+    );
+
+    let tick = state.tick();
+    let vitals = state.pilots[0]
+        .vitals
+        .as_mut()
+        .expect("match rules pilot vitals");
+    vitals.health = 0.0;
+    vitals.death_tick = Some(tick);
+
+    let after = state
+        .mission_observation(1, None)
+        .launch_sites
+        .into_iter()
+        .find(|s| s.hostile)
+        .expect("hostile site still visible for turret keep-out after death");
+    assert!(
+        !after.pre_launch,
+        "dead pre-launch rival must clear pre_launch so orbital bots do not keep raiding an empty pad"
+    );
+}

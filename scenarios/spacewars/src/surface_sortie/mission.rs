@@ -987,10 +987,11 @@ impl SurfaceSortieState {
                 let planet = self.world.planets.get(heavy.planet)?;
                 let pad_up = (hearth_pose.position - planet.position).normalized();
                 let hostile = !self.world.same_side(player, seat);
+                let owner_alive = owner_pilot.vitals.is_none_or(|v| v.alive());
                 let ship = self.world.ships.get(owner_pilot.vehicle.0);
                 let in_orbit_ship = owner_pilot.aboard_ship()
                     && ship.is_some_and(|s| !s.dead && s.form == ShipForm::Ship);
-                let pre_launch = !heavy.boarded_once && !in_orbit_ship;
+                let pre_launch = owner_alive && !heavy.boarded_once && !in_orbit_ship;
                 let foundry_anchored = foundry.anchored(world);
                 let foundry_visible = sight_hits(hearth_pose.position, heavy.ids.foundry, true);
 

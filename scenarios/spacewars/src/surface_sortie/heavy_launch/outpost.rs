@@ -2876,14 +2876,28 @@ impl ForwardOutpostBuilder {
             let dy = (b_pos - suit.motion.position).dot(suit_up);
             if standing_on_boulder || dist > 1.05 || dx.abs() > 0.72 || dx.abs() < 0.25 {
                 if self.hop_ticks > 0 {
-                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
+                    let hop_dir = if standing_on_boulder {
+                        stand_side * 0.55
+                    } else {
+                        dx.signum() * 0.65
+                    };
+                    action = self.step_jetpack_hop(hop_dir, 22);
                     return (action, fasten_held, mining);
                 }
-                action.horizontal = if standing_on_boulder || dx.abs() < 0.25 {
-                    stand_side * 0.75
+                // Walk calmly into the `0.25..=0.72 m` side grip pocket once
+                // close on the same level, while still stepping firmly into
+                // mine pits when vertically separated (`dist > 1.05`).
+                let approach_err = if standing_on_boulder || dx.abs() < 0.25 {
+                    stand_side * 0.45
+                } else if dist > 1.05 {
+                    dx
                 } else {
-                    dx.signum() * 0.85
+                    dx - dx.signum() * 0.46
                 };
+                action.horizontal = (approach_err * 1.6).clamp(-0.80, 0.80);
+                if dist <= 1.25 && approach_err.abs() < 0.40 && suit.relative_speed.abs() > 1.2 {
+                    action.horizontal = (-suit.relative_speed * 0.5).clamp(-0.45, 0.45);
+                }
                 let moved = (dx - self.last_x).abs();
                 if moved < 0.01 {
                     self.stuck_ticks = self.stuck_ticks.saturating_add(1);
@@ -2891,14 +2905,22 @@ impl ForwardOutpostBuilder {
                     self.stuck_ticks = 0;
                 }
                 self.last_x = dx;
-                if (self.stuck_ticks > 18 || (dy > 0.55 && dist > 1.05 && dist <= 2.2))
+                if (self.stuck_ticks > 20 || (dy > 0.55 && dist > 1.05 && dist <= 2.4))
                     && suit.grounded()
                     && jetpack_charge >= 0.45
                 {
                     self.hop_ticks = 22;
                     self.stuck_ticks = 0;
-                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
+                    let hop_dir = if standing_on_boulder {
+                        stand_side * 0.55
+                    } else {
+                        dx.signum() * 0.65
+                    };
+                    action = self.step_jetpack_hop(hop_dir, 22);
                 }
+            } else if suit.relative_speed.abs() > 0.85 {
+                self.hop_ticks = 0;
+                action.horizontal = (-suit.relative_speed * 0.6).clamp(-0.40, 0.40);
             } else if self.toggle_cooldown == 0 {
                 self.hop_ticks = 0;
                 action.horizontal = if dx.abs() > 0.05 {

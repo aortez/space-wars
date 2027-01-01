@@ -1660,6 +1660,18 @@ impl MaterialMissionPilot {
             self.end_pursuit(p.tick, "opponent boarded a tank");
             return false;
         }
+        // Leave grounded pre-launch Planetary Start workers to `MissionGoal::Raid`
+        // (which targets their launch complex directly) instead of breaking off
+        // raids or transfers into an orbital `Hunt` that loops above surface
+        // altitude. Standard `Start: Ships` matches leave `o.launch_sites` empty.
+        let grounded_pre_launch = target.ship_form.is_none()
+            && o.launch_sites
+                .iter()
+                .any(|site| site.hostile && site.pre_launch && site.owner == target.owner);
+        if grounded_pre_launch {
+            self.end_pursuit(p.tick, "pre-launch worker handled by raid");
+            return false;
+        }
         let distance = target.motion.position.distance_to(p.ship.position);
         if let Some(pursuit) = &mut self.telemetry.pursuit {
             if target.visible {
