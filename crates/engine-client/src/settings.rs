@@ -1213,6 +1213,7 @@ enabled = true
             },
             nes: NesSettings {
                 selected_rom_id: Some("0123456789abcdef".into()),
+                ..Default::default()
             },
             spacewars: SpacewarsSettings {
                 universe_radius: 2400,
@@ -1381,5 +1382,36 @@ enabled = true
         save_settings(&loaded.settings, &path).unwrap();
         let reloaded = load_settings(&path).unwrap().settings;
         assert_eq!(reloaded.creature_brains, loaded.settings.creature_brains);
+    }
+
+    #[test]
+    fn nes_smb_player_mode_defaults_cleanly_and_roundtrips_all_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[nes]\nselected_rom_id = \"deadbeef\"\n").unwrap();
+
+        let loaded = load_settings(&path).unwrap();
+        assert_eq!(
+            loaded.settings.nes.selected_rom_id.as_deref(),
+            Some("deadbeef")
+        );
+        assert_eq!(
+            loaded.settings.nes.smb_player_mode,
+            engine_common::NesSmbPlayerMode::Human
+        );
+        assert!(loaded.settings.nes.smb_ai_overlay);
+
+        for mode in engine_common::NesSmbPlayerMode::ALL {
+            let mut settings = loaded.settings.clone();
+            settings.nes.smb_player_mode = mode;
+            settings.nes.smb_ai_overlay = mode != engine_common::NesSmbPlayerMode::Neural;
+            save_settings(&settings, &path).unwrap();
+            let reloaded = load_settings(&path).unwrap().settings;
+            assert_eq!(reloaded.nes.smb_player_mode, mode);
+            assert_eq!(
+                reloaded.nes.smb_ai_overlay,
+                mode != engine_common::NesSmbPlayerMode::Neural
+            );
+        }
     }
 }

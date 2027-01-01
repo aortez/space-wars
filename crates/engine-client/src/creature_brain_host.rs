@@ -458,6 +458,85 @@ fn resolve_c3_ship_driver_uncached(
     None
 }
 
+/// Optional `SPACEWARS_NES_BRAIN` override for SMB1 modes (`cadence`, `race`, `human`).
+pub(crate) fn env_nes_smb_mode_override() -> Option<engine_common::NesSmbPlayerMode> {
+    let raw = ambient_brain_env(ENV_NES_BRAIN)?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cadence" => Some(engine_common::NesSmbPlayerMode::Cadence),
+        "race" | "cadence-vs-neural" | "race-cadence-vs-neural" => {
+            Some(engine_common::NesSmbPlayerMode::RaceCadenceVsNeural)
+        }
+        "human" | "none" | "off" => Some(engine_common::NesSmbPlayerMode::Human),
+        _ => None,
+    }
+}
+
+/// Resolves an SMB1 C3 neural driver from explicit `SPACEWARS_NES_BRAIN` /
+/// `settings_spec`, or otherwise auto-selects the highest-generation compatible
+/// `NesSmb` / `NesSmbGym` brain from the local creature brain library.
+pub(crate) fn resolve_smb_neural_driver(settings_spec: Option<&str>) -> Option<LiveCreatureDriver> {
+    let env_val = ambient_brain_env(ENV_NES_BRAIN);
+    let ignore_mode = |s: &str| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "cadence"
+                | "race"
+                | "cadence-vs-neural"
+                | "race-cadence-vs-neural"
+                | "human"
+                | "neural"
+                | "none"
+                | "off"
+                | "scripted"
+        )
+    };
+    let explicit = env_val
+        .as_deref()
+        .filter(|s| !ignore_mode(s))
+        .or_else(|| settings_spec.filter(|s| !ignore_mode(s)));
+    if let Some(spec) = explicit {
+        if let Some(driver) = resolve_live_driver(Some(spec), ENV_NES_BRAIN, BodyProfile::nes_smb())
+        {
+            return Some(driver);
+        }
+    }
+
+    if let Some(dir) = library_dir() {
+        let mut entries: Vec<CreatureBrainEntry> = creature_brains::list(&dir)
+            .entries
+            .into_iter()
+            .filter(|entry| {
+                matches!(
+                    entry.origin.task,
+                    CreatureTask::NesSmb | CreatureTask::NesSmbGym
+                )
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.origin
+                .generation
+                .unwrap_or(0)
+                .cmp(&a.origin.generation.unwrap_or(0))
+                .then_with(|| b.slug.cmp(&a.slug))
+        });
+        for entry in entries {
+            if let Ok(driver) = LiveCreatureDriver::from_entry(&entry, BodyProfile::nes_smb()) {
+                tracing::info!(
+                    slug = driver.slug(),
+                    label = driver.label(),
+                    generation = entry.origin.generation,
+                    "auto-selected SMB1 C3 neural brain from library"
+                );
+                return Some(driver);
+            }
+        }
+    }
+
+    creature_brains::load_builtin_roster(Some(CreatureTask::NesSmb), BodyProfile::nes_smb())
+        .into_iter()
+        .next()
+}
+
 /// Resolves a live C3 brain roster for scenarios supporting multi-brain
 /// rotation (`"mix"`, `"roster"` / `"neural"` / `"all"`, `"builtin"`, or any
 /// single brain specifier accepted by [`resolve_live_driver`]).

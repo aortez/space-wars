@@ -1502,6 +1502,8 @@ export component MainWindow inherits Window {
     in-out property <string> launcher-nes-rom-name: "No cartridges found";
     in-out property <string> launcher-nes-rom-status: "Copy a .nes file into the ROM library.";
     in property <string> launcher-nes-rom-directory: "";
+    in-out property <string> launcher-nes-smb-player: "Human";
+    in-out property <bool> launcher-nes-ai-overlay: true;
     in property <string> nes-peer;
     in property <string> nes-connection;
     in-out property <bool> nes-linked;
@@ -3387,15 +3389,40 @@ export component MainWindow inherits Window {
                         previous => { root.launcher-settings-focus-index = 1; root.ui-action(2); }
                         next => { root.launcher-settings-focus-index = 1; root.ui-action(3); }
                     }
+
+                    ChoiceRow {
+                        visible: root.launcher-scenario == "nes";
+                        x: 0px; y: 104px;
+                        width: parent.width;
+                        height: 48px;
+                        label: "SMB1 Player";
+                        value: root.launcher-nes-smb-player;
+                        selected: root.launcher-settings-focus-index == 2;
+                        previous => { root.launcher-settings-focus-index = 2; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = 2; root.ui-action(3); }
+                    }
+
+                    ChoiceRow {
+                        visible: root.launcher-scenario == "nes";
+                        x: 0px; y: 156px;
+                        width: parent.width;
+                        height: 48px;
+                        label: "AI Overlay";
+                        value: root.launcher-nes-ai-overlay ? "On" : "Off";
+                        selected: root.launcher-settings-focus-index == 3;
+                        previous => { root.launcher-settings-focus-index = 3; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = 3; root.ui-action(3); }
+                    }
+
                     Text {
                         visible: root.launcher-scenario == "nes";
                         x: 8px;
-                        y: 103px;
+                        y: 208px;
                         width: parent.width - 16px;
-                        height: 59px;
+                        height: 54px;
                         text: root.launcher-nes-rom-status + "\n" + (root.nes-linked ?
                             "Choose the same cartridge and Start Game on both stations." :
-                            root.nes-peer == "" ? "Open Multiplayer to play with another station.\nLibrary: " + root.launcher-nes-rom-directory :
+                            root.nes-peer == "" ? "Open Multiplayer to play with another station. SMB1 AI: V overlay, F9 resume Cadence.\nLibrary: " + root.launcher-nes-rom-directory :
                             "Choose " + root.nes-peer + " to play together.\nLibrary: " + root.launcher-nes-rom-directory);
                         color: root.launcher-nes-rom-supported ? #c7d0dc : #ff9b71;
                         font-size: 12px;

@@ -9,6 +9,8 @@ members = [
     "crates/engine-gravity",
     "crates/engine-material",
     "crates/engine-nes",
+    "crates/smb-model",
+    "crates/smb-ai",
     "crates/engine-rapier",
     "crates/engine-soil",
     "crates/engine-terrain",
@@ -94,6 +96,8 @@ engine-agent = { path = "crates/engine-agent" }
 engine-gravity = { path = "crates/engine-gravity" }
 engine-material = { path = "crates/engine-material" }
 engine-nes = { path = "crates/engine-nes" }
+smb-model = { path = "crates/smb-model" }
+smb-ai = { path = "crates/smb-ai" }
 engine-rapier = { path = "crates/engine-rapier" }
 engine-soil = { path = "crates/engine-soil" }
 engine-terrain = { path = "crates/engine-terrain" }
@@ -163,4 +167,12 @@ codegen-units = 16
 # The chess rules and search are tested by counting every line of play and by
 # searching without shortcuts, which takes a minute unoptimized.
 [profile.dev.package.engine-chess]
+opt-level = 2
+
+# Cadence's beam search expands tens of thousands of sketch steps per decision;
+# optimizing it in dev builds keeps live real-time SMB1 play smooth.
+[profile.dev.package.smb-model]
+opt-level = 2
+
+[profile.dev.package.smb-ai]
 opt-level = 2

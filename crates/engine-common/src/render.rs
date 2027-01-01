@@ -21,6 +21,7 @@ pub use wood::draw_loose_wood;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativePixelFormat {
     Indexed8Rgb565,
+    Rgb888,
 }
 
 /// Visible source rectangle within a native framebuffer.
@@ -85,15 +86,24 @@ impl NativeVideoFrame<'_> {
             return false;
         };
 
+        let expected_bytes = match self.pixel_format {
+            NativePixelFormat::Indexed8Rgb565 => Some(pixel_count),
+            NativePixelFormat::Rgb888 => pixel_count.checked_mul(3),
+        };
+        let Some(expected_bytes) = expected_bytes else {
+            return false;
+        };
+
         self.width != 0
             && self.height != 0
             && self.visible_crop.width != 0
             && self.visible_crop.height != 0
-            && self.pixels.len() == pixel_count
+            && self.pixels.len() == expected_bytes
             && crop_right <= self.width
             && crop_bottom <= self.height
             && match self.pixel_format {
                 NativePixelFormat::Indexed8Rgb565 => !self.palette_rgb565.is_empty(),
+                NativePixelFormat::Rgb888 => true,
             }
     }
 }

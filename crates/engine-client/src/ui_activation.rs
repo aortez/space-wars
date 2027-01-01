@@ -345,11 +345,13 @@ fn launcher_setting_target(
         | "launcher.settings.travel.asteroid-strength"
         | "launcher.settings.combat.asteroid-interval"
         | "launcher.settings.pizza.spawn-rate" => 1,
-        "launcher.settings.pizza.automatic-events"
+        "launcher.settings.nes.smb_player"
+        | "launcher.settings.pizza.automatic-events"
         | "launcher.settings.travel.loose-dirt"
         | "launcher.settings.spacewars.asteroids"
         | "launcher.settings.combat.asteroid-strength" => 2,
-        "launcher.settings.pizza.live-ball-limit"
+        "launcher.settings.nes.ai_overlay"
+        | "launcher.settings.pizza.live-ball-limit"
         | "launcher.settings.spacewars.player-health"
         | "launcher.settings.combat.loose-dirt" => 3,
         "launcher.settings.spacewars.player-2" => 4,

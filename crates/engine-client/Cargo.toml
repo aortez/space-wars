@@ -20,6 +20,8 @@ engine-agent = { workspace = true }
 engine-rapier = { workspace = true }
 engine-terrain = { workspace = true }
 engine-nes = { workspace = true }
+smb-model = { workspace = true }
+smb-ai = { workspace = true }
 spacewars-ai = { workspace = true, features = ["terrain-recovery"] }
 spacewars-control = { workspace = true }
 scenario-garden-lab = { workspace = true }

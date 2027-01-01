@@ -62,6 +62,7 @@ mod renderer_policy;
 mod scoreboard;
 mod settings;
 mod settings_writer;
+mod smb_overlay;
 mod sound_controls;
 #[cfg(test)]
 mod spider_visual_tests;
@@ -1119,6 +1120,8 @@ fn refresh_nes_rom_library(
         .or_else(|| catalog.entries().first().map(|entry| entry.id.as_str()));
     let entry = selected_id.and_then(|id| catalog.entry(id));
     set_launcher_nes_rom_entry(window, entry);
+    window.set_launcher_nes_smb_player(SharedString::from(settings.nes.smb_player_mode.label()));
+    window.set_launcher_nes_ai_overlay(settings.nes.smb_ai_overlay);
 }
 
 fn set_launcher_nes_rom_entry(window: &MainWindow, entry: Option<&nes_roms::NesRomCatalogEntry>) {
@@ -1927,7 +1930,7 @@ pub(crate) fn launcher_settings_item_count_for(scenario: &str) -> i32 {
         | "spacewars-terrain-arena"
         | "spacewars-terrain-arena-duel" => 4,
         "falling" => 1,
-        "nes" => 3,
+        "nes" => 5,
         "surface-expedition"
         | "spacewars-terrain"
         | "spacewars-surface-blocks"
@@ -1947,6 +1950,16 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
             window.invoke_launcher_nes_rom_cycle(delta);
         } else if focus == 1 && !window.get_nes_peer().is_empty() {
             window.set_nes_linked(!window.get_nes_linked());
+        } else if focus == 2 {
+            let labels: Vec<&str> = engine_common::NesSmbPlayerMode::ALL
+                .into_iter()
+                .map(engine_common::NesSmbPlayerMode::label)
+                .collect();
+            let current = window.get_launcher_nes_smb_player();
+            let next = cycle_label(current.as_str(), &labels, delta);
+            window.set_launcher_nes_smb_player(SharedString::from(next));
+        } else if focus == 3 {
+            window.set_launcher_nes_ai_overlay(!window.get_launcher_nes_ai_overlay());
         }
         return;
     }
@@ -2659,6 +2672,8 @@ struct LauncherSelections {
     spacewars_match: engine_common::MatchSettings,
     launch: EffectiveLaunch,
     nes_rom_id: Option<String>,
+    nes_smb_player_mode: engine_common::NesSmbPlayerMode,
+    nes_smb_ai_overlay: bool,
     clock: ClockSettings,
     spacewars: SpacewarsSettings,
     remote_seats: [Option<host::RemoteSeatSpec>; scenario_spacewars::MAX_SPACEWARS_SEATS],
@@ -2693,6 +2708,14 @@ fn apply_launcher_selections(settings: &mut Settings, selections: &LauncherSelec
     }
     if settings.nes.selected_rom_id != nes_rom_id {
         settings.nes.selected_rom_id = nes_rom_id;
+        changed = true;
+    }
+    if settings.nes.smb_player_mode != selections.nes_smb_player_mode {
+        settings.nes.smb_player_mode = selections.nes_smb_player_mode;
+        changed = true;
+    }
+    if settings.nes.smb_ai_overlay != selections.nes_smb_ai_overlay {
+        settings.nes.smb_ai_overlay = selections.nes_smb_ai_overlay;
         changed = true;
     }
     if settings.clock != clock {
@@ -2964,6 +2987,18 @@ fn launcher_selections_from_window(
     } else {
         current_settings.nes.selected_rom_id.clone()
     };
+    let (nes_smb_player_mode, nes_smb_ai_overlay) = if launch.scenario == "nes" {
+        let mode = engine_common::NesSmbPlayerMode::from_label(
+            window.get_launcher_nes_smb_player().as_str(),
+        )
+        .unwrap_or_default();
+        (mode, window.get_launcher_nes_ai_overlay())
+    } else {
+        (
+            current_settings.nes.smb_player_mode,
+            current_settings.nes.smb_ai_overlay,
+        )
+    };
     let surface_expedition = if matches!(
         launch.scenario.as_str(),
         "surface-expedition"
@@ -3055,6 +3090,8 @@ fn launcher_selections_from_window(
         surface_expedition,
         launch,
         nes_rom_id,
+        nes_smb_player_mode,
+        nes_smb_ai_overlay,
         clock,
         spacewars,
         remote_seats,
@@ -4893,6 +4930,8 @@ mod tests {
                 seed: 123,
             },
             nes_rom_id: Some("abc123".into()),
+            nes_smb_player_mode: engine_common::NesSmbPlayerMode::Human,
+            nes_smb_ai_overlay: true,
             remote_seats: std::array::from_fn(|_| None),
             clock: ClockSettings {
                 fonts: Default::default(),
