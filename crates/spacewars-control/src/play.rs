@@ -2521,9 +2521,10 @@ impl StagePlayScript {
                     "actors": ["clock.duck", "clock.crow:0..3", "clock.spider", "clock.tank:0..1", "clock.lamp:left", "clock.lamp:right"],
                     "scale": "x~-68..68m (16:9), floor_y~-32.2m, digit perches y~17.6m (slots 0..3); see state.scene.",
                     "tips": [
-                        "Co-stage duck+crow+spider+tanks (flat_stage:true, crow_count:1..4); rain/snow/falling layer when idle. direct nests fields in goal:{...}.",
-                        "Targets: floor(x), digit(0..3), actor(clock.duck|clock.crow:0|clock.spider) follow/peck/face, exit(left|right|auto), hold.",
-                        "Spider (clock.spider): hold descends into view then pauses; go_to/perch digit(0..3)|floor(x) (shares digits with Crows); follow actor(id) hovers over Duck on silk; emote dive (drops from digit) | hop; clear lets Crows startle & Spider evade Duck; use ttl_ms>=15000 & keep say/camera moving while Spider climbs; exit climbs hatch.",
+                        "Co-stage duck+crow+spider+tanks (tanks first + wait clock_phase='fighting' for hills; duck flat_stage:true first for flat floor; crow_count:1..4). direct nests goal:{...}.",
+                        "Targets: floor(x), digit(0..3), actor(id) follow/peck/face/engage, exit(left|right|auto), hold. actor.detail shows silk/pecks/tank aim.",
+                        "Tanks: engage digit(0..3)|actor(id)|floor(x) aims+fires (weapons_free:false aims only); go_to floor(x) drives (face aims; +weapons_free:true fires).",
+                        "Spider: hold pauses; go_to/perch digit(0..3)|floor(x); follow actor(id) hovers on silk; emote dive|hop; clear lets Crows startle & Spider evade; ttl_ms>=15000; exit climbs hatch.",
                         "Lamps (clock.lamp:left|right): follow actor(id)|floor(x)|digit(slot); narrow=0..1, brightness=0..1.2."
                     ]
                 },
@@ -2781,6 +2782,7 @@ mod tests {
                     brain: None,
                     facing: None,
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: None,
                 },
@@ -2797,6 +2799,7 @@ mod tests {
                     brain: None,
                     facing: None,
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: Some(SceneLeaseStatus {
                         lease_id: 2,
@@ -2819,6 +2822,7 @@ mod tests {
                     brain: Some("scripted".into()),
                     facing: Some("right".into()),
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: Some(SceneLeaseStatus {
                         lease_id: 9,
@@ -2841,6 +2845,7 @@ mod tests {
                     brain: Some("scripted".into()),
                     facing: Some("left".into()),
                     saying: None,
+                    detail: None,
                     current_goal: None,
                     lease: Some(SceneLeaseStatus {
                         lease_id: 4,
@@ -3207,6 +3212,7 @@ mod tests {
                 brain: Some("scripted".into()),
                 facing: Some("left".into()),
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: Some(SceneLeaseStatus {
                     lease_id: 2,
@@ -3459,6 +3465,7 @@ mod tests {
                 brain: Some("scripted".into()),
                 facing: Some("right".into()),
                 saying: None,
+                detail: None,
                 current_goal: None,
                 lease: Some(SceneLeaseStatus {
                     lease_id: 8,

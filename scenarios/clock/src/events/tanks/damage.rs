@@ -235,7 +235,6 @@ impl Damage {
     }
 
     /// The cells of a damaged digit that lie loose.
-    #[cfg(test)]
     pub fn loose_cells(&self, slot: usize) -> CellMask {
         self.wrecks[slot]
             .as_ref()

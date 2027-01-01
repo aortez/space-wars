@@ -1682,6 +1682,15 @@ impl ClockState {
         }
     }
 
+    /// Loose/damaged cell counts per clock digit slot `[0..4]` while Tanks
+    /// owns the face.
+    pub fn tanks_damaged_digit_counts(&self) -> Option<[u32; DIGIT_SLOT_COUNT]> {
+        match &self.active_event {
+            Some(ActiveEvent::Tanks(tanks)) => Some(tanks.damaged_digit_counts()),
+            _ => None,
+        }
+    }
+
     pub fn scene_digit_perches(&self, slot: usize) -> Vec<engine_core::Vec2> {
         let layout = Layout::new(self.config.aspect_ratio);
         crow::digit_perches(

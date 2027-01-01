@@ -1399,7 +1399,7 @@ impl DuckEvent {
                     engine_rapier::world::RayCastOptions {
                         max_distance: self.radius * 2.4,
                         collision_groups: engine_rapier::world::CollisionGroups::new(
-                            u32::MAX,
+                            crate::arena::DUCK_BODY,
                             !(crate::arena::BIRDS
                                 | crate::arena::SPIDER_SURFACE
                                 | scenario_scorched_earth::host::SHELL

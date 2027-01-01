@@ -650,7 +650,10 @@ impl TanksEvent {
             &polygons,
             CollisionGroups::new(
                 u32::MAX,
-                !(crate::arena::BIRDS | crate::arena::SPIDER_BODY | crate::arena::SPIDER_SURFACE),
+                !(crate::arena::BIRDS
+                    | crate::arena::SPIDER_BODY
+                    | crate::arena::SPIDER_SURFACE
+                    | crate::arena::DUCK_BODY),
             ),
             &excluded,
         );
@@ -1544,6 +1547,10 @@ impl TanksEvent {
         &self,
     ) -> [Option<crate::fonts::CellMask>; crate::DIGIT_SLOT_COUNT] {
         self.damage.standing()
+    }
+
+    pub(crate) fn damaged_digit_counts(&self) -> [u32; crate::DIGIT_SLOT_COUNT] {
+        std::array::from_fn(|slot| self.damage.loose_cells(slot).0.count_ones())
     }
 
     pub(crate) fn sync_crow_perches(

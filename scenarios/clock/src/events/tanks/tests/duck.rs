@@ -1179,3 +1179,366 @@ fn vacant_course_rejoin_honors_staged_entry_side_and_rejects_asymmetric_flip() {
     );
     assert!(state2.duck_state().is_some());
 }
+
+#[test]
+fn duck_traverses_tall_hill_crest_beneath_standing_digits_while_colliding_with_loose_blocks() {
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 16.0 / 9.0,
+            event_profile: ClockEventProfile::Off,
+            time_format: ClockTimeFormat::TwentyFourHour,
+            ..Default::default()
+        },
+        19,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(12, 35, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    start_fighting(&mut state);
+    event(&mut state).duel.set_firing(false);
+    event(&mut state).duel.set_driving(false);
+
+    // Join Duck from the left onto the raised hills where the left ridge rises
+    // close beneath digit '2's bottom bar (~2.5 m gap vs Duck's 2.8 m circle).
+    assert!(state.trigger_staged_event(ClockEventKind::Duck, None, false, Some(false)));
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    // N6: Explicitly claim Duck and hold both Tanks with neutral brain controls
+    // so every Duck command is verified accepted and no stray shots strike the
+    // standing digits during traversal.
+    assert!(
+        state.claim_duck_for_brain(),
+        "must claim live duck for brain controls"
+    );
+    let neutral_tank = engine_common::brain_controls::TankControls::default();
+    let face_hits_before = state.tanks_state().expect("tanks active").face_hits;
+
+    // Drive Duck steadily rightward over the tall hill crest beneath '2'.
+    let mut max_x = f32::NEG_INFINITY;
+    for _ in 0..420 {
+        assert!(state.set_brain_tank_controls(0, Some(neutral_tank)));
+        assert!(state.set_brain_tank_controls(1, Some(neutral_tank)));
+        assert!(
+            state.set_brain_duck_controls(engine_common::brain_controls::CreatureControls {
+                move_milli: 1000,
+                jump: false,
+                run: true,
+                dive: false,
+            }),
+            "claimed duck must accept brain controls on every tick"
+        );
+        step_clock(&mut state);
+        if let Some(m) = state.arena.world().and_then(|w| w.motion(duck_body())) {
+            max_x = max_x.max(m.position.x);
+        }
+    }
+    assert_eq!(
+        state.tanks_state().expect("tanks active").face_hits,
+        face_hits_before,
+        "standing clock digits must stay intact during controlled duck traversal"
+    );
+    assert!(
+        max_x > 10.0,
+        "claimed Duck must traverse raised Tanks hill crest beneath standing digit '2' without head pinch (max_x={max_x:.2}m)"
+    );
+
+    // Verify Duck still collides physically with loose shell-blasted digit
+    // blocks (`TANKS_CELLS`), even though standing `TANKS_DIGITS` ignore Duck.
+    assert!(state.set_brain_tank_controls(0, None));
+    assert!(state.set_brain_tank_controls(1, None));
+    event(&mut state).duel.set_firing(true);
+    to_the_first_face_hit(&mut state);
+    assert!(state.set_brain_tank_controls(0, Some(neutral_tank)));
+    assert!(state.set_brain_tank_controls(1, Some(neutral_tank)));
+    let block_body = tanks(&state).damage.blocks()[0].1;
+    let duck_pos = state
+        .arena
+        .world()
+        .and_then(|w| w.motion(duck_body()))
+        .expect("duck present")
+        .position;
+    {
+        let world = state.arena.held_mut(OWNER).unwrap();
+        assert!(world.set_pose(block_body, duck_pos + Vec2::new(0.0, 3.4), 0.0, true));
+        assert!(world.set_velocity(block_body, Vec2::new(0.0, -8.0), 0.0, true));
+    }
+    let mut hit_duck = false;
+    for _ in 0..30 {
+        assert!(state.set_brain_tank_controls(0, Some(neutral_tank)));
+        assert!(state.set_brain_tank_controls(1, Some(neutral_tank)));
+        assert!(state.set_brain_duck_controls(
+            engine_common::brain_controls::CreatureControls::default()
+        ));
+        step_clock(&mut state);
+        let world = state.arena.world().unwrap();
+        for contact in world.contact_events() {
+            let (a, b) = (contact.collider_a.entity, contact.collider_b.entity);
+            if (a == block_body.entity && b == duck_body().entity)
+                || (b == block_body.entity && a == duck_body().entity)
+            {
+                hit_duck = true;
+            }
+        }
+        if hit_duck {
+            break;
+        }
+    }
+    assert!(
+        hit_duck,
+        "loose shell-blasted TANKS_CELLS block must still physically collide with Duck"
+    );
+}
+
+#[test]
+fn neural_joust_crow_observes_standing_tanks_digits_while_duck_ignores_them() {
+    // B2 regression: while Tanks owns standing `TANKS_DIGITS` (and Joust crows
+    // suppress duplicate `CROW_DIGITS`), a neural crow's polar sensor must see
+    // the standing digit geometry via `JOUST_CROW` while a Duck at the exact
+    // same pose ignores standing `TANKS_DIGITS` via `DUCK_COLLISION`.
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 16.0 / 9.0,
+            event_profile: ClockEventProfile::Off,
+            time_format: ClockTimeFormat::TwentyFourHour,
+            ..Default::default()
+        },
+        19,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(12, 35, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    start_fighting(&mut state);
+    let neutral_tank = engine_common::brain_controls::TankControls::default();
+    assert!(state.set_brain_tank_controls(0, Some(neutral_tank)));
+    assert!(state.set_brain_tank_controls(1, Some(neutral_tank)));
+
+    assert!(state.trigger_staged_event(ClockEventKind::Duck, None, false, Some(false)));
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    assert!(state.claim_duck_for_brain());
+    assert!(state.preview_crows(1));
+    assert!(state.claim_crow_visit_for_brain());
+    step_clock(&mut state);
+
+    let perch = state.scene_digit_perches(2)[0];
+    let probe_pos = perch + Vec2::new(0.0, 2.5);
+    let crow_body_id = BodyId::new(PhysicsId::new(canonical::CROW.start), BodyRole::PRIMARY);
+    let standing_digit_entity = PhysicsId::new(canonical::TANKS_DIGITS.start);
+    let crow_sensor = state.crow_polar_sensor_shared().expect("crow polar sensor");
+    let duck_sensor = state.duck_polar_sensor_shared().expect("duck polar sensor");
+
+    // 1. Place neural crow right above standing digit 2 (with duck parked far away).
+    {
+        let world = state.arena.held_mut(OWNER).unwrap();
+        assert!(world.set_pose(crow_body_id, probe_pos, 0.0, true));
+        assert!(world.set_velocity(crow_body_id, Vec2::ZERO, 0.0, true));
+        assert!(world.set_pose(duck_body(), Vec2::new(-55.0, -25.0), 0.0, true));
+    }
+    let mut crow_obs = engine_rapier::world::polar::policy::CreatureObservation::default();
+    state
+        .crow_polar_observation_into(
+            0,
+            &crow_sensor,
+            engine_common::brain_controls::CrowControls::default(),
+            &mut crow_obs,
+        )
+        .expect("neural crow observation");
+    let crow_digit_rays = crow_obs
+        .geometry
+        .ray_sources
+        .iter()
+        .filter(|src| src.is_some_and(|c| c.entity == standing_digit_entity))
+        .count();
+    assert!(
+        crow_digit_rays > 0,
+        "B2: neural Joust crow polar sensor must detect standing TANKS_DIGITS (got {crow_digit_rays} rays)"
+    );
+
+    // 2. Place duck at the exact same probe pose above standing digit 2.
+    {
+        let world = state.arena.held_mut(OWNER).unwrap();
+        assert!(world.set_pose(duck_body(), probe_pos, 0.0, true));
+        assert!(world.set_velocity(duck_body(), Vec2::ZERO, 0.0, true));
+        assert!(world.set_pose(crow_body_id, Vec2::new(-55.0, 25.0), 0.0, true));
+    }
+    let duck_ctx = engine_rapier::world::polar::policy::CreatureContext {
+        goal: engine_rapier::navigation::NavigationGoal::target(
+            0,
+            Vec2::new(50.0, -30.0),
+            Vec2::ZERO,
+        ),
+        remaining_seconds: 10.0,
+        previous_move: 0.0,
+        previous_jump: false,
+        previous_run: false,
+        previous_dive: false,
+    };
+    let duck_obs = state
+        .duck_polar_observation(&duck_sensor, duck_ctx)
+        .expect("duck polar observation");
+    let duck_digit_rays = duck_obs
+        .geometry
+        .ray_sources
+        .iter()
+        .filter(|src| src.is_some_and(|c| c.entity == standing_digit_entity))
+        .count();
+    assert_eq!(
+        duck_digit_rays, 0,
+        "Duck polar sensor must ignore standing TANKS_DIGITS (got {duck_digit_rays} rays)"
+    );
+}
+
+#[test]
+fn non_tanks_crow_perch_mask_transitions_preserve_duck_support() {
+    // N1 regression: outside Tanks, scripted crow perches alternate between
+    // `CROW_PERCH_ALL` and `crow_perch(held)`. Neither mask may exclude
+    // `DUCK_BODY`, so a Duck resting on a non-Tanks crow perch stays supported
+    // when the crow drops below the perch height.
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 16.0 / 9.0,
+            event_profile: ClockEventProfile::Off,
+            time_format: ClockTimeFormat::TwentyFourHour,
+            ..Default::default()
+        },
+        19,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(12, 35, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    assert!(state.trigger_staged_event(ClockEventKind::Duck, None, true, Some(false)));
+    assert!(tick_until(&mut state, 120, |s| {
+        s.arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .is_some()
+    }));
+    assert!(state.claim_duck_for_brain());
+    assert!(state.preview_crows(1));
+
+    let perch = state.scene_digit_perches(2)[0];
+    let floor_y = state.scene_floor_y();
+    assert!(state.direct_scripted_crow(0, perch, false));
+    assert!(
+        tick_until(&mut state, 360, |s| {
+            let crow_landed = s
+                .crow_state()
+                .is_some_and(|c| c.phase == engine_common::ClockCrowPhase::Perched);
+            let perch_present = s.arena.world().is_some_and(|w| {
+                w.entity_ids()
+                    .any(|id| canonical::CROW_PERCHES.contains(&id.value()))
+            });
+            crow_landed && perch_present
+        }),
+        "scripted crow should place and land on digit 2 perch"
+    );
+
+    // Place the Duck directly on top of the active non-Tanks crow perch.
+    let duck_radius = state.duck_visit.as_ref().expect("duck visit").radius;
+    {
+        let world = state.arena.held_mut(Owner::Visit).unwrap();
+        assert!(world.set_pose(
+            duck_body(),
+            perch + Vec2::new(0.0, duck_radius + 0.05),
+            0.0,
+            true,
+        ));
+        assert!(world.set_velocity(duck_body(), Vec2::ZERO, 0.0, true));
+    }
+    for _ in 0..15 {
+        assert!(state.set_brain_duck_controls(
+            engine_common::brain_controls::CreatureControls::default()
+        ));
+        step_clock(&mut state);
+    }
+
+    // Direct crow down to the floor so its feet drop below `perch.y`, switching
+    // the perch collider from `CROW_PERCH_ALL` to `arena::crow_perch(0)`.
+    assert!(state.direct_scripted_crow(0, Vec2::new(-50.0, floor_y), false));
+    let mut below_ticks = 0u32;
+    for _ in 0..360 {
+        assert!(state.set_brain_duck_controls(
+            engine_common::brain_controls::CreatureControls::default()
+        ));
+        step_clock(&mut state);
+        if let Some(c) = state.crow_state()
+            && (c.position_milli[1] as f32 / 1000.0) < perch.y - 2.0
+        {
+            below_ticks += 1;
+        }
+        let duck_y = state
+            .arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .expect("duck alive")
+            .position
+            .y;
+        assert!(
+            duck_y >= perch.y - 0.5,
+            "N1: Duck must remain supported on non-Tanks crow perch after CROW_PERCH_ALL -> crow_perch(0) (duck_y={duck_y:.2}, perch_y={:.2})",
+            perch.y
+        );
+        if below_ticks >= 30 {
+            break;
+        }
+    }
+    assert!(
+        below_ticks >= 30,
+        "precondition: crow must fly below perch height for >=30 ticks to test CROW_PERCH_ALL -> crow_perch(0) (got {below_ticks})"
+    );
+
+    // Direct crow back above `perch.y` (offset laterally from the Duck) so the
+    // perch collider transitions back `arena::crow_perch(0) -> CROW_PERCH_ALL`.
+    assert!(state.direct_scripted_crow(0, Vec2::new(perch.x - 14.0, perch.y + 4.0), false));
+    let mut above_ticks = 0u32;
+    for _ in 0..360 {
+        assert!(state.set_brain_duck_controls(
+            engine_common::brain_controls::CreatureControls::default()
+        ));
+        step_clock(&mut state);
+        if let Some(c) = state.crow_state()
+            && (c.position_milli[1] as f32 / 1000.0) > perch.y + 1.0
+        {
+            above_ticks += 1;
+        }
+        let duck_y = state
+            .arena
+            .world()
+            .and_then(|w| w.motion(duck_body()))
+            .expect("duck alive")
+            .position
+            .y;
+        assert!(
+            duck_y >= perch.y - 0.5,
+            "N1: Duck must remain supported on non-Tanks crow perch after crow_perch(0) -> CROW_PERCH_ALL (duck_y={duck_y:.2}, perch_y={:.2})",
+            perch.y
+        );
+        if above_ticks >= 30 {
+            break;
+        }
+    }
+    assert!(
+        above_ticks >= 30,
+        "precondition: crow must climb back above perch height for >=30 ticks to test crow_perch(0) -> CROW_PERCH_ALL (got {above_ticks})"
+    );
+}

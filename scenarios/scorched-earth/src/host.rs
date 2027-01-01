@@ -139,6 +139,19 @@ pub struct RangeWall {
     pub height: f32,
 }
 
+/// Solves the cannon launch speed along `direction` from `muzzle` whose
+/// discrete symplectic-Euler trajectory (inheriting `carried_velocity`) passes
+/// through `target`, matching [`crate::bot::firing_power`].
+pub fn solve_firing_power(
+    muzzle: Vec2,
+    direction: Vec2,
+    carried_velocity: Vec2,
+    target: Vec2,
+    max_power: f32,
+) -> Option<f32> {
+    crate::bot::firing_power(muzzle, direction, carried_velocity, target, max_power)
+}
+
 #[derive(Debug, Clone)]
 pub struct Placement {
     /// Host-reserved namespace, retained until the duel is retired. Only the
