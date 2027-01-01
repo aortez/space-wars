@@ -52,8 +52,12 @@ pub(crate) struct RacerStats {
     pub label: String,
     pub world: u8,
     pub level: u8,
+    pub stage_initialized: bool,
     pub x: u16,
     pub max_x: u16,
+    /// Accumulated pixels from already-finished stages, banked exactly once when
+    /// control enters the next stage so progress stays monotonic across flagpoles.
+    pub completed_distance_px: u32,
     pub levels_cleared: u32,
     pub deaths: u32,
     pub jumps: u32,
@@ -61,9 +65,9 @@ pub(crate) struct RacerStats {
 }
 
 impl RacerStats {
-    /// Monotonic race progress score across levels (`levels_cleared * 3400 + x`).
+    /// Monotonic race progress across stages (`completed_distance_px + x`).
     pub fn total_progress_px(&self) -> i64 {
-        i64::from(self.levels_cleared) * 3400 + i64::from(self.x)
+        i64::from(self.completed_distance_px) + i64::from(self.x)
     }
 
     pub fn level_tag(&self) -> String {
@@ -73,7 +77,9 @@ impl RacerStats {
     }
 
     pub fn px_per_jump(&self) -> u32 {
-        let dist = u32::from(self.max_x).saturating_add(self.levels_cleared * 3150);
+        let dist = self
+            .completed_distance_px
+            .saturating_add(u32::from(self.max_x));
         if self.jumps == 0 {
             dist
         } else {
@@ -200,6 +206,112 @@ impl SmbCadenceCompositor {
             )
         };
         canvas.draw_text(124, footer_y, &footer_text, TEXT_MUTED, 1);
+    }
+
+    pub fn native_frame(
+        &self,
+        frame_id: u64,
+        timing: Option<NativeVideoTiming>,
+    ) -> NativeVideoFrame<'_> {
+        NativeVideoFrame {
+            width: SOLO_W as u32,
+            height: SOLO_H as u32,
+            visible_crop: NativeVideoCrop::full(SOLO_W as u32, SOLO_H as u32),
+            pixel_format: NativePixelFormat::Rgb888,
+            frame_id,
+            pixels: &self.rgb,
+            palette_rgb565: &[],
+            timing,
+        }
+    }
+}
+
+/// Reusable RGB888 compositor for standalone SMB1 Neural play + Polar Vision radar.
+pub(crate) struct SmbNeuralCompositor {
+    rgb: Vec<u8>,
+    palette_rgb8: [[u8; 3]; 64],
+}
+
+impl SmbNeuralCompositor {
+    pub fn new() -> Self {
+        Self {
+            rgb: vec![0; SOLO_W * SOLO_H * 3],
+            palette_rgb8: build_nes_palette_rgb8(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose(
+        &mut self,
+        src_frame: NativeVideoFrame<'_>,
+        label: &str,
+        world: u8,
+        level: u8,
+        mario_x: u16,
+        obs: Option<&CreatureObservation>,
+        active_buttons: ControllerButtons,
+        show_overlay: bool,
+        human_active: bool,
+    ) {
+        let mut canvas = RgbCanvas {
+            buf: &mut self.rgb,
+            width: SOLO_W,
+            height: SOLO_H,
+        };
+        canvas.fill_rect(0, 0, SOLO_W, SOLO_HEADER_H, BG_BAR);
+        canvas.fill_rect(0, SOLO_HEADER_H - 1, SOLO_W, 1, BORDER_SUBTLE);
+        canvas.fill_rect(0, SOLO_HEADER_H + SCALED_H, SOLO_W, SOLO_FOOTER_H, BG_BAR);
+        canvas.fill_rect(0, SOLO_HEADER_H + SCALED_H, SOLO_W, 1, BORDER_SUBTLE);
+
+        blit_nes_2x(&mut canvas, 0, SOLO_HEADER_H, src_frame, &self.palette_rgb8);
+
+        if show_overlay
+            && !human_active
+            && let Some(obs) = obs
+        {
+            draw_neural_polar_radar(&mut canvas, SCALED_W - 104, SOLO_HEADER_H + 52, 96, obs);
+        }
+
+        let (pill_bg, pill_fg, pill_text) = if human_active {
+            ([18, 52, 74], SKY_BLUE, "HUMAN")
+        } else {
+            ([48, 28, 72], VIOLET, "NEURAL")
+        };
+        draw_pill(&mut canvas, 6, 5, 58, 18, pill_bg, pill_fg, pill_text);
+
+        let level_num = smb_model::profile::level_at_slot(world, level)
+            .unwrap_or_else(|| level.saturating_add(1));
+        let info = format!(
+            "W{}-{}  X {:>4}  {}",
+            world.saturating_add(1),
+            level_num,
+            mario_x,
+            truncate_upper(label, 28)
+        );
+        canvas.draw_text(70, 11, &info, TEXT_PRIMARY, 1);
+
+        let ovl_badge = if show_overlay {
+            "V:OVL ON"
+        } else {
+            "V:OVL OFF"
+        };
+        let ovl_color = if show_overlay { VIOLET } else { TEXT_MUTED };
+        canvas.draw_text(448, 11, ovl_badge, ovl_color, 1);
+
+        let footer_y = SOLO_HEADER_H + SCALED_H + 6;
+        draw_button_pills(
+            &mut canvas,
+            6,
+            SOLO_HEADER_H + SCALED_H + 3,
+            active_buttons,
+            if human_active { SKY_BLUE } else { VIOLET },
+        );
+        let footer_text = if human_active {
+            "HUMAN TAKEOVER  ·  PRESS F9 FOR NEURAL"
+        } else {
+            "POLAR C3 BRAIN  ·  PRESS PAD TO TAKE OVER"
+        };
+        canvas.draw_text(124, footer_y, footer_text, TEXT_MUTED, 1);
     }
 
     pub fn native_frame(

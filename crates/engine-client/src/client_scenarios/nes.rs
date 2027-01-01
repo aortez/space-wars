@@ -60,7 +60,9 @@ use crate::nes_realtime::{
     RealtimeVideoConsumer,
 };
 use crate::render::{FrameLayout, Viewport};
-use crate::smb_overlay::{RacerStats, SmbCadenceCompositor, SmbRaceCompositor};
+use crate::smb_overlay::{
+    RacerStats, SmbCadenceCompositor, SmbNeuralCompositor, SmbRaceCompositor,
+};
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "nes",
@@ -868,17 +870,17 @@ struct SmbCadenceRealtimeCore {
 }
 
 impl SmbCadenceRealtimeCore {
-    fn new(
+    fn try_new(
         state: NesScenarioState,
         cartridge: engine_nes::CartridgeImage,
         control: Arc<NesOverlayControl>,
-    ) -> Self {
-        let driver = CadenceDriver::new(cartridge, CadenceConfig::default());
+    ) -> Result<Self, String> {
+        let driver = CadenceDriver::try_new(cartridge, CadenceConfig::default())?;
         let mut compositor = SmbCadenceCompositor::new();
         let initial = state.native_video_frame();
         let ov = driver.overlay_snapshot();
         compositor.compose(initial, &ov, control.show_overlay(), false);
-        Self {
+        Ok(Self {
             last_frame_id: initial.frame_id,
             last_timing: initial.timing,
             state,
@@ -888,7 +890,7 @@ impl SmbCadenceRealtimeCore {
             seen_resume_epoch: 0,
             human_active: false,
             audio_scratch: Vec::new(),
-        }
+        })
     }
 }
 
@@ -908,6 +910,9 @@ impl RealtimeNesCore for SmbCadenceRealtimeCore {
     }
 
     fn advance_frame(&mut self, mut input: FrameInput) -> Result<RealtimeNesFrame<'_>, String> {
+        if let Some(error) = self.driver.take_error() {
+            return Err(error);
+        }
         let resume_epoch = self.control.resume_epoch();
         if resume_epoch != self.seen_resume_epoch {
             self.seen_resume_epoch = resume_epoch;
@@ -978,6 +983,139 @@ impl RealtimeNesCore for SmbCadenceRealtimeCore {
     }
 }
 
+/// Standalone SMB1 Neural mode with live Polar Vision radar overlay, human
+/// takeover, and F9 hand-back to the neural brain.
+struct SmbNeuralRealtimeCore {
+    state: NesScenarioState,
+    brain: LiveSmbBrain,
+    label: String,
+    compositor: SmbNeuralCompositor,
+    control: Arc<NesOverlayControl>,
+    seen_resume_epoch: u64,
+    last_frame_id: u64,
+    last_timing: Option<NativeVideoTiming>,
+    audio_scratch: Vec<i16>,
+}
+
+impl SmbNeuralRealtimeCore {
+    fn new(
+        state: NesScenarioState,
+        driver: LiveCreatureDriver,
+        control: Arc<NesOverlayControl>,
+    ) -> Self {
+        let label = driver.label().to_string();
+        let brain = LiveSmbBrain::new(driver);
+        let mut compositor = SmbNeuralCompositor::new();
+        let initial = state.native_video_frame();
+        compositor.compose(
+            initial,
+            &label,
+            0,
+            0,
+            0,
+            None,
+            ControllerButtons::NONE,
+            control.show_overlay(),
+            false,
+        );
+        Self {
+            last_frame_id: initial.frame_id,
+            last_timing: initial.timing,
+            state,
+            brain,
+            label,
+            compositor,
+            control,
+            seen_resume_epoch: 0,
+            audio_scratch: Vec::new(),
+        }
+    }
+}
+
+impl RealtimeNesCore for SmbNeuralRealtimeCore {
+    fn station_state(&mut self) -> Option<&mut NesScenarioState> {
+        Some(&mut self.state)
+    }
+
+    fn current_frame(&self) -> RealtimeNesFrame<'_> {
+        RealtimeNesFrame {
+            video: self
+                .compositor
+                .native_frame(self.last_frame_id, self.last_timing),
+            audio_samples: &[],
+            frame_ppu_clocks: 0,
+        }
+    }
+
+    fn advance_frame(&mut self, mut input: FrameInput) -> Result<RealtimeNesFrame<'_>, String> {
+        let resume_epoch = self.control.resume_epoch();
+        if resume_epoch != self.seen_resume_epoch {
+            self.seen_resume_epoch = resume_epoch;
+            self.brain.active = true;
+            self.brain.reset_episode();
+        }
+        let active_play = self.brain.adapter.is_gameplay_active(self.state.machine());
+        if input.controllers[0] != ControllerButtons::NONE {
+            if active_play {
+                self.brain.yield_to_human();
+            }
+        } else if self.brain.active {
+            input.controllers[0] = self.brain.next_buttons(&self.state);
+        }
+        let human_active = !self.brain.active;
+        let st = read_smb_state(self.state.machine());
+
+        let start_ppu_clocks = self.state.machine().ppu().timing().clocks;
+        let visible_crop = self.state.native_video_frame().visible_crop;
+        let (frame_ppu_clocks, frame_id, timing) = {
+            let result = self.state.advance_frame(input)?;
+            let frame_ppu_clocks = result.timing.ppu_clocks;
+            let emulated_ticks = start_ppu_clocks.wrapping_add(frame_ppu_clocks);
+            let frame_id = result.frame_id;
+            let input_sequence_id = result.input.sequence_id;
+            let pixels = result
+                .video
+                .ok_or_else(|| "NES realtime worker lost native video output".to_string())?;
+            self.audio_scratch.clear();
+            self.audio_scratch.extend_from_slice(result.audio_samples);
+            let timing = Some(NativeVideoTiming {
+                emulated_ticks,
+                input_sequence_id,
+            });
+            let raw_video = NativeVideoFrame {
+                width: engine_nes::FRAME_WIDTH as u32,
+                height: engine_nes::FRAME_HEIGHT as u32,
+                visible_crop,
+                pixel_format: NativePixelFormat::Indexed8Rgb565,
+                frame_id,
+                pixels,
+                palette_rgb565: &NES_PALETTE_RGB565,
+                timing,
+            };
+            let obs = self.brain.in_episode.then_some(&self.brain.observation);
+            self.compositor.compose(
+                raw_video,
+                &self.label,
+                st.world,
+                st.level,
+                st.absolute_x,
+                obs,
+                input.controllers[0],
+                self.control.show_overlay(),
+                human_active,
+            );
+            (frame_ppu_clocks, frame_id, timing)
+        };
+        self.last_frame_id = frame_id;
+        self.last_timing = timing;
+        Ok(RealtimeNesFrame {
+            video: self.compositor.native_frame(frame_id, timing),
+            audio_samples: &self.audio_scratch,
+            frame_ppu_clocks,
+        })
+    }
+}
+
 /// Synchronized dual-NES split-screen race: Cadence (left) vs. Neural C3 (right).
 struct SmbRaceRealtimeCore {
     cadence_state: NesScenarioState,
@@ -1003,15 +1141,15 @@ struct SmbRaceRealtimeCore {
 }
 
 impl SmbRaceRealtimeCore {
-    fn new(
+    fn try_new(
         cadence_state: NesScenarioState,
         neural_state: NesScenarioState,
         cartridge: engine_nes::CartridgeImage,
         neural_driver: LiveCreatureDriver,
         control: Arc<NesOverlayControl>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let neural_label = neural_driver.label().to_string();
-        let cadence = CadenceDriver::new(
+        let cadence = CadenceDriver::try_new(
             cartridge,
             CadenceConfig {
                 // Race core pulses Start in lockstep on both machines so start
@@ -1019,7 +1157,7 @@ impl SmbRaceRealtimeCore {
                 auto_start_title: false,
                 ..CadenceConfig::default()
             },
-        );
+        )?;
         let neural = LiveSmbBrain::new(neural_driver);
         let cadence_stats = RacerStats {
             label: "Cadence".to_string(),
@@ -1042,7 +1180,7 @@ impl SmbRaceRealtimeCore {
             0.0,
             control.show_overlay(),
         );
-        Self {
+        Ok(Self {
             last_frame_id: left.frame_id,
             last_timing: left.timing,
             cadence_state,
@@ -1063,7 +1201,79 @@ impl SmbRaceRealtimeCore {
             race_started: false,
             title_frames: 0,
             audio_scratch: Vec::new(),
+        })
+    }
+
+    fn update_racer_stats_from_state(
+        st: &smb_model::profile::SmbState,
+        buttons: ControllerButtons,
+        stats: &mut RacerStats,
+        prev_a: &mut bool,
+        was_dying: &mut bool,
+        counted_clear: &mut bool,
+    ) {
+        let a_down = buttons.contains(ControllerButtons::A);
+        if !st.is_playing() {
+            // Game Over / title reset returns the racer cleanly to World 1-1.
+            stats.stage_initialized = false;
+            stats.world = 0;
+            stats.level = 0;
+            stats.x = 0;
+            stats.max_x = 0;
+            *was_dying = false;
+            *counted_clear = false;
+            *prev_a = false;
+            stats.active_buttons = buttons;
+            return;
         }
+        if st.is_in_control() {
+            if a_down && !*prev_a {
+                stats.jumps = stats.jumps.saturating_add(1);
+            }
+            if !stats.stage_initialized {
+                stats.stage_initialized = true;
+                stats.world = st.world;
+                stats.level = st.level;
+                stats.x = st.absolute_x;
+                stats.max_x = st.absolute_x;
+            } else if (st.world, st.level) != (stats.world, stats.level) {
+                // Bank the completed stage's distance exactly once at the moment
+                // control enters the next stage, preventing any flagpole jump/drop.
+                if *counted_clear {
+                    stats.completed_distance_px = stats
+                        .completed_distance_px
+                        .saturating_add(u32::from(stats.max_x.max(stats.x)));
+                } else {
+                    // Castle/warp stage advance without flagpole state 4/5.
+                    stats.levels_cleared = stats.levels_cleared.saturating_add(1);
+                    stats.completed_distance_px = stats
+                        .completed_distance_px
+                        .saturating_add(u32::from(stats.max_x.max(stats.x)));
+                }
+                stats.world = st.world;
+                stats.level = st.level;
+                stats.x = st.absolute_x;
+                stats.max_x = st.absolute_x;
+                *counted_clear = false;
+            } else {
+                stats.x = st.absolute_x;
+                stats.max_x = stats.max_x.max(st.absolute_x);
+            }
+            *was_dying = false;
+        } else {
+            if st.is_dying() && !*was_dying {
+                *was_dying = true;
+                stats.deaths = stats.deaths.saturating_add(1);
+            }
+            if (st.is_on_flagpole() || st.player_state == 0x05) && !*counted_clear {
+                *counted_clear = true;
+                stats.levels_cleared = stats.levels_cleared.saturating_add(1);
+                stats.x = st.absolute_x.max(stats.x);
+                stats.max_x = stats.max_x.max(stats.x);
+            }
+        }
+        *prev_a = a_down;
+        stats.active_buttons = buttons;
     }
 
     fn update_racer_stats(
@@ -1075,32 +1285,7 @@ impl SmbRaceRealtimeCore {
         counted_clear: &mut bool,
     ) {
         let st = read_smb_state(machine);
-        let a_down = buttons.contains(ControllerButtons::A);
-        if st.is_in_control() {
-            if a_down && !*prev_a {
-                stats.jumps = stats.jumps.saturating_add(1);
-            }
-            if (st.world, st.level) != (stats.world, stats.level) {
-                stats.world = st.world;
-                stats.level = st.level;
-                stats.max_x = st.absolute_x;
-                *counted_clear = false;
-            }
-            stats.x = st.absolute_x;
-            stats.max_x = stats.max_x.max(st.absolute_x);
-            *was_dying = false;
-        } else if st.is_playing() {
-            if st.is_dying() && !*was_dying {
-                *was_dying = true;
-                stats.deaths = stats.deaths.saturating_add(1);
-            }
-            if (st.is_on_flagpole() || st.player_state == 0x05) && !*counted_clear {
-                *counted_clear = true;
-                stats.levels_cleared = stats.levels_cleared.saturating_add(1);
-            }
-        }
-        *prev_a = a_down;
-        stats.active_buttons = buttons;
+        Self::update_racer_stats_from_state(&st, buttons, stats, prev_a, was_dying, counted_clear);
     }
 }
 
@@ -1116,6 +1301,9 @@ impl RealtimeNesCore for SmbRaceRealtimeCore {
     }
 
     fn advance_frame(&mut self, input: FrameInput) -> Result<RealtimeNesFrame<'_>, String> {
+        if let Some(error) = self.cadence.take_error() {
+            return Err(error);
+        }
         let cad_st = read_smb_state(self.cadence_state.machine());
         let neu_st = read_smb_state(self.neural_state.machine());
 
@@ -1266,11 +1454,21 @@ fn create(
 
     let audio_device = create_audio_output();
     let is_smb1 = is_smb1_cartridge(&asset.image, Some(&asset.display_name));
+    let is_verified_cadence_smb = asset.image.identity() == smb_model::cartridge::SMB_IDENTITY;
     if is_smb1 {
         let effective_mode = env_nes_smb_mode_override().unwrap_or(settings.nes.smb_player_mode);
         let overlay_control = NesOverlayControl::new(settings.nes.smb_ai_overlay);
         match effective_mode {
             NesSmbPlayerMode::Cadence => {
+                if !is_verified_cadence_smb {
+                    return Err(ScenarioCreateError::UnsupportedCartridge {
+                        name: REGISTRATION.id,
+                        detail: format!(
+                            "Cadence requires the verified {} cartridge; switch SMB1 Player to Human for other ROMs.",
+                            smb_model::cartridge::SMB_NAME
+                        ),
+                    });
+                }
                 let mut config = NesScenarioConfig::new(asset.image.clone());
                 config.audio = if audio_device.is_some() {
                     AudioOutput::Enabled
@@ -1279,11 +1477,15 @@ fn create(
                 };
                 let state =
                     NesScenarioState::try_new(config).map_err(|error| map_error(asset, error))?;
-                let core = SmbCadenceRealtimeCore::new(
+                let core = SmbCadenceRealtimeCore::try_new(
                     state,
                     asset.image.clone(),
                     Arc::clone(&overlay_control),
-                );
+                )
+                .map_err(|detail| ScenarioCreateError::RuntimeInitialization {
+                    name: REGISTRATION.id,
+                    detail,
+                })?;
                 tracing::info!(
                     cartridge = %asset.display_name,
                     mode = "cadence",
@@ -1299,6 +1501,15 @@ fn create(
                 );
             }
             NesSmbPlayerMode::RaceCadenceVsNeural => {
+                if !is_verified_cadence_smb {
+                    return Err(ScenarioCreateError::UnsupportedCartridge {
+                        name: REGISTRATION.id,
+                        detail: format!(
+                            "Cadence vs Neural Race requires the verified {} cartridge; switch SMB1 Player to Human for other ROMs.",
+                            smb_model::cartridge::SMB_NAME
+                        ),
+                    });
+                }
                 let mut cad_cfg = NesScenarioConfig::new(asset.image.clone());
                 cad_cfg.audio = if audio_device.is_some() {
                     AudioOutput::Enabled
@@ -1321,13 +1532,17 @@ fn create(
                     overlay = settings.nes.smb_ai_overlay,
                     "loaded SMB1 cartridge in synchronized Cadence vs. Neural Race mode."
                 );
-                let core = SmbRaceRealtimeCore::new(
+                let core = SmbRaceRealtimeCore::try_new(
                     cad_state,
                     neu_state,
                     asset.image.clone(),
                     neural_driver,
                     Arc::clone(&overlay_control),
-                );
+                )
+                .map_err(|detail| ScenarioCreateError::RuntimeInitialization {
+                    name: REGISTRATION.id,
+                    detail,
+                })?;
                 return spawn_native_nes_client_with_control(
                     &REGISTRATION,
                     core,
@@ -1337,6 +1552,14 @@ fn create(
                 );
             }
             NesSmbPlayerMode::Neural => {
+                let Some(driver) =
+                    resolve_smb_neural_driver(settings.creature_brains.nes_brain.as_deref())
+                else {
+                    return Err(ScenarioCreateError::RuntimeInitialization {
+                        name: REGISTRATION.id,
+                        detail: "No saved SMB1 neural brain found. Save a champion in Training Inspector or set SPACEWARS_NES_BRAIN, or switch SMB1 Player to Human or Cadence.".to_string(),
+                    });
+                };
                 let mut config = NesScenarioConfig::new(asset.image.clone());
                 config.audio = if audio_device.is_some() {
                     AudioOutput::Enabled
@@ -1345,20 +1568,20 @@ fn create(
                 };
                 let state =
                     NesScenarioState::try_new(config).map_err(|error| map_error(asset, error))?;
-                let driver =
-                    resolve_smb_neural_driver(settings.creature_brains.nes_brain.as_deref());
-                let live_brain = driver.map(|d| LiveNesBrain::Smb(LiveSmbBrain::new(d)));
                 tracing::info!(
                     cartridge = %asset.display_name,
                     mode = "neural",
-                    live_brain = live_brain.is_some(),
-                    "loaded SMB1 cartridge in Neural mode."
+                    neural_brain = driver.label(),
+                    overlay = settings.nes.smb_ai_overlay,
+                    "loaded SMB1 cartridge in live Neural mode."
                 );
-                return spawn_native_nes_client(
+                let core = SmbNeuralRealtimeCore::new(state, driver, Arc::clone(&overlay_control));
+                return spawn_native_nes_client_with_control(
                     &REGISTRATION,
-                    CartridgeRealtimeCore { state, live_brain },
+                    core,
                     audio_device,
                     settings,
+                    Some(overlay_control),
                 );
             }
             NesSmbPlayerMode::Human => {}
@@ -2244,7 +2467,8 @@ mod tests {
         cfg.audio = AudioOutput::Disabled;
         let state = NesScenarioState::try_new(cfg).expect("init NES scenario state");
         let control = NesOverlayControl::new(true);
-        let mut core = SmbCadenceRealtimeCore::new(state, cart, Arc::clone(&control));
+        let mut core = SmbCadenceRealtimeCore::try_new(state, cart, Arc::clone(&control))
+            .expect("spawn Cadence core");
 
         // Drive past title screen and well into 1-1 gameplay (Wait briefly between
         // frames during priming so async lookahead stays full, matching live 60Hz pacing).
@@ -2269,14 +2493,28 @@ mod tests {
                 let frame_on = core.current_frame().video;
                 assert_eq!(frame_on.pixel_format, NativePixelFormat::Rgb888);
                 maybe_save_rgb888_png("cadence_solo.png", frame_on);
-                let pixels_on = frame_on.pixels.to_vec();
 
-                // Toggle V overlay off and verify the rendered pixels change cleanly.
+                // Compare the exact same source NES frame rendered with overlay ON vs OFF
+                // strictly inside the gameplay viewport (excluding header/footer HUD).
+                let raw_same = core.state.native_video_frame();
+                let ov_same = core.driver.overlay_snapshot();
+                let mut same_on = SmbCadenceCompositor::new();
+                let mut same_off = SmbCadenceCompositor::new();
+                same_on.compose(raw_same, &ov_same, true, false);
+                same_off.compose(raw_same, &ov_same, false, false);
+                let vp_start = crate::smb_overlay::SOLO_HEADER_H * crate::smb_overlay::SOLO_W * 3;
+                let vp_end = (crate::smb_overlay::SOLO_HEADER_H + crate::smb_overlay::SCALED_H)
+                    * crate::smb_overlay::SOLO_W
+                    * 3;
+                assert_ne!(
+                    &same_on.native_frame(0, None).pixels[vp_start..vp_end],
+                    &same_off.native_frame(0, None).pixels[vp_start..vp_end],
+                    "overlay toggle must change gameplay viewport pixels on the exact same NES frame"
+                );
                 control.toggle_overlay();
-                let next = core
+                let _ = core
                     .advance_frame(FrameInput::new(frame, [ControllerButtons::NONE; 2]))
                     .expect("advance frame with overlay off");
-                assert_ne!(next.video.pixels, pixels_on.as_slice());
                 control.toggle_overlay();
                 continue;
             }
@@ -2335,13 +2573,14 @@ mod tests {
         let neu_state = NesScenarioState::try_new(cfg).expect("init neural state");
         let neural_driver = fallback_untrained_smb_driver();
         let control = NesOverlayControl::new(true);
-        let mut core = SmbRaceRealtimeCore::new(
+        let mut core = SmbRaceRealtimeCore::try_new(
             cad_state,
             neu_state,
             cart,
             neural_driver,
             Arc::clone(&control),
-        );
+        )
+        .expect("spawn Race core");
 
         let mut captured = false;
         for frame in 0..560u64 {
@@ -2375,5 +2614,196 @@ mod tests {
             "Cadence racer should advance in 1-1 (max_x={})",
             core.cadence_stats.max_x
         );
+    }
+
+    #[test]
+    fn race_progress_is_monotonic_across_flagpoles_deaths_pipes_and_castles() {
+        use smb_model::profile::{
+            FLOAT_FLAGPOLE, FLOAT_GROUNDED, MODE_PLAYING, STATE_DYING, STATE_FLAGPOLE,
+            STATE_NORMAL, SmbState,
+        };
+
+        let make_state = |world, level, x, player_state, float_state| SmbState {
+            game_mode: MODE_PLAYING,
+            world,
+            level,
+            lives: 2,
+            powerup: 0,
+            player_state,
+            float_state,
+            h_speed: 0,
+            speed_frac: 0,
+            sub_x: 0,
+            side_ceiling: 0,
+            v_speed: 0,
+            facing: 1,
+            absolute_x: x,
+            screen_x: (x & 0xff) as u8,
+            screen_y: 176,
+            absolute_y: 256 + 176,
+        };
+
+        let mut stats = RacerStats::default();
+        let (mut prev_a, mut was_dying, mut counted_clear) = (false, false, false);
+
+        // Normal 1-1 progress up to flagpole.
+        SmbRaceRealtimeCore::update_racer_stats_from_state(
+            &make_state(0, 0, 3129, STATE_NORMAL, FLOAT_GROUNDED),
+            ControllerButtons::RIGHT | ControllerButtons::A,
+            &mut stats,
+            &mut prev_a,
+            &mut was_dying,
+            &mut counted_clear,
+        );
+        assert_eq!(stats.total_progress_px(), 3129);
+        assert_eq!(stats.jumps, 1);
+
+        // Touch flagpole: clears increments to 1 WITHOUT double-counting 1-1!
+        SmbRaceRealtimeCore::update_racer_stats_from_state(
+            &make_state(0, 0, 3157, STATE_FLAGPOLE, FLOAT_FLAGPOLE),
+            ControllerButtons::NONE,
+            &mut stats,
+            &mut prev_a,
+            &mut was_dying,
+            &mut counted_clear,
+        );
+        assert_eq!(stats.levels_cleared, 1);
+        assert_eq!(stats.total_progress_px(), 3157);
+        assert_eq!(stats.px_per_jump(), 3157);
+
+        // Enter 1-2 at X=40: 1-1 distance (3157) banks exactly once -> total = 3197 (> 3157!).
+        SmbRaceRealtimeCore::update_racer_stats_from_state(
+            &make_state(0, 2, 40, STATE_NORMAL, FLOAT_GROUNDED),
+            ControllerButtons::RIGHT,
+            &mut stats,
+            &mut prev_a,
+            &mut was_dying,
+            &mut counted_clear,
+        );
+        assert_eq!(stats.total_progress_px(), 3157 + 40);
+        assert_eq!(stats.px_per_jump(), 3157 + 40);
+
+        // Death in 1-2 counts once and preserves banked 1-1 distance.
+        SmbRaceRealtimeCore::update_racer_stats_from_state(
+            &make_state(0, 2, 500, STATE_NORMAL, FLOAT_GROUNDED),
+            ControllerButtons::RIGHT | ControllerButtons::A,
+            &mut stats,
+            &mut prev_a,
+            &mut was_dying,
+            &mut counted_clear,
+        );
+        SmbRaceRealtimeCore::update_racer_stats_from_state(
+            &make_state(0, 2, 500, STATE_DYING, FLOAT_GROUNDED),
+            ControllerButtons::NONE,
+            &mut stats,
+            &mut prev_a,
+            &mut was_dying,
+            &mut counted_clear,
+        );
+        assert_eq!(stats.deaths, 1);
+        assert_eq!(stats.completed_distance_px, 3157);
+
+        // Castle completion (direct transition from 1-4 -> 2-1 without flagpole state).
+        SmbRaceRealtimeCore::update_racer_stats_from_state(
+            &make_state(0, 2, 2300, STATE_NORMAL, FLOAT_GROUNDED),
+            ControllerButtons::RIGHT,
+            &mut stats,
+            &mut prev_a,
+            &mut was_dying,
+            &mut counted_clear,
+        );
+        SmbRaceRealtimeCore::update_racer_stats_from_state(
+            &make_state(1, 0, 40, STATE_NORMAL, FLOAT_GROUNDED),
+            ControllerButtons::RIGHT,
+            &mut stats,
+            &mut prev_a,
+            &mut was_dying,
+            &mut counted_clear,
+        );
+        assert_eq!(stats.levels_cleared, 2);
+        assert_eq!(stats.total_progress_px(), 3157 + 2300 + 40);
+    }
+
+    #[test]
+    fn cadence_and_race_reject_unverified_synthetic_smb_rom_while_human_accepts_it() {
+        let mut ines = vec![0_u8; 16 + 32 * 1024 + 8 * 1024];
+        ines[0..4].copy_from_slice(b"NES\x1a");
+        ines[4] = 2; // 32 KiB PRG (matches NROM-256)
+        ines[5] = 1; // 8 KiB CHR
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("smb.nes");
+        std::fs::write(&path, &ines).unwrap();
+        let asset = ScenarioAsset::NesRom(crate::nes_roms::load_path(&path).unwrap());
+
+        // Human mode must still load any valid NROM cartridge cleanly.
+        let mut settings = Settings::default();
+        let human = create(
+            0,
+            &settings,
+            Viewport::new(1280.0, 720.0),
+            ScenarioStartMode::Normal,
+            &asset,
+        );
+        assert!(human.is_ok(), "Human mode must accept ordinary ROMs");
+        human.unwrap().shutdown_realtime();
+
+        // Cadence and Race must refuse unverified cartridges cleanly.
+        for mode in [
+            NesSmbPlayerMode::Cadence,
+            NesSmbPlayerMode::RaceCadenceVsNeural,
+        ] {
+            settings.nes.smb_player_mode = mode;
+            let err = match create(
+                0,
+                &settings,
+                Viewport::new(1280.0, 720.0),
+                ScenarioStartMode::Normal,
+                &asset,
+            ) {
+                Ok(_) => panic!("{mode:?} must reject unverified synthetic ROM"),
+                Err(error) => error,
+            };
+            assert!(matches!(
+                err,
+                ScenarioCreateError::UnsupportedCartridge { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn standalone_neural_mode_reports_actionable_error_when_no_smb_brain_exists() {
+        let Some(rom) = find_local_smb_rom() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("smb.nes");
+        std::fs::write(&path, &rom).unwrap();
+        let asset = ScenarioAsset::NesRom(crate::nes_roms::load_path(&path).unwrap());
+
+        let _guard = crate::creature_brain_host::AmbientBrainEnvGuard::disable_for_film();
+        let mut settings = Settings::default();
+        settings.nes.smb_player_mode = NesSmbPlayerMode::Neural;
+        settings.creature_brains.nes_brain = Some("nonexistent-smb-brain-slug".into());
+        // If no local SMB brains exist in the library, Neural returns an actionable error.
+        if crate::creature_brain_host::resolve_smb_neural_driver(
+            settings.creature_brains.nes_brain.as_deref(),
+        )
+        .is_none()
+        {
+            let err = match create(
+                0,
+                &settings,
+                Viewport::new(1280.0, 720.0),
+                ScenarioStartMode::Normal,
+                &asset,
+            ) {
+                Ok(_) => panic!("Neural mode with no available brain must return an error"),
+                Err(error) => error,
+            };
+            assert!(matches!(
+                err,
+                ScenarioCreateError::RuntimeInitialization { .. }
+            ));
+        }
     }
 }

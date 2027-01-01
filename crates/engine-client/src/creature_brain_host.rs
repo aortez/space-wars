@@ -258,6 +258,11 @@ impl AmbientBrainEnvGuard {
         let prev = IGNORE_AMBIENT_BRAIN_ENV.with(|flag| flag.replace(true));
         Self(prev)
     }
+
+    pub(crate) fn disable_for_linked_nes() -> Self {
+        let prev = IGNORE_AMBIENT_BRAIN_ENV.with(|flag| flag.replace(true));
+        Self(prev)
+    }
 }
 
 impl Drop for AmbientBrainEnvGuard {
@@ -476,6 +481,15 @@ pub(crate) fn env_nes_smb_mode_override() -> Option<engine_common::NesSmbPlayerM
 /// `NesSmb` / `NesSmbGym` brain from the local creature brain library.
 pub(crate) fn resolve_smb_neural_driver(settings_spec: Option<&str>) -> Option<LiveCreatureDriver> {
     let env_val = ambient_brain_env(ENV_NES_BRAIN);
+    let lib_dir = library_dir();
+    resolve_smb_neural_driver_with_dir(lib_dir.as_deref(), settings_spec, env_val.as_deref())
+}
+
+pub(crate) fn resolve_smb_neural_driver_with_dir(
+    lib_dir: Option<&Path>,
+    settings_spec: Option<&str>,
+    env_override: Option<&str>,
+) -> Option<LiveCreatureDriver> {
     let ignore_mode = |s: &str| {
         matches!(
             s.trim().to_ascii_lowercase().as_str(),
@@ -490,19 +504,27 @@ pub(crate) fn resolve_smb_neural_driver(settings_spec: Option<&str>) -> Option<L
                 | "scripted"
         )
     };
-    let explicit = env_val
-        .as_deref()
+    let explicit = env_override
         .filter(|s| !ignore_mode(s))
         .or_else(|| settings_spec.filter(|s| !ignore_mode(s)));
     if let Some(spec) = explicit {
-        if let Some(driver) = resolve_live_driver(Some(spec), ENV_NES_BRAIN, BodyProfile::nes_smb())
-        {
-            return Some(driver);
+        // Resolve the filtered specifier directly without rereading the env var
+        // so `SPACEWARS_NES_BRAIN=race` never discards a pinned `settings_spec`.
+        match resolve_explicit_driver_with_dir(lib_dir, spec, None, BodyProfile::nes_smb()) {
+            Ok(Some(driver)) => return Some(driver),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    spec,
+                    %error,
+                    "failed to load configured SMB1 neural brain; checking local library"
+                );
+            }
         }
     }
 
-    if let Some(dir) = library_dir() {
-        let mut entries: Vec<CreatureBrainEntry> = creature_brains::list(&dir)
+    if let Some(dir) = lib_dir {
+        let mut entries: Vec<CreatureBrainEntry> = creature_brains::list(dir)
             .entries
             .into_iter()
             .filter(|entry| {
@@ -946,5 +968,44 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn smb_neural_resolver_preserves_pinned_brain_under_race_env_override() {
+        let dir = tempfile::tempdir().unwrap();
+        for (slug, generation, seed, task) in [
+            ("smb-pinned", 50, 11, CreatureTask::NesSmb),
+            ("smb-latest", 250, 22, CreatureTask::NesSmbGym),
+        ] {
+            let entry = CreatureBrainEntry::new(
+                slug,
+                CreatureBrainOrigin {
+                    name: slug.into(),
+                    task,
+                    source_run_id: None,
+                    generation: Some(generation),
+                    recipe: None,
+                    notes: None,
+                },
+                C3Genome::random_for_binding(
+                    seed,
+                    0,
+                    engine_common::brain_controls::BrainBinding::creature(),
+                ),
+            )
+            .unwrap();
+            creature_brains::save(dir.path(), &entry, false).unwrap();
+        }
+
+        // Without settings override, auto-select picks the highest-generation SMB brain.
+        let auto = resolve_smb_neural_driver_with_dir(Some(dir.path()), None, Some("race"))
+            .expect("auto-select highest-gen SMB brain");
+        assert_eq!(auto.slug(), "smb-latest");
+
+        // Under `SPACEWARS_NES_BRAIN=race`, a pinned settings brain must NOT be discarded!
+        let pinned =
+            resolve_smb_neural_driver_with_dir(Some(dir.path()), Some("smb-pinned"), Some("race"))
+                .expect("pinned SMB brain preserved under race env override");
+        assert_eq!(pinned.slug(), "smb-pinned");
     }
 }

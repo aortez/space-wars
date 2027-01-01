@@ -1679,7 +1679,7 @@ pub fn search_with_watch<G: Ground + Clone>(
     spec: &Spec,
     watch: &mut SearchWatch,
 ) -> Route {
-    search_inner(seed, spec, Some(watch), None)
+    search_inner(seed, spec, Some(watch), None, None).expect("uncanceled search returns route")
 }
 
 pub fn search_with_visuals<G: Ground + Clone>(
@@ -1689,11 +1689,34 @@ pub fn search_with_visuals<G: Ground + Clone>(
 ) -> Route {
     visuals.alternative_tapes.clear();
     visuals.harm_points.clear();
-    search_inner(seed, spec, None, Some(visuals))
+    search_inner(seed, spec, None, Some(visuals), None).expect("uncanceled search returns route")
+}
+
+/// Like [`search_with_visuals`], but polls `should_cancel` at each search depth
+/// boundary so shutdown or superseded planning epochs abort promptly without
+/// altering expansion order when uncanceled.
+pub fn search_with_visuals_cancelable<G: Ground + Clone>(
+    seed: &Sketch<G>,
+    spec: &Spec,
+    visuals: &mut SearchVisuals,
+    should_cancel: impl Fn() -> bool,
+) -> Option<Route> {
+    visuals.alternative_tapes.clear();
+    visuals.harm_points.clear();
+    search_inner(seed, spec, None, Some(visuals), Some(&should_cancel))
+}
+
+/// Like [`search`], with cooperative depth-boundary cancellation.
+pub fn search_cancelable<G: Ground + Clone>(
+    seed: &Sketch<G>,
+    spec: &Spec,
+    should_cancel: impl Fn() -> bool,
+) -> Option<Route> {
+    search_inner(seed, spec, None, None, Some(&should_cancel))
 }
 
 pub fn search<G: Ground + Clone>(seed: &Sketch<G>, spec: &Spec) -> Route {
-    search_inner(seed, spec, None, None)
+    search_inner(seed, spec, None, None, None).expect("uncanceled search returns route")
 }
 
 fn collect_alternative_tapes<G: Ground>(
@@ -1759,7 +1782,8 @@ fn search_inner<G: Ground + Clone>(
     spec: &Spec,
     mut watch: Option<&mut SearchWatch>,
     mut visuals: Option<&mut SearchVisuals>,
-) -> Route {
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Option<Route> {
     let law = spec.fall_law;
     let navigation = spec
         .goal_y
@@ -1807,6 +1831,9 @@ fn search_inner<G: Ground + Clone>(
         .map(|v| HashSet::with_capacity(v.max_harm_points));
 
     'frames: for frame in 0..spec.horizon {
+        if cancel.is_some_and(|check| check()) {
+            return None;
+        }
         let watched_prefix = watch
             .as_ref()
             .and_then(|w| w.tape.get(..=frame as usize))
@@ -2239,7 +2266,7 @@ fn search_inner<G: Ground + Clone>(
             &tape,
         )
     });
-    Route {
+    Some(Route {
         spec: *spec,
         found: route_found,
         plan_end_shadow,
@@ -2263,7 +2290,7 @@ fn search_inner<G: Ground + Clone>(
         dropped_float,
         dropped_below,
         declined_unconfirmed_stand: declined_stand,
-    }
+    })
 }
 
 #[cfg(test)]

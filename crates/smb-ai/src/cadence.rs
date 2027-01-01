@@ -7,6 +7,7 @@
 //! re-seeds directly from a [`RollbackSlot`] when Cadence resumes.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -45,13 +46,13 @@ pub struct CadenceConfig {
     pub cadence_frames: usize,
     /// Search horizon in sketch frames (default: 240, 4.0 s).
     pub horizon: u64,
-    /// Nominal beam width when the lookahead buffer is healthy (default: 192).
+    /// Nominal beam width when the lookahead buffer is healthy (default: 384).
     pub beam: usize,
     /// Reduced beam width used automatically if the lookahead buffer runs low.
     pub low_buffer_beam: usize,
     /// Target lookahead frames to keep pre-computed ahead of visible play (default: 120, 2.0 s).
     pub target_buffer_frames: usize,
-    /// Neutral frames used to prime deterministic mid-level hand-offs (default: 6, 100 ms).
+    /// Neutral frames used to prime deterministic mid-level hand-offs (default: 8, ~133 ms).
     pub prime_neutral_frames: u32,
     /// Automatically press Start on the SMB1 title screen when idle.
     pub auto_start_title: bool,
@@ -61,6 +62,9 @@ pub struct CadenceConfig {
     pub max_alternatives: usize,
     /// Maximum number of deduplicated lethal contact markers to retain per plan.
     pub max_harm_points: usize,
+    /// Optional artificial planning delay used only in tests to verify overload convergence.
+    #[cfg(test)]
+    pub test_plan_delay_ms: u64,
 }
 
 impl Default for CadenceConfig {
@@ -76,6 +80,8 @@ impl Default for CadenceConfig {
             capture_visuals: true,
             max_alternatives: 5,
             max_harm_points: 48,
+            #[cfg(test)]
+            test_plan_delay_ms: 0,
         }
     }
 }
@@ -175,22 +181,49 @@ struct SharedState {
     paused_by_human: bool,
     shutdown: bool,
     planner_busy: bool,
-    planner_next_frame_id: Option<u64>,
+    visible_consumed_frame_id: Option<u64>,
+    stale_overrun: bool,
+    overload_level: u32,
+    healthy_plans_streak: u32,
+    observed_plan_frames: u32,
     pending_sync: Option<SyncRequest>,
     queue: VecDeque<PlannedFrame>,
     last_plan_ms: f32,
     last_expanded: u64,
     last_beam: usize,
     plans_computed: u64,
+    worker_error: Option<String>,
+}
+
+/// Lock-free cancellation signals polled at every search depth boundary so
+/// Drop, human takeover, and explicit resyncs abort an active search in <5 ms.
+struct CancelSignals {
+    active_epoch: AtomicU64,
+    shutdown: AtomicBool,
+}
+
+impl CancelSignals {
+    fn new() -> Self {
+        Self {
+            active_epoch: AtomicU64::new(0),
+            shutdown: AtomicBool::new(false),
+        }
+    }
+
+    fn is_canceled(&self, epoch: u64) -> bool {
+        self.shutdown.load(Ordering::Relaxed) || self.active_epoch.load(Ordering::Relaxed) != epoch
+    }
 }
 
 /// Real-time asynchronous Cadence player with deterministic lookahead buffering.
 pub struct CadenceDriver {
     config: CadenceConfig,
     shared: Arc<(Mutex<SharedState>, Condvar)>,
+    cancel: Arc<CancelSignals>,
     worker: Option<JoinHandle<()>>,
     synced_epoch: Option<u64>,
     priming_until_frame_id: Option<u64>,
+    last_visible_frame_id: Option<u64>,
     current_prime_frames: u32,
     status: CadenceStatus,
     active_visual: Option<Arc<CadencePlanVisual>>,
@@ -205,38 +238,47 @@ pub struct CadenceDriver {
 
 impl CadenceDriver {
     /// Spawns a new background Cadence planner bound to `cartridge`.
-    pub fn new(cartridge: CartridgeImage, config: CadenceConfig) -> Self {
+    pub fn try_new(cartridge: CartridgeImage, config: CadenceConfig) -> Result<Self, String> {
         let shared = Arc::new((
             Mutex::new(SharedState {
                 epoch: 0,
                 paused_by_human: false,
                 shutdown: false,
                 planner_busy: false,
-                planner_next_frame_id: None,
+                visible_consumed_frame_id: None,
+                stale_overrun: false,
+                overload_level: 0,
+                healthy_plans_streak: 0,
+                observed_plan_frames: config.prime_neutral_frames,
                 pending_sync: None,
                 queue: VecDeque::with_capacity(config.target_buffer_frames.saturating_add(64)),
                 last_plan_ms: 0.0,
                 last_expanded: 0,
                 last_beam: config.beam,
                 plans_computed: 0,
+                worker_error: None,
             }),
             Condvar::new(),
         ));
+        let cancel = Arc::new(CancelSignals::new());
         let worker_shared = Arc::clone(&shared);
+        let worker_cancel = Arc::clone(&cancel);
         let worker_config = config.clone();
         let worker = thread::Builder::new()
             .name("smb-cadence-planner".to_string())
-            .spawn(move || planner_thread(cartridge, worker_config, worker_shared))
-            .ok();
+            .spawn(move || planner_thread(cartridge, worker_config, worker_shared, worker_cancel))
+            .map_err(|error| format!("could not spawn Cadence planner thread: {error}"))?;
 
         let target = config.target_buffer_frames;
         let prime = config.prime_neutral_frames;
-        Self {
+        Ok(Self {
             config,
             shared,
-            worker,
+            cancel,
+            worker: Some(worker),
             synced_epoch: None,
             priming_until_frame_id: None,
+            last_visible_frame_id: None,
             current_prime_frames: prime,
             status: CadenceStatus::Idle,
             active_visual: None,
@@ -250,7 +292,19 @@ impl CadenceDriver {
                 target_buffer_frames: target,
                 ..CadenceOverlaySnapshot::default()
             },
-        }
+        })
+    }
+
+    /// Convenience constructor for tests and callers that expect thread spawn to succeed.
+    pub fn new(cartridge: CartridgeImage, config: CadenceConfig) -> Self {
+        Self::try_new(cartridge, config).expect("spawn Cadence planner thread")
+    }
+
+    /// Returns any terminal error observed on the background planner thread.
+    pub fn take_error(&self) -> Option<String> {
+        let (lock, _) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.worker_error.take()
     }
 
     /// Returns whether Cadence currently owns P1 control (i.e. has not yielded to human).
@@ -258,15 +312,19 @@ impl CadenceDriver {
         self.status != CadenceStatus::HumanTakeover
     }
 
-    /// Immediately yields control to human input, discarding queued lookahead frames
-    /// and putting the background planner thread to sleep.
+    /// Immediately yields control to human input, canceling any active search,
+    /// discarding queued lookahead frames, and putting the planner thread to sleep.
     pub fn yield_to_human(&mut self) {
         let (lock, cvar) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.epoch = state.epoch.wrapping_add(1);
+        self.cancel
+            .active_epoch
+            .store(state.epoch, Ordering::Relaxed);
         state.paused_by_human = true;
         state.planner_busy = false;
-        state.planner_next_frame_id = None;
+        state.visible_consumed_frame_id = None;
+        state.stale_overrun = false;
         state.pending_sync = None;
         state.queue.clear();
         cvar.notify_all();
@@ -274,6 +332,7 @@ impl CadenceDriver {
 
         self.synced_epoch = None;
         self.priming_until_frame_id = None;
+        self.last_visible_frame_id = None;
         self.active_visual = None;
         self.last_buttons = ControllerButtons::NONE;
         self.status = CadenceStatus::HumanTakeover;
@@ -286,7 +345,7 @@ impl CadenceDriver {
     /// Resumes Cadence control from the live emulator's exact current state.
     pub fn resume_from(&mut self, machine: &NesMachine) {
         self.current_prime_frames = self.config.prime_neutral_frames;
-        self.request_sync(machine, false);
+        self.request_sync(machine, false, false);
     }
 
     /// Resets Cadence after an episode or round restart and begins planning from `machine`.
@@ -296,7 +355,8 @@ impl CadenceDriver {
         self.max_prediction_error_px = 0;
         self.last_prediction_error_px = 0;
         self.current_prime_frames = self.config.prime_neutral_frames;
-        self.request_sync(machine, false);
+        self.last_visible_frame_id = None;
+        self.request_sync(machine, false, false);
     }
 
     /// Non-blocking 60 FPS tick for live play. Never runs beam search on the caller thread.
@@ -319,23 +379,43 @@ impl CadenceDriver {
         self.overlay.clone()
     }
 
-    fn request_sync(&mut self, machine: &NesMachine, count_as_resync: bool) {
+    fn request_sync(
+        &mut self,
+        machine: &NesMachine,
+        count_as_resync: bool,
+        escalate_overload: bool,
+    ) {
         let st = read_state(machine);
         let frame_id = machine.ppu().frame_id();
+        let rollback = machine.rollback_slot();
+
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if escalate_overload {
+            state.overload_level = state.overload_level.saturating_add(1).min(4);
+            state.healthy_plans_streak = 0;
+            let measured = state.observed_plan_frames;
+            self.current_prime_frames = self
+                .current_prime_frames
+                .saturating_mul(2)
+                .max(measured)
+                .clamp(self.config.prime_neutral_frames.max(8), 90);
+        } else if !count_as_resync {
+            state.overload_level = 0;
+            state.healthy_plans_streak = 0;
+        }
         let prime_frames = if st.is_in_control() {
             self.current_prime_frames
         } else {
             0
         };
-        let rollback = machine.rollback_slot();
-
-        let (lock, cvar) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.epoch = state.epoch.wrapping_add(1);
         let epoch = state.epoch;
+        self.cancel.active_epoch.store(epoch, Ordering::Relaxed);
         state.paused_by_human = false;
         state.planner_busy = true;
-        state.planner_next_frame_id = Some(frame_id + u64::from(prime_frames));
+        state.visible_consumed_frame_id = None;
+        state.stale_overrun = false;
         state.queue.clear();
         state.pending_sync = Some(SyncRequest {
             epoch,
@@ -366,12 +446,21 @@ impl CadenceDriver {
         let camera_x = read_camera_x(machine);
 
         if self.status == CadenceStatus::HumanTakeover {
+            self.last_visible_frame_id = Some(frame_id);
             self.update_overlay(&st, camera_x, 0, 0.0, 0, self.config.beam, 0);
             return ControllerButtons::NONE;
         }
 
-        if self.synced_epoch.is_none() {
-            self.request_sync(machine, false);
+        // Detect an external backward discontinuity (e.g. rollback restore or
+        // savestate rewind) and invalidate any queued future inputs immediately.
+        let jumped_backward = self
+            .last_visible_frame_id
+            .is_some_and(|prev| frame_id < prev);
+        self.last_visible_frame_id = Some(frame_id);
+        if jumped_backward {
+            self.request_sync(machine, true, false);
+        } else if self.synced_epoch.is_none() {
+            self.request_sync(machine, false, false);
         }
 
         // During a mid-level deterministic prime window, emit neutral inputs until
@@ -390,6 +479,23 @@ impl CadenceDriver {
         let (lock, cvar) = &*self.shared;
         let deadline = (!wait_timeout.is_zero()).then(|| Instant::now() + wait_timeout);
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        if guard.stale_overrun {
+            let ms = guard.last_plan_ms;
+            let exp = guard.last_expanded;
+            let beam = guard.last_beam;
+            let plans = guard.plans_computed;
+            guard.stale_overrun = false;
+            drop(guard);
+
+            if st.is_in_control() {
+                self.underruns = self.underruns.saturating_add(1);
+            }
+            self.request_sync(machine, true, true);
+            self.last_buttons = ControllerButtons::NONE;
+            self.update_overlay(&st, camera_x, 0, ms, exp, beam, plans);
+            return ControllerButtons::NONE;
+        }
 
         loop {
             while let Some(front) = guard.queue.front() {
@@ -418,7 +524,7 @@ impl CadenceDriver {
                     && planned.expected_world_level == (st.world, st.level);
                 if !state_matches {
                     // External state drift (e.g. save-state load or manual poke): resync cleanly.
-                    self.request_sync(machine, true);
+                    self.request_sync(machine, true, false);
                     self.last_buttons = ControllerButtons::NONE;
                     self.update_overlay(&st, camera_x, 0, ms, exp, beam, plans);
                     return ControllerButtons::NONE;
@@ -448,7 +554,7 @@ impl CadenceDriver {
 
             if let Some(until) = deadline {
                 let now = Instant::now();
-                if now < until && !guard.shutdown {
+                if now < until && !guard.shutdown && guard.worker_error.is_none() {
                     let (new_guard, _) = cvar
                         .wait_timeout(guard, until.saturating_duration_since(now))
                         .unwrap_or_else(|e| e.into_inner());
@@ -459,17 +565,26 @@ impl CadenceDriver {
             break;
         }
 
-        // Queue empty or ahead of frame_id (underrun on a busy machine).
+        // Queue empty or ahead of frame_id (underrun on a slow or busy machine).
+        // Record that `frame_id` is now consumed with neutral input so if the worker
+        // finishes a delayed search for `<= frame_id`, it immediately recognizes the
+        // divergence, records its true latency, and requests an escalated resync.
+        guard.visible_consumed_frame_id = Some(
+            guard
+                .visible_consumed_frame_id
+                .map_or(frame_id, |prev| prev.max(frame_id)),
+        );
         let buf = guard.queue.len();
         let ms = guard.last_plan_ms;
         let exp = guard.last_expanded;
         let beam = guard.last_beam;
         let plans = guard.plans_computed;
+        let stale_overrun = guard.stale_overrun;
+        if stale_overrun {
+            guard.stale_overrun = false;
+        }
         let sync_pending = guard.pending_sync.is_some();
         let planner_busy = guard.planner_busy;
-        let planner_ahead_or_current = guard
-            .planner_next_frame_id
-            .is_some_and(|next_f| next_f >= frame_id);
         let queue_ahead = guard
             .queue
             .front()
@@ -479,14 +594,16 @@ impl CadenceDriver {
         if st.is_in_control() {
             self.underruns = self.underruns.saturating_add(1);
         }
-        // Only resync when no sync is pending and the planner is not already
-        // computing for `frame_id` or a future prime frame.
-        if !queue_ahead && !sync_pending && !(planner_busy && planner_ahead_or_current) {
-            if st.is_in_control() {
-                self.current_prime_frames =
-                    (self.current_prime_frames.saturating_mul(2)).clamp(8, 24);
-            }
-            self.request_sync(machine, true);
+        // Let any currently executing search finish so it records its true wall-clock
+        // latency instead of starving by repeatedly canceling mid-search. Once the
+        // planner flags a stale overrun or becomes idle without a matching frame,
+        // escalate overload reduction (narrower beam + wider prime window) so recovery
+        // converges even on a heavily contended host.
+        if stale_overrun || (!queue_ahead && !sync_pending && !planner_busy) {
+            self.request_sync(machine, true, stale_overrun || st.is_in_control());
+        } else if queue_ahead && self.priming_until_frame_id.is_none() && !planner_busy {
+            // Stale future queue left after an unexpected discontinuity.
+            self.request_sync(machine, true, false);
         }
         self.status = if st.is_in_control() {
             CadenceStatus::Priming
@@ -547,6 +664,7 @@ impl CadenceDriver {
 
 impl Drop for CadenceDriver {
     fn drop(&mut self) {
+        self.cancel.shutdown.store(true, Ordering::Relaxed);
         {
             let (lock, cvar) = &*self.shared;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -638,8 +756,14 @@ impl PlannerRuntime {
         self.stuck_fallback_frames = 0;
     }
 
-    fn restore_from(&mut self, rollback: &RollbackSlot, prime_neutral_frames: u32) {
-        let _ = self.machine.restore_rollback(rollback);
+    fn restore_from(
+        &mut self,
+        rollback: &RollbackSlot,
+        prime_neutral_frames: u32,
+    ) -> Result<(), String> {
+        self.machine
+            .restore_rollback(rollback)
+            .map_err(|error| format!("Cadence lookahead restore failed: {error}"))?;
         self.gate = TransitionGate::default();
         self.journey = Journey {
             forward_first: true,
@@ -653,12 +777,36 @@ impl PlannerRuntime {
         self.map_observed = true;
 
         for _ in 0..prime_neutral_frames {
-            let _ = self
-                .machine
-                .run_frame_headless(FrameInput::new(0, [ControllerButtons::NONE; 2]));
+            self.machine
+                .run_frame_headless(FrameInput::new(0, [ControllerButtons::NONE; 2]))
+                .map_err(|error| format!("Cadence lookahead prime step failed: {error}"))?;
             self.prev_run_mode = Some(self.machine.bus().peek(objects::RUN_MODE));
             let _ = self.map.observe(&self.machine);
         }
+        Ok(())
+    }
+}
+
+fn select_search_budget(
+    config: &CadenceConfig,
+    buffer_len: usize,
+    overload_level: u32,
+) -> (usize, u64) {
+    let (base_beam, base_horizon) = match overload_level {
+        0 => (config.beam, config.horizon),
+        1 => (config.beam.min(96), config.horizon.min(150)),
+        2 => (config.beam.min(48), config.horizon.min(120)),
+        _ => (config.beam.min(24), config.horizon.min(90)),
+    };
+    if buffer_len < 20 {
+        (base_beam.min(config.low_buffer_beam), base_horizon.min(180))
+    } else if buffer_len < 45 {
+        (
+            base_beam.min((config.beam / 2).max(config.low_buffer_beam)),
+            base_horizon,
+        )
+    } else {
+        (base_beam, base_horizon)
     }
 }
 
@@ -666,6 +814,7 @@ fn planner_thread(
     cartridge: CartridgeImage,
     config: CadenceConfig,
     shared: Arc<(Mutex<SharedState>, Condvar)>,
+    cancel: Arc<CancelSignals>,
 ) {
     let mut rt = PlannerRuntime::new(cartridge);
     let mut active_epoch: Option<u64> = None;
@@ -673,10 +822,10 @@ fn planner_thread(
 
     loop {
         // 1. Wait for sync or buffer room.
-        let (epoch, buffer_len) = {
+        let (epoch, buffer_len, overload_level) = {
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if guard.shutdown {
+                if guard.shutdown || guard.worker_error.is_some() {
                     return;
                 }
                 if let Some(req) = guard.pending_sync.take() {
@@ -684,32 +833,39 @@ fn planner_thread(
                     guard.planner_busy = true;
                     drop(guard);
 
-                    rt.restore_from(&req.rollback, req.prime_neutral_frames);
-                    active_epoch = Some(req_epoch);
+                    let restore_res = rt.restore_from(&req.rollback, req.prime_neutral_frames);
 
                     guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     guard.planner_busy = false;
-                    if guard.epoch == req_epoch {
-                        guard.planner_next_frame_id = Some(rt.machine.ppu().frame_id());
+                    match restore_res {
+                        Ok(()) => {
+                            active_epoch = Some(req_epoch);
+                        }
+                        Err(error) => {
+                            guard.worker_error = Some(error);
+                            cvar.notify_all();
+                            return;
+                        }
                     }
                     cvar.notify_all();
                     continue;
                 }
                 let need_work = !guard.paused_by_human
+                    && !guard.stale_overrun
                     && active_epoch == Some(guard.epoch)
                     && guard.queue.len() < config.target_buffer_frames;
                 if need_work {
                     guard.planner_busy = true;
-                    guard.planner_next_frame_id = Some(rt.machine.ppu().frame_id());
-                    break (guard.epoch, guard.queue.len());
+                    break (guard.epoch, guard.queue.len(), guard.overload_level);
                 }
                 guard.planner_busy = false;
                 guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
         };
 
-        // 2. Compute and step one lookahead frame (potentially running one beam search).
-        let (planned, plan_metrics) = step_lookahead_frame(&mut rt, &config, buffer_len);
+        // 2. Compute and step one lookahead frame (cooperatively cancelable at beam depths).
+        let step_result =
+            step_lookahead_frame(&mut rt, &config, buffer_len, overload_level, epoch, &cancel);
 
         // 3. Publish frame if epoch is still current.
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -717,25 +873,75 @@ fn planner_thread(
         if guard.shutdown {
             return;
         }
-        if guard.epoch == epoch && !guard.paused_by_human && guard.pending_sync.is_none() {
-            if let Some((plan_ms, expanded, beam)) = plan_metrics {
-                guard.last_plan_ms = plan_ms;
-                guard.last_expanded = expanded;
-                guard.last_beam = beam;
-                guard.plans_computed = guard.plans_computed.saturating_add(1);
+        match step_result {
+            Err(error) => {
+                guard.worker_error = Some(error);
+                cvar.notify_all();
+                return;
             }
-            guard.queue.push_back(planned);
-            guard.planner_next_frame_id = Some(rt.machine.ppu().frame_id());
-            cvar.notify_all();
+            Ok(None) => {
+                // Search was cooperatively canceled by shutdown or a newer epoch.
+                cvar.notify_all();
+            }
+            Ok(Some((planned, plan_metrics))) => {
+                if guard.epoch == epoch && !guard.paused_by_human && guard.pending_sync.is_none() {
+                    if let Some((plan_ms, expanded, beam)) = plan_metrics {
+                        guard.last_plan_ms = plan_ms;
+                        guard.last_expanded = expanded;
+                        guard.last_beam = beam;
+                        let measured_frames = ((plan_ms / 16.67).ceil() as u32).saturating_add(4);
+                        guard.observed_plan_frames = measured_frames.clamp(8, 90);
+                    }
+                    let consumer_missed_frame = guard
+                        .visible_consumed_frame_id
+                        .is_some_and(|consumed| planned.expected_frame_id <= consumed);
+                    if consumer_missed_frame
+                        && (planned.in_control
+                            || plan_metrics.is_some()
+                            || planned.buttons != ControllerButtons::NONE)
+                    {
+                        // Visible emulator already stepped past this frame with neutral input,
+                        // so continuing this lookahead trajectory would diverge. Park this epoch
+                        // immediately so the consumer escalates budget/prime on the next tick.
+                        guard.stale_overrun = true;
+                        guard.queue.clear();
+                        active_epoch = None;
+                        cvar.notify_all();
+                        continue;
+                    }
+                    if plan_metrics.is_some() {
+                        guard.plans_computed = guard.plans_computed.saturating_add(1);
+                        if guard.queue.len() >= 45 && guard.overload_level > 0 {
+                            guard.healthy_plans_streak =
+                                guard.healthy_plans_streak.saturating_add(1);
+                            if guard.healthy_plans_streak >= 2 {
+                                guard.overload_level = guard.overload_level.saturating_sub(1);
+                                guard.healthy_plans_streak = 0;
+                            }
+                        } else {
+                            guard.healthy_plans_streak = 0;
+                        }
+                    }
+                    if !consumer_missed_frame {
+                        guard.queue.push_back(planned);
+                    }
+                    cvar.notify_all();
+                }
+            }
         }
     }
 }
+
+type LookaheadStep = (PlannedFrame, Option<(f32, u64, usize)>);
 
 fn step_lookahead_frame(
     rt: &mut PlannerRuntime,
     config: &CadenceConfig,
     buffer_len: usize,
-) -> (PlannedFrame, Option<(f32, u64, usize)>) {
+    overload_level: u32,
+    epoch: u64,
+    cancel: &CancelSignals,
+) -> Result<Option<LookaheadStep>, String> {
     let frame_id = rt.machine.ppu().frame_id();
     let st = read_state(&rt.machine);
     let mut plan_metrics: Option<(f32, u64, usize)> = None;
@@ -759,11 +965,11 @@ fn step_lookahead_frame(
         } else {
             ControllerButtons::NONE
         };
-        let _ = rt
-            .machine
-            .run_frame_headless(FrameInput::new(0, [buttons, ControllerButtons::NONE]));
+        rt.machine
+            .run_frame_headless(FrameInput::new(0, [buttons, ControllerButtons::NONE]))
+            .map_err(|error| format!("Cadence lookahead step failed: {error}"))?;
         rt.prev_run_mode = Some(rt.machine.bus().peek(objects::RUN_MODE));
-        return (
+        return Ok(Some((
             PlannedFrame {
                 buttons,
                 expected_frame_id: frame_id,
@@ -775,7 +981,7 @@ fn step_lookahead_frame(
                 visual: None,
             },
             None,
-        );
+        )));
     }
 
     rt.title_idle_frames = 0;
@@ -796,11 +1002,13 @@ fn step_lookahead_frame(
                 rt.visual = None;
             }
             rt.prev_run_mode = Some(rt.machine.bus().peek(objects::RUN_MODE));
-            let _ = rt.machine.run_frame_headless(FrameInput::new(
-                0,
-                [ControllerButtons::NONE, ControllerButtons::NONE],
-            ));
-            return (
+            rt.machine
+                .run_frame_headless(FrameInput::new(
+                    0,
+                    [ControllerButtons::NONE, ControllerButtons::NONE],
+                ))
+                .map_err(|error| format!("Cadence transition step failed: {error}"))?;
+            return Ok(Some((
                 PlannedFrame {
                     buttons: ControllerButtons::NONE,
                     expected_frame_id: frame_id,
@@ -812,7 +1020,7 @@ fn step_lookahead_frame(
                     visual: None,
                 },
                 None,
-            );
+            )));
         }
         TransitionDecision::Resume { new_area } => {
             let pipe_travel = rt.journey.pending.is_some();
@@ -935,23 +1143,7 @@ fn step_lookahead_frame(
 
         let front_px = rt.map.front_px();
         let goal_x = u16::try_from(front_px).unwrap_or(u16::MAX);
-
-        // Adaptive beam scaling protects real-time 60 FPS playback under CPU load.
-        let (beam_used, horizon_used) = if buffer_len < 20 {
-            (
-                config.low_buffer_beam.min(config.beam),
-                config.horizon.min(180),
-            )
-        } else if buffer_len < 45 {
-            (
-                (config.beam / 2)
-                    .max(config.low_buffer_beam)
-                    .min(config.beam),
-                config.horizon,
-            )
-        } else {
-            (config.beam, config.horizon)
-        };
+        let (beam_used, horizon_used) = select_search_budget(config, buffer_len, overload_level);
 
         let mut spec = plan::Spec {
             horizon: horizon_used,
@@ -1019,15 +1211,31 @@ fn step_lookahead_frame(
         }
 
         let start_clock = Instant::now();
+        #[cfg(test)]
+        if config.test_plan_delay_ms > 0 {
+            // Sleep in small increments so cooperative cancellation stays responsive in tests.
+            let target_delay = Duration::from_millis(config.test_plan_delay_ms);
+            while start_clock.elapsed() < target_delay {
+                if cancel.is_canceled(epoch) {
+                    return Ok(None);
+                }
+                thread::sleep(Duration::from_millis(4));
+            }
+        }
         let mut visuals = SearchVisuals {
             max_alternatives: config.max_alternatives,
             max_harm_points: config.max_harm_points,
             ..SearchVisuals::default()
         };
-        let route = if config.capture_visuals {
-            plan::search_with_visuals(&seed, &spec, &mut visuals)
+        let route_opt = if config.capture_visuals {
+            plan::search_with_visuals_cancelable(&seed, &spec, &mut visuals, || {
+                cancel.is_canceled(epoch)
+            })
         } else {
-            plan::search(&seed, &spec)
+            plan::search_cancelable(&seed, &spec, || cancel.is_canceled(epoch))
+        };
+        let Some(route) = route_opt else {
+            return Ok(None);
         };
         let plan_ms = start_clock.elapsed().as_secs_f32() * 1000.0;
         plan_metrics = Some((plan_ms, route.expanded, beam_used));
@@ -1086,9 +1294,9 @@ fn step_lookahead_frame(
         .unwrap_or(ControllerButtons::NONE);
 
     // Step lookahead machine and track predicted position from shadow sketch.
-    let _ = rt
-        .machine
-        .run_frame_headless(FrameInput::new(0, [buttons, ControllerButtons::NONE]));
+    rt.machine
+        .run_frame_headless(FrameInput::new(0, [buttons, ControllerButtons::NONE]))
+        .map_err(|error| format!("Cadence lookahead gameplay step failed: {error}"))?;
     rt.prev_run_mode = Some(rt.machine.bus().peek(objects::RUN_MODE));
 
     // Track pipe journey rewinds and vertical pipe entries.
@@ -1122,7 +1330,7 @@ fn step_lookahead_frame(
     let _ = rt.map.observe(&rt.machine);
     rt.played += 1;
 
-    (
+    Ok(Some((
         PlannedFrame {
             buttons,
             expected_frame_id: frame_id,
@@ -1134,7 +1342,7 @@ fn step_lookahead_frame(
             visual: rt.visual.clone(),
         },
         plan_metrics,
-    )
+    )))
 }
 
 fn build_seed(
@@ -1318,7 +1526,7 @@ fn bowser_slots(machine: &NesMachine) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::{Spec, search, search_with_visuals};
+    use crate::plan::{Spec, search, search_with_visuals, search_with_visuals_cancelable};
     use crate::sketch::{Ground, Support};
 
     #[derive(Clone)]
@@ -1334,7 +1542,7 @@ mod tests {
     }
 
     #[test]
-    fn search_with_visuals_matches_search_identically_and_collects_alternatives() {
+    fn search_with_visuals_matches_search_identically_and_supports_cancellation() {
         let mut seed = Sketch::new(FlatPitGround);
         seed.x = 64;
         seed.y = 176;
@@ -1355,6 +1563,12 @@ mod tests {
         assert!(
             !visuals.alternative_tapes.is_empty(),
             "should capture runner-up candidate tapes for trajectory overlay"
+        );
+
+        let mut cancel_vis = SearchVisuals::default();
+        assert!(
+            search_with_visuals_cancelable(&seed, &spec, &mut cancel_vis, || true).is_none(),
+            "immediate cancellation must abort cleanly without returning a route"
         );
     }
 
@@ -1478,5 +1692,226 @@ mod tests {
             "CadenceDriver should continue seamlessly into 1-2 and clear it (max_x_1_2={max_x_1_2})"
         );
         assert_eq!(ov.underruns, 0, "blocking test should have zero underruns");
+        assert!(driver.take_error().is_none());
+    }
+
+    #[test]
+    fn cadence_driver_recovers_after_backward_rollback_and_drops_promptly() {
+        let Some(rom) = find_local_smb_rom() else {
+            return;
+        };
+        let cart = CartridgeImage::parse(&rom).expect("parse SMB1 ROM");
+        let mut machine = NesMachine::power_on(
+            cart.clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+        let mut driver = CadenceDriver::new(cart, CadenceConfig::default());
+
+        let mut early_slot = None;
+        for _ in 0..380 {
+            let st = read_state(&machine);
+            if early_slot.is_none() && st.is_in_control() && st.absolute_x >= 80 {
+                early_slot = Some(machine.rollback_slot());
+            }
+            let btn = driver.next_buttons_blocking(&machine, Duration::from_secs(5));
+            machine
+                .run_frame_headless(FrameInput::new(0, [btn, ControllerButtons::NONE]))
+                .unwrap();
+        }
+        let slot = early_slot.expect("captured early rollback slot");
+        // Wait briefly for the background planner to populate the future lookahead queue
+        // so the test exercises a backward rewind against a populated future buffer.
+        let wait_start = Instant::now();
+        while driver.read_stats().0 < 30 && wait_start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            driver.read_stats().0 >= 30,
+            "queue should be populated before rollback"
+        );
+
+        // Rewind the visible machine backward while a full future queue is buffered.
+        machine.restore_rollback(&slot).unwrap();
+        let before_resyncs = driver.overlay_snapshot().resyncs;
+        let mut non_neutral_after_rewind = 0usize;
+        for _ in 0..90 {
+            let btn = driver.next_buttons_blocking(&machine, Duration::from_secs(5));
+            if btn != ControllerButtons::NONE {
+                non_neutral_after_rewind += 1;
+            }
+            machine
+                .run_frame_headless(FrameInput::new(0, [btn, ControllerButtons::NONE]))
+                .unwrap();
+        }
+        assert!(
+            driver.overlay_snapshot().resyncs > before_resyncs,
+            "backward frame discontinuity must trigger a resync"
+        );
+        assert!(
+            non_neutral_after_rewind >= 40,
+            "driver must resume active play promptly after rollback (got {non_neutral_after_rewind} active frames)"
+        );
+
+        // Cooperative cancellation must let Drop return quickly without waiting for a full search.
+        let drop_start = Instant::now();
+        drop(driver);
+        assert!(
+            drop_start.elapsed() < Duration::from_millis(150),
+            "Drop should cancel active search promptly (took {:?})",
+            drop_start.elapsed()
+        );
+    }
+
+    #[test]
+    fn cadence_driver_converges_under_artificially_delayed_planner() {
+        let Some(rom) = find_local_smb_rom() else {
+            return;
+        };
+        let cart = CartridgeImage::parse(&rom).expect("parse SMB1 ROM");
+        let mut machine = NesMachine::power_on(
+            cart.clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+        // Boot straight to 1-1 active gameplay before handing off to the delayed driver.
+        for frame in 0..240u64 {
+            let st = read_state(&machine);
+            if st.is_in_control() {
+                break;
+            }
+            let btn = if !st.is_playing() && frame >= 36 && frame % 30 == 0 {
+                ControllerButtons::START
+            } else {
+                ControllerButtons::NONE
+            };
+            machine
+                .run_frame_headless(FrameInput::new(0, [btn, ControllerButtons::NONE]))
+                .unwrap();
+        }
+        assert!(read_state(&machine).is_in_control());
+
+        // Inject a 220 ms delay per plan (> initial 8-frame / 133 ms prime window)
+        // while advancing continuously at real 60 Hz non-blocking cadence!
+        let mut driver = CadenceDriver::new(
+            cart,
+            CadenceConfig {
+                test_plan_delay_ms: 220,
+                ..CadenceConfig::default()
+            },
+        );
+        let start_x = read_state(&machine).absolute_x;
+        let mut non_neutral = 0usize;
+        for _ in 0..240 {
+            let btn = driver.next_buttons(&machine);
+            if btn != ControllerButtons::NONE {
+                non_neutral += 1;
+            }
+            machine
+                .run_frame_headless(FrameInput::new(0, [btn, ControllerButtons::NONE]))
+                .unwrap();
+            thread::sleep(Duration::from_millis(16));
+        }
+        let end_x = read_state(&machine).absolute_x;
+        let ov = driver.overlay_snapshot();
+        assert!(
+            ov.plans_computed >= 1 && non_neutral >= 30 && end_x > start_x + 80,
+            "delayed planner must adapt prime/budget and converge instead of livelocking \
+             (plans={}, non_neutral={non_neutral}, x={start_x}->{end_x})",
+            ov.plans_computed
+        );
+    }
+
+    #[test]
+    fn search_with_visuals_matches_search_identically_on_real_smb_seeds() {
+        let Some(rom) = find_local_smb_rom() else {
+            return;
+        };
+        let cart = CartridgeImage::parse(&rom).expect("parse SMB1 ROM");
+        let mut machine = NesMachine::power_on(
+            cart,
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+        let mut map = LiveMap::new("parity probe");
+        map.set_clauses(ClauseFlags {
+            land_veto: false,
+            claimed_air: false,
+        });
+        let mut prev_run_mode = None;
+        let mut checked = 0usize;
+
+        for frame in 0..900u64 {
+            let st = read_state(&machine);
+            let _ = map.observe(&machine);
+            let buttons = if !st.is_playing() {
+                if frame >= 36 && frame % 30 == 0 {
+                    ControllerButtons::START
+                } else {
+                    ControllerButtons::NONE
+                }
+            } else if st.is_in_control() {
+                if checked < 12 && frame % 50 == 0 {
+                    let seed = build_seed(&machine, &map, prev_run_mode, false);
+                    let goal_x = u16::try_from(map.front_px()).unwrap_or(u16::MAX);
+                    let spec = Spec {
+                        horizon: 120,
+                        goal_x,
+                        beam: 96,
+                        fall_limit_pixels: 96,
+                        rise_limit_pixels: 128,
+                        input_key: InputKey::Paired,
+                        seed_jump_cost: true,
+                        ..Spec::new(goal_x)
+                    };
+                    let base = search(&seed, &spec);
+                    let mut visuals = SearchVisuals::default();
+                    let vis = search_with_visuals(&seed, &spec, &mut visuals);
+                    assert_eq!(vis.found, base.found, "found drift at seed {checked}");
+                    assert_eq!(vis.tape, base.tape, "tape drift at seed {checked}");
+                    assert_eq!(
+                        vis.expanded, base.expanded,
+                        "expanded drift at seed {checked}"
+                    );
+                    assert_eq!(
+                        vis.dropped_dead, base.dropped_dead,
+                        "dropped_dead drift at seed {checked}"
+                    );
+                    assert_eq!(
+                        vis.dropped_room, base.dropped_room,
+                        "dropped_room drift at seed {checked}"
+                    );
+                    checked += 1;
+                    if checked >= 12 {
+                        break;
+                    }
+                }
+                if frame % 45 < 10 {
+                    ControllerButtons::RIGHT | ControllerButtons::B | ControllerButtons::A
+                } else {
+                    ControllerButtons::RIGHT | ControllerButtons::B
+                }
+            } else {
+                ControllerButtons::NONE
+            };
+            machine
+                .run_frame_headless(FrameInput::new(0, [buttons, ControllerButtons::NONE]))
+                .unwrap();
+            prev_run_mode = Some(machine.bus().peek(objects::RUN_MODE));
+        }
+
+        assert_eq!(
+            checked, 12,
+            "should verify SearchVisuals parity across 12 real SMB1 seeds"
+        );
     }
 }
