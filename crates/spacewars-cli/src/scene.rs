@@ -20,8 +20,9 @@ use spacewars_control::{
     SceneCameraResult, SceneCaptionRequest, SceneCaptionResult, SceneClearRequest,
     SceneClearResult, SceneCueRequest, SceneCueResult, SceneDirectRequest, SceneDirectResult,
     SceneSayRequest, SceneSayResult, SceneSfxRequest, SceneSfxResult, SceneState,
-    SceneStatePredicate, SpeechBubbleStyle, StageBeat, StageCameraMode, StageLeaseBinding,
-    StageNarrationConfig, StagePlayScript, StageSfxKind, StageWaitCondition,
+    SceneStatePredicate, SceneWaitAnyRequest, SceneWaitResult, SpeechBubbleStyle, StageBeat,
+    StageCameraMode, StageLeaseBinding, StageNarrationConfig, StagePlayScript, StageSfxKind,
+    StageWaitCondition,
 };
 
 use super::{CliError, control_error, human_error, parse_timeout};
@@ -222,6 +223,9 @@ pub enum SceneCommand {
         /// Optional live camera lease TTL applied to non-`wide` camera beats in this cue.
         #[arg(long, value_parser = parse_timeout)]
         camera_ttl: Option<Duration>,
+        /// Interrupt active/queued live speech right before committing this cue's audio beats.
+        #[arg(long)]
+        interrupt_speech: bool,
         /// Reject if the active scenario instance changed.
         #[arg(long)]
         expect_scenario_revision: Option<u64>,
@@ -291,16 +295,21 @@ pub enum SceneCommand {
         json: bool,
     },
 
-    /// Poll `scene state` until all supplied conditions match.
+    /// Poll `scene state` until all supplied conditions match, or until the first
+    /// condition in `--any-json` / `--any-file` matches.
     #[command(group(
         ArgGroup::new("condition")
             .required(true)
             .multiple(true)
             .args([
+                "any_json",
+                "any_file",
                 "scenario",
                 "actor",
+                "actor_absent",
                 "posture",
                 "controller",
+                "human_takeover",
                 "brain",
                 "event",
                 "event_idle",
@@ -309,10 +318,29 @@ pub enum SceneCommand {
                 "match_over",
                 "lease_id",
                 "lease_status",
+                "lease_terminal",
                 "tick_after",
+                "ticks",
             ])
     ))]
     Wait {
+        /// Inline JSON multi-event wait request (`{"any":[...]}`), returning the
+        /// first matching condition with `matched_index`, `matched_name`, and `state`.
+        #[arg(long, conflicts_with_all = [
+            "any_file", "scenario", "actor", "actor_absent", "posture", "controller",
+            "human_takeover", "brain", "event", "event_idle", "speech_idle",
+            "planet_owner", "match_over", "lease_id", "lease_status",
+            "lease_terminal", "tick_after", "ticks"
+        ])]
+        any_json: Option<String>,
+        /// Path to a JSON multi-event wait request (or `-` to read from stdin).
+        #[arg(long, conflicts_with_all = [
+            "any_json", "scenario", "actor", "actor_absent", "posture", "controller",
+            "human_takeover", "brain", "event", "event_idle", "speech_idle",
+            "planet_owner", "match_over", "lease_id", "lease_status",
+            "lease_terminal", "tick_after", "ticks"
+        ])]
+        any_file: Option<PathBuf>,
         /// Match this active scenario ID.
         #[arg(long)]
         scenario: Option<String>,
@@ -320,6 +348,9 @@ pub enum SceneCommand {
         /// spacewars.ship:0).
         #[arg(long)]
         actor: Option<String>,
+        /// Match when no live actor matches this exact ID or prefix.
+        #[arg(long)]
+        actor_absent: Option<String>,
         /// Match actor posture (e.g. grounded, airborne, landed, flying,
         /// perched, aboard, dead).
         #[arg(long)]
@@ -327,6 +358,10 @@ pub enum SceneCommand {
         /// Match actor controller (human, c3, scripted).
         #[arg(long, value_enum)]
         controller: Option<ControllerArg>,
+        /// Match when a live actor (filtered by `--actor` if supplied) is under
+        /// human control or has `lease.status == "human_override"`.
+        #[arg(long)]
+        human_takeover: bool,
         /// Match actor's active brain label or slug.
         #[arg(long)]
         brain: Option<String>,
@@ -352,15 +387,23 @@ pub enum SceneCommand {
         /// Match an actor's director lease status (e.g. active, arrived).
         #[arg(long)]
         lease_status: Option<String>,
+        /// Match when `--lease-id` completes with any non-active outcome
+        /// (arrived, blocked, target_lost, human_override, departure, or expiry).
+        #[arg(long, requires = "lease_id", conflicts_with = "lease_status")]
+        lease_terminal: bool,
         /// Wait until scene simulation tick exceeds this value.
         #[arg(long)]
         tick_after: Option<u64>,
+        /// Wait for N unpaused simulation ticks relative to the first observed tick.
+        #[arg(long)]
+        ticks: Option<u64>,
         /// Fail with stale-revision if the scenario instance changes while waiting.
         #[arg(long)]
         expect_scenario_revision: Option<u64>,
-        /// Maximum time to wait.
-        #[arg(long, default_value = "10s", value_parser = parse_timeout)]
-        timeout: Duration,
+        /// Maximum time to wait (defaults to 10s when omitted; with `--any-json` /
+        /// `--any-file`, an explicit `--timeout` caps JSON `timeout_ms` to the shorter limit).
+        #[arg(long, value_parser = parse_timeout)]
+        timeout: Option<Duration>,
         /// Emit the matched scene state or structured timeout failure as JSON.
         #[arg(long)]
         json: bool,
@@ -429,6 +472,20 @@ fn parse_camera_mode(raw: &str) -> Result<StageCameraMode, String> {
         other => Err(format!(
             "unknown camera mode {other:?}; expected wide, focus, follow, or fit"
         )),
+    }
+}
+
+const DEFAULT_SCENE_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn resolve_wait_any_timeout(
+    cli_timeout: Option<Duration>,
+    json_timeout_ms: Option<u64>,
+) -> Duration {
+    match (cli_timeout, json_timeout_ms) {
+        (Some(cli), Some(json_ms)) => cli.min(Duration::from_millis(json_ms)),
+        (Some(cli), None) => cli,
+        (None, Some(json_ms)) => Duration::from_millis(json_ms),
+        (None, None) => DEFAULT_SCENE_WAIT_TIMEOUT,
     }
 }
 
@@ -629,6 +686,7 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             json_input,
             file,
             camera_ttl,
+            interrupt_speech,
             expect_scenario_revision,
             timeout,
             json,
@@ -656,6 +714,9 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                     Some(u32::try_from(ttl.as_millis()).map_err(|_| {
                         human_error("camera ttl exceeds maximum supported duration")
                     })?);
+            }
+            if interrupt_speech {
+                request.interrupt_speech = true;
             }
             if expect_scenario_revision.is_some() {
                 request.expected_scenario_revision = expect_scenario_revision;
@@ -738,10 +799,14 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             print_caption_result(&result, json)
         }
         SceneCommand::Wait {
+            any_json,
+            any_file,
             scenario,
             actor,
+            actor_absent,
             posture,
             controller,
+            human_takeover,
             brain,
             event,
             event_idle,
@@ -750,17 +815,51 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             match_over,
             lease_id,
             lease_status,
+            lease_terminal,
             tick_after,
+            ticks,
             expect_scenario_revision,
             timeout,
             json,
         } => {
+            if any_json.is_some() || any_file.is_some() {
+                let raw = if let Some(inline) = any_json {
+                    inline
+                } else if let Some(path) = any_file {
+                    if path.as_os_str() == "-" {
+                        let mut buf = String::new();
+                        std::io::stdin()
+                            .read_to_string(&mut buf)
+                            .map_err(|e| human_error(format!("failed reading stdin: {e}")))?;
+                        buf
+                    } else {
+                        fs::read_to_string(&path).map_err(|e| {
+                            human_error(format!("failed reading wait file {}: {e}", path.display()))
+                        })?
+                    }
+                } else {
+                    unreachable!();
+                };
+                let mut wait_req = SceneWaitAnyRequest::from_json(&raw).map_err(human_error)?;
+                if expect_scenario_revision.is_some() {
+                    wait_req.expect_scenario_revision = expect_scenario_revision;
+                }
+                wait_req.validate().map_err(human_error)?;
+                let caller_timeout = resolve_wait_any_timeout(timeout, wait_req.timeout_ms);
+                let result = client
+                    .wait_for_any_scene_state(&wait_req, caller_timeout)
+                    .map_err(|e| control_error(e, json))?;
+                return print_wait_any_result(&result, json);
+            }
             let predicate = SceneStatePredicate {
+                name: None,
                 scenario_revision: expect_scenario_revision,
                 scenario,
                 actor,
+                actor_absent,
                 posture,
                 controller: controller.map(SceneActorController::from),
+                human_takeover,
                 brain,
                 event_kind: event,
                 event_idle,
@@ -769,10 +868,13 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 match_over,
                 lease_id,
                 lease_status,
+                lease_terminal,
                 tick_after,
+                tick_delta: ticks,
             };
+            predicate.validate().map_err(human_error)?;
             let state = client
-                .wait_for_scene_state(&predicate, timeout)
+                .wait_for_scene_state(&predicate, timeout.unwrap_or(DEFAULT_SCENE_WAIT_TIMEOUT))
                 .map_err(|e| control_error(e, json))?;
             print_state(&state, json)
         }
@@ -1042,6 +1144,7 @@ fn execute_live_beat(
                 beats: normalized,
                 camera_ttl_ms: None,
                 speech_pad_ms: narration.enabled.then(|| narration_pad_ms(narration)),
+                interrupt_speech: false,
                 expected_scenario_revision: Some(revision),
                 timeout_ms: None,
             };
@@ -1502,6 +1605,23 @@ fn print_state(state: &SceneState, json: bool) -> Result<(), CliError> {
         return Ok(());
     }
     print!("{}", format_state_human(state));
+    Ok(())
+}
+
+fn print_wait_any_result(result: &SceneWaitResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    let label = match &result.matched_name {
+        Some(name) => format!("[{}:{name}]", result.matched_index),
+        None => format!("[{}]", result.matched_index),
+    };
+    println!(
+        "Matched {label} ({}) in {}ms",
+        result.matched_description, result.elapsed_ms
+    );
+    print!("{}", format_state_human(&result.state));
     Ok(())
 }
 
@@ -2348,6 +2468,84 @@ mod tests {
             wait_idle.cmd,
             SceneCommand::Wait {
                 speech_idle: true,
+                ..
+            }
+        ));
+
+        let wait_any = Wrapper::try_parse_from([
+            "scene",
+            "wait",
+            "--any-json",
+            r#"{"any":[{"name":"human","human_takeover":true},{"name":"done","speech_idle":true}]}"#,
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            wait_any.cmd,
+            SceneCommand::Wait {
+                any_json: Some(_),
+                timeout: None,
+                json: true,
+                ..
+            }
+        ));
+
+        // B3: explicit CLI --timeout caps JSON timeout_ms to the shorter limit;
+        // omitted CLI --timeout defers to JSON timeout_ms (or 10s default).
+        assert_eq!(
+            resolve_wait_any_timeout(Some(Duration::from_millis(100)), Some(350)),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            resolve_wait_any_timeout(Some(Duration::from_millis(350)), Some(100)),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            resolve_wait_any_timeout(None, Some(350)),
+            Duration::from_millis(350)
+        );
+        assert_eq!(
+            resolve_wait_any_timeout(None, None),
+            Duration::from_secs(10)
+        );
+
+        let wait_flags = Wrapper::try_parse_from([
+            "scene",
+            "wait",
+            "--lease-id",
+            "7",
+            "--lease-terminal",
+            "--actor-absent",
+            "clock.crow",
+            "--human-takeover",
+            "--ticks",
+            "60",
+        ])
+        .unwrap();
+        assert!(matches!(
+            wait_flags.cmd,
+            SceneCommand::Wait {
+                lease_id: Some(7),
+                lease_terminal: true,
+                actor_absent: Some(_),
+                human_takeover: true,
+                ticks: Some(60),
+                ..
+            }
+        ));
+
+        let cue_interrupt = Wrapper::try_parse_from([
+            "scene",
+            "cue",
+            "--json-input",
+            r#"{"beat":{"type":"sfx","sound":"rimshot"}}"#,
+            "--interrupt-speech",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cue_interrupt.cmd,
+            SceneCommand::Cue {
+                interrupt_speech: true,
                 ..
             }
         ));

@@ -57,6 +57,11 @@ pub const LIVE_CAMERA_DEFAULT_TTL_MS: u32 = 30_000;
 pub const LIVE_CAMERA_RETURN_EASE_SECONDS: f32 = 0.8;
 pub const LIVE_CUE_MAX_BEATS: usize = 32;
 pub const LIVE_CUE_MAX_SFX: usize = 4;
+pub const SCENE_WAIT_MAX_CONDITIONS: usize = 16;
+pub const SCENE_WAIT_MIN_TIMEOUT_MS: u64 = 100;
+pub const SCENE_WAIT_MAX_TIMEOUT_MS: u64 = 300_000;
+pub const SCENE_WAIT_MAX_TICK_DELTA: u64 = 36_000;
+pub const SCENE_WAIT_MAX_NAME_CHARS: usize = 64;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -1839,6 +1844,10 @@ pub struct SceneCueRequest {
     /// and `caption` beats in this cue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech_pad_ms: Option<u32>,
+    /// Flush any currently playing or queued voiced dialogue/narration (and any
+    /// playback-owned caption) right before committing this cue's audio beats.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupt_speech: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_scenario_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1857,6 +1866,7 @@ impl SceneCueRequest {
             beats,
             camera_ttl_ms: None,
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         }
@@ -1869,6 +1879,7 @@ impl SceneCueRequest {
             beats: Vec::new(),
             camera_ttl_ms: None,
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         }
@@ -2352,30 +2363,64 @@ impl SceneCueResult {
 }
 
 /// Wait condition evaluated client-side against polled [`SceneState`] snapshots.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SceneStatePredicate {
+    /// Optional caller label echoed in [`SceneWaitResult::matched_name`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scenario_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scenario: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    /// Match when no live actor matches this exact ID or prefix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_absent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub posture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub controller: Option<SceneActorController>,
+    /// Match when a live actor (filtered by `actor` when set, otherwise any actor)
+    /// is under human control (`controller == human`) or has `lease.status == "human_override"`.
+    #[serde(skip_serializing_if = "is_false")]
+    pub human_takeover: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub brain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event_kind: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
     pub event_idle: bool,
+    #[serde(skip_serializing_if = "is_false")]
     pub speech_idle: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub planet_owner: Option<(usize, Option<usize>)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub match_over: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_status: Option<String>,
+    /// Match when `lease_id` finishes with any non-active outcome (`arrived`,
+    /// `blocked`, `target_lost`, `human_override`, completed departure, or TTL/clear).
+    #[serde(skip_serializing_if = "is_false")]
+    pub lease_terminal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tick_after: Option<u64>,
+    /// Wait for `N` unpaused simulation ticks relative to the first observed tick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tick_delta: Option<u64>,
 }
 
 impl SceneStatePredicate {
     pub fn is_empty(&self) -> bool {
         self.scenario.is_none()
             && self.actor.is_none()
+            && self.actor_absent.is_none()
             && self.posture.is_none()
             && self.controller.is_none()
+            && !self.human_takeover
             && self.brain.is_none()
             && self.event_kind.is_none()
             && !self.event_idle
@@ -2384,10 +2429,68 @@ impl SceneStatePredicate {
             && self.match_over.is_none()
             && self.lease_id.is_none()
             && self.lease_status.is_none()
+            && !self.lease_terminal
             && self.tick_after.is_none()
+            && self.tick_delta.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.is_empty() {
+            return Err(ProtocolError::InvalidInput(
+                "scene wait condition must specify at least one predicate".into(),
+            ));
+        }
+        if let Some(name) = &self.name
+            && (name.is_empty()
+                || name != name.trim()
+                || name.chars().count() > SCENE_WAIT_MAX_NAME_CHARS
+                || name.chars().any(char::is_control))
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene wait condition name must be 1..={SCENE_WAIT_MAX_NAME_CHARS} printable characters without leading or trailing whitespace"
+            )));
+        }
+        if let Some(actor) = &self.actor
+            && actor.trim().is_empty()
+        {
+            return Err(ProtocolError::InvalidInput(
+                "scene wait `actor` must not be empty".into(),
+            ));
+        }
+        if let Some(absent) = &self.actor_absent
+            && absent.trim().is_empty()
+        {
+            return Err(ProtocolError::InvalidInput(
+                "scene wait `actor_absent` must not be empty".into(),
+            ));
+        }
+        if self.lease_terminal {
+            if self.lease_id.is_none() {
+                return Err(ProtocolError::InvalidInput(
+                    "scene wait `lease_terminal` requires `lease_id`".into(),
+                ));
+            }
+            if self.lease_status.is_some() {
+                return Err(ProtocolError::InvalidInput(
+                    "scene wait `lease_terminal` and `lease_status` are mutually exclusive".into(),
+                ));
+            }
+        }
+        if let Some(delta) = self.tick_delta
+            && !(1..=SCENE_WAIT_MAX_TICK_DELTA).contains(&delta)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene wait `tick_delta` {delta} out of range (1..={SCENE_WAIT_MAX_TICK_DELTA})"
+            )));
+        }
+        Ok(())
     }
 
     pub fn matches(&self, state: &SceneState) -> bool {
+        self.matches_with_baseline(state, None)
+    }
+
+    pub fn matches_with_baseline(&self, state: &SceneState, baseline_tick: Option<u64>) -> bool {
         if let Some(revision) = self.scenario_revision
             && state.scenario_revision != revision
         {
@@ -2400,6 +2503,22 @@ impl SceneStatePredicate {
         }
         if let Some(tick_after) = self.tick_after
             && state.tick <= tick_after
+        {
+            return false;
+        }
+        if let Some(tick_delta) = self.tick_delta {
+            let Some(base) = baseline_tick else {
+                return false;
+            };
+            if state.tick < base.saturating_add(tick_delta) {
+                return false;
+            }
+        }
+        if let Some(absent) = &self.actor_absent
+            && state
+                .actors
+                .iter()
+                .any(|actor| actor_id_matches(&actor.id, absent))
         {
             return false;
         }
@@ -2453,9 +2572,66 @@ impl SceneStatePredicate {
             }
         }
 
+        if self.lease_terminal {
+            let Some(target_lease_id) = self.lease_id else {
+                return false;
+            };
+            // Check every live actor holding this lease (including shared flock
+            // leases) so all actor filters and terminal status apply to the same
+            // actor regardless of actor list ordering.
+            let live_terminal = state.actors.iter().any(|actor| {
+                actor.lease.as_ref().is_some_and(|lease| {
+                    lease.lease_id == target_lease_id && lease.status != "active"
+                }) && self
+                    .actor
+                    .as_deref()
+                    .is_none_or(|pattern| actor_id_matches(&actor.id, pattern))
+                    && self
+                        .posture
+                        .as_deref()
+                        .is_none_or(|posture| actor.posture == posture)
+                    && self
+                        .controller
+                        .is_none_or(|controller| actor.controller == controller)
+                    && (!self.human_takeover
+                        || actor.controller == SceneActorController::Human
+                        || actor
+                            .lease
+                            .as_ref()
+                            .is_some_and(|l| l.status == "human_override"))
+                    && self
+                        .brain
+                        .as_deref()
+                        .is_none_or(|brain| actor.brain.as_deref() == Some(brain))
+            });
+            if live_terminal {
+                return true;
+            }
+            // Live-only actor filters cannot be satisfied from completed lease history.
+            if self.posture.is_some()
+                || self.controller.is_some()
+                || self.human_takeover
+                || self.brain.is_some()
+            {
+                return false;
+            }
+            // Require authoritative completion history (arrived, blocked, cleared,
+            // expired, or replaced) so an obscured active flock lease is never
+            // falsely reported as finished and actor filters verify ownership.
+            return state.completed_leases.iter().any(|completed| {
+                completed.lease_id == target_lease_id
+                    && completed.status != "active"
+                    && self.actor.as_deref().is_none_or(|pattern| {
+                        actor_id_matches(&completed.actor, pattern)
+                            || actor_id_matches(pattern, &completed.actor)
+                    })
+            });
+        }
+
         let needs_actor = self.actor.is_some()
             || self.posture.is_some()
             || self.controller.is_some()
+            || self.human_takeover
             || self.brain.is_some()
             || self.lease_id.is_some()
             || self.lease_status.is_some();
@@ -2471,6 +2647,12 @@ impl SceneStatePredicate {
                     && self
                         .controller
                         .is_none_or(|controller| actor.controller == controller)
+                    && (!self.human_takeover
+                        || actor.controller == SceneActorController::Human
+                        || actor
+                            .lease
+                            .as_ref()
+                            .is_some_and(|lease| lease.status == "human_override"))
                     && self
                         .brain
                         .as_deref()
@@ -2492,12 +2674,13 @@ impl SceneStatePredicate {
                 && self.lease_id.is_some()
                 && self.posture.is_none()
                 && self.controller.is_none()
+                && !self.human_takeover
                 && self.brain.is_none()
                 && state.completed_leases.iter().any(|lease| {
-                    self.actor
-                        .as_deref()
-                        .is_none_or(|pattern| actor_id_matches(&lease.actor, pattern))
-                        && self.lease_id.is_none_or(|id| lease.lease_id == id)
+                    self.actor.as_deref().is_none_or(|pattern| {
+                        actor_id_matches(&lease.actor, pattern)
+                            || actor_id_matches(pattern, &lease.actor)
+                    }) && self.lease_id.is_none_or(|id| lease.lease_id == id)
                         && self
                             .lease_status
                             .as_deref()
@@ -2519,11 +2702,17 @@ impl SceneStatePredicate {
         if let Some(actor) = &self.actor {
             parts.push(format!("actor={actor}"));
         }
+        if let Some(absent) = &self.actor_absent {
+            parts.push(format!("actor-absent={absent}"));
+        }
         if let Some(posture) = &self.posture {
             parts.push(format!("posture={posture}"));
         }
         if let Some(controller) = self.controller {
             parts.push(format!("controller={controller}"));
+        }
+        if self.human_takeover {
+            parts.push("human-takeover".into());
         }
         if let Some(brain) = &self.brain {
             parts.push(format!("brain={brain}"));
@@ -2552,14 +2741,109 @@ impl SceneStatePredicate {
         if let Some(lease_status) = &self.lease_status {
             parts.push(format!("lease-status={lease_status}"));
         }
+        if self.lease_terminal {
+            parts.push("lease-terminal".into());
+        }
         if let Some(tick_after) = self.tick_after {
             parts.push(format!("tick>{tick_after}"));
+        }
+        if let Some(tick_delta) = self.tick_delta {
+            parts.push(format!("ticks+={tick_delta}"));
         }
         if parts.is_empty() {
             "any scene state".into()
         } else {
             parts.join(", ")
         }
+    }
+}
+
+/// Multi-event live wait request polling `scene state` until the FIRST matching
+/// predicate in `any` triggers (for reactive live directing & co-play loops).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneWaitAnyRequest {
+    #[serde(default = "default_scene_schema_version")]
+    pub schema_version: u32,
+    pub any: Vec<SceneStatePredicate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl SceneWaitAnyRequest {
+    pub fn from_conditions(any: Vec<SceneStatePredicate>) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            any,
+            expect_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        if self.any.is_empty() {
+            return Err(ProtocolError::InvalidInput(
+                "scene wait `any` must contain at least one condition".into(),
+            ));
+        }
+        if self.any.len() > SCENE_WAIT_MAX_CONDITIONS {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene wait `any` exceeds maximum of {SCENE_WAIT_MAX_CONDITIONS} conditions"
+            )));
+        }
+        if let Some(timeout_ms) = self.timeout_ms
+            && !(SCENE_WAIT_MIN_TIMEOUT_MS..=SCENE_WAIT_MAX_TIMEOUT_MS).contains(&timeout_ms)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene wait timeout_ms {timeout_ms} out of range ({SCENE_WAIT_MIN_TIMEOUT_MS}..={SCENE_WAIT_MAX_TIMEOUT_MS})"
+            )));
+        }
+        for (idx, pred) in self.any.iter().enumerate() {
+            pred.validate()
+                .map_err(|err| ProtocolError::InvalidInput(format!("any[{idx}]: {err}")))?;
+        }
+        Ok(())
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let req: Self = serde_json::from_str(json)?;
+        req.validate()?;
+        Ok(req)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        self.validate()?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Structured result returned by [`ControlClient::wait_for_any_scene_state`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneWaitResult {
+    pub schema_version: u32,
+    pub matched_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_name: Option<String>,
+    pub matched_description: String,
+    pub elapsed_ms: u64,
+    pub state: SceneState,
+}
+
+impl SceneWaitResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let res: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(res.schema_version)?;
+        validate_scene_schema_version(res.state.schema_version)?;
+        Ok(res)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
     }
 }
 
@@ -2838,6 +3122,20 @@ impl ControlClient {
             std::thread::sleep,
         )
     }
+
+    pub fn wait_for_any_scene_state(
+        &self,
+        request: &SceneWaitAnyRequest,
+        timeout: Duration,
+    ) -> Result<SceneWaitResult, ControlClientError> {
+        wait_for_any_scene_state_with(
+            request,
+            timeout,
+            Instant::now,
+            |deadline| self.scene_state_before(deadline),
+            std::thread::sleep,
+        )
+    }
 }
 
 fn wait_for_scene_state_with(
@@ -2847,6 +3145,13 @@ fn wait_for_scene_state_with(
     mut request: impl FnMut(Instant) -> Result<SceneState, ControlClientError>,
     mut sleep: impl FnMut(Duration),
 ) -> Result<SceneState, ControlClientError> {
+    if let Err(err) = predicate.validate() {
+        return Err(ControlClientError::Failure(Box::new(ControlFailure::new(
+            ControlFailureCode::InvalidRequest,
+            err.to_string(),
+            None,
+        ))));
+    }
     let Some(deadline) = now().checked_add(timeout) else {
         return Err(ControlClientError::Failure(Box::new(ControlFailure::new(
             ControlFailureCode::Timeout,
@@ -2854,26 +3159,41 @@ fn wait_for_scene_state_with(
             None,
         ))));
     };
+    let mut baseline: Option<(u64, u64)> = None;
     let mut last: Option<SceneState> = None;
     loop {
         match request(deadline) {
-            Ok(state)
+            Ok(state) => {
+                if now() > deadline {
+                    last = Some(state);
+                    break;
+                }
                 if predicate
                     .scenario_revision
-                    .is_some_and(|expected| state.scenario_revision != expected) =>
-            {
-                return Err(ControlClientError::Failure(Box::new(ControlFailure::new(
-                    ControlFailureCode::StaleRevision,
-                    format!(
-                        "Scenario instance changed from {} to {} while waiting",
-                        predicate.scenario_revision.unwrap_or_default(),
-                        state.scenario_revision
-                    ),
-                    None,
-                ))));
+                    .is_some_and(|expected| state.scenario_revision != expected)
+                {
+                    return Err(ControlClientError::Failure(Box::new(ControlFailure::new(
+                        ControlFailureCode::StaleRevision,
+                        format!(
+                            "Scenario instance changed from {} to {} while waiting",
+                            predicate.scenario_revision.unwrap_or_default(),
+                            state.scenario_revision
+                        ),
+                        None,
+                    ))));
+                }
+                let base_tick = match baseline {
+                    Some((rev, tick)) if rev == state.scenario_revision => tick,
+                    _ => {
+                        baseline = Some((state.scenario_revision, state.tick));
+                        state.tick
+                    }
+                };
+                if predicate.matches_with_baseline(&state, Some(base_tick)) {
+                    return Ok(state);
+                }
+                last = Some(state);
             }
-            Ok(state) if predicate.matches(&state) => return Ok(state),
-            Ok(state) => last = Some(state),
             Err(ControlClientError::DeadlineElapsed) => break,
             Err(ControlClientError::Io(error))
                 if matches!(
@@ -2902,6 +3222,128 @@ fn wait_for_scene_state_with(
             state.actors.len()
         ),
         None => format!("Timed out waiting for scene ({})", predicate.description()),
+    };
+    Err(ControlClientError::Failure(Box::new(ControlFailure::new(
+        ControlFailureCode::Timeout,
+        detail,
+        None,
+    ))))
+}
+
+fn wait_for_any_scene_state_with(
+    wait_req: &SceneWaitAnyRequest,
+    timeout: Duration,
+    mut now: impl FnMut() -> Instant,
+    mut request: impl FnMut(Instant) -> Result<SceneState, ControlClientError>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<SceneWaitResult, ControlClientError> {
+    if let Err(err) = wait_req.validate() {
+        return Err(ControlClientError::Failure(Box::new(ControlFailure::new(
+            ControlFailureCode::InvalidRequest,
+            err.to_string(),
+            None,
+        ))));
+    }
+    let effective_timeout = wait_req
+        .timeout_ms
+        .map(Duration::from_millis)
+        .map_or(timeout, |req_timeout| timeout.min(req_timeout));
+    let started = now();
+    let Some(deadline) = started.checked_add(effective_timeout) else {
+        return Err(ControlClientError::Failure(Box::new(ControlFailure::new(
+            ControlFailureCode::Timeout,
+            "Scene wait timeout is too large",
+            None,
+        ))));
+    };
+    let mut baseline: Option<(u64, u64)> = None;
+    let mut last: Option<SceneState> = None;
+    loop {
+        match request(deadline) {
+            Ok(state) => {
+                let sample_now = now();
+                if sample_now > deadline {
+                    last = Some(state);
+                    break;
+                }
+                if let Some(expected) = wait_req.expect_scenario_revision
+                    && state.scenario_revision != expected
+                {
+                    return Err(ControlClientError::Failure(Box::new(ControlFailure::new(
+                        ControlFailureCode::StaleRevision,
+                        format!(
+                            "Scenario instance changed from {expected} to {} while waiting",
+                            state.scenario_revision
+                        ),
+                        None,
+                    ))));
+                }
+                let base_tick = match baseline {
+                    Some((rev, tick)) if rev == state.scenario_revision => tick,
+                    _ => {
+                        baseline = Some((state.scenario_revision, state.tick));
+                        state.tick
+                    }
+                };
+                for (idx, pred) in wait_req.any.iter().enumerate() {
+                    if pred.matches_with_baseline(&state, Some(base_tick)) {
+                        let elapsed_ms = sample_now
+                            .saturating_duration_since(started)
+                            .as_millis()
+                            .min(u128::from(u64::MAX))
+                            as u64;
+                        return Ok(SceneWaitResult {
+                            schema_version: SCENE_STATE_SCHEMA_VERSION,
+                            matched_index: idx,
+                            matched_name: pred.name.clone(),
+                            matched_description: pred.description(),
+                            elapsed_ms,
+                            state,
+                        });
+                    }
+                }
+                last = Some(state);
+            }
+            Err(ControlClientError::DeadlineElapsed) => break,
+            Err(ControlClientError::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            break;
+        }
+        sleep(POLL_INTERVAL.min(remaining));
+    }
+
+    let joined: Vec<String> = wait_req
+        .any
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match &p.name {
+            Some(name) => format!("[{i}:{name}] {}", p.description()),
+            None => format!("[{i}] {}", p.description()),
+        })
+        .collect();
+    let detail = match last {
+        Some(state) => format!(
+            "Timed out waiting for any scene condition ({}); last scenario={} rev={} tick={} actors={}",
+            joined.join(" OR "),
+            state.scenario,
+            state.scenario_revision,
+            state.tick,
+            state.actors.len()
+        ),
+        None => format!(
+            "Timed out waiting for any scene condition ({})",
+            joined.join(" OR ")
+        ),
     };
     Err(ControlClientError::Failure(Box::new(ControlFailure::new(
         ControlFailureCode::Timeout,
@@ -3967,5 +4409,373 @@ mod tests {
             caption_remaining_ms: None,
         });
         assert!(!pred.matches(&state));
+    }
+
+    #[test]
+    fn multi_event_wait_matches_human_takeover_lease_terminal_actor_absent_and_tick_delta() {
+        let req = SceneWaitAnyRequest::from_json(
+            r#"{
+                "any": [
+                    {"name": "human_takeover", "actor": "clock.duck", "human_takeover": true},
+                    {"name": "duck_lease_done", "lease_id": 7, "lease_terminal": true},
+                    {"name": "crow_gone", "actor_absent": "clock.crow"},
+                    {"name": "two_seconds", "tick_delta": 120}
+                ],
+                "expect_scenario_revision": 4,
+                "timeout_ms": 5000
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(req.any.len(), 4);
+        assert_eq!(
+            SceneWaitAnyRequest::from_json(&req.to_json().unwrap()).unwrap(),
+            req
+        );
+
+        // Reject invalid wait requests: empty `any`, `lease_terminal` without `lease_id`,
+        // `lease_terminal` + `lease_status`, and zero `tick_delta`.
+        for bad in [
+            r#"{"any":[]}"#,
+            r#"{"any":[{"lease_terminal":true}]}"#,
+            r#"{"any":[{"lease_id":7,"lease_terminal":true,"lease_status":"arrived"}]}"#,
+            r#"{"any":[{"tick_delta":0}]}"#,
+        ] {
+            assert!(
+                SceneWaitAnyRequest::from_json(bad).is_err(),
+                "expected invalid wait request to fail: {bad}"
+            );
+        }
+
+        // Poll 0: duck active under lease #7 (tick 120), crow present -> no match.
+        // Poll 1: duck controller flips to human (human_takeover) -> matches index 0!
+        let mut s0 = sample_clock_scene();
+        s0.actors[0].lease = Some(SceneLeaseStatus {
+            lease_id: 7,
+            directive: "go_to".into(),
+            target: "floor(20)".into(),
+            remaining_ms: 4_000,
+            status: "active".into(),
+        });
+        s0.actors.push(SceneActor {
+            id: "clock.crow:0".into(),
+            kind: SceneActorKind::Crow,
+            seat: None,
+            pos: [0.0, 20.0],
+            vel: [0.0, 0.0],
+            posture: "perched".into(),
+            health: None,
+            energy: None,
+            controller: SceneActorController::Scripted,
+            brain: None,
+            facing: None,
+            saying: None,
+            detail: None,
+            current_goal: None,
+            lease: None,
+        });
+        let mut s1 = s0.clone();
+        s1.tick = 140;
+        s1.actors[0].controller = SceneActorController::Human;
+        s1.actors[0].lease.as_mut().unwrap().status = "human_override".into();
+
+        let states = [s0.clone(), s1];
+        let idx = Cell::new(0usize);
+        let base_now = Instant::now();
+        let clock_ms = Cell::new(0u64);
+        let res = wait_for_any_scene_state_with(
+            &req,
+            Duration::from_secs(5),
+            || base_now + Duration::from_millis(clock_ms.get()),
+            |_| {
+                let i = idx.get().min(states.len() - 1);
+                idx.set(i + 1);
+                Ok(states[i].clone())
+            },
+            |d| clock_ms.set(clock_ms.get() + d.as_millis() as u64),
+        )
+        .unwrap();
+        assert_eq!(res.matched_index, 0);
+        assert_eq!(res.matched_name.as_deref(), Some("human_takeover"));
+
+        // Lease terminal matches ONLY when authoritative completion history
+        // records it, never on an obscured/missing lease (B2).
+        let mut s_obscured = s0.clone();
+        s_obscured.tick = 150;
+        s_obscured.actors[0].lease = None;
+        let term_only = SceneWaitAnyRequest::from_conditions(vec![SceneStatePredicate {
+            name: Some("duck_lease_done".into()),
+            lease_id: Some(7),
+            lease_terminal: true,
+            ..SceneStatePredicate::default()
+        }]);
+        assert!(
+            !term_only.any[0].matches(&s_obscured),
+            "obscured lease absent from completed_leases must not report terminal"
+        );
+        let mut s_expired = s_obscured.clone();
+        s_expired.completed_leases.push(SceneCompletedLease {
+            lease_id: 7,
+            actor: "clock.duck".into(),
+            directive: "go_to".into(),
+            target: "floor(20)".into(),
+            status: "expired".into(),
+            completed_tick: 150,
+        });
+        let res2 = wait_for_any_scene_state_with(
+            &term_only,
+            Duration::from_secs(1),
+            || base_now,
+            |_| Ok(s_expired.clone()),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(res2.matched_index, 0);
+
+        // B2: completed lease enforces actor ownership (flock matches member, rejects duck).
+        let mut s_crow_done = s0.clone();
+        s_crow_done.completed_leases.push(SceneCompletedLease {
+            lease_id: 9,
+            actor: "clock.crow".into(),
+            directive: "go_to".into(),
+            target: "digit(1)".into(),
+            status: "cleared".into(),
+            completed_tick: 160,
+        });
+        let crow_member_pred = SceneStatePredicate {
+            actor: Some("clock.crow:0".into()),
+            lease_id: Some(9),
+            lease_terminal: true,
+            ..SceneStatePredicate::default()
+        };
+        let wrong_actor_pred = SceneStatePredicate {
+            actor: Some("clock.duck".into()),
+            lease_id: Some(9),
+            lease_terminal: true,
+            ..SceneStatePredicate::default()
+        };
+        assert!(crow_member_pred.matches(&s_crow_done));
+        assert!(!wrong_actor_pred.matches(&s_crow_done));
+
+        // B1: shared flock lease terminal predicate is independent of actor ordering.
+        let make_crow = |id: &str| SceneActor {
+            id: id.into(),
+            kind: SceneActorKind::Crow,
+            seat: None,
+            pos: [0.0, 20.0],
+            vel: [0.0, 0.0],
+            posture: "perched".into(),
+            health: None,
+            energy: None,
+            controller: SceneActorController::Scripted,
+            brain: None,
+            facing: None,
+            saying: None,
+            detail: None,
+            current_goal: None,
+            lease: Some(SceneLeaseStatus {
+                lease_id: 11,
+                directive: "go_to".into(),
+                target: "digit(1)".into(),
+                remaining_ms: 1_000,
+                status: "arrived".into(),
+            }),
+        };
+        let mut s_order_a = sample_clock_scene();
+        s_order_a.actors = vec![make_crow("clock.crow:0"), make_crow("clock.crow:1")];
+        let mut s_order_b = sample_clock_scene();
+        s_order_b.actors = vec![make_crow("clock.crow:1"), make_crow("clock.crow:0")];
+        let crow1_term = SceneStatePredicate {
+            actor: Some("clock.crow:1".into()),
+            lease_id: Some(11),
+            lease_terminal: true,
+            ..SceneStatePredicate::default()
+        };
+        assert!(crow1_term.matches(&s_order_a));
+        assert!(crow1_term.matches(&s_order_b));
+
+        // B3: wait_for_any_scene_state_with enforces min(caller_timeout, request.timeout_ms).
+        let mut capped_req = SceneWaitAnyRequest::from_conditions(vec![SceneStatePredicate {
+            name: Some("never".into()),
+            tick_delta: Some(100),
+            ..SceneStatePredicate::default()
+        }]);
+        capped_req.timeout_ms = Some(100);
+        let slept_ms = Cell::new(0u64);
+        let err = wait_for_any_scene_state_with(
+            &capped_req,
+            Duration::from_millis(350),
+            || base_now + Duration::from_millis(slept_ms.get()),
+            |_| Ok(s0.clone()),
+            |d| slept_ms.set(slept_ms.get() + d.as_millis() as u64),
+        )
+        .unwrap_err();
+        assert_eq!(err.failure().unwrap().code, ControlFailureCode::Timeout);
+        assert!(
+            slept_ms.get() <= 110,
+            "JSON timeout_ms=100 must cap caller timeout 350ms, slept {}ms",
+            slept_ms.get()
+        );
+
+        // N1: matching response arriving after the deadline must time out.
+        let late_clock_ms = Cell::new(0u64);
+        let late_req = SceneWaitAnyRequest::from_conditions(vec![SceneStatePredicate {
+            name: Some("immediate_match".into()),
+            scenario: Some("clock".into()),
+            ..SceneStatePredicate::default()
+        }]);
+        let late_err = wait_for_any_scene_state_with(
+            &late_req,
+            Duration::from_millis(100),
+            || base_now + Duration::from_millis(late_clock_ms.get()),
+            |_| {
+                late_clock_ms.set(180);
+                Ok(s0.clone())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            late_err.failure().unwrap().code,
+            ControlFailureCode::Timeout
+        );
+
+        // Q1: per-condition scenario_revision evaluates inside its predicate rather
+        // than failing the whole wait globally, and unpinned scenario switch resets
+        // relative tick_delta baseline.
+        let mixed_rev_req = SceneWaitAnyRequest::from_json(
+            r#"{
+                "any": [
+                    {"name": "clock_now", "scenario": "clock"},
+                    {"name": "later_sw", "scenario": "spacewars", "scenario_revision": 5}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let rev_res = wait_for_any_scene_state_with(
+            &mixed_rev_req,
+            Duration::from_secs(1),
+            || base_now,
+            |_| Ok(s0.clone()),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(rev_res.matched_index, 0);
+        assert_eq!(rev_res.matched_name.as_deref(), Some("clock_now"));
+
+        let mut s_rev5_tick125 = s0.clone();
+        s_rev5_tick125.scenario_revision = 5;
+        s_rev5_tick125.tick = 125;
+        let mut s_rev5_tick130 = s_rev5_tick125.clone();
+        s_rev5_tick130.tick = 130;
+        let rev_seq = [s0.clone(), s_rev5_tick125, s_rev5_tick130];
+        let rev_step = Cell::new(0usize);
+        let reset_delta_req = SceneWaitAnyRequest::from_conditions(vec![SceneStatePredicate {
+            name: Some("five_ticks".into()),
+            tick_delta: Some(5),
+            ..SceneStatePredicate::default()
+        }]);
+        let reset_res = wait_for_any_scene_state_with(
+            &reset_delta_req,
+            Duration::from_secs(1),
+            || base_now,
+            |_| {
+                let i = rev_step.get().min(rev_seq.len() - 1);
+                rev_step.set(i + 1);
+                Ok(rev_seq[i].clone())
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            reset_res.state.tick, 130,
+            "scenario revision change must reset relative tick baseline to 125 -> 130"
+        );
+
+        // Q2: raw condition name rejects control characters and leading/trailing whitespace.
+        for bad_name in [
+            r#"{"any":[{"name":"\nHi\r","scenario":"clock"}]}"#,
+            r#"{"any":[{"name":" padded","scenario":"clock"}]}"#,
+            r#"{"any":[{"name":"padded ","scenario":"clock"}]}"#,
+        ] {
+            assert!(
+                SceneWaitAnyRequest::from_json(bad_name).is_err(),
+                "expected invalid condition name to fail: {bad_name}"
+            );
+        }
+
+        // tick_delta matches once `baseline_tick + delta` is reached.
+        let delta_req = SceneWaitAnyRequest::from_conditions(vec![SceneStatePredicate {
+            name: Some("wait_30_ticks".into()),
+            tick_delta: Some(30),
+            ..SceneStatePredicate::default()
+        }]);
+        let mut s_later = s0.clone();
+        s_later.tick = 150; // 120 + 30
+        let seq = [s0, s_later];
+        let step = Cell::new(0usize);
+        let res3 = wait_for_any_scene_state_with(
+            &delta_req,
+            Duration::from_secs(1),
+            || base_now,
+            |_| {
+                let i = step.get().min(seq.len() - 1);
+                step.set(i + 1);
+                Ok(seq[i].clone())
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(res3.matched_name.as_deref(), Some("wait_30_ticks"));
+        assert_eq!(res3.state.tick, 150);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn request_before_enforces_total_deadline_across_trickling_socket_reads() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "spacewars-control-trickle-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("control.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = Vec::new();
+                let _ = stream.read_to_end(&mut req);
+                let payload = b"ok {\"schema_version\":1}";
+                // Trickle 1 byte every 50 ms (> 100 ms total budget for 23 bytes).
+                for chunk in payload.chunks(1) {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if stream.write_all(chunk).is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let client = ControlClient::new(&sock);
+        let started = Instant::now();
+        let err = client
+            .request_before("scene-state\n", started + Duration::from_millis(120))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(err, ControlClientError::DeadlineElapsed),
+            "expected DeadlineElapsed on trickling socket, got {err:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "trickling socket should abort promptly near deadline, took {elapsed:?}"
+        );
+
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
