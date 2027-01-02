@@ -885,30 +885,30 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     let backed = Rc::clone(&backs);
     window.on_clock_menu_back(move || backed.set(backed.get() + 1));
     clock_menu::reset(&window, Menu::Pause);
-    click(&window, 300.0, 120.0);
+    click(&window, 300.0, 89.0);
     assert_eq!(activated.get(), Some(0));
-    click(&window, 300.0, 216.0);
+    click(&window, 300.0, 209.0);
     assert_eq!(activated.get(), Some(2));
     clock_menu::show(&window, Menu::Pause, Page::Top, None);
-    click(&window, 300.0, 238.0);
+    click(&window, 300.0, 240.0);
     assert_eq!(activated.get(), Some(1));
-    click(&window, 400.0, 332.0);
+    click(&window, 400.0, 342.0);
     assert_eq!(backs.get(), 1);
     // On Events, scrolled to the top: How often's ‹ and ›, Cell Swap's switch
     // and Play, a tap on the row itself, and Back.
     clock_menu::show(&window, Menu::Pause, Page::Events, None);
-    click(&window, 337.0, 96.0);
+    click(&window, 283.0, 87.0);
     assert_eq!(adjusted.get(), Some((0, -1)));
-    click(&window, 640.0, 96.0);
+    click(&window, 734.0, 87.0);
     assert_eq!(adjusted.get(), Some((0, 1)));
-    click(&window, 554.0, 176.0);
+    click(&window, 634.0, 183.0);
     assert_eq!(adjusted.get(), Some((2, 1)));
     played.set(None);
-    click(&window, 637.0, 176.0);
+    click(&window, 729.0, 183.0);
     assert_eq!(played.get(), Some(2));
-    click(&window, 200.0, 176.0);
+    click(&window, 200.0, 183.0);
     assert_eq!(activated.get(), Some(2));
-    click(&window, 400.0, 426.0);
+    click(&window, 400.0, 435.0);
     assert_eq!(backs.get(), 2);
     // Scenario Settings show the same pages, without Play.
     window.set_ingame_menu_visible(false);
@@ -943,17 +943,17 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     // choice rows take ‹ and › taps.
     window.set_launcher_controls_visible(false);
     window.set_launcher_settings_visible(true);
-    click(&window, 200.0, 244.0);
+    click(&window, 200.0, 246.0);
     assert_eq!(activated.get(), Some(1));
     clock_menu::show(&window, Menu::Launcher, Page::Look, None);
-    click(&window, 257.0, 124.0);
+    click(&window, 291.0, 107.0);
     assert_eq!(adjusted.get(), Some((0, -1)));
-    click(&window, 720.0, 220.0);
+    click(&window, 726.0, 227.0);
     assert_eq!(adjusted.get(), Some((2, 1)));
     clock_menu::show(&window, Menu::Launcher, Page::Top, None);
-    click(&window, 666.0, 340.0);
+    click(&window, 668.0, 351.0);
     assert_eq!(starts.get(), 2);
-    click(&window, 119.0, 340.0);
+    click(&window, 117.0, 351.0);
     assert_eq!(backs.get(), 3);
 }
 

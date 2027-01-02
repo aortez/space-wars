@@ -313,19 +313,107 @@ fn network_ui_navigation_password_privacy_and_cabinet_layouts() {
                 pixels.as_bytes() == reference_pixels.as_bytes(),
                 "{width}x{height} {stage}: partial repaint differs from full repaint"
             );
-            let heading_y = (height - (height - 24).min(680)) / 2 + 12;
+            let compact = width.min(height) <= 540;
+            let page_h = if compact {
+                height - 16
+            } else {
+                (height - 24).min(680)
+            };
+            let inline = compact && width > height && window.get_network_password_visible();
+            let heading_y = (height - page_h) / 2 + if inline { 6 } else { 12 };
+            let heading_h = if inline { 30 } else { 40 };
             let heading_ink = pixels
                 .as_slice()
                 .chunks_exact(width as usize)
                 .skip(heading_y as usize)
-                .take(40)
+                .take(heading_h)
                 .flatten()
                 .filter(|p| p.r > 220 && p.g > 220 && p.b > 220)
                 .count();
             assert!(
-                heading_ink > 200,
-                "{width}x{height} {stage}: missing heading"
+                heading_ink > 150,
+                "{width}x{height} {stage}: missing heading ({heading_ink})"
             );
+            // On the password entry screen, verify tapping keys in the first,
+            // middle, and bottom action rows registers accurately across the
+            // enlarged full-height keyboard layout.
+            if stage == "password" {
+                let page_w = if compact {
+                    width - 16
+                } else {
+                    (width - 32).min(760)
+                };
+                let page_x = (width - page_w) as f32 / 2.0;
+                let page_y = (height - page_h) as f32 / 2.0;
+                let pad = if compact { 14.0f32 } else { 24.0 };
+                let pw_top = if inline { 40.0f32 } else { 80.0 };
+                let pw_h = if width >= 640 { 44.0f32 } else { 66.0 };
+                let kb_top = pw_top + pw_h + 24.0;
+                let kb_area_h =
+                    (page_h as f32 - kb_top - if inline { 26.0 } else { 30.0 }).max(200.0);
+                let cols = window.get_network_keyboard_columns() as usize;
+                let kb_rows = 40 / cols + 2;
+                let key_gap = if compact { 5.0f32 } else { 6.0 };
+                let key_h = ((kb_area_h - (kb_rows - 1) as f32 * key_gap) / kb_rows as f32)
+                    .floor()
+                    .clamp(40.0, 72.0);
+                assert!(
+                    key_h
+                        >= if compact && width > height {
+                            50.0
+                        } else {
+                            68.0
+                        },
+                    "{width}x{height}: expected enlarged key height, got {key_h}"
+                );
+                let kb_h = kb_rows as f32 * key_h + (kb_rows - 1) as f32 * key_gap;
+                let kb_y = page_y + kb_top + (kb_area_h - kb_h) / 2.0;
+                let kb_w = page_w as f32 - 2.0 * pad;
+                let key_w = (kb_w - (cols - 1) as f32 * key_gap) / cols as f32;
+                let tap_key = |x: f32, y: f32| {
+                    let position = slint::LogicalPosition::new(x, y);
+                    for event in [
+                        slint::platform::WindowEvent::PointerPressed {
+                            position,
+                            button: slint::platform::PointerEventButton::Left,
+                        },
+                        slint::platform::WindowEvent::PointerReleased {
+                            position,
+                            button: slint::platform::PointerEventButton::Left,
+                        },
+                    ] {
+                        window.window().dispatch_event(event);
+                    }
+                };
+                // Tap 'a' (row 0, col 0) and Erase (row kb_rows - 2, col 3 of 4).
+                let before_pw = state.borrow().as_ref().unwrap().password.clone();
+                tap_key(page_x + pad + key_w * 0.5, kb_y + key_h * 0.5);
+                assert_eq!(
+                    state.borrow().as_ref().unwrap().password,
+                    format!("{before_pw}a"),
+                    "{width}x{height}: tap on 'a' key missed"
+                );
+                let erase_w = (kb_w - 3.0 * key_gap) / 4.0;
+                let erase_x = page_x + pad + 3.0 * (kb_w + key_gap) / 4.0 + erase_w * 0.5;
+                let erase_y = kb_y + (kb_rows - 2) as f32 * (key_h + key_gap) + key_h * 0.5;
+                tap_key(erase_x, erase_y);
+                assert_eq!(
+                    state.borrow().as_ref().unwrap().password,
+                    before_pw,
+                    "{width}x{height}: tap on Erase key missed"
+                );
+                // Tap Show password (bottom row, middle of 3) twice to toggle and restore.
+                let action_w = (kb_w - 2.0 * key_gap) / 3.0;
+                let show_x = page_x + pad + (kb_w + key_gap) / 3.0 + action_w * 0.5;
+                let show_y = kb_y + (kb_rows - 1) as f32 * (key_h + key_gap) + key_h * 0.5;
+                tap_key(show_x, show_y);
+                assert!(
+                    window.get_network_password_revealed(),
+                    "{width}x{height}: tap on Show password missed"
+                );
+                tap_key(show_x, show_y);
+                assert!(!window.get_network_password_revealed());
+            }
         }
         window.invoke_network_command("network.select.test".into());
         window.invoke_network_command("network.password".into());
@@ -472,9 +560,17 @@ fn saved_network_controller_touch_confirmation_and_stale_profile_flows() {
         state.borrow_mut().as_mut().unwrap().page = Page::List;
         state.borrow_mut().as_mut().unwrap().publish(&window);
         window.set_network_focus_index(0);
-        let top = (height - (height - 24).min(680)) as f32 / 2.;
+        let compact = width.min(height) <= 540;
+        let page_h = if compact {
+            height - 16
+        } else {
+            (height - 24).min(680)
+        };
+        let top = (height - page_h) as f32 / 2.;
+        let stride = if compact { 66. } else { 60. };
+        let row_h = if compact { 58. } else { 52. };
         // Actual pointer hit testing uses the shared MenuButton, not its callback directly.
-        click(width as f32 / 2., top + 154. + 60. + 26.);
+        click(width as f32 / 2., top + 154. + stride + row_h / 2.);
         assert!(state.borrow().as_ref().unwrap().page == Page::Saved);
         assert_eq!(
             window

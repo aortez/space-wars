@@ -199,7 +199,7 @@ component MenuButton inherits Rectangle {
 
     Text {
         x: root.text-padding;
-        y: root.detail == "" ? 0px : 5px;
+        y: root.detail == "" ? 0px : Math.max(4px, (parent.height - 44px) / 2);
         width: parent.width - 2 * root.text-padding - (root.badge == "" ? 0px : 92px);
         height: root.detail == "" ? parent.height : 24px;
         text: root.text;
@@ -215,13 +215,13 @@ component MenuButton inherits Rectangle {
     }
 
     if root.detail != "": Text {
-        x: root.text-padding; y: 30px;
+        x: root.text-padding; y: Math.max(28px, (parent.height - 44px) / 2 + 24px);
         width: parent.width - 2 * root.text-padding; height: 18px;
         text: root.detail; color: #9fb4cc; font-size: 13px; overflow: elide;
     }
 
     if root.badge != "": Rectangle {
-        x: parent.width - 100px; y: 7px; width: 88px; height: 22px;
+        x: parent.width - 100px; y: root.detail == "" ? (parent.height - 22px) / 2 : Math.max(6px, (parent.height - 44px) / 2 + 1px); width: 88px; height: 22px;
         background: root.badge == "Connected" ? #164a42 : #26394d;
         border-radius: 4px;
         Text {
@@ -513,6 +513,8 @@ component DuckReplayPane inherits Rectangle {
 
 // Shared page chrome. Content and actions use page coordinates; the footer
 // stays outside scrolling bodies. No translucent parent menus show through.
+// Small touchscreens (HyperPixel 4.0 at 800×480 / 480×800) expand toward the
+// full viewport so touch targets have room without altering desktop/Picade.
 component MenuPage inherits Rectangle {
     in property <length> available-width;
     in property <length> available-height;
@@ -520,28 +522,44 @@ component MenuPage inherits Rectangle {
     in property <string> subtitle;
     in property <bool> error: false;
     in property <string> hint;
+    in property <bool> inline-subtitle: false;
+    private property <bool> compact-touch: Math.min(root.available-width, root.available-height) <= 540px;
     x: (root.available-width - self.width) / 2;
     y: (root.available-height - self.height) / 2;
-    width: Math.min(root.available-width - 32px, 760px);
-    height: Math.min(root.available-height - 24px, 520px);
+    width: root.compact-touch ? root.available-width - 16px : Math.min(root.available-width - 32px, 760px);
+    height: root.compact-touch ? root.available-height - 16px : Math.min(root.available-height - 24px, 520px);
     background: #101827;
     border-color: #596273;
     border-width: 1px;
     border-radius: 10px;
     Text {
-        x: 24px; y: 12px; width: parent.width - 48px; height: 40px;
-        text: root.heading; color: #ffffff; font-size: 26px; font-weight: 700;
+        x: root.inline-subtitle ? 18px : 24px;
+        y: root.inline-subtitle ? 6px : 12px;
+        width: root.inline-subtitle ? 210px : parent.width - 48px;
+        height: root.inline-subtitle ? 30px : 40px;
+        text: root.heading; color: #ffffff;
+        font-size: root.inline-subtitle ? 22px : 26px; font-weight: 700;
         vertical-alignment: center;
     }
     Text {
-        x: 24px; y: 52px; width: parent.width - 48px; height: 24px;
+        x: root.inline-subtitle ? 232px : 24px;
+        y: root.inline-subtitle ? 10px : 52px;
+        width: root.inline-subtitle ? parent.width - 250px : parent.width - 48px;
+        height: root.inline-subtitle ? 22px : 24px;
         text: root.subtitle; color: root.error ? #ffb0a0 : #9fb4cc;
-        font-size: 14px; overflow: elide;
+        font-size: root.inline-subtitle ? 13px : 14px;
+        horizontal-alignment: root.inline-subtitle ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
     }
     @children
     Text {
-        x: 24px; y: parent.height - 26px; width: parent.width - 48px; height: 20px;
-        text: root.hint; color: #9fb4cc; font-size: 14px;
+        x: root.inline-subtitle ? 16px : 24px;
+        y: parent.height - (root.inline-subtitle ? 23px : 26px);
+        width: parent.width - (root.inline-subtitle ? 32px : 48px);
+        height: 20px;
+        text: root.hint; color: #9fb4cc;
+        font-size: root.inline-subtitle ? 13px : 14px;
         horizontal-alignment: center;
     }
 }
@@ -576,23 +594,27 @@ component SettingsRow inherits Rectangle {
     in property <bool> navigation: false;
     in property <bool> selected: false;
     callback activated();
+    private property <bool> large: self.height >= 56px;
     background: row-touch.pressed || root.selected ? #122f44 : #151a27;
     border-color: row-touch.pressed || root.selected ? #80d8ff : #596273;
     border-width: row-touch.pressed || root.selected ? 3px : 1px;
     border-radius: 6px;
     Text {
-        x: 16px; width: parent.width - 120px; height: parent.height;
-        text: root.label; color: #e6edf7; font-size: 16px; vertical-alignment: center;
+        x: 16px; width: parent.width - 124px; height: parent.height;
+        text: root.label; color: #e6edf7; font-size: root.large ? 18px : 16px; vertical-alignment: center;
     }
     Rectangle {
-        x: parent.width - 94px; y: (parent.height - 32px) / 2; width: 78px; height: 32px;
+        x: parent.width - (root.large ? 100px : 94px);
+        y: (parent.height - self.height) / 2;
+        width: root.large ? 84px : 78px;
+        height: root.large ? 36px : 32px;
         background: root.navigation ? #00000000 : root.checked ? #174f70 : #242c3b;
-        border-radius: 16px;
+        border-radius: self.height / 2;
         Text {
             width: parent.width; height: parent.height;
             text: root.navigation ? "›" : root.checked ? "On" : "Off";
             color: root.navigation || root.checked ? #80d8ff : #c7d0dc;
-            font-size: root.navigation ? 24px : 16px;
+            font-size: root.navigation ? (root.large ? 28px : 24px) : (root.large ? 17px : 16px);
             horizontal-alignment: center; vertical-alignment: center;
         }
     }
@@ -607,26 +629,29 @@ component VolumeRow inherits Rectangle {
     in property <bool> selected;
     callback previous();
     callback next();
+    private property <bool> large: self.height >= 56px;
     background: root.selected ? #122f44 : #151a27;
     border-color: root.selected ? #80d8ff : #596273;
     border-width: root.selected ? 3px : 1px;
     border-radius: 6px;
     Text {
-        x: 16px; width: parent.width - 216px; height: parent.height - 8px;
-        text: "Master volume"; color: #e6edf7; font-size: 16px; vertical-alignment: center;
+        x: 16px; width: parent.width - 224px; height: parent.height - 8px;
+        text: "Master volume"; color: #e6edf7; font-size: root.large ? 18px : 16px; vertical-alignment: center;
     }
     MenuButton {
-        x: parent.width - 196px; y: 2px; width: 52px; height: parent.height - 4px;
-        text: "-"; activated => { root.previous(); }
+        x: parent.width - (root.large ? 204px : 196px); y: 2px;
+        width: root.large ? 58px : 52px; height: parent.height - 4px;
+        text: "-"; text-size: root.large ? 20px : 16px; activated => { root.previous(); }
     }
     Text {
-        x: parent.width - 140px; width: 64px; height: parent.height - 8px;
-        text: root.percent + "%"; color: #ffffff; font-size: 18px; font-weight: 700;
+        x: parent.width - 142px; width: 64px; height: parent.height - 8px;
+        text: root.percent + "%"; color: #ffffff; font-size: root.large ? 19px : 18px; font-weight: 700;
         horizontal-alignment: center; vertical-alignment: center;
     }
     MenuButton {
-        x: parent.width - 72px; y: 2px; width: 52px; height: parent.height - 4px;
-        text: "+"; activated => { root.next(); }
+        x: parent.width - (root.large ? 76px : 72px); y: 2px;
+        width: root.large ? 58px : 52px; height: parent.height - 4px;
+        text: "+"; text-size: root.large ? 20px : 16px; activated => { root.next(); }
     }
     Rectangle {
         x: 16px; y: parent.height - 9px; width: parent.width - 232px; height: 3px;
@@ -739,12 +764,16 @@ component SettingsListItem inherits Rectangle {
     callback play();
     property <bool> choice: root.item.kind == SettingsRowKind.choice;
     property <bool> switch: root.item.kind == SettingsRowKind.switch;
+    private property <bool> large: self.height >= 52px;
+    private property <bool> narrow-row: self.width < 480px;
+    private property <length> arrow-width: root.large ? (root.narrow-row ? 48px : 58px) : 46px;
+    private property <length> play-width: root.large ? (root.narrow-row ? 60px : 68px) : 52px;
     // On a narrow row the label gives way, so that a choice keeps 99 px for
     // its value between its arrows: room for Marquee's Text ribbon beside a
     // Play button. Rows without Play are too wide for this to change them.
-    property <length> label-width: Math.min(Math.min(self.width * 0.42, 190px), root.value-end - 199px);
+    property <length> label-width: Math.min(Math.min(self.width * 0.42, root.large && !root.narrow-row ? 230px : 190px), root.value-end - (2 * root.arrow-width + 107px));
     // The value's room ends before the Play button, where there is one.
-    property <length> value-end: root.item.playable ? self.width - 61px : self.width;
+    property <length> value-end: root.item.playable ? self.width - root.play-width - 9px : self.width;
 
     background: row-touch.pressed || root.selected ? #122f44 : #10141f;
     border-color: row-touch.pressed || root.selected ? #80d8ff : #424a5a;
@@ -772,35 +801,38 @@ component SettingsListItem inherits Rectangle {
     Text {
         x: 14px; width: root.label-width - 18px; height: parent.height;
         text: root.item.label; color: root.selected ? #ffffff : #d9e1ec;
-        font-size: 15px; font-weight: root.selected ? 700 : 500;
+        font-size: root.large ? 18px : 15px; font-weight: root.selected ? 700 : 500;
         vertical-alignment: center; overflow: elide;
     }
     if root.choice: MenuButton {
-        x: root.label-width; y: 3px; width: 46px; height: parent.height - 6px;
-        text: "‹"; enabled: root.enabled;
+        x: root.label-width; y: 3px; width: root.arrow-width; height: parent.height - 6px;
+        text: "‹"; text-size: root.large ? 22px : 16px; enabled: root.enabled;
         activated => { root.previous(); }
     }
     if root.choice: Text {
-        x: root.label-width + 50px; width: root.value-end - root.label-width - 100px; height: parent.height;
-        text: root.item.value; color: #ffffff; font-size: 15px; font-weight: 600;
+        x: root.label-width + root.arrow-width + 4px; width: root.value-end - root.label-width - 2 * root.arrow-width - 8px; height: parent.height;
+        text: root.item.value; color: #ffffff; font-size: root.large ? 17px : 15px; font-weight: 600;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
     }
     if root.choice: MenuButton {
-        x: root.value-end - 49px; y: 3px; width: 46px; height: parent.height - 6px;
-        text: "›"; enabled: root.enabled;
+        x: root.value-end - root.arrow-width - 3px; y: 3px; width: root.arrow-width; height: parent.height - 6px;
+        text: "›"; text-size: root.large ? 22px : 16px; enabled: root.enabled;
         activated => { root.next(); }
     }
     // A switch is a pill that reads On or Off, lit when On, and a tap on it
     // flips it.
     if root.switch: Rectangle {
-        x: root.value-end - 90px; y: (parent.height - 32px) / 2; width: 78px; height: 32px;
+        x: root.value-end - (root.large ? 98px : 90px);
+        y: (parent.height - self.height) / 2;
+        width: root.large ? 86px : 78px;
+        height: root.large ? 38px : 32px;
         background: switch-touch.pressed ? #236e96 : root.item.value == "On" ? #174f70 : #242c3b;
-        border-radius: 16px;
+        border-radius: self.height / 2;
         Text {
             width: parent.width; height: parent.height;
             text: root.item.value;
             color: root.item.value == "On" ? #80d8ff : #c7d0dc;
-            font-size: 15px; font-weight: 600;
+            font-size: root.large ? 17px : 15px; font-weight: 600;
             horizontal-alignment: center; vertical-alignment: center;
         }
         switch-touch := TouchArea {
@@ -822,24 +854,24 @@ component SettingsListItem inherits Rectangle {
     }
     if root.item.kind == SettingsRowKind.action: Text {
         x: root.label-width; width: root.value-end - root.label-width - 14px; height: parent.height;
-        text: root.item.value; color: #9fb4cc; font-size: 13px;
+        text: root.item.value; color: #9fb4cc; font-size: root.large ? 15px : 13px;
         horizontal-alignment: right; vertical-alignment: center; overflow: elide;
     }
     if root.item.kind == SettingsRowKind.page: Text {
         x: root.label-width; width: parent.width - root.label-width - 44px; height: parent.height;
-        text: root.item.value; color: #9fb4cc; font-size: 13px;
+        text: root.item.value; color: #9fb4cc; font-size: root.large ? 15px : 13px;
         horizontal-alignment: right; vertical-alignment: center; overflow: elide;
     }
     if root.item.kind == SettingsRowKind.page: Text {
         x: parent.width - 38px; width: 26px; height: parent.height;
-        text: "›"; color: #80d8ff; font-size: 26px;
+        text: "›"; color: #80d8ff; font-size: root.large ? 30px : 26px;
         horizontal-alignment: center; vertical-alignment: center;
     }
     // Play, a word rather than a symbol, which the kiosk's fonts may lack.
     // On the selected row it is lit, since A / Enter presses it there.
     if root.item.playable: MenuButton {
-        x: parent.width - 55px; y: 3px; width: 52px; height: parent.height - 6px;
-        text: "Play"; text-size: 14px; text-padding: 4px; primary: true;
+        x: parent.width - root.play-width - 3px; y: 3px; width: root.play-width; height: parent.height - 6px;
+        text: "Play"; text-size: root.large ? 16px : 14px; text-padding: 4px; primary: true;
         selected: root.selected; enabled: root.enabled;
         activated => { root.play(); }
     }
@@ -896,7 +928,7 @@ component SettingsList inherits Rectangle {
             height: root.row-size(index);
             if row.kind == SettingsRowKind.heading: Text {
                 x: 4px; y: 0px; width: parent.width - 4px; height: parent.height - 4px;
-                text: row.label; color: #80d8ff; font-size: 13px; font-weight: 700;
+                text: row.label; color: #80d8ff; font-size: root.row-height >= 52px ? 15px : 13px; font-weight: 700;
                 vertical-alignment: bottom;
             }
             if row.kind == SettingsRowKind.heading: Rectangle {
@@ -1583,10 +1615,20 @@ export component MainWindow inherits Window {
     callback clock-menu-activate(int);
     callback clock-menu-play(int);
     callback clock-menu-back();
-    // How tall the page's rows are, for the panel to fit them: rows of 44 px
-    // and headings of 28 px, 4 px apart, as SettingsList draws them.
+    // Small physical touchscreens such as HyperPixel 4.0 (800×480 landscape and
+    // 480×800 portrait): expand menus toward full screen with larger buttons
+    // while keeping Picade (1024×768) and desktop layouts unchanged.
+    property <bool> compact-touch: Math.min(root.width, root.height) <= 540px;
+    property <bool> compact-touch-portrait: root.compact-touch && root.height > root.width;
+    property <length> clock-menu-row-height: root.compact-touch-portrait ? 58px : root.compact-touch ? 54px : 44px;
+    property <length> clock-menu-heading-height: root.compact-touch ? 30px : 28px;
+    property <length> clock-menu-row-gap: root.compact-touch ? 6px : 4px;
+    // How tall the page's rows are, for the panel to fit them.
     property <int> clock-menu-headings: root.clock-menu-rows.length == 0 ? 0 : root.clock-menu-rows[root.clock-menu-rows.length - 1].headings-before;
-    property <length> clock-menu-list-height: (root.clock-menu-rows.length - root.clock-menu-headings) * 48px + root.clock-menu-headings * 32px - 4px;
+    property <length> clock-menu-list-height: root.clock-menu-rows.length == 0 ? 0px
+        : (root.clock-menu-rows.length - root.clock-menu-headings) * (root.clock-menu-row-height + root.clock-menu-row-gap)
+            + root.clock-menu-headings * (root.clock-menu-heading-height + root.clock-menu-row-gap)
+            - root.clock-menu-row-gap;
     callback clock-settings-applied();
     callback sound-open();
     callback device-info-open();
@@ -1974,21 +2016,26 @@ export component MainWindow inherits Window {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: root.width < 632px ? root.width - 32px : 600px;
+            width: root.compact-touch ? root.width - 16px
+                : root.width < 632px ? root.width - 32px : 600px;
             // A Clock page's panel fits its rows, up to the full height in
-            // portrait, where a long list has room for most of them, and
-            // 520 px in landscape. The Clock's first page has no Back.
+            // portrait and on compact touchscreens, and 520 px in desktop
+            // landscape. The Clock's first page has no Back.
             height: root.ingame-controls-visible && root.launcher-material-match ? root.match-controls-height
-                : root.ingame-controls-visible ? Math.min(root.height - 24px, 432px)
-                : root.ingame-clock-visible ? Math.min(root.height > root.width ? root.height - 24px : Math.min(root.height - 24px, 520px), (root.clock-menu-page == "activities" ? 124px : 176px) + root.clock-menu-list-height) : root.pizza-event-available ? 390px : 326px;
+                : root.ingame-controls-visible ? Math.min(root.height - (root.compact-touch ? 16px : 24px), root.compact-touch ? root.height - 16px : 432px)
+                : root.ingame-clock-visible ? Math.min(
+                    root.compact-touch ? root.height - 16px
+                        : root.height > root.width ? root.height - 24px : Math.min(root.height - 24px, 520px),
+                    (root.clock-menu-page == "activities" ? (root.compact-touch ? 106px : 124px) : (root.compact-touch ? 164px : 176px)) + root.clock-menu-list-height)
+                : root.pizza-event-available ? 390px : 326px;
             background: #080a12f7;
             border-color: #596273;
             border-width: 1px;
             border-radius: 8px;
 
             Text {
-                x: 24px;
-                y: 18px;
+                x: root.compact-touch ? 16px : 24px;
+                y: root.compact-touch ? 12px : 18px;
                 text: root.ingame-controls-visible ? "Controls"
                     : !root.ingame-clock-visible ? "Paused"
                     : root.clock-menu-page == "activities" ? "Clock"
@@ -2009,12 +2056,12 @@ export component MainWindow inherits Window {
             // The time now, over the Clock's pages: the paused face under them
             // stands still.
             if root.ingame-clock-visible && !root.ingame-controls-visible: Text {
-                x: parent.width - 204px;
-                y: 22px;
+                x: parent.width - (root.compact-touch ? 196px : 204px);
+                y: root.compact-touch ? 14px : 22px;
                 width: 180px;
                 text: root.clock-menu-time;
                 color: #ffffff;
-                font-size: 22px;
+                font-size: root.compact-touch ? 24px : 22px;
                 font-weight: 600;
                 horizontal-alignment: right;
             }
@@ -2238,10 +2285,10 @@ export component MainWindow inherits Window {
             // leaves. The help covers them while it shows. A conditional item
             // tree keeps these controls out of the large root initializer.
             if root.ingame-clock-visible && !root.ingame-controls-visible: clock-page := Rectangle {
-                x: 24px;
-                y: 62px;
-                width: parent.width - 48px;
-                height: parent.height - 80px;
+                x: root.compact-touch ? 16px : 24px;
+                y: root.compact-touch ? 52px : 62px;
+                width: parent.width - (root.compact-touch ? 32px : 48px);
+                height: parent.height - (root.compact-touch ? 62px : 80px);
                 background: transparent;
                 property <bool> first: root.clock-menu-page == "activities";
                 // Back from Look and from the settings' Events goes to the
@@ -2249,7 +2296,8 @@ export component MainWindow inherits Window {
                 property <bool> under-settings: root.clock-menu-page == "look" || root.clock-menu-page == "events";
                 property <int> rows: root.clock-menu-rows.length;
                 property <int> focused: root.ingame-clock-focus-index;
-                property <length> footer: self.first ? 44px : 96px;
+                property <length> back-height: root.compact-touch ? 54px : 48px;
+                property <length> footer: self.first ? (root.compact-touch ? 40px : 44px) : (root.compact-touch ? 98px : 96px);
 
                 SettingsList {
                     x: 0px;
@@ -2259,6 +2307,9 @@ export component MainWindow inherits Window {
                     rows: root.clock-menu-rows;
                     focus-index: clock-page.focused;
                     enabled: !root.clock-controls-pending;
+                    row-height: root.clock-menu-row-height;
+                    heading-height: root.clock-menu-heading-height;
+                    gap: root.clock-menu-row-gap;
                     previous(index) => { root.clock-menu-adjust(index, -1); }
                     next(index) => { root.clock-menu-adjust(index, 1); }
                     activated(index) => { root.clock-menu-activate(index); }
@@ -2266,7 +2317,7 @@ export component MainWindow inherits Window {
                 }
                 ClockPageHelp {
                     x: 0px;
-                    y: parent.height - clock-page.footer + 4px;
+                    y: parent.height - clock-page.footer + (root.compact-touch ? 2px : 4px);
                     width: parent.width;
                     preview: clock-page.focused < clock-page.rows && root.clock-menu-rows[clock-page.focused].id == "afterglow";
                     sample: root.clock-afterglow-preview;
@@ -2281,10 +2332,11 @@ export component MainWindow inherits Window {
                 }
                 if !clock-page.first: MenuButton {
                     x: 0px;
-                    y: parent.height - 48px;
+                    y: parent.height - clock-page.back-height;
                     width: parent.width;
-                    height: 48px;
+                    height: clock-page.back-height;
                     text: "Back";
+                    text-size: root.compact-touch ? 18px : 16px;
                     selected: clock-page.focused == clock-page.rows;
                     enabled: !root.clock-controls-pending;
                     activated => { root.clock-menu-back(); }
@@ -2599,9 +2651,9 @@ export component MainWindow inherits Window {
                 // scenarios' forms keep their own geometry.
                 private property <bool> clock-settings: root.launcher-settings-visible && root.launcher-scenario == "clock";
                 height: root.launcher-controls-visible && root.launcher-material-match ? root.match-controls-height
-                    : self.clock-settings ? Math.min(root.height > root.width ? parent.height - 24px : Math.min(parent.height - 24px, 520px), 184px + root.clock-menu-list-height)
-                    : root.launcher-settings-visible && root.launcher-material-match && root.width < 600px ? Math.min(parent.height - 24px, 680px)
-                    : Math.min(parent.height - 24px, root.launcher-controls-visible || root.launcher-settings-visible ? 440px : root.width < 600px ? 580px : 520px);
+                    : self.clock-settings ? Math.min(root.compact-touch ? parent.height - 16px : root.height > root.width ? parent.height - 24px : Math.min(parent.height - 24px, 520px), (root.compact-touch ? 192px : 184px) + root.clock-menu-list-height)
+                    : root.launcher-settings-visible && root.launcher-material-match && root.width < 600px ? Math.min(parent.height - (root.compact-touch ? 16px : 24px), root.compact-touch ? parent.height - 16px : 680px)
+                    : Math.min(parent.height - (root.compact-touch ? 16px : 24px), root.launcher-controls-visible || root.launcher-settings-visible ? (root.compact-touch ? parent.height - 16px : 440px) : root.width < 600px ? 580px : 520px);
                 heading: root.launcher-settings-visible ? "Options" : root.launcher-controls-visible ? "Controls" : "Space-Wars";
                 subtitle: root.launcher-error-text != "" ? root.launcher-error-text : self.show-save-error ? "Save failed. Retry Save in System." : root.launcher-settings-visible && root.launcher-material-match ? "World seed: " + root.launcher-seed-text : self.clock-settings && root.clock-menu-page != "top" ? root.launcher-scenario-title + (root.clock-menu-page == "look" ? " › Look" : root.clock-menu-page == "bedtime" ? " › Look › Bedtime" : root.clock-menu-page == "artwork" ? " › Look › Artwork" : " › Events") : root.launcher-controls-visible || root.launcher-settings-visible ? root.launcher-scenario-title : root.autostart-caption != "" ? root.autostart-caption : "Choose a scenario";
                 error: root.launcher-error-text != "" || self.show-save-error;
@@ -3336,21 +3388,25 @@ export component MainWindow inherits Window {
                         background: transparent;
                         property <int> rows: root.clock-menu-rows.length;
                         property <int> focused: root.launcher-settings-focus-index;
+                        property <length> footer: root.compact-touch ? 104px : 96px;
 
                         SettingsList {
                             x: 0px;
                             y: 0px;
                             width: parent.width;
-                            height: parent.height - 96px;
+                            height: parent.height - clock-settings-page.footer;
                             rows: root.clock-menu-rows;
                             focus-index: clock-settings-page.focused;
+                            row-height: root.clock-menu-row-height;
+                            heading-height: root.clock-menu-heading-height;
+                            gap: root.clock-menu-row-gap;
                             previous(index) => { root.clock-menu-adjust(index, -1); }
                             next(index) => { root.clock-menu-adjust(index, 1); }
                             activated(index) => { root.clock-menu-activate(index); }
                         }
                         ClockPageHelp {
                             x: 0px;
-                            y: parent.height - 92px;
+                            y: parent.height - clock-settings-page.footer + 4px;
                             width: parent.width;
                             preview: clock-settings-page.focused < clock-settings-page.rows && root.clock-menu-rows[clock-settings-page.focused].id == "afterglow";
                             sample: root.clock-afterglow-preview;
@@ -3507,11 +3563,13 @@ export component MainWindow inherits Window {
                     }
 
                     MenuButton {
+                        property <length> action-height: root.compact-touch && root.launcher-scenario == "clock" ? 52px : 44px;
                         x: 0px;
-                        y: (root.launcher-scenario == "clock" || root.launcher-material-match || root.launcher-scenario == "nes") ? parent.height - 44px : root.launcher-scenario == "pizza" ? 218px : (root.launcher-material-combat || root.launcher-classic-spacewars) ? 166px : 114px;
-                        width: 150px;
-                        height: 44px;
+                        y: (root.launcher-scenario == "clock" || root.launcher-material-match || root.launcher-scenario == "nes") ? parent.height - self.action-height : root.launcher-scenario == "pizza" ? 218px : (root.launcher-material-combat || root.launcher-classic-spacewars) ? 166px : 114px;
+                        width: root.compact-touch && root.launcher-scenario == "clock" ? 170px : 150px;
+                        height: self.action-height;
                         text: "Back";
+                        text-size: root.compact-touch && root.launcher-scenario == "clock" ? 18px : 16px;
                         selected: root.launcher-settings-focus-index == (root.launcher-material-match ? root.match-back-index : root.launcher-classic-spacewars ? 5 : root.launcher-scenario == "clock" ? root.clock-menu-rows.length : root.launcher-material-combat ? 4 : root.launcher-material-travel ? 3 : root.launcher-scenario == "pizza" ? 4 : root.launcher-scenario == "nes" ? 4 : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain" || root.launcher-surface-comparison) ? 1 : 0);
                         activated => {
                             if (root.launcher-scenario == "clock") {
@@ -3523,11 +3581,13 @@ export component MainWindow inherits Window {
                     }
 
                     MenuButton {
-                        x: parent.width - 180px;
-                        y: (root.launcher-scenario == "clock" || root.launcher-material-match || root.launcher-scenario == "nes") ? parent.height - 44px : root.launcher-scenario == "pizza" ? 218px : (root.launcher-material-combat || root.launcher-classic-spacewars) ? 166px : 114px;
-                        width: 180px;
-                        height: 44px;
+                        property <length> action-height: root.compact-touch && root.launcher-scenario == "clock" ? 52px : 44px;
+                        x: parent.width - self.width;
+                        y: (root.launcher-scenario == "clock" || root.launcher-material-match || root.launcher-scenario == "nes") ? parent.height - self.action-height : root.launcher-scenario == "pizza" ? 218px : (root.launcher-material-combat || root.launcher-classic-spacewars) ? 166px : 114px;
+                        width: root.compact-touch && root.launcher-scenario == "clock" ? 200px : 180px;
+                        height: self.action-height;
                         text: root.launcher-material-match ? "Play World" : "Start Game";
+                        text-size: root.compact-touch && root.launcher-scenario == "clock" ? 18px : 16px;
                         activated => {
                             root.launcher-start-game();
                         }
@@ -4944,10 +5004,11 @@ export component MainWindow inherits Window {
             heading: "System";
             subtitle: "Sound, time zone, controllers, network and device";
             hint: self.width < 600px ? "← / → adjust · A select · B / Esc back" : "Left / Right adjust · A / Enter selects · B / Esc back";
-            property <length> row-height: self.height >= 500px ? 64px : 52px;
+            property <length> row-height: root.compact-touch ? 58px : (self.height >= 500px ? 64px : 52px);
+            property <length> back-height: root.compact-touch ? 54px : 48px;
 
             settings-scroll := Flickable {
-                x: 24px; y: 82px; width: parent.width - 48px; height: parent.height - 214px;
+                x: 24px; y: 82px; width: parent.width - 48px; height: parent.height - (root.compact-touch ? 220px : 214px);
                 viewport-width: self.width;
                 viewport-height: settings-body.height;
                 property <int> focused-item: root.sound-focus-index == 12 ? 10 : root.sound-focus-index == 9 ? 9 : root.sound-focus-index == 10 ? 8 : root.sound-focus-index == 8 ? 7 : root.sound-focus-index == 7 ? 6 : root.sound-focus-index == 11 ? 5 : root.sound-focus-index == 5 || root.sound-focus-index == 6 ? -1 : root.sound-focus-index;
@@ -5050,7 +5111,7 @@ export component MainWindow inherits Window {
                 }
             }
             Text {
-                x: 24px; y: parent.height - 124px;
+                x: 24px; y: parent.height - (root.compact-touch ? 130px : 124px);
                 width: parent.width - 48px; height: 32px;
                 text: root.settings-save-pending ? "Saving settings…" : root.settings-save-error != "" ? "Changes apply now, but could not be saved. Retry below." : "Saved automatically";
                 color: root.settings-save-error != "" ? #ffb0a0 : #9fb4cc;
@@ -5060,17 +5121,19 @@ export component MainWindow inherits Window {
                 horizontal-alignment: center;
             }
             MenuButton {
-                x: 24px; y: parent.height - 84px;
+                x: 24px; y: parent.height - (root.compact-touch ? 90px : 84px);
                 width: root.settings-save-error == "" ? parent.width - 48px : (parent.width - 60px) / 2;
-                height: 48px;
+                height: parent.back-height;
                 text: "Back";
+                text-size: root.compact-touch ? 18px : 16px;
                 selected: root.sound-focus-index == 5;
                 activated => { root.sound-visible = false; }
             }
             if root.settings-save-error != "": MenuButton {
-                x: parent.width / 2 + 6px; y: parent.height - 84px;
-                width: (parent.width - 60px) / 2; height: 48px;
+                x: parent.width / 2 + 6px; y: parent.height - (root.compact-touch ? 90px : 84px);
+                width: (parent.width - 60px) / 2; height: parent.back-height;
                 text: "Retry Save";
+                text-size: root.compact-touch ? 18px : 16px;
                 selected: root.sound-focus-index == 6;
                 activated => { root.sound-retry(); }
             }
@@ -5082,10 +5145,12 @@ export component MainWindow inherits Window {
         TouchArea { width: parent.width; height: parent.height; }
         MenuPage {
             available-width: parent.width; available-height: parent.height;
-            height: Math.min(self.available-height - 24px, 680px);
+            height: root.compact-touch ? self.available-height - 16px : Math.min(self.available-height - 24px, 680px);
             heading: "Multiplayer";
             subtitle: root.stations-subtitle != "" ? root.stations-subtitle : (root.stations-name == "" ? "Local network" : "This station · " + root.stations-name);
             hint: "Up / Down select · Left / Right change · A confirm · B / Esc back";
+            property <length> station-row-height: root.compact-touch ? 58px : 52px;
+            property <length> station-row-stride: self.station-row-height + 8px;
             Rectangle {
                 x: 24px; y: 80px; width: parent.width - 48px; height: 68px;
                 background: #152033;
@@ -5102,17 +5167,19 @@ export component MainWindow inherits Window {
             }
             stations-scroll := Flickable {
                 x: 24px; y: 158px; width: parent.width - 48px; height: parent.height - 196px;
-                viewport-width: self.width; viewport-height: root.stations-rows.length * 60px;
+                viewport-width: self.width; viewport-height: root.stations-rows.length * parent.station-row-stride;
                 property <int> focused: root.stations-focus-index;
+                property <length> row-height: parent.station-row-height;
+                property <length> row-stride: parent.station-row-stride;
                 property <length> limit: Math.max(0px, self.viewport-height - self.height);
                 function reveal() {
-                    let top = self.focused * 60px;
-                    self.viewport-y = Math.max(-self.limit, Math.min(0px, -top, Math.max(self.viewport-y, self.height - top - 52px)));
+                    let top = self.focused * self.row-stride;
+                    self.viewport-y = Math.max(-self.limit, Math.min(0px, -top, Math.max(self.viewport-y, self.height - top - self.row-height)));
                 }
                 changed focused => { self.reveal(); }
                 changed limit => { self.reveal(); }
                 for row[index] in root.stations-rows: Rectangle {
-                    x: 0px; y: index * 60px; width: parent.width; height: 52px;
+                    x: 0px; y: index * stations-scroll.row-stride; width: parent.width; height: stations-scroll.row-height;
                     background: #00000000;
                     if row.choice: ChoiceRow {
                         width: parent.width; height: parent.height;
@@ -5132,6 +5199,7 @@ export component MainWindow inherits Window {
                     if !row.choice: MenuButton {
                         width: parent.width; height: parent.height;
                         text: row.label; detail: row.detail; badge: row.badge;
+                        text-size: root.compact-touch ? 17px : 16px;
                         primary: row.primary;
                         enabled: row.enabled;
                         selected: root.stations-focus-index == index;
@@ -5161,11 +5229,24 @@ export component MainWindow inherits Window {
         TouchArea { width: parent.width; height: parent.height; }
         MenuPage {
             available-width: parent.width; available-height: parent.height;
-            height: Math.min(self.available-height - 24px, 680px);
+            height: root.compact-touch ? self.available-height - 16px : Math.min(self.available-height - 24px, 680px);
+            inline-subtitle: root.network-password-visible && root.compact-touch && root.width > root.height;
             heading: root.network-title;
             subtitle: root.network-subtitle;
-            property <length> password-height: root.width >= 640px ? 48px : 64px;
+            property <bool> compact-pw-header: root.network-password-visible && root.compact-touch && root.width > root.height;
+            property <length> pad: root.network-password-visible && root.compact-touch ? 14px : 24px;
+            property <length> password-top: self.compact-pw-header ? 40px : 80px;
+            property <length> password-height: root.width >= 640px ? 44px : 66px;
             property <length> detail-height: root.network-forget-confirmation ? 144px : root.network-profile-visible ? 96px : 64px;
+            property <length> kb-top: self.password-top + self.password-height + 24px;
+            property <length> kb-area-height: Math.max(200px, self.height - self.kb-top - (self.compact-pw-header ? 26px : 30px));
+            property <int> kb-rows: 40 / root.network-keyboard-columns + 2;
+            property <length> key-gap: root.compact-touch ? 5px : 6px;
+            property <length> key-height: Math.min(72px, Math.max(40px, Math.floor((self.kb-area-height - (self.kb-rows - 1) * self.key-gap) / self.kb-rows / 1px) * 1px));
+            property <length> key-stride: self.key-height + self.key-gap;
+            property <length> kb-height: self.kb-rows * self.key-height + (self.kb-rows - 1) * self.key-gap;
+            property <length> list-row-height: root.compact-touch ? 58px : 52px;
+            property <length> list-row-stride: self.list-row-height + 8px;
             hint: root.network-password-visible ? "D-pad/A type · B back · Select erase · Start connect" : "D-pad selects · A confirms · B back";
             if !root.network-password-visible: Text {
                 x: 24px; y: 82px; width: parent.width - 48px;
@@ -5173,28 +5254,43 @@ export component MainWindow inherits Window {
                 text: root.network-detail; color: #d8e8f8; font-size: 15px;
                 wrap: word-wrap; overflow: elide;
             }
-            if root.network-password-visible: Text {
-                x: 24px; y: 82px; width: parent.width - 48px; height: parent.password-height;
-                text: root.network-password-revealed ? root.network-password-text : root.network-password-mask;
-                color: #ffffff; font-size: 14px; wrap: char-wrap;
+            if root.network-password-visible: Rectangle {
+                x: parent.pad; y: parent.password-top;
+                width: parent.width - 2 * parent.pad; height: parent.password-height;
+                background: #0a1220; border-color: #2f4663; border-width: 1px; border-radius: 6px;
+                Text {
+                    x: 10px; y: 2px; width: parent.width - 20px; height: parent.height - 4px;
+                    text: root.network-password-revealed ? root.network-password-text : root.network-password-mask;
+                    color: #ffffff; font-size: 14px; wrap: char-wrap; vertical-alignment: center;
+                }
             }
             if root.network-password-visible: Text {
-                x: 24px; y: 84px + parent.password-height; width: parent.width - 48px; height: 18px;
+                x: parent.pad; y: parent.password-top + parent.password-height + 3px;
+                width: parent.width - 2 * parent.pad; height: 18px;
                 text: root.network-password-caption; color: #9fb4cc; font-size: 13px;
                 overflow: elide;
             }
             if root.network-password-visible: Rectangle {
-                x: 24px; y: 106px + parent.password-height; width: parent.width - 48px; height: (40 / root.network-keyboard-columns + 2) * 44px;
-                property <length> key-width: (self.width - (root.network-keyboard-columns - 1) * 4px) / root.network-keyboard-columns;
+                x: parent.pad;
+                y: parent.kb-top + (parent.kb-area-height - parent.kb-height) / 2;
+                width: parent.width - 2 * parent.pad;
+                height: parent.kb-height;
+                property <length> key-gap: parent.key-gap;
+                property <length> key-height: parent.key-height;
+                property <length> key-stride: parent.key-stride;
+                property <length> key-width: (self.width - (root.network-keyboard-columns - 1) * self.key-gap) / root.network-keyboard-columns;
                 for row[index] in root.network-rows: Rectangle {
-                    x: index < 40 ? Math.mod(index, root.network-keyboard-columns) * (parent.key-width + 4px)
-                        : index < 44 ? (index - 40) * (parent.width + 4px) / 4 : (index - 44) * (parent.width + 4px) / 3;
-                    y: index < 40 ? Math.floor(index / root.network-keyboard-columns) * 44px
-                        : (40 / root.network-keyboard-columns + (index < 44 ? 0 : 1)) * 44px;
-                    width: index < 40 ? parent.key-width : index < 44 ? (parent.width - 12px) / 4 : (parent.width - 8px) / 3;
-                    height: 40px;
+                    x: index < 40 ? Math.mod(index, root.network-keyboard-columns) * (parent.key-width + parent.key-gap)
+                        : index < 44 ? (index - 40) * (parent.width + parent.key-gap) / 4 : (index - 44) * (parent.width + parent.key-gap) / 3;
+                    y: index < 40 ? Math.floor(index / root.network-keyboard-columns) * parent.key-stride
+                        : (40 / root.network-keyboard-columns + (index < 44 ? 0 : 1)) * parent.key-stride;
+                    width: index < 40 ? parent.key-width : index < 44 ? (parent.width - 3 * parent.key-gap) / 4 : (parent.width - 2 * parent.key-gap) / 3;
+                    height: parent.key-height;
                     MenuButton {
-                        width: parent.width; height: parent.height; text-padding: 1px;
+                        width: parent.width; height: parent.height; text-padding: 2px;
+                        text-size: index < 40
+                            ? (parent.height >= 58px ? 20px : parent.height >= 48px ? 18px : 16px)
+                            : (parent.height >= 58px ? 17px : 16px);
                         text: row.label; enabled: row.enabled;
                         selected: root.network-focus-index == index;
                         activated => { root.network-command(row.id); }
@@ -5204,12 +5300,14 @@ export component MainWindow inherits Window {
             if !root.network-password-visible: Flickable {
                 x: 24px; y: 90px + parent.detail-height; width: parent.width - 48px; height: parent.height - 128px - parent.detail-height;
                 viewport-width: self.width;
-                viewport-height: root.network-rows.length * 60px;
+                viewport-height: root.network-rows.length * parent.list-row-stride;
                 property <int> focus-index: root.network-focus-index;
+                property <length> row-height: parent.list-row-height;
+                property <length> row-stride: parent.list-row-stride;
                 property <length> scroll-limit: Math.max(0px, self.viewport-height - self.height);
                 function reveal-focus() {
-                    let top = self.focus-index * 60px;
-                    let bottom = top + 52px;
+                    let top = self.focus-index * self.row-stride;
+                    let bottom = top + self.row-height;
                     if -self.viewport-y > top { self.viewport-y = -top; }
                     if -self.viewport-y + self.height < bottom { self.viewport-y = self.height - bottom; }
                     self.viewport-y = Math.max(-self.scroll-limit, Math.min(0px, self.viewport-y));
@@ -5218,8 +5316,9 @@ export component MainWindow inherits Window {
                 changed scroll-limit => { self.reveal-focus(); }
                 init => { self.reveal-focus(); }
                 for row[index] in root.network-rows: MenuButton {
-                    x: 0px; y: index * 60px; width: parent.width; height: 52px;
+                    x: 0px; y: index * parent.row-stride; width: parent.width; height: parent.row-height;
                     text: row.label; enabled: row.enabled;
+                    text-size: root.compact-touch ? 17px : 16px;
                     detail: row.detail; badge: row.badge;
                     selected: root.network-focus-index == index;
                     activated => { root.network-command(row.id); }
@@ -5243,14 +5342,16 @@ export component MainWindow inherits Window {
                 wrap: word-wrap; overflow: elide;
             }
             controller-scroll := Flickable {
+                property <length> row-height: root.compact-touch ? 54px : 44px;
+                property <length> row-stride: self.row-height + 8px;
                 x: 24px; y: 236px; width: parent.width - 48px; height: parent.height - 312px;
                 viewport-width: self.width;
-                viewport-height: root.controllers-rows.length * 52px;
+                viewport-height: root.controllers-rows.length * self.row-stride;
                 property <int> focus-index: root.controllers-focus-index;
                 property <length> scroll-limit: Math.max(0px, self.viewport-height - self.height);
                 function reveal-focus() {
-                    let top = self.focus-index * 52px;
-                    let bottom = top + 44px;
+                    let top = self.focus-index * self.row-stride;
+                    let bottom = top + self.row-height;
                     if -self.viewport-y > top { self.viewport-y = -top; }
                     if -self.viewport-y + self.height < bottom { self.viewport-y = self.height - bottom; }
                     self.viewport-y = Math.max(-self.scroll-limit, Math.min(0px, self.viewport-y));
@@ -5259,9 +5360,10 @@ export component MainWindow inherits Window {
                 changed scroll-limit => { self.reveal-focus(); }
                 init => { self.reveal-focus(); }
                 for row[index] in root.controllers-rows: MenuButton {
-                    x: 0px; y: index * 52px;
-                    width: controller-scroll.width; height: 44px;
+                    x: 0px; y: index * controller-scroll.row-stride;
+                    width: controller-scroll.width; height: controller-scroll.row-height;
                     text: row.label;
+                    text-size: root.compact-touch ? 18px : 16px;
                     selected: root.controllers-focus-index == index;
                     activated => { root.controllers-command(row.id); }
                 }
@@ -5479,9 +5581,12 @@ export component MainWindow inherits Window {
             heading: "Time Zone";
             subtitle: root.timezone-subtitle;
             hint: self.width < 600px ? "Region: Left / Right · A selects · B back" : "Region: Left / Right · Zones: A / Enter saves · B / Esc back";
+            property <length> tz-row-height: root.compact-touch ? 54px : 44px;
+            property <length> tz-row-stride: self.tz-row-height + 8px;
+            property <length> back-height: root.compact-touch ? 54px : 48px;
 
             Rectangle {
-                x: 24px; y: 78px; width: parent.width - 48px; height: 46px;
+                x: 24px; y: root.compact-touch ? 74px : 78px; width: parent.width - 48px; height: 46px;
                 background: #10192b; border-color: #2f4663; border-width: 1px; border-radius: 6px;
                 Text {
                     x: 12px; y: 4px; width: parent.width - 24px; height: 18px;
@@ -5496,7 +5601,7 @@ export component MainWindow inherits Window {
             }
 
             ChoiceRow {
-                x: 24px; y: 132px; width: parent.width - 48px; height: 44px;
+                x: 24px; y: root.compact-touch ? 126px : 132px; width: parent.width - 48px; height: root.compact-touch ? 50px : 44px;
                 label: "Region"; value: root.timezone-region; label-fraction: 0.28;
                 selected: root.timezone-focus-index == 0;
                 previous => { root.timezone-region-step(-1); }
@@ -5504,15 +5609,17 @@ export component MainWindow inherits Window {
             }
 
             timezone-scroll := Flickable {
-                x: 24px; y: 184px; width: parent.width - 48px; height: parent.height - 306px;
+                x: 24px; y: 184px; width: parent.width - 48px; height: parent.height - (root.compact-touch ? 312px : 306px);
                 viewport-width: self.width;
-                viewport-height: Math.max(0px, root.timezone-rows.length * 52px - 8px);
+                viewport-height: Math.max(0px, root.timezone-rows.length * parent.tz-row-stride - 8px);
                 property <int> focused-row: root.timezone-focus-index - 1;
+                property <length> row-height: parent.tz-row-height;
+                property <length> row-stride: parent.tz-row-stride;
                 property <length> scroll-limit: Math.max(0px, self.viewport-height - self.height);
                 function reveal-focus() {
                     if self.focused-row >= 0 && self.focused-row < root.timezone-rows.length {
-                        let top = self.focused-row * 52px;
-                        let bottom = top + 44px;
+                        let top = self.focused-row * self.row-stride;
+                        let bottom = top + self.row-height;
                         if -self.viewport-y > top { self.viewport-y = -top; }
                         if -self.viewport-y + self.height < bottom { self.viewport-y = self.height - bottom; }
                     }
@@ -5522,8 +5629,8 @@ export component MainWindow inherits Window {
                 changed scroll-limit => { self.reveal-focus(); }
                 init => { self.reveal-focus(); }
                 for row[index] in root.timezone-rows: Rectangle {
-                    x: 0px; y: index * 52px;
-                    width: timezone-scroll.width; height: 44px;
+                    x: 0px; y: index * timezone-scroll.row-stride;
+                    width: timezone-scroll.width; height: timezone-scroll.row-height;
                     property <bool> is-selected: root.timezone-focus-index == index + 1;
                     background: tz-touch.pressed || self.is-selected ? #122f44 : row.active ? #13263a : #151a27;
                     border-color: tz-touch.pressed || self.is-selected ? #80d8ff : row.active ? #4994bd : #475266;
@@ -5534,11 +5641,11 @@ export component MainWindow inherits Window {
                         width: parent.width - (row.active ? 210px : 138px);
                         height: parent.height;
                         text: row.label;
-                        color: #e6edf7; font-size: 15px; font-weight: row.active ? 700 : 400;
+                        color: #e6edf7; font-size: root.compact-touch ? 17px : 15px; font-weight: row.active ? 700 : 400;
                         vertical-alignment: center; overflow: elide;
                     }
                     if row.active: Rectangle {
-                        x: parent.width - 190px; y: 10px; width: 68px; height: 24px;
+                        x: parent.width - 190px; y: (parent.height - 24px) / 2; width: 68px; height: 24px;
                         background: #174f70; border-radius: 12px;
                         Text {
                             width: parent.width; height: parent.height;
@@ -5549,7 +5656,7 @@ export component MainWindow inherits Window {
                     Text {
                         x: parent.width - 116px; y: 0px; width: 104px; height: parent.height;
                         text: row.offset;
-                        color: #9fb4cc; font-size: 13px;
+                        color: #9fb4cc; font-size: root.compact-touch ? 14px : 13px;
                         horizontal-alignment: right; vertical-alignment: center; overflow: elide;
                     }
                     tz-touch := TouchArea {
@@ -5582,7 +5689,7 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                x: 24px; y: parent.height - 116px; width: parent.width - 48px; height: 28px;
+                x: 24px; y: parent.height - (root.compact-touch ? 122px : 116px); width: parent.width - 48px; height: 28px;
                 text: root.timezone-status;
                 color: root.timezone-error ? #ffb0a0 : #9fb4cc;
                 font-size: 13px; wrap: word-wrap; overflow: elide;
@@ -5590,8 +5697,9 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
-                x: 24px; y: parent.height - 84px; width: parent.width - 48px; height: 48px;
+                x: 24px; y: parent.height - (root.compact-touch ? 90px : 84px); width: parent.width - 48px; height: parent.back-height;
                 text: "Back";
+                text-size: root.compact-touch ? 18px : 16px;
                 selected: root.timezone-focus-index == root.timezone-rows.length + 1;
                 activated => { root.timezone-close(); }
             }
@@ -5612,15 +5720,17 @@ export component MainWindow inherits Window {
             if root.power-confirm-action == "": VerticalLayout {
                 x: 24px; y: 96px; width: parent.width - 48px; spacing: 14px;
                 MenuButton {
-                    height: 58px;
+                    height: root.compact-touch ? 64px : 58px;
                     text: "Restart";
+                    text-size: root.compact-touch ? 18px : 16px;
                     enabled: !root.power-busy && !root.install-fenced;
                     selected: root.power-focus-index == 0;
                     activated => { root.power-choose("restart"); }
                 }
                 MenuButton {
-                    height: 58px;
+                    height: root.compact-touch ? 64px : 58px;
                     text: "Shut Down";
+                    text-size: root.compact-touch ? 18px : 16px;
                     enabled: !root.power-busy && !root.install-fenced;
                     selected: root.power-focus-index == 1;
                     activated => { root.power-choose("shut-down"); }
@@ -5629,9 +5739,9 @@ export component MainWindow inherits Window {
 
             if root.power-confirm-action != "": Rectangle {
                 // Keep the Confirm/Cancel buttons strictly below both initial
-                // Restart (96..154) and Shut Down (168..226) hit areas so an
+                // Restart (96..160) and Shut Down (174..238) hit areas so an
                 // accidental double-tap at either position never confirms.
-                x: 24px; y: 96px; width: parent.width - 48px; height: 222px;
+                x: 24px; y: 96px; width: parent.width - 48px; height: 226px;
                 border-radius: 10px;
                 background: #0f1b30;
                 border-width: 1px;
@@ -5648,9 +5758,10 @@ export component MainWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    x: 18px; y: 158px; width: parent.width - 36px; height: 52px; spacing: 12px;
+                    x: 18px; y: 158px; width: parent.width - 36px; height: root.compact-touch ? 56px : 52px; spacing: 12px;
                     MenuButton {
                         text: "Cancel";
+                        text-size: root.compact-touch ? 18px : 16px;
                         quiet: true;
                         enabled: !root.power-busy && !root.install-fenced;
                         selected: root.power-focus-index == 0;
@@ -5658,6 +5769,7 @@ export component MainWindow inherits Window {
                     }
                     MenuButton {
                         text: root.power-confirm-label;
+                        text-size: root.compact-touch ? 18px : 16px;
                         primary: true;
                         enabled: !root.power-busy && !root.install-fenced;
                         selected: root.power-focus-index == 1;
@@ -5667,7 +5779,7 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                x: 24px; y: parent.height - 130px; width: parent.width - 48px; height: 38px;
+                x: 24px; y: parent.height - (root.compact-touch ? 136px : 130px); width: parent.width - 48px; height: 38px;
                 text: root.power-status;
                 color: root.power-error ? #ffb0a0 : #9fb4cc;
                 font-size: 14px; wrap: word-wrap; overflow: elide;
@@ -5676,8 +5788,9 @@ export component MainWindow inherits Window {
             }
 
             if root.power-confirm-action == "": MenuButton {
-                x: 24px; y: parent.height - 84px; width: parent.width - 48px; height: 48px;
+                x: 24px; y: parent.height - (root.compact-touch ? 90px : 84px); width: parent.width - 48px; height: root.compact-touch ? 54px : 48px;
                 text: "Back";
+                text-size: root.compact-touch ? 18px : 16px;
                 enabled: !root.power-busy;
                 selected: root.power-focus-index == 2;
                 activated => { root.power-close(); }
@@ -5708,29 +5821,35 @@ export component MainWindow inherits Window {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: min(parent.width - 24px, 720px);
-            height: min(parent.height - 24px, 432px);
+            width: root.compact-touch ? parent.width - 16px : min(parent.width - 24px, 720px);
+            height: root.compact-touch ? parent.height - 16px : min(parent.height - 24px, 432px);
+            property <length> action-height: root.compact-touch ? 48px : 40px;
+            property <length> footer-top: self.height - 2 * self.action-height - 40px;
+            property <length> card-gap: 8px;
+            property <length> card-height: Math.max(116px, (self.footer-top - 52px - self.card-gap) / 2);
             background: #101b30;
             border-radius: 12px;
             border-width: 1px;
             border-color: #385d79;
-            Text { x: 20px; y: 10px; height: 30px; text: "Clock Fonts"; color: #ecf8ff; font-size: 24px; }
+            Text { x: 20px; y: 10px; height: 30px; text: "Clock Fonts"; color: #ecf8ff; font-size: 24px; font-weight: 700; }
             for label[index] in root.clock-font-labels: Rectangle {
                 x: 16px + mod(index, 2) * (parent.width - 24px) / 2;
-                y: 48px + floor(index / 2) * 128px;
+                y: 46px + floor(index / 2) * (parent.card-height + parent.card-gap);
                 width: (parent.width - 40px) / 2;
-                height: 120px;
+                height: parent.card-height;
                 background: root.clock-font-selected == index ? #19364a : #0b1324;
                 border-width: 2px;
                 border-color: root.clock-font-focus == index ? #8feaff : root.clock-font-selected == index ? #467b8d : #24374b;
                 border-radius: 6px;
                 Text { x: 10px; y: 4px; height: 22px; text: label + (root.clock-font-selected == index ? " · Selected" : ""); color: #d7efff; font-size: 16px; }
-                Image { x: 8px; y: 29px; width: parent.width - 16px; height: 50px; source: root.clock-font-previews[index]; image-fit: contain; }
-                Text { x: 10px; y: 86px; width: parent.width - 114px; height: 26px; text: root.clock-font-sources[index]; color: #8fb0c4; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                Image { x: 8px; y: 28px; width: parent.width - 16px; height: Math.max(46px, parent.height - 72px); source: root.clock-font-previews[index]; image-fit: contain; }
+                Text { x: 10px; y: parent.height - 34px; width: parent.width - 122px; height: 28px; text: root.clock-font-sources[index]; color: #8fb0c4; font-size: 12px; overflow: elide; vertical-alignment: center; }
                 TouchArea { enabled: !root.clock-controls-pending; clicked => { root.clock-font-activate(index); } }
                 MenuButton {
-                    x: parent.width - 100px; y: 84px; width: 92px; height: 30px;
+                    x: parent.width - 108px; y: parent.height - (root.compact-touch ? 40px : 36px);
+                    width: 100px; height: root.compact-touch ? 34px : 30px;
                     text: root.clock-font-included[index] ? "Included" : "Include";
+                    text-size: root.compact-touch ? 15px : 14px;
                     text-padding: 4px;
                     selected: root.clock-font-focus == index + 4;
                     enabled: !root.clock-controls-pending && (!root.clock-font-included[index] || root.clock-font-pool-count > 1);
@@ -5738,20 +5857,22 @@ export component MainWindow inherits Window {
                 }
             }
             MenuButton {
-                x: 16px; y: 308px; width: parent.width - 32px; height: 40px;
+                x: 16px; y: parent.footer-top; width: parent.width - 32px; height: parent.action-height;
                 text: "Rotate each minute: " + (root.clock-font-rotate ? "On" : "Off");
+                text-size: root.compact-touch ? 17px : 16px;
                 selected: root.clock-font-focus == 8;
                 enabled: !root.clock-controls-pending;
                 activated => { root.clock-font-activate(8); }
             }
             Text {
-                x: 16px; y: 350px; width: parent.width - 32px; height: 26px;
+                x: 16px; y: parent.footer-top + parent.action-height + 2px; width: parent.width - 32px; height: 24px;
                 text: root.clock-controls-pending ? "Applying…" : root.clock-settings-error != "" ? root.clock-settings-error : root.launcher-visible ? "Choose a face and rotation pool. Saved when you play." : "Changes appear after the current effect.";
-                color: #91b7ca; font-size: 12px; overflow: elide;
+                color: #91b7ca; font-size: 12px; overflow: elide; vertical-alignment: center;
             }
             MenuButton {
-                x: 16px; y: parent.height - 50px; width: parent.width - 32px; height: 40px;
+                x: 16px; y: parent.height - parent.action-height - 10px; width: parent.width - 32px; height: parent.action-height;
                 text: "Done";
+                text-size: root.compact-touch ? 18px : 16px;
                 selected: root.clock-font-focus == 9;
                 enabled: !root.clock-controls-pending;
                 activated => { root.clock-font-activate(9); }
