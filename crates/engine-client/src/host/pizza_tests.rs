@@ -95,6 +95,8 @@ impl Session {
             inner: Box::new(worker),
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+            live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
         };
         session
     }
@@ -368,22 +370,26 @@ fn worker_frames_are_presented_once_per_frame_and_viewport() {
     let tall = Viewport::new(480.0, 800.0);
     // Scenarios without a worker present every tick.
     assert!(!worker_frame_on_screen(None, None));
-    assert!(!worker_frame_on_screen(Some((1, wide, 0)), None));
+    assert!(!worker_frame_on_screen(Some((1, wide, 0, 0)), None));
     assert!(worker_frame_on_screen(
-        Some((1, wide, 0)),
-        Some((1, wide, 0))
+        Some((1, wide, 0, 0)),
+        Some((1, wide, 0, 0))
     ));
     assert!(!worker_frame_on_screen(
-        Some((2, wide, 0)),
-        Some((1, wide, 0))
+        Some((2, wide, 0, 0)),
+        Some((1, wide, 0, 0))
     ));
     assert!(!worker_frame_on_screen(
-        Some((2, tall, 0)),
-        Some((2, wide, 0))
+        Some((2, tall, 0, 0)),
+        Some((2, wide, 0, 0))
     ));
-    // Speech overlay changes while paused must trigger repaint even on the same worker frame.
+    // Speech overlay or live camera changes while paused must trigger repaint even on the same worker frame.
     assert!(!worker_frame_on_screen(
-        Some((2, wide, 1)),
-        Some((2, wide, 0))
+        Some((2, wide, 1, 0)),
+        Some((2, wide, 0, 0))
+    ));
+    assert!(!worker_frame_on_screen(
+        Some((2, wide, 0, 1)),
+        Some((2, wide, 0, 0))
     ));
 }

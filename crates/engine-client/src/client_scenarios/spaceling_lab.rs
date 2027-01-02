@@ -460,6 +460,14 @@ impl ClientScenario for SpacelingLabClientScenario {
         FrameLayout::EqualHorizontal
     }
 
+    fn snapshot_leases(&self) -> Option<crate::director::LeaseTable> {
+        Some(self.leases.clone())
+    }
+
+    fn restore_leases(&mut self, leases: crate::director::LeaseTable) {
+        self.leases = leases;
+    }
+
     fn scene_state(&self) -> Option<spacewars_control::SceneState> {
         let snap = self.state.spaceling_snapshot();
         let posture = match snap.balance {
@@ -524,6 +532,7 @@ impl ClientScenario for SpacelingLabClientScenario {
             tick: self.state.tick,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![spacewars_control::SceneActor {

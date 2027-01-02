@@ -543,8 +543,8 @@ pub struct StageSessionActiveAudio {
     pub remaining_seconds: f64,
 }
 
-/// Live summary of the headless stage film camera on the primary stage pane
-/// (pane 0) when zoomed, focused, following, or easing.
+/// Live summary of the stage camera on the primary stage pane (pane 0) when
+/// zoomed, focused, following, fitting, or easing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StageSessionCameraSummary {
     pub mode: StageCameraMode,
@@ -553,6 +553,11 @@ pub struct StageSessionCameraSummary {
     pub easing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_found: Option<bool>,
+    /// Remaining live camera lease time in milliseconds (populated on live
+    /// `engine-client` sessions for non-`wide` camera leases; omitted in
+    /// offline `--stage-session` replays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_ms: Option<u32>,
 }
 
 /// Structured JSON response emitted on stdout (one JSON line per request).

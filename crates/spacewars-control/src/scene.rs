@@ -5,18 +5,26 @@
 //! live brain swapping (`scene brain`), and predicate polling (`scene wait`)
 //! across Clock, Spacewars, Spaceling Lab, and fallback scenarios.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ControlClient, ControlClientError, ControlFailure, ControlFailureCode, ProtocolError};
+use crate::play::{actors_overlap, validate_alias, validate_camera_params};
+use crate::{
+    ClockEventKind, ControlClient, ControlClientError, ControlFailure, ControlFailureCode,
+    ProtocolError, STAGE_CAMERA_DEFAULT_EASE_SECONDS, StageBeat, StageCameraMode,
+    StageLeaseBinding, StageSessionCameraSummary,
+};
 
 pub const SCENE_STATE_COMMAND: &str = "scene state";
 pub const SCENE_BRAIN_COMMAND: &str = "scene brain";
 pub const SCENE_DIRECT_COMMAND: &str = "scene direct";
 pub const SCENE_CLEAR_COMMAND: &str = "scene clear";
 pub const SCENE_SAY_COMMAND: &str = "scene say";
+pub const SCENE_CAMERA_COMMAND: &str = "scene camera";
+pub const SCENE_CUE_COMMAND: &str = "scene cue";
 pub const SCENE_STATE_SCHEMA_VERSION: u32 = 1;
 
 pub const DIRECTOR_MIN_TTL_MS: u32 = 100;
@@ -27,6 +35,12 @@ pub const SPEECH_MIN_TTL_MS: u32 = 300;
 pub const SPEECH_MAX_TTL_MS: u32 = 30_000;
 pub const SPEECH_DEFAULT_TTL_MS: u32 = 4_000;
 pub const SPEECH_MAX_CHARS: usize = 120;
+
+pub const LIVE_CAMERA_MIN_TTL_MS: u32 = 500;
+pub const LIVE_CAMERA_MAX_TTL_MS: u32 = 300_000;
+pub const LIVE_CAMERA_DEFAULT_TTL_MS: u32 = 30_000;
+pub const LIVE_CAMERA_RETURN_EASE_SECONDS: f32 = 0.8;
+pub const LIVE_CUE_MAX_BEATS: usize = 32;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -917,6 +931,10 @@ pub struct SceneState {
     pub tick: u64,
     pub paused: bool,
     pub game_over: bool,
+    /// Active visual stage camera framing on pane 0 (omitted while resting in
+    /// native `wide` framing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<StageSessionCameraSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<SceneClockSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1261,6 +1279,532 @@ impl SceneSayResult {
     }
 }
 
+fn default_live_camera_ease_seconds() -> f32 {
+    STAGE_CAMERA_DEFAULT_EASE_SECONDS
+}
+
+/// Request to cut, pan, zoom, follow, or multi-target `fit` the live visual
+/// stage camera on a running `engine-client` window.
+///
+/// Purely visual: never alters scenario physics, actor controls, or world scale.
+/// Non-`wide` modes carry a bounded `ttl_ms` lease (default `30_000` ms) so a
+/// disconnected director automatically eases back to native `wide` framing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneCameraRequest {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<StageCameraMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<DirectorTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<DirectorTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f32; 2]>,
+    #[serde(default = "default_live_camera_ease_seconds")]
+    pub ease_seconds: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl SceneCameraRequest {
+    pub fn wide(ease_seconds: f32) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Wide),
+            target: None,
+            targets: Vec::new(),
+            zoom: None,
+            padding: None,
+            offset: None,
+            ease_seconds,
+            ttl_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn resolved_mode(&self) -> StageCameraMode {
+        StageCameraMode::resolve(
+            self.mode,
+            self.target.is_some(),
+            !self.targets.is_empty(),
+            self.zoom.is_some(),
+            self.offset.is_some(),
+        )
+    }
+
+    pub fn validate(&self) -> Result<StageCameraMode, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        let resolved_mode = validate_camera_params(
+            self.mode,
+            self.target.as_ref(),
+            &self.targets,
+            self.zoom,
+            self.padding,
+            self.offset,
+            self.ease_seconds,
+            "scene camera: ",
+        )?;
+        if let Some(ttl) = self.ttl_ms {
+            if resolved_mode == StageCameraMode::Wide {
+                return Err(ProtocolError::InvalidInput(
+                    "scene camera: mode \"wide\" does not accept `ttl_ms`".into(),
+                ));
+            }
+            if !(LIVE_CAMERA_MIN_TTL_MS..=LIVE_CAMERA_MAX_TTL_MS).contains(&ttl) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "scene camera: ttl_ms {ttl} out of range ({LIVE_CAMERA_MIN_TTL_MS}..={LIVE_CAMERA_MAX_TTL_MS})"
+                )));
+            }
+        }
+        Ok(resolved_mode)
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        request.validate()?;
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        self.validate()?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Result of a live `scene camera` request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneCameraResult {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<StageSessionCameraSummary>,
+    pub state: SceneState,
+}
+
+impl SceneCameraResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let result: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(result.schema_version)?;
+        validate_scene_schema_version(result.state.schema_version)?;
+        Ok(result)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Request to apply one or more instant [`StageBeat`] cues (`trigger`, `direct`,
+/// `say`, `clear`, `brain`, `camera`, `parallel`) atomically on a single 60 Hz
+/// host tick of a live running `engine-client`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneCueRequest {
+    #[serde(default = "default_scene_schema_version")]
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat: Option<StageBeat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beats: Vec<StageBeat>,
+    /// Optional live camera TTL (ms, `500..=300_000`, default `30_000`) applied
+    /// to non-`wide` `camera` beats in this cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_ttl_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_scene_schema_version() -> u32 {
+    SCENE_STATE_SCHEMA_VERSION
+}
+
+impl SceneCueRequest {
+    pub fn from_beats(beats: Vec<StageBeat>) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: None,
+            beats,
+            camera_ttl_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn from_beat(beat: StageBeat) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: Some(beat),
+            beats: Vec::new(),
+            camera_ttl_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    /// Returns the flattened list of instant beats (expanding top-level
+    /// `StageBeat::Parallel` groups in order).
+    pub fn expanded_beats(&self) -> Vec<&StageBeat> {
+        let mut out = Vec::new();
+        for top in self.beat.iter().chain(self.beats.iter()) {
+            if let StageBeat::Parallel { beats } = top {
+                out.extend(beats.iter());
+            } else {
+                out.push(top);
+            }
+        }
+        out
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        if let Some(ttl) = self.camera_ttl_ms
+            && !(LIVE_CAMERA_MIN_TTL_MS..=LIVE_CAMERA_MAX_TTL_MS).contains(&ttl)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene cue camera_ttl_ms {ttl} out of range ({LIVE_CAMERA_MIN_TTL_MS}..={LIVE_CAMERA_MAX_TTL_MS})"
+            )));
+        }
+        if self.beat.is_some() && !self.beats.is_empty() {
+            return Err(ProtocolError::InvalidInput(
+                "scene cue accepts either `beat` or `beats`, not both".into(),
+            ));
+        }
+        if self.beat.is_none() && self.beats.is_empty() {
+            return Err(ProtocolError::InvalidInput(
+                "scene cue requires `beat` or a non-empty `beats` array".into(),
+            ));
+        }
+        let mut total_beats = 0usize;
+        let mut declared_leases: BTreeSet<String> = BTreeSet::new();
+        for (idx, beat) in self.beat.iter().chain(self.beats.iter()).enumerate() {
+            validate_live_cue_beat(beat, idx, false, &mut total_beats, &mut declared_leases)?;
+        }
+        Ok(())
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        request.validate()?;
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        self.validate()?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+fn validate_live_cue_beat(
+    beat: &StageBeat,
+    index: usize,
+    in_parallel: bool,
+    total_beats: &mut usize,
+    declared_leases: &mut BTreeSet<String>,
+) -> Result<(), ProtocolError> {
+    if !matches!(beat, StageBeat::Parallel { .. }) {
+        *total_beats += 1;
+        if *total_beats > LIVE_CUE_MAX_BEATS {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene cue exceeds maximum of {LIVE_CUE_MAX_BEATS} beats"
+            )));
+        }
+    }
+    match beat {
+        StageBeat::Trigger {
+            event,
+            crow_count,
+            flat_stage,
+            entry_side,
+        } => {
+            if let Some(count) = crow_count {
+                if *event != ClockEventKind::Crow {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: crow_count is only valid for crow triggers, not {}",
+                        event.as_str()
+                    )));
+                }
+                if !(1..=4).contains(count) {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: crow_count {count} out of range (expected 1..=4)"
+                    )));
+                }
+            }
+            if (flat_stage.is_some() || entry_side.is_some()) && *event != ClockEventKind::Duck {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: flat_stage and entry_side are only valid for duck triggers, not {}",
+                    event.as_str()
+                )));
+            }
+            if matches!(entry_side, Some(DirectorExitSide::Auto)) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: trigger entry_side must be left or right"
+                )));
+            }
+            Ok(())
+        }
+        StageBeat::Direct {
+            actor,
+            goal,
+            save_lease_as,
+        } => {
+            if actor.trim().is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: direct actor must not be empty"
+                )));
+            }
+            goal.validate()?;
+            if let Some(alias) = save_lease_as {
+                validate_alias(alias, index)?;
+                if !declared_leases.insert(alias.clone()) {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: duplicate save_lease_as alias {alias:?}"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        StageBeat::Say {
+            actor,
+            text,
+            ttl_ms,
+            style: _,
+            voice,
+            rate_wpm,
+            wait,
+            hold_seconds,
+        } => {
+            if actor.trim().is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: say actor must not be empty"
+                )));
+            }
+            if *wait || hold_seconds.is_some() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: live scene cue does not block on say; omit `wait`/`hold_seconds` and synchronize via `scene wait`"
+                )));
+            }
+            if voice.is_some() || rate_wpm.is_some() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: live scene cue voice synthesis is not yet enabled; omit `voice`/`rate_wpm` for a live speech bubble"
+                )));
+            }
+            if text.contains('\0') {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: say text must not contain NUL characters"
+                )));
+            }
+            let trimmed = text.trim();
+            if trimmed.chars().count() > SPEECH_MAX_CHARS {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: say text exceeds {SPEECH_MAX_CHARS} characters"
+                )));
+            }
+            if !trimmed.is_empty() && !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(ttl_ms) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: say ttl_ms {ttl_ms} out of range ({SPEECH_MIN_TTL_MS}..={SPEECH_MAX_TTL_MS})"
+                )));
+            }
+            Ok(())
+        }
+        StageBeat::Clear { actor } => {
+            if let Some(actor) = actor
+                && actor.trim().is_empty()
+            {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: clear actor must not be empty when supplied"
+                )));
+            }
+            Ok(())
+        }
+        StageBeat::Brain { actor, brain } => {
+            if actor.trim().is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: brain actor must not be empty"
+                )));
+            }
+            if brain.trim().is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: brain specifier must not be empty"
+                )));
+            }
+            Ok(())
+        }
+        StageBeat::Camera {
+            mode,
+            target,
+            targets,
+            zoom,
+            padding,
+            offset,
+            ease_seconds,
+        } => {
+            let prefix = format!("beat {index}: ");
+            validate_camera_params(
+                *mode,
+                target.as_ref(),
+                targets,
+                *zoom,
+                *padding,
+                *offset,
+                *ease_seconds,
+                &prefix,
+            )?;
+            Ok(())
+        }
+        StageBeat::Parallel { beats } => {
+            if in_parallel {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: nested parallel beats are not allowed"
+                )));
+            }
+            if beats.is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: parallel beat must contain at least one sub-beat"
+                )));
+            }
+            let mut lease_actors: Vec<Option<&str>> = Vec::new();
+            let mut clear_actors: Vec<Option<&str>> = Vec::new();
+            let mut say_actors: Vec<&str> = Vec::new();
+            let mut brain_actors: Vec<&str> = Vec::new();
+            let mut trigger_events: BTreeSet<&'static str> = BTreeSet::new();
+            let mut camera_count = 0usize;
+            for sub in beats {
+                validate_live_cue_beat(sub, index, true, total_beats, declared_leases)?;
+                match sub {
+                    StageBeat::Direct { actor, .. } => {
+                        if lease_actors.iter().any(|existing| match existing {
+                            None => true,
+                            Some(other) => actors_overlap(other, actor),
+                        }) {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: conflicting lease mutations for actor {actor:?} inside parallel"
+                            )));
+                        }
+                        lease_actors.push(Some(actor));
+                    }
+                    StageBeat::Clear { actor } => {
+                        let lease_conflict = match actor.as_deref() {
+                            None => !lease_actors.is_empty(),
+                            Some(target) => lease_actors.iter().any(|existing| match existing {
+                                None => true,
+                                Some(other) => actors_overlap(other, target),
+                            }),
+                        };
+                        let say_conflict = match actor.as_deref() {
+                            None => !say_actors.is_empty(),
+                            Some(target) => {
+                                say_actors.iter().any(|other| actors_overlap(other, target))
+                            }
+                        };
+                        if lease_conflict || say_conflict {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: conflicting clear/direct/say mutation inside parallel"
+                            )));
+                        }
+                        lease_actors.push(actor.as_deref());
+                        clear_actors.push(actor.as_deref());
+                    }
+                    StageBeat::Say { actor, .. } => {
+                        let clear_conflict = clear_actors.iter().any(|existing| match existing {
+                            None => true,
+                            Some(other) => actors_overlap(other, actor),
+                        });
+                        if clear_conflict
+                            || say_actors.iter().any(|other| actors_overlap(other, actor))
+                        {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: conflicting say mutations for actor {actor:?} inside parallel"
+                            )));
+                        }
+                        say_actors.push(actor);
+                    }
+                    StageBeat::Brain { actor, .. } => {
+                        if brain_actors
+                            .iter()
+                            .any(|other| actors_overlap(other, actor))
+                        {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: conflicting brain swaps for actor {actor:?} inside parallel"
+                            )));
+                        }
+                        brain_actors.push(actor);
+                    }
+                    StageBeat::Trigger { event, .. } => {
+                        if !trigger_events.insert(event.as_str()) {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: duplicate trigger {:?} inside parallel",
+                                event.as_str()
+                            )));
+                        }
+                    }
+                    StageBeat::Camera { .. } => {
+                        camera_count += 1;
+                        if camera_count > 1 {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: at most one camera beat is allowed inside parallel"
+                            )));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        StageBeat::Wait { .. } | StageBeat::Hold { .. } => {
+            Err(ProtocolError::InvalidInput(format!(
+                "beat {index}: live scene cue does not support blocking `{}` beats; synchronize externally with `scene wait`",
+                beat.kind_name()
+            )))
+        }
+        StageBeat::Caption { .. } | StageBeat::Sfx { .. } => {
+            Err(ProtocolError::InvalidInput(format!(
+                "beat {index}: live scene cue `{}` audio/caption beats are not yet enabled",
+                beat.kind_name()
+            )))
+        }
+    }
+}
+
+/// Result of an atomic live `scene cue` bundle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneCueResult {
+    pub schema_version: u32,
+    pub applied_beats: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub leases: BTreeMap<String, StageLeaseBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<StageSessionCameraSummary>,
+    pub state: SceneState,
+}
+
+impl SceneCueResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let result: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(result.schema_version)?;
+        validate_scene_schema_version(result.state.schema_version)?;
+        Ok(result)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
 /// Wait condition evaluated client-side against polled [`SceneState`] snapshots.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SceneStatePredicate {
@@ -1503,6 +2047,15 @@ fn map_scene_mutation_timeout_error(
     }
 }
 
+fn cap_wire_timeout_ms(explicit: Option<u64>, deadline: Instant) -> u64 {
+    let remaining_ms = deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64;
+    let remaining_ms = remaining_ms.max(1);
+    explicit.map_or(remaining_ms, |ms| ms.max(1).min(remaining_ms))
+}
+
 impl ControlClient {
     pub fn scene_state(&self) -> Result<SceneState, ControlClientError> {
         Ok(SceneState::from_json(
@@ -1533,13 +2086,7 @@ impl ControlClient {
         deadline: Instant,
     ) -> Result<SceneBrainResult, ControlClientError> {
         let mut wire = request.clone();
-        if wire.timeout_ms.is_none() {
-            let remaining_ms = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u128::from(u64::MAX)) as u64;
-            wire.timeout_ms = Some(remaining_ms.max(1));
-        }
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
         let payload = wire.to_json()?;
         let response = self
             .request_before(&format!("{SCENE_BRAIN_COMMAND}\n{payload}\n"), deadline)
@@ -1563,13 +2110,7 @@ impl ControlClient {
         deadline: Instant,
     ) -> Result<SceneDirectResult, ControlClientError> {
         let mut wire = request.clone();
-        if wire.timeout_ms.is_none() {
-            let remaining_ms = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u128::from(u64::MAX)) as u64;
-            wire.timeout_ms = Some(remaining_ms.max(1));
-        }
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
         let payload = wire.to_json()?;
         let response = self
             .request_before(&format!("{SCENE_DIRECT_COMMAND}\n{payload}\n"), deadline)
@@ -1593,13 +2134,7 @@ impl ControlClient {
         deadline: Instant,
     ) -> Result<SceneClearResult, ControlClientError> {
         let mut wire = request.clone();
-        if wire.timeout_ms.is_none() {
-            let remaining_ms = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u128::from(u64::MAX)) as u64;
-            wire.timeout_ms = Some(remaining_ms.max(1));
-        }
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
         let payload = wire.to_json()?;
         let label = wire.actor.as_deref().unwrap_or("all");
         let response = self
@@ -1624,18 +2159,61 @@ impl ControlClient {
         deadline: Instant,
     ) -> Result<SceneSayResult, ControlClientError> {
         let mut wire = request.clone();
-        if wire.timeout_ms.is_none() {
-            let remaining_ms = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u128::from(u64::MAX)) as u64;
-            wire.timeout_ms = Some(remaining_ms.max(1));
-        }
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
         let payload = wire.to_json()?;
         let response = self
             .request_before(&format!("{SCENE_SAY_COMMAND}\n{payload}\n"), deadline)
             .map_err(|error| map_scene_mutation_timeout_error(error, "say", &wire.actor))?;
         Ok(SceneSayResult::from_json(&response)?)
+    }
+
+    pub fn scene_camera(
+        &self,
+        request: &SceneCameraRequest,
+    ) -> Result<SceneCameraResult, ControlClientError> {
+        let payload = request.to_json()?;
+        Ok(SceneCameraResult::from_json(&self.request(&format!(
+            "{SCENE_CAMERA_COMMAND}\n{payload}\n"
+        ))?)?)
+    }
+
+    pub fn scene_camera_before(
+        &self,
+        request: &SceneCameraRequest,
+        deadline: Instant,
+    ) -> Result<SceneCameraResult, ControlClientError> {
+        let mut wire = request.clone();
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
+        let payload = wire.to_json()?;
+        let mode_label = wire.resolved_mode().as_str();
+        let response = self
+            .request_before(&format!("{SCENE_CAMERA_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_scene_mutation_timeout_error(error, "camera", mode_label))?;
+        Ok(SceneCameraResult::from_json(&response)?)
+    }
+
+    pub fn scene_cue(
+        &self,
+        request: &SceneCueRequest,
+    ) -> Result<SceneCueResult, ControlClientError> {
+        let payload = request.to_json()?;
+        Ok(SceneCueResult::from_json(
+            &self.request(&format!("{SCENE_CUE_COMMAND}\n{payload}\n"))?,
+        )?)
+    }
+
+    pub fn scene_cue_before(
+        &self,
+        request: &SceneCueRequest,
+        deadline: Instant,
+    ) -> Result<SceneCueResult, ControlClientError> {
+        let mut wire = request.clone();
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
+        let payload = wire.to_json()?;
+        let response = self
+            .request_before(&format!("{SCENE_CUE_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_scene_mutation_timeout_error(error, "cue", "bundle"))?;
+        Ok(SceneCueResult::from_json(&response)?)
     }
 
     pub fn wait_for_scene_state(
@@ -1736,6 +2314,7 @@ mod tests {
             tick: 120,
             paused: false,
             game_over: false,
+            camera: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("12:34:56".into()),
                 theme: "normal".into(),
@@ -1817,6 +2396,7 @@ mod tests {
             tick: 600,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: Some(SceneSpacewarsSummary {
                 planets: vec![
@@ -2513,5 +3093,115 @@ mod tests {
         // Legacy undocumented positional tuple inputs remain rejected.
         assert!(serde_json::from_str::<DirectorTarget>(r#"["floor",5]"#).is_err());
         assert!(serde_json::from_str::<DirectorTarget>(r#"["self"]"#).is_err());
+    }
+
+    #[test]
+    fn scene_camera_and_cue_requests_validate_and_round_trip_json() {
+        let fit_req = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: None,
+            target: None,
+            targets: vec![
+                DirectorTarget::Actor {
+                    id: "clock.duck".into(),
+                },
+                DirectorTarget::Actor {
+                    id: "clock.crow:0".into(),
+                },
+            ],
+            zoom: Some(2.2),
+            padding: Some(10.0),
+            offset: Some([0.0, 4.0]),
+            ease_seconds: 0.5,
+            ttl_ms: Some(15_000),
+            expected_scenario_revision: Some(3),
+            timeout_ms: None,
+        };
+        assert_eq!(fit_req.validate().unwrap(), StageCameraMode::Fit);
+        let parsed = SceneCameraRequest::from_json(&fit_req.to_json().unwrap()).unwrap();
+        assert_eq!(parsed, fit_req);
+
+        // `wide` rejects ttl_ms and non-wide framing params.
+        let mut wide_with_ttl = SceneCameraRequest::wide(0.6);
+        wide_with_ttl.ttl_ms = Some(5_000);
+        assert!(wide_with_ttl.validate().is_err());
+
+        // Out-of-range ttl_ms rejected.
+        let mut tiny_ttl = fit_req.clone();
+        tiny_ttl.ttl_ms = Some(100);
+        assert!(tiny_ttl.validate().is_err());
+
+        // SelfPos / Exit rejected as framing targets.
+        let mut bad_target = SceneCameraRequest::wide(0.0);
+        bad_target.mode = Some(StageCameraMode::Focus);
+        bad_target.target = Some(DirectorTarget::SelfPos);
+        assert!(bad_target.validate().is_err());
+
+        // Valid atomic live cue bundle with parallel + save_lease_as + camera.
+        let cue_json = r#"{
+            "beats": [
+                {"type":"trigger","event":"duck","flat_stage":true,"entry_side":"left"},
+                {"type":"parallel","beats":[
+                    {"type":"direct","actor":"clock.duck","goal":{"directive":"go_to","target":"floor(-10)","ttl_ms":20000},"save_lease_as":"duck_mark"},
+                    {"type":"say","actor":"clock.duck","text":"Showtime!","ttl_ms":3000},
+                    {"type":"camera","mode":"follow","target":"actor(clock.duck)","zoom":2.0,"ease_seconds":0.4}
+                ]}
+            ],
+            "camera_ttl_ms": 20000
+        }"#;
+        let cue = SceneCueRequest::from_json(cue_json).unwrap();
+        assert_eq!(cue.expanded_beats().len(), 4);
+        assert_eq!(
+            SceneCueRequest::from_json(&cue.to_json().unwrap()).unwrap(),
+            cue
+        );
+
+        // Blocking / offline / audio-not-yet-enabled beats and whitespace-padded conflicts are rejected.
+        for bad in [
+            r#"{"beat":{"type":"hold","seconds":1.0}}"#,
+            r#"{"beat":{"type":"wait","condition":{"actor":"clock.duck"}}}"#,
+            r#"{"beat":{"type":"say","actor":"clock.duck","text":"Wait","wait":true}}"#,
+            r#"{"beat":{"type":"say","actor":"clock.duck","text":"Voice","voice":"ryan"}}"#,
+            r#"{"beat":{"type":"caption","text":"Narrator"}}"#,
+            r#"{"beat":{"type":"sfx","sound":"rimshot"}}"#,
+            r#"{"beats":[]}"#,
+            r#"{"beat":{"type":"clear"},"beats":[{"type":"clear"}]}"#,
+            r#"{"beats":[{"type":"parallel","beats":[{"type":"camera","mode":"wide"},{"type":"camera","mode":"wide"}]}]}"#,
+            r#"{"beats":[{"type":"parallel","beats":[{"type":"say","actor":" clock.lamp:left","text":"a"},{"type":"say","actor":"clock.lamp:left ","text":"b"}]}]}"#,
+        ] {
+            assert!(
+                SceneCueRequest::from_json(bad).is_err(),
+                "expected invalid live cue to fail: {bad}"
+            );
+        }
+
+        // N3: cap_wire_timeout_ms never exceeds remaining deadline even when JSON specifies a larger timeout.
+        let near = Instant::now() + Duration::from_millis(25);
+        assert!(cap_wire_timeout_ms(Some(3_000), near) <= 25);
+        assert_eq!(
+            cap_wire_timeout_ms(Some(5), Instant::now() + Duration::from_secs(10)),
+            5
+        );
+
+        // N5: camera beats are live-supported and no longer listed in offline_only_features().
+        let mut cam_play = crate::StagePlayScript::example_clock_play();
+        cam_play.clock = None;
+        cam_play.seed = 0;
+        cam_play.title_card_seconds = 0.0;
+        cam_play.narration.enabled = false;
+        cam_play.beats = vec![StageBeat::Camera {
+            mode: Some(StageCameraMode::Focus),
+            target: Some(DirectorTarget::Floor { x: 0.0 }),
+            targets: Vec::new(),
+            zoom: Some(2.0),
+            padding: None,
+            offset: None,
+            ease_seconds: 0.0,
+        }];
+        assert!(
+            cam_play.offline_only_features().is_empty(),
+            "camera beats are live-supported: {:?}",
+            cam_play.offline_only_features()
+        );
     }
 }

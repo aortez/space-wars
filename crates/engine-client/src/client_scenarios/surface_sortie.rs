@@ -1597,6 +1597,13 @@ impl ClientScenario for SurfaceSortieClientScenario {
             camera_override,
         )
     }
+    fn native_player_panes(
+        &self,
+        viewport: Viewport,
+    ) -> Option<Vec<(engine_common::Camera2, Viewport)>> {
+        let all: Vec<usize> = (0..self.state.player_count()).collect();
+        Some(self.native_player_panes_for_seats(viewport, &all))
+    }
     fn render_frames_reference(&self, viewport: Viewport) -> Option<Vec<RenderFrame>> {
         Some(self.frames_for_view(viewport, false))
     }
@@ -1667,6 +1674,14 @@ impl ClientScenario for SurfaceSortieClientScenario {
 
     fn scene_state(&self) -> Option<spacewars_control::SceneState> {
         Some(self.build_scene_state(self.registration().id, None, None))
+    }
+
+    fn snapshot_leases(&self) -> Option<crate::director::LeaseTable> {
+        Some(self.leases.clone())
+    }
+
+    fn restore_leases(&mut self, leases: crate::director::LeaseTable) {
+        self.leases = leases;
     }
 
     fn swap_scene_brain(
@@ -2732,6 +2747,7 @@ impl SurfaceSortieClientScenario {
             tick: snap.tick,
             paused: false,
             game_over: snap.match_over,
+            camera: None,
             clock: None,
             spacewars: Some(spacewars_control::SceneSpacewarsSummary {
                 planets,
@@ -3574,6 +3590,47 @@ impl SurfaceSortieClientScenario {
             defer_retained,
             None,
         )
+    }
+
+    /// Computes each visible player pane's native `(Camera2, Viewport)` without
+    /// constructing terrain, starfield, or minimap polygons.
+    pub(super) fn native_player_panes_for_seats(
+        &self,
+        viewport: Viewport,
+        seats: &[usize],
+    ) -> Vec<(engine_common::Camera2, Viewport)> {
+        let visible: Vec<usize> = if seats.is_empty() {
+            (0..self.state.player_count().min(2)).collect()
+        } else {
+            seats
+                .iter()
+                .copied()
+                .filter(|&seat| seat < self.state.player_count())
+                .take(2)
+                .collect()
+        };
+        let count = visible.len().max(1);
+        let aspect = viewport.aspect_ratio() / count as f32;
+        let pane = engine_common::RenderPoint::new(viewport.width / count as f32, viewport.height);
+        let panes = crate::render::frame_viewports(viewport, count * 2 + 1, self.frame_layout());
+        visible
+            .iter()
+            .enumerate()
+            .map(|(pane_idx, &viewer)| {
+                let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);
+                let player_camera = &self.cameras[viewer];
+                let mut camera = player_camera.displayed(aspect);
+                if self.tour.is_some() && aspect > 0. {
+                    camera.height = camera.height.max(8. / aspect);
+                }
+                let camera = crate::camera_probe::camera(camera, viewed, self.state.tick());
+                let pane_vp = panes
+                    .get(pane_idx)
+                    .copied()
+                    .unwrap_or_else(|| Viewport::new(pane.x, pane.y));
+                (camera, pane_vp)
+            })
+            .collect()
     }
 
     fn frames_for_seats_with_storage_and_camera(

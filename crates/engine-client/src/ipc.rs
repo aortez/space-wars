@@ -23,9 +23,10 @@ use spacewars_control::{
     ControlFailureCode, HOST_LAUNCH_COMMAND, HOST_PAUSE_COMMAND, HOST_SCENARIOS_COMMAND,
     HOST_SCENARIOS_SCHEMA_VERSION, HOST_TRAINING_COMMAND, HostLaunchRequest, HostPauseRequest,
     HostScenarioInfo, HostScenariosState, HostTrainingRequest, ProtocolError, RuntimeStatus,
-    SCENE_BRAIN_COMMAND, SCENE_CLEAR_COMMAND, SCENE_DIRECT_COMMAND, SCENE_SAY_COMMAND,
-    SCENE_STATE_COMMAND, ScenarioCategory, SceneBrainRequest, SceneClearRequest,
-    SceneDirectRequest, SceneSayRequest, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND,
+    SCENE_BRAIN_COMMAND, SCENE_CAMERA_COMMAND, SCENE_CLEAR_COMMAND, SCENE_CUE_COMMAND,
+    SCENE_DIRECT_COMMAND, SCENE_SAY_COMMAND, SCENE_STATE_COMMAND, ScenarioCategory,
+    SceneBrainRequest, SceneCameraRequest, SceneClearRequest, SceneCueRequest, SceneDirectRequest,
+    SceneSayRequest, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND,
     UI_STATE_SCHEMA_VERSION, UiAction, UiActivateRequest, UiControl, UiPressRequest, UiScreen,
     UiState, parse_runtime_status,
 };
@@ -84,6 +85,8 @@ enum ControlCommand {
     SceneDirect(SceneDirectRequest),
     SceneClear(SceneClearRequest),
     SceneSay(SceneSayRequest),
+    SceneCamera(SceneCameraRequest),
+    SceneCue(SceneCueRequest),
     HostBenchmark,
     RasterUpload(crate::raster::publication::UploadFormat),
     RasterTextures(crate::raster::texture_upload::Mode),
@@ -215,6 +218,32 @@ fn health_state(nonce: u64) -> spacewars_control::HealthState {
 }
 
 #[cfg(unix)]
+thread_local! {
+    static IPC_DRAIN_HOOK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+    static IPC_FAST_POLL_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(unix)]
+fn drain_ipc_on_ui_thread() {
+    let hook = IPC_DRAIN_HOOK.with(|slot| slot.borrow().clone());
+    if let Some(drain) = hook {
+        drain();
+    }
+}
+
+#[cfg(unix)]
+fn schedule_fast_ipc_followup() {
+    let already = IPC_FAST_POLL_ARMED.with(|flag| flag.replace(true));
+    if !already {
+        Timer::single_shot(Duration::from_millis(8), || {
+            IPC_FAST_POLL_ARMED.with(|flag| flag.set(false));
+            drain_ipc_on_ui_thread();
+        });
+    }
+}
+
+#[cfg(unix)]
 pub fn start_control_server(
     window: &MainWindow,
     socket_path: PathBuf,
@@ -232,31 +261,63 @@ pub fn start_control_server(
         return None;
     }
 
-    let timer = Timer::default();
+    struct IpcLoopState {
+        rx: mpsc::Receiver<ControlRequest>,
+        ui_state_tracker: UiStateTracker,
+        input_automation: InputAutomation,
+        chess_activation: ChessActivation,
+        scene_mutation_pending: SceneMutationPending,
+    }
+
+    let state = std::rc::Rc::new(std::cell::RefCell::new(IpcLoopState {
+        rx,
+        ui_state_tracker: UiStateTracker::default(),
+        input_automation: InputAutomation::new(input, gamepads),
+        chess_activation: ChessActivation::default(),
+        scene_mutation_pending: SceneMutationPending::default(),
+    }));
     let weak_window = window.as_weak();
-    let mut ui_state_tracker = UiStateTracker::default();
-    let mut input_automation = InputAutomation::new(input, gamepads);
-    let mut chess_activation = ChessActivation::default();
-    let mut scene_mutation_pending = SceneMutationPending::default();
-    timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+    let drain: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
         let Some(window) = weak_window.upgrade() else {
+            IPC_DRAIN_HOOK.with(|slot| *slot.borrow_mut() = None);
             return;
         };
-
-        input_automation.tick(&window, &scenario_controls, &mut ui_state_tracker);
-        chess_activation.tick(&window, &scenario_controls, &mut ui_state_tracker);
-        scene_mutation_pending.tick(&window, &scenario_controls, &mut ui_state_tracker);
+        let Ok(mut state) = state.try_borrow_mut() else {
+            return;
+        };
+        let IpcLoopState {
+            rx,
+            ui_state_tracker,
+            input_automation,
+            chess_activation,
+            scene_mutation_pending,
+        } = &mut *state;
+        input_automation.tick(&window, &scenario_controls, ui_state_tracker);
+        chess_activation.tick(&window, &scenario_controls, ui_state_tracker);
+        scene_mutation_pending.tick(&window, &scenario_controls, ui_state_tracker);
         while let Ok(request) = rx.try_recv() {
             handle_request(
                 &window,
                 request,
-                &mut ui_state_tracker,
+                ui_state_tracker,
                 &scenario_controls,
-                &mut input_automation,
-                &mut chess_activation,
-                &mut scene_mutation_pending,
+                input_automation,
+                chess_activation,
+                scene_mutation_pending,
             );
         }
+        if scene_mutation_pending.is_active() {
+            schedule_fast_ipc_followup();
+        }
+    });
+    IPC_DRAIN_HOOK.with(|slot| *slot.borrow_mut() = Some(std::rc::Rc::clone(&drain)));
+
+    // Idle fallback timer stays at 50 ms so quiescent windows incur zero extra
+    // wakeups; incoming socket traffic wakes the UI loop immediately via
+    // `invoke_from_event_loop` and fast-polls only while a mutation is pending.
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        drain();
     });
 
     Some(timer)
@@ -334,6 +395,16 @@ fn handle_stream(mut stream: std::os::unix::net::UnixStream, tx: &mpsc::Sender<C
         }
     };
 
+    let wake_immediately = matches!(
+        command,
+        ControlCommand::SceneState
+            | ControlCommand::SceneBrain(_)
+            | ControlCommand::SceneDirect(_)
+            | ControlCommand::SceneClear(_)
+            | ControlCommand::SceneSay(_)
+            | ControlCommand::SceneCamera(_)
+            | ControlCommand::SceneCue(_)
+    );
     if let Err(err) = tx.send(ControlRequest {
         command,
         response,
@@ -343,6 +414,8 @@ fn handle_stream(mut stream: std::os::unix::net::UnixStream, tx: &mpsc::Sender<C
             .response
             .error("control socket request dropped because UI loop is unavailable");
         tracing::warn!("control socket request dropped because UI loop is unavailable.");
+    } else if wake_immediately {
+        let _ = slint::invoke_from_event_loop(drain_ipc_on_ui_thread);
     }
 }
 
@@ -582,6 +655,32 @@ fn parse_command(body: &str) -> Result<ControlCommand, CommandParseError> {
             }
             SceneSayRequest::from_json(payload)
                 .map(ControlCommand::SceneSay)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
+        Some(SCENE_CAMERA_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request("scene camera requires a JSON request on the second line")
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "scene camera accepts exactly one JSON request line",
+                ));
+            }
+            SceneCameraRequest::from_json(payload)
+                .map(ControlCommand::SceneCamera)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
+        Some(SCENE_CUE_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request("scene cue requires a JSON request on the second line")
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "scene cue accepts exactly one JSON request line",
+                ));
+            }
+            SceneCueRequest::from_json(payload)
+                .map(ControlCommand::SceneCue)
                 .map_err(|error| invalid_mutation_request(error.to_string()))
         }
         Some("host benchmark") => {
@@ -930,6 +1029,22 @@ fn handle_request(
         ),
         ControlCommand::SceneSay(say) => scene_mutation_pending.ask(
             host::SceneMutationRequest::Say(say),
+            request.received_at,
+            request.response,
+            window,
+            scenario_controls,
+            ui_state_tracker,
+        ),
+        ControlCommand::SceneCamera(camera) => scene_mutation_pending.ask(
+            host::SceneMutationRequest::Camera(camera),
+            request.received_at,
+            request.response,
+            window,
+            scenario_controls,
+            ui_state_tracker,
+        ),
+        ControlCommand::SceneCue(cue) => scene_mutation_pending.ask(
+            host::SceneMutationRequest::Cue(cue),
             request.received_at,
             request.response,
             window,
@@ -3072,6 +3187,8 @@ mod tests {
             | ControlCommand::SceneDirect(_)
             | ControlCommand::SceneClear(_)
             | ControlCommand::SceneSay(_)
+            | ControlCommand::SceneCamera(_)
+            | ControlCommand::SceneCue(_)
             | ControlCommand::HostBenchmark
             | ControlCommand::ClockBenchmark(_)
             | ControlCommand::RasterTextures(_)

@@ -165,6 +165,56 @@ impl ClientScenario for MatchWorkerClientScenario {
         self.take_frames().unwrap_or_default()
     }
 
+    fn render_frames_with_camera(
+        &self,
+        viewport: Viewport,
+        camera_override: Option<&crate::client_scenarios::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let worker_applied = self.worker.published().camera_override_active;
+        let mut frames = self.render_frames(viewport);
+        if !worker_applied && let Some(transform) = camera_override {
+            crate::client_scenarios::apply_camera_override_to_frames(
+                &mut frames,
+                viewport,
+                self.frame_layout(),
+                transform,
+            );
+        }
+        frames
+    }
+
+    fn native_player_panes(
+        &self,
+        _viewport: Viewport,
+    ) -> Option<Vec<(engine_common::Camera2, Viewport)>> {
+        Some(self.worker.published().native_panes.clone())
+    }
+
+    fn set_live_camera_transform(
+        &self,
+        transform: Option<crate::film::camera::StageCameraTransform>,
+        revision: u64,
+        wait: bool,
+        deadline: Option<Instant>,
+    ) -> bool {
+        let cmd = Command::SetLiveCamera {
+            transform,
+            revision,
+            deadline,
+        };
+        if wait {
+            if let Some(limit) = deadline {
+                self.worker.submit_before(cmd, limit)
+            } else {
+                self.worker.submit(cmd, true);
+                true
+            }
+        } else {
+            self.worker.submit(cmd, false);
+            true
+        }
+    }
+
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::PlayerViewsWithMinimaps
     }
@@ -262,6 +312,45 @@ impl ClientScenario for MatchWorkerClientScenario {
 
     fn scene_state(&self) -> Option<spacewars_control::SceneState> {
         self.worker.published().scene_state.clone()
+    }
+
+    fn apply_worker_scene_ops_before(
+        &mut self,
+        ops: &[crate::client_scenarios::WorkerSceneOp],
+        camera: Option<(Option<crate::film::camera::StageCameraTransform>, u64)>,
+        deadline: Option<Instant>,
+    ) -> Option<
+        Result<
+            crate::client_scenarios::WorkerSceneOpsResult,
+            crate::client_scenarios::SceneBrainError,
+        >,
+    > {
+        let cmd = Command::ApplySceneOps {
+            ops: ops.to_vec(),
+            camera,
+            deadline,
+        };
+        if let Some(limit) = deadline {
+            if !self.worker.submit_before(cmd, limit) {
+                return Some(Err(crate::client_scenarios::SceneBrainError::Timeout(
+                    "match worker did not apply scene cue before deadline".into(),
+                )));
+            }
+        } else {
+            self.worker.submit(cmd, true);
+        }
+        let mut published = self.worker.published();
+        let bots = published.bots;
+        let reply = published.scene_ops_reply.take().unwrap_or_else(|| {
+            Err(
+                crate::client_scenarios::SceneBrainError::ControlUnavailable(
+                    "match worker did not answer scene cue request".into(),
+                ),
+            )
+        });
+        drop(published);
+        self.bots.set(bots);
+        Some(reply)
     }
 
     fn swap_scene_brain(
@@ -470,6 +559,16 @@ struct MatchSimulation {
     scene_clear_reply: Option<
         Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError>,
     >,
+    scene_ops_reply: Option<
+        Result<
+            crate::client_scenarios::WorkerSceneOpsResult,
+            crate::client_scenarios::SceneBrainError,
+        >,
+    >,
+    /// Active purely visual live stage camera transform applied inside
+    /// `picture()` before terrain culling, starfields, and minimap footprints.
+    camera_override: Option<crate::film::camera::StageCameraTransform>,
+    camera_revision: u64,
 }
 
 impl MatchSimulation {
@@ -491,6 +590,9 @@ impl MatchSimulation {
             scene_brain_reply: None,
             scene_direct_reply: None,
             scene_clear_reply: None,
+            scene_ops_reply: None,
+            camera_override: None,
+            camera_revision: 0,
         }
     }
 
@@ -524,8 +626,20 @@ impl MatchSimulation {
         if let Some(frames) = spent.into_iter().next() {
             self.points.recycle(frames);
         }
-        self.scenario
-            .frames_pooled(self.viewport, &mut self.points, defer_retained)
+        if let Some(transform) = &self.camera_override {
+            let override_fn = |pane_idx: usize, base: engine_common::Camera2, pane: Viewport| {
+                transform.apply(pane_idx, base, pane)
+            };
+            self.scenario.frames_pooled_with_camera(
+                self.viewport,
+                &mut self.points,
+                defer_retained,
+                Some(&override_fn),
+            )
+        } else {
+            self.scenario
+                .frames_pooled(self.viewport, &mut self.points, defer_retained)
+        }
     }
 }
 
@@ -554,10 +668,13 @@ impl Simulation for MatchSimulation {
             bots: self.scenario.bots,
             spectate_single_view: self.scenario.spectate_single_view(),
             guest_frames: None,
+            native_panes: self.scenario.native_player_panes_inner(self.viewport),
+            camera_override_active: false,
             scene_state: self.scenario.scene_state(),
             scene_brain_reply: None,
             scene_direct_reply: None,
             scene_clear_reply: None,
+            scene_ops_reply: None,
         }
     }
 
@@ -667,6 +784,140 @@ impl Simulation for MatchSimulation {
                 }
                 self.scene_clear_reply = Some(reply);
             }
+            Command::SetLiveCamera {
+                transform,
+                revision,
+                deadline,
+            } => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return;
+                }
+                if revision >= self.camera_revision {
+                    let changed = revision != self.camera_revision
+                        || self.camera_override.is_some() != transform.is_some();
+                    self.camera_override = transform;
+                    self.camera_revision = revision;
+                    if changed {
+                        self.reconfigured = true;
+                    }
+                }
+            }
+            Command::ApplySceneOps {
+                ops,
+                camera,
+                deadline,
+            } => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    self.scene_ops_reply =
+                        Some(Err(crate::client_scenarios::SceneBrainError::Timeout(
+                            "scene cue expired before worker applied it".into(),
+                        )));
+                    return;
+                }
+                for op in &ops {
+                    if let Err(err) = self.scenario.preflight_worker_scene_op(op) {
+                        let beat_index = match op {
+                            crate::client_scenarios::WorkerSceneOp::Brain {
+                                beat_index, ..
+                            }
+                            | crate::client_scenarios::WorkerSceneOp::Direct {
+                                beat_index, ..
+                            }
+                            | crate::client_scenarios::WorkerSceneOp::Clear {
+                                beat_index, ..
+                            } => *beat_index,
+                        };
+                        self.scene_ops_reply = Some(Err(prefix_worker_beat_error(beat_index, err)));
+                        return;
+                    }
+                }
+                let saved_leases = self.scenario.snapshot_leases();
+                let saved_controls = self.controls.clone();
+                let mut leases = std::collections::BTreeMap::new();
+                for op in ops {
+                    match op {
+                        crate::client_scenarios::WorkerSceneOp::Brain {
+                            beat_index,
+                            request,
+                        } => {
+                            let target_seat = self
+                                .scenario
+                                .sortie
+                                .parse_surface_actor_id(&request.actor)
+                                .ok()
+                                .map(|(_, seat)| seat);
+                            match self.scenario.swap_scene_brain(&request) {
+                                Ok(_) => {
+                                    if let Some(seat) = target_seat {
+                                        super::strip_seat_actions(&mut self.controls, seat);
+                                    }
+                                }
+                                Err(err) => {
+                                    if let Some(saved) = saved_leases {
+                                        self.scenario.restore_leases(saved);
+                                    }
+                                    self.controls = saved_controls;
+                                    self.scene_ops_reply =
+                                        Some(Err(prefix_worker_beat_error(beat_index, err)));
+                                    return;
+                                }
+                            }
+                        }
+                        crate::client_scenarios::WorkerSceneOp::Direct {
+                            beat_index,
+                            request,
+                            save_lease_as,
+                        } => match self.scenario.direct_scene(&request) {
+                            Ok(res) => {
+                                if let Some(alias) = save_lease_as {
+                                    leases.insert(
+                                        alias,
+                                        spacewars_control::StageLeaseBinding {
+                                            actor: res.actor,
+                                            lease_id: res.lease.lease_id,
+                                        },
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                if let Some(saved) = saved_leases {
+                                    self.scenario.restore_leases(saved);
+                                }
+                                self.controls = saved_controls;
+                                self.scene_ops_reply =
+                                    Some(Err(prefix_worker_beat_error(beat_index, err)));
+                                return;
+                            }
+                        },
+                        crate::client_scenarios::WorkerSceneOp::Clear {
+                            beat_index,
+                            request,
+                        } => {
+                            if let Err(err) = self.scenario.clear_scene_leases(&request) {
+                                if let Some(saved) = saved_leases {
+                                    self.scenario.restore_leases(saved);
+                                }
+                                self.controls = saved_controls;
+                                self.scene_ops_reply =
+                                    Some(Err(prefix_worker_beat_error(beat_index, err)));
+                                return;
+                            }
+                        }
+                    }
+                }
+                if let Some((transform, revision)) = camera
+                    && revision >= self.camera_revision
+                {
+                    self.camera_override = transform;
+                    self.camera_revision = revision;
+                }
+                self.reconfigured = true;
+                self.describe = true;
+                self.scene_ops_reply = Some(Ok(crate::client_scenarios::WorkerSceneOpsResult {
+                    leases,
+                    state: self.scenario.scene_state().expect("mission scene state"),
+                }));
+            }
             #[cfg(test)]
             Command::Panic => panic!("requested by test"),
         }
@@ -705,6 +956,7 @@ impl Simulation for MatchSimulation {
         let description = (std::mem::take(&mut self.describe) || ended)
             .then(|| self.scenario.runtime_diagnostics());
         let surface_keys = self.scenario.sortie.surface_keys();
+        let native_panes = self.scenario.native_player_panes_inner(self.viewport);
         let scene_state = self.scenario.scene_state();
 
         let mut published = lock(published);
@@ -729,6 +981,8 @@ impl Simulation for MatchSimulation {
             published.description = description;
         }
         published.surface_keys = surface_keys;
+        published.native_panes = native_panes;
+        published.camera_override_active = self.camera_override.is_some();
         published.scene_state = scene_state;
         if let Some(reply) = self.scene_brain_reply.take() {
             published.scene_brain_reply = Some(reply);
@@ -738,6 +992,9 @@ impl Simulation for MatchSimulation {
         }
         if let Some(reply) = self.scene_clear_reply.take() {
             published.scene_clear_reply = Some(reply);
+        }
+        if let Some(reply) = self.scene_ops_reply.take() {
+            published.scene_ops_reply = Some(reply);
         }
     }
 
@@ -774,8 +1031,32 @@ enum Command {
         request: spacewars_control::SceneClearRequest,
         deadline: Option<Instant>,
     },
+    SetLiveCamera {
+        transform: Option<crate::film::camera::StageCameraTransform>,
+        revision: u64,
+        deadline: Option<Instant>,
+    },
+    ApplySceneOps {
+        ops: Vec<crate::client_scenarios::WorkerSceneOp>,
+        camera: Option<(Option<crate::film::camera::StageCameraTransform>, u64)>,
+        deadline: Option<Instant>,
+    },
     #[cfg(test)]
     Panic,
+}
+
+fn prefix_worker_beat_error(
+    beat_index: usize,
+    err: crate::client_scenarios::SceneBrainError,
+) -> crate::client_scenarios::SceneBrainError {
+    use crate::client_scenarios::SceneBrainError;
+    let prefix = |msg: String| format!("cue beat #{beat_index}: {msg}");
+    match err {
+        SceneBrainError::InvalidRequest(m) => SceneBrainError::InvalidRequest(prefix(m)),
+        SceneBrainError::ActionUnavailable(m) => SceneBrainError::ActionUnavailable(prefix(m)),
+        SceneBrainError::ControlUnavailable(m) => SceneBrainError::ControlUnavailable(prefix(m)),
+        SceneBrainError::Timeout(m) => SceneBrainError::Timeout(prefix(m)),
+    }
 }
 
 struct Published {
@@ -783,6 +1064,12 @@ struct Published {
     frames: Option<Vec<RenderFrame>>,
     /// Tailored pictures for attached remote guests.
     guest_frames: Option<Vec<(u64, Vec<RenderFrame>)>>,
+    /// Side-channel native player pane `(Camera2, Viewport)` geometry published
+    /// without requiring callers to consume `frames`.
+    native_panes: Vec<(engine_common::Camera2, Viewport)>,
+    /// True while the worker is applying a purely visual live stage camera
+    /// transform inside `picture()` prior to culling.
+    camera_override_active: bool,
     /// Pictures the screen has drawn, until the worker takes them back.
     spent: Vec<Vec<RenderFrame>>,
     /// Whether the UI wants cached terrain chunks emitted as unmaterialized
@@ -813,6 +1100,12 @@ struct Published {
     >,
     scene_clear_reply: Option<
         Result<spacewars_control::SceneClearResult, crate::client_scenarios::SceneBrainError>,
+    >,
+    scene_ops_reply: Option<
+        Result<
+            crate::client_scenarios::WorkerSceneOpsResult,
+            crate::client_scenarios::SceneBrainError,
+        >,
     >,
 }
 
@@ -1801,6 +2094,257 @@ mod tests {
                 .lease
                 .is_none(),
             "expired worker request must not install a lease late (N4)"
+        );
+
+        scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn live_camera_override_applies_before_culling_running_and_paused_and_native_panes_preserves_frames()
+     {
+        use crate::film::camera::StageCameraController;
+        use spacewars_control::{DirectorTarget, StageCameraMode};
+
+        let settings = bot_settings();
+        let mut sync_scenario = with_seats(
+            SurfaceSortieScenario::init_material_match(42),
+            42,
+            &settings,
+            super::super::bot_seats(&settings),
+            true,
+            &MATCH_REGISTRATION,
+        );
+        let worker_inner = with_seats(
+            SurfaceSortieScenario::init_material_match(42),
+            42,
+            &settings,
+            super::super::bot_seats(&settings),
+            true,
+            &MATCH_REGISTRATION,
+        );
+        let mut worker_scenario = MatchWorkerClientScenario::spawn(worker_inner, VIEWPORT).unwrap();
+        worker_scenario.worker().use_manual_pacing();
+        worker_scenario.set_realtime_paused(true);
+
+        // B1 side-channel: native_player_panes matches synchronous native cameras
+        // AND does not consume `published.frames`.
+        assert!(worker_scenario.worker().published().frames.is_some());
+        let worker_panes = worker_scenario.native_player_panes(VIEWPORT).unwrap();
+        let sync_panes = sync_scenario.native_player_panes(VIEWPORT).unwrap();
+        assert_eq!(worker_panes.len(), 2);
+        assert_eq!(worker_panes, sync_panes);
+        assert!(
+            worker_scenario.worker().published().frames.is_some(),
+            "native_player_panes must not consume the worker's published picture (B1)"
+        );
+
+        // Build an unbounded <1.0x Fit transform framing both ships (like Codex B1 repro).
+        let scene = worker_scenario.scene_state().unwrap();
+        let mut ctrl = StageCameraController::new(worker_panes[0].0, worker_panes[0].1, false);
+        ctrl.apply_beat(
+            Some(StageCameraMode::Fit),
+            None,
+            &[
+                DirectorTarget::Actor {
+                    id: "spacewars.ship:0".into(),
+                },
+                DirectorTarget::Actor {
+                    id: "spacewars.ship:1".into(),
+                },
+            ],
+            None,
+            Some(50.0),
+            None,
+            0.0,
+            scene.tick,
+            &scene,
+            &worker_panes,
+        )
+        .unwrap();
+        let transform = ctrl.active_transform().expect("fit transform");
+        let override_fn = |pane_idx: usize, base: engine_common::Camera2, pane: Viewport| {
+            transform.apply(pane_idx, base, pane)
+        };
+
+        // Paused worker renders pre-culled Fit scene matching synchronous render_frames_with_camera.
+        assert!(worker_scenario.set_live_camera_transform(Some(transform.clone()), 1, true, None));
+        assert!(worker_scenario.worker().published().camera_override_active);
+        let paused_worker_frames =
+            worker_scenario.render_frames_with_camera(VIEWPORT, Some(&override_fn));
+        let paused_sync_frames =
+            sync_scenario.render_frames_with_camera(VIEWPORT, Some(&override_fn));
+        assert_eq!(paused_worker_frames.len(), paused_sync_frames.len());
+        let worker_polys: usize = paused_worker_frames
+            .iter()
+            .flat_map(|f| &f.layers)
+            .map(|l| l.primitives.len())
+            .sum();
+        let sync_polys: usize = paused_sync_frames
+            .iter()
+            .flat_map(|f| &f.layers)
+            .map(|l| l.primitives.len())
+            .sum();
+        assert_eq!(
+            paused_worker_frames[0].camera, paused_sync_frames[0].camera,
+            "paused worker camera must match synchronous Fit camera"
+        );
+        assert_eq!(
+            worker_polys, sync_polys,
+            "paused worker Fit frame must include identical pre-culled world geometry (B1)"
+        );
+
+        // Running worker also renders pre-culled Fit scene matching synchronous stepping.
+        // Take the worker's published picture on each tick (as the live display loop does)
+        // so tick 5 is built fresh at the same simulation tick as `sync_scenario`.
+        worker_scenario.set_realtime_paused(false);
+        let mut running_worker_frames = Vec::new();
+        for _ in 0..5 {
+            worker_scenario.worker().advance(1);
+            running_worker_frames =
+                worker_scenario.render_frames_with_camera(VIEWPORT, Some(&override_fn));
+            sync_scenario.step(&[], DT);
+        }
+        let running_sync_frames =
+            sync_scenario.render_frames_with_camera(VIEWPORT, Some(&override_fn));
+        assert_eq!(
+            running_worker_frames[0].camera,
+            running_sync_frames[0].camera
+        );
+        let running_worker_polys: usize = running_worker_frames
+            .iter()
+            .flat_map(|f| &f.layers)
+            .map(|l| l.primitives.len())
+            .sum();
+        let running_sync_polys: usize = running_sync_frames
+            .iter()
+            .flat_map(|f| &f.layers)
+            .map(|l| l.primitives.len())
+            .sum();
+        assert_eq!(
+            running_worker_polys, running_sync_polys,
+            "running worker Fit frame must include identical pre-culled world geometry (B1)"
+        );
+
+        // Clearing the live camera restores native framing cleanly.
+        assert!(worker_scenario.set_live_camera_transform(None, 2, true, None));
+        assert!(!worker_scenario.worker().published().camera_override_active);
+        worker_scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn atomic_scene_ops_installs_multiple_leases_on_same_tick_and_rolls_back_on_error() {
+        use crate::client_scenarios::WorkerSceneOp;
+        use spacewars_control::{
+            DirectorDirective, DirectorGoal, DirectorTarget, SceneDirectRequest,
+        };
+
+        let settings = bot_settings();
+        let mut scenario =
+            MatchWorkerClientScenario::spawn(new_match(&settings), VIEWPORT).unwrap();
+        // Run live paced worker (real updates running concurrently) to prove
+        // bundled ops execute at ONE single simulation boundary (B2).
+        scenario.set_realtime_paused(false);
+        std::thread::sleep(Duration::from_millis(25));
+
+        let ops = vec![
+            WorkerSceneOp::Direct {
+                beat_index: 0,
+                request: SceneDirectRequest::new(
+                    "spacewars.ship:0",
+                    DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 20_000),
+                ),
+                save_lease_as: Some("a".into()),
+            },
+            WorkerSceneOp::Direct {
+                beat_index: 2,
+                request: SceneDirectRequest::new(
+                    "spacewars.ship:1",
+                    DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 20_000),
+                ),
+                save_lease_as: Some("b".into()),
+            },
+        ];
+        let res = scenario
+            .apply_worker_scene_ops_before(
+                &ops,
+                None,
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+            .expect("worker supports atomic scene ops")
+            .expect("atomic scene ops succeed");
+        assert_eq!(res.leases.len(), 2);
+        assert_eq!(res.leases["a"].actor, "spacewars.ship:0");
+        assert_eq!(res.leases["b"].actor, "spacewars.ship:1");
+        let rem_0 = res
+            .state
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:0")
+            .unwrap()
+            .lease
+            .as_ref()
+            .unwrap()
+            .remaining_ms;
+        let rem_1 = res
+            .state
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:1")
+            .unwrap()
+            .lease
+            .as_ref()
+            .unwrap()
+            .remaining_ms;
+        assert_eq!(
+            rem_0, rem_1,
+            "bundled worker leases must install on the exact same simulation tick (B2)"
+        );
+        assert_eq!(rem_0, 20_000);
+
+        // B3: A failing op bundle rolls back / rejects before mutating existing leases.
+        let bad_ops = vec![
+            WorkerSceneOp::Direct {
+                beat_index: 0,
+                request: SceneDirectRequest::new(
+                    "spacewars.ship:0",
+                    DirectorGoal::new(DirectorDirective::Hold, DirectorTarget::SelfPos, 1_000),
+                ),
+                save_lease_as: Some("replaced".into()),
+            },
+            WorkerSceneOp::Direct {
+                beat_index: 1,
+                request: SceneDirectRequest::new(
+                    "spacewars.pilot:0",
+                    DirectorGoal::new(DirectorDirective::LandOn, DirectorTarget::SelfPos, 1_000),
+                ),
+                save_lease_as: None,
+            },
+        ];
+        let err = scenario
+            .apply_worker_scene_ops_before(
+                &bad_ops,
+                None,
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(err.into_message().contains("cue beat #1"));
+        // Pause and verify ship:0 still holds its original ~20s lease (NOT replaced with 1s).
+        scenario.set_realtime_paused(true);
+        let after = scenario.scene_state().unwrap();
+        let ship0_lease = after
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:0")
+            .unwrap()
+            .lease
+            .as_ref()
+            .unwrap();
+        assert_eq!(ship0_lease.lease_id, res.leases["a"].lease_id);
+        assert!(
+            ship0_lease.remaining_ms > 5_000,
+            "failed bundle must preserve prior lease intact (B3), got {}ms",
+            ship0_lease.remaining_ms
         );
 
         scenario.shutdown_realtime();

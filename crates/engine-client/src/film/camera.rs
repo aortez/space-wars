@@ -6,14 +6,15 @@
 
 use engine_common::{Camera2, RenderPoint};
 use spacewars_control::{
-    DirectorTarget, STAGE_CAMERA_DEFAULT_FIT_MAX_ZOOM, STAGE_CAMERA_DEFAULT_FIT_PADDING,
+    DirectorTarget, LIVE_CAMERA_DEFAULT_TTL_MS, LIVE_CAMERA_RETURN_EASE_SECONDS,
+    STAGE_CAMERA_DEFAULT_FIT_MAX_ZOOM, STAGE_CAMERA_DEFAULT_FIT_PADDING,
     STAGE_CAMERA_DEFAULT_FOCUS_ZOOM, STAGE_CAMERA_MAX_FIT_PADDING, STAGE_CAMERA_MAX_ZOOM,
-    STAGE_CAMERA_MIN_ZOOM, SceneState, StageCameraMode, StageSessionCameraSummary,
-    actor_id_matches,
+    STAGE_CAMERA_MIN_ZOOM, SceneCameraRequest, SceneState, StageCameraMode,
+    StageSessionCameraSummary, actor_id_matches,
 };
 
 use crate::render::Viewport;
-use engine_client::film_media::audio::seconds_to_sim_ticks;
+use engine_client::film_media::audio::{SIM_HZ, seconds_to_sim_ticks};
 
 /// Per-tick exponential chase gain (60 Hz) once an initial ease into `Follow`
 /// completes, smoothing high-frequency physics jitters (like hops) into a
@@ -349,6 +350,7 @@ impl StageCameraController {
             ],
             easing,
             target_found: self.target_found,
+            remaining_ms: None,
         })
     }
 
@@ -650,6 +652,91 @@ impl StageCameraController {
         }
     }
 
+    /// Recomputes per-pane framing constraints after a viewport resize without
+    /// advancing simulation time, easing progress, or live TTL leases.
+    pub(crate) fn refresh_viewport(
+        &mut self,
+        scene: &SceneState,
+        live_panes: &[(Camera2, Viewport)],
+    ) {
+        let Some(&(primary_base, primary_pane)) = live_panes.first() else {
+            return;
+        };
+        self.primary_base_camera = primary_base;
+        self.primary_viewport = primary_pane;
+        if self.is_resting_wide() {
+            return;
+        }
+        match self.mode {
+            StageCameraMode::Wide => {
+                self.goal_center = [
+                    f64::from(primary_base.center.x),
+                    f64::from(primary_base.center.y),
+                ];
+            }
+            StageCameraMode::Focus | StageCameraMode::Follow => {
+                if self.clamp_to_base_bounds {
+                    self.goal_center = clamp_center_to_stage_f64(
+                        self.goal_center,
+                        self.goal_zoom,
+                        primary_base,
+                        primary_pane,
+                    );
+                    if self.ease_duration_ticks == 0 {
+                        self.current_center = self.goal_center;
+                    }
+                }
+            }
+            StageCameraMode::Fit => {
+                if self.fit_points.is_empty() && !self.fit_targets.is_empty() {
+                    self.fit_points = resolve_fit_points(&self.fit_targets, scene, primary_base);
+                }
+                if self.fit_points.is_empty() {
+                    return;
+                }
+                let easing = self.ease_duration_ticks > 0;
+                self.fit_panes = live_panes
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &(base, pane))| {
+                        let goal = solve_fit_for_pane(
+                            &self.fit_points,
+                            self.fit_padding,
+                            self.fit_max_zoom,
+                            self.offset,
+                            base,
+                            pane,
+                            self.clamp_to_base_bounds,
+                        )
+                        .unwrap_or(PaneFitFrame {
+                            center: [
+                                f64::from(base.center.x) + self.offset[0],
+                                f64::from(base.center.y) + self.offset[1],
+                            ],
+                            height: f64::from(base.height).max(1e-3),
+                        });
+                        let current = if easing {
+                            self.fit_panes.get(idx).map_or(goal, |p| p.current)
+                        } else {
+                            goal
+                        };
+                        PaneFitState { goal, current }
+                    })
+                    .collect();
+                if let Some(primary) = self.fit_panes.first() {
+                    self.goal_center = primary.goal.center;
+                    if primary.goal.height > 1e-3 && primary_base.height.is_finite() {
+                        self.goal_zoom = f64::from(primary_base.height) / primary.goal.height;
+                    }
+                    if !easing {
+                        self.current_center = primary.current.center;
+                        self.current_zoom = self.goal_zoom;
+                    }
+                }
+            }
+        }
+    }
+
     /// Advances active camera easing and follow/fit tracking by one 60 Hz tick
     /// using the cached primary pane geometry (convenience wrapper for fixed-camera
     /// scenarios and unit tests).
@@ -882,6 +969,281 @@ impl StageCameraController {
     }
 }
 
+/// Live-host visual stage camera wrapper owning a [`StageCameraController`]
+/// plus a bounded TTL lease (auto-easing back to native `Wide` on expiry) and
+/// worker-tick synchronization for live 60 FPS `engine-client` sessions.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct LiveStageCamera {
+    controller: Option<StageCameraController>,
+    sim_tick: u64,
+    remaining_ticks: Option<u64>,
+    last_worker_tick: Option<u64>,
+    revision: u64,
+    last_primary_pane: Option<(Camera2, Viewport)>,
+}
+
+impl LiveStageCamera {
+    pub(crate) fn is_active(&self) -> bool {
+        self.controller
+            .as_ref()
+            .is_some_and(|ctrl| !ctrl.is_resting_wide())
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn active_transform(&self) -> Option<StageCameraTransform> {
+        self.controller
+            .as_ref()
+            .and_then(StageCameraController::active_transform)
+    }
+
+    pub(crate) fn reset(&mut self) -> bool {
+        let was_active = self.controller.is_some() || self.remaining_ticks.is_some();
+        self.controller = None;
+        self.remaining_ticks = None;
+        if was_active {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        was_active
+    }
+
+    pub(crate) fn set_last_worker_tick(&mut self, worker_tick: u64) {
+        self.last_worker_tick = Some(worker_tick);
+    }
+
+    pub(crate) fn refresh_viewport(
+        &mut self,
+        scene: &SceneState,
+        live_panes: &[(Camera2, Viewport)],
+    ) {
+        if let Some(&primary) = live_panes.first() {
+            self.last_primary_pane = Some(primary);
+        }
+        if let Some(ctrl) = self.controller.as_mut()
+            && !ctrl.is_resting_wide()
+        {
+            ctrl.refresh_viewport(scene, live_panes);
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn summary(
+        &self,
+        live_primary: Option<(Camera2, Viewport)>,
+    ) -> Option<StageSessionCameraSummary> {
+        let ctrl = self.controller.as_ref()?;
+        let (base, pane) = live_primary.or(self.last_primary_pane)?;
+        let mut summary = ctrl.summary(self.sim_tick, base, pane)?;
+        summary.remaining_ms = self
+            .remaining_ticks
+            .map(|ticks| ((ticks.saturating_mul(1000)) / SIM_HZ).min(u64::from(u32::MAX)) as u32);
+        Some(summary)
+    }
+
+    pub(crate) fn apply_request(
+        &mut self,
+        request: &SceneCameraRequest,
+        clamp_to_base_bounds: bool,
+        scene: &SceneState,
+        live_panes: &[(Camera2, Viewport)],
+        worker_tick: Option<u64>,
+    ) -> Result<Option<StageSessionCameraSummary>, String> {
+        let Some(&(primary_base, primary_pane)) = live_panes.first() else {
+            return Err("active scenario exposes no vector/raster player camera panes".into());
+        };
+        let resolved_mode = request.resolved_mode();
+        if resolved_mode == StageCameraMode::Wide && !self.is_active() {
+            self.controller = None;
+            self.remaining_ticks = None;
+            self.last_primary_pane = Some((primary_base, primary_pane));
+            if let Some(tick) = worker_tick {
+                self.last_worker_tick = Some(tick);
+            }
+            return Ok(None);
+        }
+        let ctrl = self.controller.get_or_insert_with(|| {
+            StageCameraController::new(primary_base, primary_pane, clamp_to_base_bounds)
+        });
+        ctrl.apply_beat(
+            request.mode,
+            request.target.as_ref(),
+            &request.targets,
+            request.zoom,
+            request.padding,
+            request.offset,
+            request.ease_seconds,
+            self.sim_tick,
+            scene,
+            live_panes,
+        )?;
+        if resolved_mode == StageCameraMode::Wide {
+            self.remaining_ticks = None;
+        } else {
+            let ttl_ms = request.ttl_ms.unwrap_or(LIVE_CAMERA_DEFAULT_TTL_MS);
+            self.remaining_ticks = Some((u64::from(ttl_ms) * SIM_HZ).div_ceil(1000).max(1));
+        }
+        if ctrl.is_resting_wide() {
+            self.controller = None;
+            self.remaining_ticks = None;
+        }
+        if let Some(tick) = worker_tick {
+            self.last_worker_tick = Some(tick);
+        }
+        self.last_primary_pane = Some((primary_base, primary_pane));
+        self.revision = self.revision.wrapping_add(1);
+        Ok(self.summary(Some((primary_base, primary_pane))))
+    }
+
+    /// Synchronizes worker-backed scenarios against an authoritative worker
+    /// update/simulation tick without advancing while paused or discarding
+    /// elapsed TTL across long host stalls.
+    pub(crate) fn sync_worker_ticks<F>(
+        &mut self,
+        worker_tick: u64,
+        scene: &SceneState,
+        paused: bool,
+        get_live_panes: F,
+    ) where
+        F: FnMut() -> Vec<(Camera2, Viewport)>,
+    {
+        if !self.is_active() || paused {
+            self.last_worker_tick = Some(worker_tick);
+            return;
+        }
+        let delta = self
+            .last_worker_tick
+            .map_or(0, |prev| worker_tick.saturating_sub(prev));
+        self.last_worker_tick = Some(worker_tick);
+        if delta > 0 {
+            self.step_ticks(delta, scene, get_live_panes);
+        }
+    }
+
+    pub(crate) fn step_ticks<F>(&mut self, ticks: u64, scene: &SceneState, mut get_live_panes: F)
+    where
+        F: FnMut() -> Vec<(Camera2, Viewport)>,
+    {
+        const MAX_CHASE_STEPS_PER_CALL: u64 = 60;
+        if ticks == 0 || !self.is_active() {
+            return;
+        }
+        let mut cached_panes: Option<Vec<(Camera2, Viewport)>> = None;
+        let mut remaining_steps = ticks;
+        while remaining_steps > 0 && self.is_active() {
+            if let Some(rem_ttl) = self.remaining_ticks {
+                if remaining_steps >= rem_ttl {
+                    // TTL expires during this advance: honor the exact expiry tick
+                    // without discarding elapsed lease time on long stalls.
+                    let before_expiry = rem_ttl.saturating_sub(1);
+                    if before_expiry > MAX_CHASE_STEPS_PER_CALL {
+                        self.sim_tick = self
+                            .sim_tick
+                            .saturating_add(before_expiry - MAX_CHASE_STEPS_PER_CALL);
+                        self.run_bounded_steps(
+                            MAX_CHASE_STEPS_PER_CALL,
+                            scene,
+                            &mut cached_panes,
+                            &mut get_live_panes,
+                        );
+                    } else if before_expiry > 0 {
+                        self.run_bounded_steps(
+                            before_expiry,
+                            scene,
+                            &mut cached_panes,
+                            &mut get_live_panes,
+                        );
+                    }
+                    self.sim_tick = self.sim_tick.saturating_add(1);
+                    self.remaining_ticks = None;
+                    let panes = cached_panes.get_or_insert_with(&mut get_live_panes);
+                    if let Some(&primary) = panes.first() {
+                        self.last_primary_pane = Some(primary);
+                    }
+                    if let Some(ctrl) = self.controller.as_mut() {
+                        let _ = ctrl.apply_beat(
+                            Some(StageCameraMode::Wide),
+                            None,
+                            &[],
+                            None,
+                            None,
+                            None,
+                            LIVE_CAMERA_RETURN_EASE_SECONDS,
+                            self.sim_tick,
+                            scene,
+                            panes,
+                        );
+                        ctrl.step_tick(self.sim_tick, scene);
+                        if ctrl.is_resting_wide() {
+                            self.controller = None;
+                            self.revision = self.revision.wrapping_add(1);
+                            return;
+                        }
+                    }
+                    remaining_steps -= rem_ttl;
+                    continue;
+                } else {
+                    self.remaining_ticks = Some(rem_ttl - remaining_steps);
+                }
+            }
+
+            if remaining_steps > MAX_CHASE_STEPS_PER_CALL {
+                self.sim_tick = self
+                    .sim_tick
+                    .saturating_add(remaining_steps - MAX_CHASE_STEPS_PER_CALL);
+                self.run_bounded_steps(
+                    MAX_CHASE_STEPS_PER_CALL,
+                    scene,
+                    &mut cached_panes,
+                    &mut get_live_panes,
+                );
+            } else {
+                self.run_bounded_steps(
+                    remaining_steps,
+                    scene,
+                    &mut cached_panes,
+                    &mut get_live_panes,
+                );
+            }
+            remaining_steps = 0;
+        }
+        if self.controller.is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn run_bounded_steps<F>(
+        &mut self,
+        steps: u64,
+        scene: &SceneState,
+        cached_panes: &mut Option<Vec<(Camera2, Viewport)>>,
+        get_live_panes: &mut F,
+    ) where
+        F: FnMut() -> Vec<(Camera2, Viewport)>,
+    {
+        for _ in 0..steps {
+            self.sim_tick = self.sim_tick.saturating_add(1);
+            if let Some(ctrl) = self.controller.as_mut() {
+                if ctrl.needs_live_panes_on_step() {
+                    let panes = cached_panes.get_or_insert_with(&mut *get_live_panes);
+                    if let Some(&primary) = panes.first() {
+                        self.last_primary_pane = Some(primary);
+                    }
+                    ctrl.step_tick_with_panes(self.sim_tick, scene, panes);
+                } else {
+                    ctrl.step_tick(self.sim_tick, scene);
+                }
+                if ctrl.is_resting_wide() {
+                    self.controller = None;
+                    self.remaining_ticks = None;
+                    self.revision = self.revision.wrapping_add(1);
+                    return;
+                }
+            }
+        }
+    }
+}
 fn snapshot_pane_start(
     pane_index: usize,
     base_camera: Camera2,
@@ -1151,6 +1513,7 @@ mod tests {
             tick: 0,
             paused: false,
             game_over: false,
+            camera: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("00:00".into()),
                 theme: "normal".into(),

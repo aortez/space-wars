@@ -319,6 +319,31 @@ pub struct StageScenarioCapabilities {
 }
 
 impl StageScenarioCapabilities {
+    /// Live-scenario capability lookup used by `engine-client` for `scene camera`
+    /// and `scene cue`, mapping `"clock-launch"` and `"clock-crewed-launch"` to
+    /// Clock capabilities and falling back to a camera-only profile for vector
+    /// scenarios without director leases (such as `"pizza"` or
+    /// `"scorched-earth"`).
+    pub fn for_live_scenario(scenario: &str) -> Self {
+        let lookup = match scenario {
+            "clock-launch" | "clock-crewed-launch" => "clock",
+            other => other,
+        };
+        Self::for_scenario(lookup).unwrap_or(Self {
+            clock_setup: false,
+            clock_triggers: false,
+            direct_and_clear: false,
+            say: false,
+            brain_swap: false,
+            actor_waits: false,
+            clock_waits: false,
+            spacewars_waits: false,
+            floor_target: false,
+            clock_targets: false,
+            planet_targets: false,
+        })
+    }
+
     pub fn for_scenario(scenario: &str) -> Option<Self> {
         match scenario {
             "clock" => Some(Self {
@@ -799,7 +824,7 @@ pub enum StagePlanetOwnerFilter {
 }
 
 /// Runtime lease alias binding produced by a `Direct` beat with `save_lease_as`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageLeaseBinding {
     pub actor: String,
     pub lease_id: u64,
@@ -1516,9 +1541,6 @@ impl StagePlayScript {
                 features.push("spoken character dialogue audio");
             }
         }
-        if self.beats.iter().any(beat_has_camera) {
-            features.push("camera framing beats");
-        }
         if self.beats.iter().any(beat_has_sfx) {
             features.push("procedural sound effects (sfx)");
         }
@@ -1944,59 +1966,18 @@ impl StagePlayScript {
                 offset,
                 ease_seconds,
             } => {
-                let resolved_mode = StageCameraMode::resolve(
+                let prefix = format!("beat {index}: ");
+                validate_camera_params(
                     *mode,
-                    target.is_some(),
-                    !targets.is_empty(),
-                    zoom.is_some(),
-                    offset.is_some(),
-                );
-                if !ease_seconds.is_finite()
-                    || !(0.0..=STAGE_CAMERA_MAX_EASE_SECONDS).contains(ease_seconds)
-                {
-                    return Err(ProtocolError::InvalidInput(format!(
-                        "beat {index}: camera ease_seconds {ease_seconds} out of range (0.0..={STAGE_CAMERA_MAX_EASE_SECONDS})"
-                    )));
-                }
-                if let Some(z) = zoom
-                    && (!z.is_finite()
-                        || !(STAGE_CAMERA_MIN_ZOOM..=STAGE_CAMERA_MAX_ZOOM).contains(z))
-                {
-                    return Err(ProtocolError::InvalidInput(format!(
-                        "beat {index}: camera zoom {z} out of range ({STAGE_CAMERA_MIN_ZOOM}..={STAGE_CAMERA_MAX_ZOOM})"
-                    )));
-                }
-                if let Some(p) = padding
-                    && (!p.is_finite() || !(0.0..=STAGE_CAMERA_MAX_FIT_PADDING).contains(p))
-                {
-                    return Err(ProtocolError::InvalidInput(format!(
-                        "beat {index}: camera padding {p} out of range (0.0..={STAGE_CAMERA_MAX_FIT_PADDING})"
-                    )));
-                }
-                if let Some([dx, dy]) = offset
-                    && (!dx.is_finite()
-                        || !dy.is_finite()
-                        || dx.abs() > STAGE_CAMERA_MAX_OFFSET
-                        || dy.abs() > STAGE_CAMERA_MAX_OFFSET)
-                {
-                    return Err(ProtocolError::InvalidInput(format!(
-                        "beat {index}: camera offset [{dx}, {dy}] must be finite within -{STAGE_CAMERA_MAX_OFFSET}..={STAGE_CAMERA_MAX_OFFSET}"
-                    )));
-                }
-                if targets.len() > STAGE_CAMERA_MAX_FIT_TARGETS {
-                    return Err(ProtocolError::InvalidInput(format!(
-                        "beat {index}: camera targets count {} exceeds maximum {STAGE_CAMERA_MAX_FIT_TARGETS}",
-                        targets.len()
-                    )));
-                }
+                    target.as_ref(),
+                    targets,
+                    *zoom,
+                    *padding,
+                    *offset,
+                    *ease_seconds,
+                    &prefix,
+                )?;
                 if let Some(t) = target {
-                    t.validate()?;
-                    if matches!(t, DirectorTarget::SelfPos | DirectorTarget::Exit { .. }) {
-                        return Err(ProtocolError::InvalidInput(format!(
-                            "beat {index}: camera target {} is not a valid framing target (use actor, floor, digit, point, or planet)",
-                            t.format_compact()
-                        )));
-                    }
                     validate_target_capabilities(
                         t,
                         "camera.target",
@@ -2005,14 +1986,7 @@ impl StagePlayScript {
                         index,
                     )?;
                 }
-                for (t_idx, t) in targets.iter().enumerate() {
-                    t.validate()?;
-                    if matches!(t, DirectorTarget::SelfPos | DirectorTarget::Exit { .. }) {
-                        return Err(ProtocolError::InvalidInput(format!(
-                            "beat {index}: camera targets[{t_idx}] {} is not a valid framing target (use actor, floor, digit, point, or planet)",
-                            t.format_compact()
-                        )));
-                    }
+                for t in targets {
                     validate_target_capabilities(
                         t,
                         "camera.targets",
@@ -2020,73 +1994,6 @@ impl StagePlayScript {
                         &self.scenario,
                         index,
                     )?;
-                }
-                match resolved_mode {
-                    StageCameraMode::Wide => {
-                        if target.is_some() || !targets.is_empty() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"wide\" does not accept `target` or `targets`"
-                            )));
-                        }
-                        if padding.is_some() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"wide\" does not accept `padding`"
-                            )));
-                        }
-                        if offset.is_some() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"wide\" does not accept `offset`"
-                            )));
-                        }
-                        if let Some(z) = zoom
-                            && (z - STAGE_CAMERA_MIN_ZOOM).abs() > 1e-4
-                        {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"wide\" requires zoom=1.0 or omitted (got {z})"
-                            )));
-                        }
-                    }
-                    StageCameraMode::Follow => {
-                        if !targets.is_empty() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"follow\" does not accept `targets` (use mode \"fit\")"
-                            )));
-                        }
-                        if padding.is_some() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"follow\" does not accept `padding` (use mode \"fit\")"
-                            )));
-                        }
-                        if target.is_none() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"follow\" requires `target`"
-                            )));
-                        }
-                    }
-                    StageCameraMode::Focus => {
-                        if !targets.is_empty() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"focus\" does not accept `targets` (use mode \"fit\")"
-                            )));
-                        }
-                        if padding.is_some() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"focus\" does not accept `padding` (use mode \"fit\")"
-                            )));
-                        }
-                    }
-                    StageCameraMode::Fit => {
-                        if target.is_some() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"fit\" accepts `targets` array, not singular `target`"
-                            )));
-                        }
-                        if targets.is_empty() {
-                            return Err(ProtocolError::InvalidInput(format!(
-                                "beat {index}: camera mode \"fit\" requires non-empty `targets`"
-                            )));
-                        }
-                    }
                 }
             }
             StageBeat::Sfx {
@@ -2699,11 +2606,157 @@ impl FilmResult {
     }
 }
 
-fn actors_overlap(a: &str, b: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_camera_params(
+    mode: Option<StageCameraMode>,
+    target: Option<&DirectorTarget>,
+    targets: &[DirectorTarget],
+    zoom: Option<f32>,
+    padding: Option<f32>,
+    offset: Option<[f32; 2]>,
+    ease_seconds: f32,
+    prefix: &str,
+) -> Result<StageCameraMode, ProtocolError> {
+    let resolved_mode = StageCameraMode::resolve(
+        mode,
+        target.is_some(),
+        !targets.is_empty(),
+        zoom.is_some(),
+        offset.is_some(),
+    );
+    if !ease_seconds.is_finite() || !(0.0..=STAGE_CAMERA_MAX_EASE_SECONDS).contains(&ease_seconds) {
+        return Err(ProtocolError::InvalidInput(format!(
+            "{prefix}camera ease_seconds {ease_seconds} out of range (0.0..={STAGE_CAMERA_MAX_EASE_SECONDS})"
+        )));
+    }
+    if let Some(z) = zoom
+        && (!z.is_finite() || !(STAGE_CAMERA_MIN_ZOOM..=STAGE_CAMERA_MAX_ZOOM).contains(&z))
+    {
+        return Err(ProtocolError::InvalidInput(format!(
+            "{prefix}camera zoom {z} out of range ({STAGE_CAMERA_MIN_ZOOM}..={STAGE_CAMERA_MAX_ZOOM})"
+        )));
+    }
+    if let Some(p) = padding
+        && (!p.is_finite() || !(0.0..=STAGE_CAMERA_MAX_FIT_PADDING).contains(&p))
+    {
+        return Err(ProtocolError::InvalidInput(format!(
+            "{prefix}camera padding {p} out of range (0.0..={STAGE_CAMERA_MAX_FIT_PADDING})"
+        )));
+    }
+    if let Some([dx, dy]) = offset
+        && (!dx.is_finite()
+            || !dy.is_finite()
+            || dx.abs() > STAGE_CAMERA_MAX_OFFSET
+            || dy.abs() > STAGE_CAMERA_MAX_OFFSET)
+    {
+        return Err(ProtocolError::InvalidInput(format!(
+            "{prefix}camera offset [{dx}, {dy}] must be finite within -{STAGE_CAMERA_MAX_OFFSET}..={STAGE_CAMERA_MAX_OFFSET}"
+        )));
+    }
+    if targets.len() > STAGE_CAMERA_MAX_FIT_TARGETS {
+        return Err(ProtocolError::InvalidInput(format!(
+            "{prefix}camera targets count {} exceeds maximum {STAGE_CAMERA_MAX_FIT_TARGETS}",
+            targets.len()
+        )));
+    }
+    if let Some(t) = target {
+        t.validate()?;
+        if matches!(t, DirectorTarget::SelfPos | DirectorTarget::Exit { .. }) {
+            return Err(ProtocolError::InvalidInput(format!(
+                "{prefix}camera target {} is not a valid framing target (use actor, floor, digit, point, or planet)",
+                t.format_compact()
+            )));
+        }
+    }
+    for (t_idx, t) in targets.iter().enumerate() {
+        t.validate()?;
+        if matches!(t, DirectorTarget::SelfPos | DirectorTarget::Exit { .. }) {
+            return Err(ProtocolError::InvalidInput(format!(
+                "{prefix}camera targets[{t_idx}] {} is not a valid framing target (use actor, floor, digit, point, or planet)",
+                t.format_compact()
+            )));
+        }
+    }
+    match resolved_mode {
+        StageCameraMode::Wide => {
+            if target.is_some() || !targets.is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"wide\" does not accept `target` or `targets`"
+                )));
+            }
+            if padding.is_some() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"wide\" does not accept `padding`"
+                )));
+            }
+            if offset.is_some() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"wide\" does not accept `offset`"
+                )));
+            }
+            if let Some(z) = zoom
+                && (z - STAGE_CAMERA_MIN_ZOOM).abs() > 1e-4
+            {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"wide\" requires zoom=1.0 or omitted (got {z})"
+                )));
+            }
+        }
+        StageCameraMode::Follow => {
+            if !targets.is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"follow\" does not accept `targets` (use mode \"fit\")"
+                )));
+            }
+            if padding.is_some() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"follow\" does not accept `padding` (use mode \"fit\")"
+                )));
+            }
+            if target.is_none() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"follow\" requires `target`"
+                )));
+            }
+        }
+        StageCameraMode::Focus => {
+            if !targets.is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"focus\" does not accept `targets` (use mode \"fit\")"
+                )));
+            }
+            if padding.is_some() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"focus\" does not accept `padding` (use mode \"fit\")"
+                )));
+            }
+        }
+        StageCameraMode::Fit => {
+            if target.is_some() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"fit\" accepts `targets` array, not singular `target`"
+                )));
+            }
+            if targets.is_empty() {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "{prefix}camera mode \"fit\" requires non-empty `targets`"
+                )));
+            }
+        }
+    }
+    Ok(resolved_mode)
+}
+
+pub(crate) fn actors_overlap(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
     actor_id_matches(a, b) || actor_id_matches(b, a)
 }
 
-fn validate_target_capabilities(
+pub fn validate_target_capabilities(
     target: &DirectorTarget,
     field: &str,
     capabilities: StageScenarioCapabilities,
@@ -2736,7 +2789,7 @@ fn validate_target_capabilities(
     }
 }
 
-fn validate_alias(alias: &str, beat_index: usize) -> Result<(), ProtocolError> {
+pub(crate) fn validate_alias(alias: &str, beat_index: usize) -> Result<(), ProtocolError> {
     if alias.is_empty()
         || alias.len() > STAGE_MAX_ALIAS_CHARS
         || !alias
@@ -2754,14 +2807,6 @@ fn beat_has_character_voice(beat: &StageBeat) -> bool {
     match beat {
         StageBeat::Say { voice, .. } => voice.is_some(),
         StageBeat::Parallel { beats } => beats.iter().any(beat_has_character_voice),
-        _ => false,
-    }
-}
-
-fn beat_has_camera(beat: &StageBeat) -> bool {
-    match beat {
-        StageBeat::Camera { .. } => true,
-        StageBeat::Parallel { beats } => beats.iter().any(beat_has_camera),
         _ => false,
     }
 }
@@ -2851,6 +2896,7 @@ mod tests {
             tick: 600,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![
@@ -3265,6 +3311,7 @@ mod tests {
             tick: 240,
             paused: false,
             game_over: false,
+            camera: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("20:15:04".into()),
                 theme: "normal".into(),
@@ -3363,6 +3410,7 @@ mod tests {
             tick: 100,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: Some(SceneSpacewarsSummary {
                 planets: vec![
@@ -3535,6 +3583,7 @@ mod tests {
             tick: 400,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![SceneActor {

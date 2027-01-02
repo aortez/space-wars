@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,9 +13,11 @@ use clap::{ArgGroup, Subcommand, ValueEnum};
 use serde::Serialize;
 use spacewars_control::{
     ClockTriggerRequest, ControlClient, ControlFailure, ControlFailureCode, DirectorDirective,
-    DirectorEmote, DirectorGoal, DirectorTarget, SceneActorController, SceneBrainRequest,
-    SceneBrainResult, SceneClearRequest, SceneClearResult, SceneDirectRequest, SceneDirectResult,
-    SceneSayRequest, SceneSayResult, SceneState, SceneStatePredicate, SpeechBubbleStyle, StageBeat,
+    DirectorEmote, DirectorGoal, DirectorTarget, SCENE_STATE_SCHEMA_VERSION,
+    STAGE_CAMERA_DEFAULT_EASE_SECONDS, SceneActorController, SceneBrainRequest, SceneBrainResult,
+    SceneCameraRequest, SceneCameraResult, SceneClearRequest, SceneClearResult, SceneCueRequest,
+    SceneCueResult, SceneDirectRequest, SceneDirectResult, SceneSayRequest, SceneSayResult,
+    SceneState, SceneStatePredicate, SpeechBubbleStyle, StageBeat, StageCameraMode,
     StageLeaseBinding, StagePlayScript, StageWaitCondition,
 };
 
@@ -157,6 +160,67 @@ pub enum SceneCommand {
         json: bool,
     },
 
+    /// Cut, pan, zoom, follow, or multi-target `fit` the live visual stage camera.
+    Camera {
+        /// Framing mode (`wide`, `focus`, `follow`, or `fit`).
+        mode: String,
+        /// One framing target (for `focus`/`follow`) or multiple targets (for `fit`):
+        /// `actor(id)`, `floor(x)`, `digit(0..3)`, `point(x,y)`, `planet(id)`.
+        targets: Vec<String>,
+        /// Zoom factor (`1.0..=4.0`; max zoom cap for `fit`).
+        #[arg(long)]
+        zoom: Option<f32>,
+        /// World-space margin in meters around all `fit` targets (`0..=60`).
+        #[arg(long)]
+        padding: Option<f32>,
+        /// World-space `[dx,dy]` framing offset (`x,y`, `+y = up`).
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_xy_offset)]
+        offset: Option<[f32; 2]>,
+        /// Smooth transition duration in seconds (`0` for hard cut).
+        #[arg(long, default_value_t = STAGE_CAMERA_DEFAULT_EASE_SECONDS)]
+        ease: f32,
+        /// Live camera lease TTL (`500ms..=300s`; defaults to `30s` on non-`wide` modes).
+        #[arg(long, value_parser = parse_timeout)]
+        ttl: Option<Duration>,
+        /// Reject if the active scenario instance changed.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
+        /// Maximum time to wait for the host to apply the camera beat.
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        /// Emit the result or structured failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Apply one or more instant stage beats (`trigger`, `direct`, `say`,
+    /// `clear`, `brain`, `camera`, `parallel`) atomically on a single 60 Hz tick.
+    #[command(group(
+        ArgGroup::new("cue_source")
+            .required(true)
+            .args(["json_input", "file"])
+    ))]
+    Cue {
+        /// Inline JSON cue object (`{"beat":{...}}` or `{"beats":[...]}`).
+        #[arg(long)]
+        json_input: Option<String>,
+        /// Path to a JSON cue file (or `-` to read from stdin).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Optional live camera lease TTL applied to non-`wide` camera beats in this cue.
+        #[arg(long, value_parser = parse_timeout)]
+        camera_ttl: Option<Duration>,
+        /// Reject if the active scenario instance changed.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
+        /// Maximum time to wait for the host to apply the cue bundle.
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        /// Emit the result or structured failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Poll `scene state` until all supplied conditions match.
     #[command(group(
         ArgGroup::new("condition")
@@ -261,6 +325,36 @@ fn parse_planet_owner(raw: &str) -> Result<(usize, Option<usize>), String> {
             Some(seat)
         };
     Ok((planet, owner))
+}
+
+fn parse_xy_offset(raw: &str) -> Result<[f32; 2], String> {
+    let Some((x_str, y_str)) = raw.split_once(',') else {
+        return Err(format!("expected offset as `<dx>,<dy>`, got {raw:?}"));
+    };
+    let dx: f32 = x_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid offset dx {x_str:?} in {raw:?}"))?;
+    let dy: f32 = y_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid offset dy {y_str:?} in {raw:?}"))?;
+    if !dx.is_finite() || !dy.is_finite() {
+        return Err(format!("offset coordinates must be finite in {raw:?}"));
+    }
+    Ok([dx, dy])
+}
+
+fn parse_camera_mode(raw: &str) -> Result<StageCameraMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "wide" => Ok(StageCameraMode::Wide),
+        "focus" => Ok(StageCameraMode::Focus),
+        "follow" => Ok(StageCameraMode::Follow),
+        "fit" => Ok(StageCameraMode::Fit),
+        other => Err(format!(
+            "unknown camera mode {other:?}; expected wide, focus, follow, or fit"
+        )),
+    }
 }
 
 fn deadline(timeout: Duration) -> Result<Instant, CliError> {
@@ -393,6 +487,104 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 .scene_clear_before(&request, deadline)
                 .map_err(|e| control_error(e, json))?;
             print_clear_result(&result, json)
+        }
+        SceneCommand::Camera {
+            mode,
+            targets,
+            zoom,
+            padding,
+            offset,
+            ease,
+            ttl,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let parsed_mode = parse_camera_mode(&mode).map_err(human_error)?;
+            let parsed_targets: Vec<DirectorTarget> = targets
+                .iter()
+                .map(|raw| DirectorTarget::parse(raw))
+                .collect::<Result<_, _>>()
+                .map_err(human_error)?;
+            let (target, fit_targets) = match parsed_mode {
+                StageCameraMode::Fit => (None, parsed_targets),
+                StageCameraMode::Wide | StageCameraMode::Focus | StageCameraMode::Follow => {
+                    if parsed_targets.len() > 1 {
+                        return Err(human_error(format!(
+                            "camera mode {:?} accepts at most one target (use `fit` for multiple targets)",
+                            parsed_mode.as_str()
+                        )));
+                    }
+                    (parsed_targets.into_iter().next(), Vec::new())
+                }
+            };
+            let ttl_ms = ttl
+                .map(|d| {
+                    u32::try_from(d.as_millis())
+                        .map_err(|_| human_error("camera ttl exceeds maximum supported duration"))
+                })
+                .transpose()?;
+            let request = SceneCameraRequest {
+                schema_version: SCENE_STATE_SCHEMA_VERSION,
+                mode: Some(parsed_mode),
+                target,
+                targets: fit_targets,
+                zoom,
+                padding,
+                offset,
+                ease_seconds: ease,
+                ttl_ms,
+                expected_scenario_revision: expect_scenario_revision,
+                timeout_ms: None,
+            };
+            request.validate().map_err(human_error)?;
+            let deadline = deadline(timeout)?;
+            let result = client
+                .scene_camera_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_camera_result(&result, json)
+        }
+        SceneCommand::Cue {
+            json_input,
+            file,
+            camera_ttl,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let raw = if let Some(inline) = json_input {
+                inline
+            } else if let Some(path) = file {
+                if path.as_os_str() == "-" {
+                    let mut buf = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut buf)
+                        .map_err(|e| human_error(format!("failed reading stdin: {e}")))?;
+                    buf
+                } else {
+                    fs::read_to_string(&path).map_err(|e| {
+                        human_error(format!("failed reading cue file {}: {e}", path.display()))
+                    })?
+                }
+            } else {
+                unreachable!("clap ArgGroup requires --json-input or --file");
+            };
+            let mut request = SceneCueRequest::from_json(&raw).map_err(human_error)?;
+            if let Some(ttl) = camera_ttl {
+                request.camera_ttl_ms =
+                    Some(u32::try_from(ttl.as_millis()).map_err(|_| {
+                        human_error("camera ttl exceeds maximum supported duration")
+                    })?);
+            }
+            if expect_scenario_revision.is_some() {
+                request.expected_scenario_revision = expect_scenario_revision;
+            }
+            request.validate().map_err(human_error)?;
+            let deadline = deadline(timeout)?;
+            let result = client
+                .scene_cue_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_cue_result(&result, json)
         }
         SceneCommand::Wait {
             scenario,
@@ -567,6 +759,20 @@ fn capped_deadline(step_timeout: Duration, overall_deadline: Instant) -> Result<
     Ok(step_end.min(overall_deadline))
 }
 
+fn can_execute_parallel_as_live_cue(beats: &[StageBeat]) -> bool {
+    !beats.is_empty()
+        && beats.iter().all(|beat| match beat {
+            StageBeat::Trigger { .. }
+            | StageBeat::Brain { .. }
+            | StageBeat::Direct { .. }
+            | StageBeat::Clear { .. }
+            | StageBeat::Camera { .. } => true,
+            StageBeat::Say { wait, .. } => !wait,
+            StageBeat::Parallel { beats } => can_execute_parallel_as_live_cue(beats),
+            _ => false,
+        })
+}
+
 fn execute_live_beat(
     client: &ControlClient,
     revision: u64,
@@ -580,6 +786,26 @@ fn execute_live_beat(
     }
     match beat {
         StageBeat::Parallel { beats } => {
+            if can_execute_parallel_as_live_cue(beats) {
+                let req = spacewars_control::SceneCueRequest {
+                    schema_version: SCENE_STATE_SCHEMA_VERSION,
+                    beat: None,
+                    beats: beats.clone(),
+                    camera_ttl_ms: None,
+                    expected_scenario_revision: Some(revision),
+                    timeout_ms: None,
+                };
+                if req.validate().is_ok() {
+                    let result = client
+                        .scene_cue_before(
+                            &req,
+                            capped_deadline(Duration::from_secs(5), overall_deadline)?,
+                        )
+                        .map_err(|e| control_error(e, json))?;
+                    leases.extend(result.leases);
+                    return Ok(());
+                }
+            }
             for sub in beats {
                 execute_live_beat(client, revision, sub, leases, overall_deadline, json)?;
             }
@@ -697,14 +923,33 @@ fn execute_live_beat(
             offset,
             ease_seconds,
         } => {
+            let resolved = spacewars_control::StageCameraMode::resolve(
+                *mode,
+                target.is_some(),
+                !targets.is_empty(),
+                zoom.is_some(),
+                offset.is_some(),
+            );
+            let req = SceneCameraRequest {
+                schema_version: SCENE_STATE_SCHEMA_VERSION,
+                mode: *mode,
+                target: target.clone(),
+                targets: targets.clone(),
+                zoom: *zoom,
+                padding: *padding,
+                offset: *offset,
+                ease_seconds: *ease_seconds,
+                ttl_ms: None,
+                expected_scenario_revision: Some(revision),
+                timeout_ms: None,
+            };
+            client
+                .scene_camera_before(
+                    &req,
+                    capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                )
+                .map_err(|e| control_error(e, json))?;
             if !json {
-                let resolved = spacewars_control::StageCameraMode::resolve(
-                    *mode,
-                    target.is_some(),
-                    !targets.is_empty(),
-                    zoom.is_some(),
-                    offset.is_some(),
-                );
                 let target_str = if !targets.is_empty() {
                     let joined: Vec<String> = targets.iter().map(|t| t.format_compact()).collect();
                     format!(" [{}]", joined.join(","))
@@ -717,7 +962,7 @@ fn execute_live_beat(
                 let zoom_str = zoom.map(|z| format!(" zoom={z:.2}x")).unwrap_or_default();
                 let pad_str = padding.map(|p| format!(" pad={p:.1}m")).unwrap_or_default();
                 eprintln!(
-                    "[camera] {}{target_str}{zoom_str}{pad_str} (ease {ease_seconds:.2}s; applied in --film/--stage-session)",
+                    "[camera] {}{target_str}{zoom_str}{pad_str} (ease {ease_seconds:.2}s)",
                     resolved.as_str()
                 );
             }
@@ -998,6 +1243,58 @@ fn print_say_result(result: &SceneSayResult, json: bool) -> Result<(), CliError>
     Ok(())
 }
 
+fn print_camera_result(result: &SceneCameraResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    match &result.camera {
+        Some(cam) => {
+            let ttl_str = cam
+                .remaining_ms
+                .map(|ms| format!(", ttl={ms}ms"))
+                .unwrap_or_default();
+            println!(
+                "Camera: {} zoom={:.2}x center=({:.1},{:.1}) easing={}{ttl_str}",
+                cam.mode.as_str(),
+                cam.zoom,
+                cam.center[0],
+                cam.center[1],
+                cam.easing
+            );
+        }
+        None => println!("Camera: wide (native framing)"),
+    }
+    Ok(())
+}
+
+fn print_cue_result(result: &SceneCueResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    let lease_part = if result.leases.is_empty() {
+        String::new()
+    } else {
+        let joined: Vec<String> = result
+            .leases
+            .iter()
+            .map(|(alias, b)| format!("{alias}=#{}", b.lease_id))
+            .collect();
+        format!(" leases=[{}]", joined.join(", "))
+    };
+    let cam_part = result
+        .camera
+        .as_ref()
+        .map(|cam| format!(" camera={}({:.2}x)", cam.mode.as_str(), cam.zoom))
+        .unwrap_or_default();
+    println!(
+        "Applied {} live cue beat(s) at tick {}{lease_part}{cam_part}",
+        result.applied_beats, result.state.tick
+    );
+    Ok(())
+}
+
 fn format_state_human(state: &SceneState) -> String {
     use std::fmt::Write;
     let mut out = String::new();
@@ -1006,6 +1303,21 @@ fn format_state_human(state: &SceneState) -> String {
         "Scenario: {} (rev {}, tick {}, paused={}, game_over={})",
         state.scenario, state.scenario_revision, state.tick, state.paused, state.game_over
     );
+    if let Some(cam) = &state.camera {
+        let ttl = cam
+            .remaining_ms
+            .map(|ms| format!(" ttl={ms}ms"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "Camera: {} zoom={:.2}x center=({:.1},{:.1}) easing={}{ttl}",
+            cam.mode.as_str(),
+            cam.zoom,
+            cam.center[0],
+            cam.center[1],
+            cam.easing
+        );
+    }
     if let Some(clock) = &state.clock {
         let _ = writeln!(
             out,
@@ -1363,6 +1675,7 @@ mod tests {
             tick: 240,
             paused: false,
             game_over: false,
+            camera: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("12:34:56".into()),
                 theme: "normal".into(),
@@ -1409,5 +1722,159 @@ mod tests {
         assert!(rendered.contains("facing=right"));
         assert!(rendered.contains("saying=\"Quack!\""));
         assert!(rendered.contains("energy=85%"));
+
+        let mut with_cam = state;
+        with_cam.camera = Some(spacewars_control::StageSessionCameraSummary {
+            mode: StageCameraMode::Fit,
+            zoom: 1.75,
+            center: [4.5, -6.0],
+            easing: false,
+            target_found: Some(true),
+            remaining_ms: Some(12_000),
+        });
+        let rendered_cam = format_state_human(&with_cam);
+        assert!(
+            rendered_cam
+                .contains("Camera: fit zoom=1.75x center=(4.5,-6.0) easing=false ttl=12000ms"),
+            "unexpected camera line: {rendered_cam}"
+        );
+    }
+
+    #[test]
+    fn parses_scene_camera_and_cue_cli_arguments() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            cmd: SceneCommand,
+        }
+
+        let cam = Wrapper::try_parse_from([
+            "scene",
+            "camera",
+            "fit",
+            "actor(clock.duck)",
+            "actor(clock.crow:0)",
+            "--zoom",
+            "2.4",
+            "--padding",
+            "10",
+            "--offset",
+            "0,-4",
+            "--ease",
+            "0.5",
+            "--ttl",
+            "20s",
+            "--json",
+        ])
+        .unwrap();
+        match cam.cmd {
+            SceneCommand::Camera {
+                mode,
+                targets,
+                zoom,
+                padding,
+                offset,
+                ease,
+                ttl,
+                json,
+                ..
+            } => {
+                assert_eq!(mode, "fit");
+                assert_eq!(targets, vec!["actor(clock.duck)", "actor(clock.crow:0)"]);
+                assert_eq!(zoom, Some(2.4));
+                assert_eq!(padding, Some(10.0));
+                assert_eq!(offset, Some([0.0, -4.0]));
+                assert!((ease - 0.5).abs() < 1e-6);
+                assert_eq!(ttl, Some(Duration::from_secs(20)));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+
+        let cue = Wrapper::try_parse_from([
+            "scene",
+            "cue",
+            "--json-input",
+            r#"{"beat":{"type":"camera","mode":"wide","ease_seconds":0.2}}"#,
+            "--camera-ttl",
+            "15s",
+            "--json",
+        ])
+        .unwrap();
+        match cue.cmd {
+            SceneCommand::Cue {
+                json_input,
+                file,
+                camera_ttl,
+                json,
+                ..
+            } => {
+                assert!(json_input.is_some());
+                assert!(file.is_none());
+                assert_eq!(camera_ttl, Some(Duration::from_secs(15)));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn live_rehearsal_omits_camera_from_offline_notes_and_bundles_live_parallel_groups() {
+        use spacewars_control::{SpeechBubbleStyle, StageCameraMode, StagePlayScript};
+
+        let camera_only = StagePlayScript::from_json(
+            r#"{
+                "title": "Camera Rehearsal",
+                "scenario": "clock",
+                "seed": 0,
+                "title_card_seconds": 0.0,
+                "narration": {"enabled": false},
+                "beats": [
+                    {"type": "camera", "mode": "focus", "zoom": 2.0, "ease_seconds": 0.0}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            camera_only.offline_only_features().is_empty(),
+            "camera-only live rehearsal must not report offline-only notes (N5), got {:?}",
+            camera_only.offline_only_features()
+        );
+
+        let live_parallel = vec![
+            StageBeat::Camera {
+                mode: Some(StageCameraMode::Focus),
+                target: None,
+                targets: Vec::new(),
+                zoom: Some(2.0),
+                padding: None,
+                offset: None,
+                ease_seconds: 0.0,
+            },
+            StageBeat::Say {
+                actor: "clock.crow:0".into(),
+                text: "Action!".into(),
+                ttl_ms: 2_000,
+                style: SpeechBubbleStyle::Speech,
+                wait: false,
+                hold_seconds: None,
+                voice: None,
+                rate_wpm: None,
+            },
+        ];
+        assert!(can_execute_parallel_as_live_cue(&live_parallel));
+
+        let blocking_parallel = vec![StageBeat::Say {
+            actor: "clock.crow:0".into(),
+            text: "Wait for me".into(),
+            ttl_ms: 2_000,
+            style: SpeechBubbleStyle::Speech,
+            wait: true,
+            hold_seconds: None,
+            voice: None,
+            rate_wpm: None,
+        }];
+        assert!(!can_execute_parallel_as_live_cue(&blocking_parallel));
     }
 }

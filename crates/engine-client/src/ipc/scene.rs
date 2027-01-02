@@ -63,6 +63,10 @@ struct Waiting {
 }
 
 impl SceneMutationPending {
+    pub(super) fn is_active(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     pub(super) fn ask(
         &mut self,
         request: host::SceneMutationRequest,
@@ -113,6 +117,26 @@ impl SceneMutationPending {
         }
         if let host::SceneMutationRequest::Say(ref say) = request
             && let Err(error) = say.validate()
+        {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::InvalidRequest,
+                error.to_string(),
+                Some(ui),
+            ));
+            return;
+        }
+        if let host::SceneMutationRequest::Camera(ref camera) = request
+            && let Err(error) = camera.validate()
+        {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::InvalidRequest,
+                error.to_string(),
+                Some(ui),
+            ));
+            return;
+        }
+        if let host::SceneMutationRequest::Cue(ref cue) = request
+            && let Err(error) = cue.validate()
         {
             response.control_failure(ControlFailure::new(
                 ControlFailureCode::InvalidRequest,
@@ -243,6 +267,7 @@ mod tests {
             tick: 42,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![SceneActor {
@@ -622,5 +647,133 @@ mod tests {
         let failure =
             ControlFailure::from_json(reply.trim().strip_prefix("error ").unwrap()).unwrap();
         assert_eq!(failure.code, ControlFailureCode::InvalidRequest);
+
+        // `scene camera` & `scene cue` round-trip through parse_command, handle_request,
+        // host mutation queue, and SceneMutationPending::tick.
+        let cam_req = spacewars_control::SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(spacewars_control::StageCameraMode::Follow),
+            target: Some(DirectorTarget::Actor {
+                id: "clock.duck".into(),
+            }),
+            targets: Vec::new(),
+            zoom: Some(2.0),
+            padding: None,
+            offset: None,
+            ease_seconds: 0.4,
+            ttl_ms: Some(15_000),
+            expected_scenario_revision: Some(9),
+            timeout_ms: None,
+        };
+        let cam_wire = format!(
+            "{}\n{}\n",
+            spacewars_control::SCENE_CAMERA_COMMAND,
+            cam_req.to_json().unwrap()
+        );
+        let parsed_cam = parse_command(&cam_wire).unwrap();
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: parsed_cam,
+                response: ResponseWriter { stream },
+                received_at: Instant::now(),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        let (serial, pending_req, _) = controls.borrow_mut().take_scene_mutation().unwrap();
+        assert!(matches!(
+            pending_req,
+            host::SceneMutationRequest::Camera(ref r) if r == &cam_req
+        ));
+        let cam_summary = spacewars_control::StageSessionCameraSummary {
+            mode: spacewars_control::StageCameraMode::Follow,
+            zoom: 2.0,
+            center: [0.0, -30.0],
+            easing: true,
+            target_found: Some(true),
+            remaining_ms: Some(15_000),
+        };
+        let mut cam_state = sample_scene(9, None);
+        cam_state.camera = Some(cam_summary.clone());
+        controls.borrow_mut().answer_scene_mutation(
+            serial,
+            Ok(host::SceneMutationReply::Camera(
+                spacewars_control::SceneCameraResult {
+                    schema_version: SCENE_STATE_SCHEMA_VERSION,
+                    camera: Some(cam_summary.clone()),
+                    state: cam_state,
+                },
+            )),
+        );
+        scene_mutation.tick(&window, &controls, &mut tracker);
+        let reply = read_reply(&mut reader);
+        let cam_res = spacewars_control::SceneCameraResult::from_json(
+            reply.trim().strip_prefix("ok ").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cam_res.camera, Some(cam_summary));
+
+        let cue_req = spacewars_control::SceneCueRequest::from_beats(vec![
+            spacewars_control::StageBeat::Camera {
+                mode: Some(spacewars_control::StageCameraMode::Wide),
+                target: None,
+                targets: Vec::new(),
+                zoom: None,
+                padding: None,
+                offset: None,
+                ease_seconds: 0.2,
+            },
+        ]);
+        let cue_wire = format!(
+            "{}\n{}\n",
+            spacewars_control::SCENE_CUE_COMMAND,
+            cue_req.to_json().unwrap()
+        );
+        let parsed_cue = parse_command(&cue_wire).unwrap();
+        let (mut reader, stream) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        handle_request(
+            &window,
+            ControlRequest {
+                command: parsed_cue,
+                response: ResponseWriter { stream },
+                received_at: Instant::now(),
+            },
+            &mut tracker,
+            &controls,
+            &mut input_automation,
+            &mut chess,
+            &mut scene_mutation,
+        );
+        let (serial, pending_req, _) = controls.borrow_mut().take_scene_mutation().unwrap();
+        assert!(matches!(
+            pending_req,
+            host::SceneMutationRequest::Cue(ref r) if r == &cue_req
+        ));
+        controls.borrow_mut().answer_scene_mutation(
+            serial,
+            Ok(host::SceneMutationReply::Cue(
+                spacewars_control::SceneCueResult {
+                    schema_version: SCENE_STATE_SCHEMA_VERSION,
+                    applied_beats: 1,
+                    leases: std::collections::BTreeMap::new(),
+                    camera: None,
+                    state: sample_scene(9, None),
+                },
+            )),
+        );
+        scene_mutation.tick(&window, &controls, &mut tracker);
+        let reply = read_reply(&mut reader);
+        let cue_res =
+            spacewars_control::SceneCueResult::from_json(reply.trim().strip_prefix("ok ").unwrap())
+                .unwrap();
+        assert_eq!(cue_res.applied_beats, 1);
+        assert!(cue_res.camera.is_none());
     }
 }
