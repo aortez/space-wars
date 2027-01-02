@@ -4616,4 +4616,74 @@ mod tests {
         assert_eq!(way_ov.markers[0].kind, ViewerGoalKind::Active);
         assert!(way_ov.markers[0].offscreen);
     }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_t0_bidirectional_liveness_rejects_wrong_wall_jump_exploit() {
+        use crate::creature_task::{CreatureCase, EpisodeDriver, curriculum_training_cases};
+        use crate::duck_recipe::{self, Score};
+        use crate::nes_training::{NesEpisode, smb};
+        use engine_common::{CreatureTask, brain_controls::CreatureControls};
+        use engine_nes::VideoOutput;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+        let pairs = curriculum_training_cases(CreatureTask::NesSmbGym, 4, 2, 0, 2).unwrap();
+
+        let eval_policy = |policy_b: bool| {
+            let mut score_pairs = Vec::with_capacity(pairs.len());
+            for [left_case, right_case] in &pairs {
+                let mut pair_scores = [Score::default(); 2];
+                for (slot, &case) in [*left_case, *right_case].iter().enumerate() {
+                    let CreatureCase::NesSmbGym(gym_case) = case else {
+                        unreachable!()
+                    };
+                    let mut ep = NesEpisode::new_smb_gym_with_rom(
+                        gym_case,
+                        EpisodeDriver::External,
+                        VideoOutput::Disabled,
+                        Arc::clone(&rom),
+                    )
+                    .unwrap();
+                    let dir = if policy_b && gym_case.entrance_right {
+                        -1000_i16
+                    } else {
+                        1000_i16
+                    };
+                    for tick in 0..gym_case.visit_ticks() {
+                        let jump = policy_b || tick >= 30;
+                        let p = ep.step_headless(CreatureControls {
+                            move_milli: dir,
+                            jump,
+                            run: true,
+                            dive: false,
+                        });
+                        if p.outcome.is_some() {
+                            break;
+                        }
+                    }
+                    pair_scores[slot] = Score::of_for_case(ep.progress(), case);
+                }
+                score_pairs.push(pair_scores);
+            }
+            duck_recipe::merged(score_pairs)
+        };
+
+        // Policy A runs right into the wrong wall on R->L and jumps from tick 30
+        // (earning vertical geodesic height on pipes without moving toward WP0);
+        // Policy B genuinely advances toward the goal from both entrances.
+        let always_right = eval_policy(false);
+        let both_ways = eval_policy(true);
+        assert_eq!(
+            always_right.worse.gap_reached, 0,
+            "jumping against the wrong wall must not earn bidirectional liveness (fit={always_right:?})"
+        );
+        assert_eq!(
+            both_ways.worse.gap_reached, 2,
+            "advancing toward the goal from both entrances must earn liveness (fit={both_ways:?})"
+        );
+        assert!(
+            both_ways > always_right,
+            "bidirectional movement ({both_ways:?}) must strictly outrank constant-right wrong-wall jumper ({always_right:?})"
+        );
+    }
 }

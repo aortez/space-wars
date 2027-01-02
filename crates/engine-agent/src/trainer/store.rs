@@ -84,11 +84,12 @@ impl Default for Contract {
             profile: CREATURE_PROFILE.into(),
             architecture: ARCHITECTURE.into(),
             decision_ticks: DECISION_TICKS,
-            // Island demes with primary-vs-review split scoring (exits-first
-            // review ranking), protected wild island, pinned robust champions,
-            // soft weight decay, single-layer micro edits, coupled recurrent-
-            // unit wiring, and antithetic Rank-NES + momentum.
-            selection: "islands_pinned_nes_v5".into(),
+            // Island demes with graduation-aligned curriculum review ranking
+            // across all auto-curriculum tasks with review slots, protected
+            // wild island, pinned robust champions, soft weight decay,
+            // single-layer micro edits, coupled recurrent-unit wiring, and
+            // antithetic Rank-NES + momentum.
+            selection: "islands_pinned_nes_v6".into(),
         }
     }
 }

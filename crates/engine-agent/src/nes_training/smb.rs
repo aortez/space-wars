@@ -867,6 +867,10 @@ struct GymRuntime {
     leg_geodesic: Option<gym::RoomGeodesicField>,
     last_ground_row: usize,
     active_leg: usize,
+    /// Latched true on bidirectional rooms once Mario advances at least two
+    /// tiles (`32 px`) horizontally closer to Leg 0's waypoint (or completes
+    /// Leg 0), so vertical jumps against the wrong wall never earn `gap_reached`.
+    bidir_advanced_toward_wp0: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -951,6 +955,7 @@ impl SmbAdapter {
             leg_geodesic: None,
             last_ground_row: 10,
             active_leg: 0,
+            bidir_advanced_toward_wp0: false,
         });
         adapter
     }
@@ -1022,6 +1027,7 @@ impl SmbAdapter {
         let (start_pos, _) = Self::mario_pos_and_vel(ram);
         if let Some(gym_rt) = self.gym.as_mut() {
             gym_rt.active_leg = 0;
+            gym_rt.bidir_advanced_toward_wp0 = false;
             Self::init_bidir_leg_geodesic(ram, gym_rt, start_pos);
         }
         self.levels_cleared = 0;
@@ -1811,7 +1817,15 @@ impl SmbAdapter {
                 };
 
                 let total_progress = if bidirectional {
+                    if cur_leg == 0 && !gym_rt.bidir_advanced_toward_wp0 {
+                        let start_dx = (gym_rt.leg_start_pos.x - wp.x).abs();
+                        let cur_dx = (player_pos.x - wp.x).abs();
+                        if cur_dx + 2.0 * SMB_TILE_PX <= start_dx {
+                            gym_rt.bidir_advanced_toward_wp0 = true;
+                        }
+                    }
                     if reached {
+                        gym_rt.bidir_advanced_toward_wp0 = true;
                         let next_leg = gym_rt.active_leg + 1;
                         if next_leg >= leg_count {
                             self.cleared = true;
@@ -2013,10 +2027,20 @@ impl SmbAdapter {
         // turns minor waypoint-column jitter (e.g. 753 vs 707 milli) into a
         // milestone cliff that vetoes real full-room exits on the opposite door.
         // Keep `crossing_cleared = 0` and a single monotonic off-spawn liveness
-        // milestone (`gap_reached`) so only real exits, completed waypoints, and
-        // smooth geodesic `crossing_milli` guide selection.
+        // milestone (`gap_reached`) gated on genuine horizontal advance toward
+        // Leg 0's waypoint (at least 2 tiles closer) plus >= 12.5% geodesic
+        // progress, so wrong-wall vertical jumps cannot earn liveness while
+        // only real exits, completed waypoints, and smooth `crossing_milli`
+        // guide selection.
         let (crossing_cleared, gap_reached) = if is_bidir_gym {
-            (0, self.max_progress_px >= SMB_SUB_MILESTONE_PX / 2)
+            let moved_toward_wp0 = self
+                .gym
+                .as_ref()
+                .is_some_and(|g| g.bidir_advanced_toward_wp0 || g.active_leg > 0);
+            (
+                0,
+                moved_toward_wp0 && self.max_progress_px >= SMB_SUB_MILESTONE_PX / 2,
+            )
         } else {
             (
                 rem / SMB_SUB_MILESTONE_PX,

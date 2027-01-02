@@ -4038,7 +4038,13 @@ fn door_caption(record: &GenerationSummary) -> String {
     let score = if complete_batch {
         format!("{} exits, {} tick score", worse.exits, worse.ticks)
     } else if worse.crossings == 0 {
-        format!("{} exits, {} {gap_word}", worse.exits, worse.gaps)
+        if record.config.task == CreatureTask::NesSmbGym && worse.gaps == 0 && worse.progress > 0 {
+            let unfinished = expected_exits.saturating_sub(worse.exits).max(1);
+            let pct = (f64::from(worse.progress) / (f64::from(unfinished) * 10.0)).min(99.9);
+            format!("{} exits, {pct:.0}% leg", worse.exits)
+        } else {
+            format!("{} exits, {} {gap_word}", worse.exits, worse.gaps)
+        }
     } else {
         format!("{} exits, {} {cross_word}", worse.exits, worse.crossings)
     };
@@ -5043,6 +5049,23 @@ mod tests {
         assert_eq!(
             door_caption(&summary_2d_waypoints),
             "Exits L 2/4 · R 3/4 · Champ G7: 2 exits, 6 waypoints"
+        );
+
+        let mut gym_partial = summary_with_worse(
+            Score {
+                exits: 4,
+                crossings: 0,
+                gaps: 0,
+                gap_reached: 1,
+                progress: 753,
+                ticks: 8_294,
+            },
+            [[4, 5], [4, 5]],
+        );
+        gym_partial.config = TrainerConfig::nes_smb_gym(None);
+        assert_eq!(
+            door_caption(&gym_partial),
+            "Exits L 4/5 · R 4/5 · Champ G7: 4 exits, 75% leg"
         );
     }
 

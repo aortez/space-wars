@@ -910,10 +910,11 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
         "distinct leader meeting grad_threshold must still run robust_check"
     );
 
-    // On T1 with review slots, a Band-2 challenger (`1/1 + 1/1`) against a
-    // review-failing Band-1 benchmark (`1/1 + 0/1` with faster primary ticks)
-    // must also run a robust check rather than staying locked out.
-    let review_failing_benchmark = duck_recipe::merged_with_review(
+    // On T1 with review slots (2 cases -> 1 primary + 1 review, thresholds 1 + 1),
+    // explicitly exercise the graduation-retry exception between two Band-2
+    // candidates where the challenger loses ordinary comparison on primary ticks.
+    let t1_order = fitness_order(config.task, Some(1), config.cases_per_generation);
+    let band2_faster = duck_recipe::merged_with_review(
         [[
             Score {
                 exits: 1,
@@ -922,6 +923,79 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
             },
             Score {
                 exits: 1,
+                ticks: 18_000,
+                ..Default::default()
+            },
+        ]],
+        [[
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+        ]],
+    );
+    let band2_slower = duck_recipe::merged_with_review(
+        [[
+            Score {
+                exits: 1,
+                ticks: 16_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 16_000,
+                ..Default::default()
+            },
+        ]],
+        [[
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+        ]],
+    );
+    assert!(
+        t1_order.le(&band2_slower, &band2_faster),
+        "ordinary comparison must reject slower Band-2 challenger so retry path is exercised"
+    );
+    let (t1_check, t1_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(1),
+            &challenger,
+            band2_slower,
+            Some(band2_faster),
+        )
+        .unwrap();
+    assert!(
+        t1_check.is_some() && t1_visits > 0,
+        "distinct Band-2 challenger must earn a robust_check retry on non-final T1 despite slower ticks"
+    );
+
+    // And a Band-2 (1/1 + 1/1) challenger beats a Band-1 overfitter with MORE
+    // primary exits (2/2 + 0/1) directly under curriculum ordering (reversed on plain).
+    let band1_overfitter = duck_recipe::merged_with_review(
+        [[
+            Score {
+                exits: 2,
+                ticks: 18_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 2,
                 ticks: 18_000,
                 ..Default::default()
             },
@@ -939,48 +1013,24 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
             },
         ]],
     );
-    let review_passing_challenger = duck_recipe::merged_with_review(
-        [[
-            Score {
-                exits: 1,
-                ticks: 16_000,
-                ..Default::default()
-            },
-            Score {
-                exits: 1,
-                ticks: 16_000,
-                ..Default::default()
-            },
-        ]],
-        [[
-            Score {
-                exits: 1,
-                ticks: 2_000,
-                ..Default::default()
-            },
-            Score {
-                exits: 1,
-                ticks: 2_000,
-                ..Default::default()
-            },
-        ]],
-    );
-    let (t1_check, t1_visits) = job
+    assert!(FitnessOrder::plain().gt(&band1_overfitter, &band2_slower));
+    assert!(t1_order.gt(&band2_slower, &band1_overfitter));
+    let (overfit_check, overfit_visits) = job
         .robust_check(
             &config,
             2,
             Some(1),
             &challenger,
-            review_passing_challenger,
-            Some(review_failing_benchmark),
+            band2_slower,
+            Some(band1_overfitter),
         )
         .unwrap();
     assert!(
-        t1_check.is_some() && t1_visits > 0,
-        "Band-2 review-passing challenger must run robust_check against review-failing Band-1 benchmark"
+        overfit_check.is_some() && overfit_visits > 0,
+        "Band-2 challenger must run robust_check against review-failing Band-1 overfitter"
     );
 
-    // On the top tier (no graduation possible), the same slower challenger stays skipped.
+    // On the top tier (no graduation possible), the slower Band-2 challenger stays skipped.
     let max_tier = (config.task.tier_count() - 1) as u8;
     let (top_check, top_visits) = job
         .robust_check(
@@ -988,8 +1038,8 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
             2,
             Some(max_tier),
             &challenger,
-            slower_challenger,
-            Some(benchmark),
+            band2_slower,
+            Some(band2_faster),
         )
         .unwrap();
     assert!(top_check.is_none() && top_visits == 0);
@@ -2934,4 +2984,45 @@ fn smb_gym_t1_ranking_promotes_opposite_door_clear_and_review_recovery() {
         duck_recipe::merged([[make(0, 0, 0, 1, 150, 300), make(0, 0, 0, 1, 150, 300)]]);
     let one_sided = duck_recipe::merged([[make(0, 0, 0, 0, 20, 300), make(1, 0, 0, 0, 0, 2200)]]);
     assert!(order.gt(&both_moving, &one_sided));
+}
+
+#[test]
+fn stale_v5_selection_contract_checkpoint_is_rejected_on_resume() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 1,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let _g1 = job.run_generation().unwrap();
+    drop(job);
+
+    // Simulate a pre-v6 checkpoint written under `islands_pinned_nes_v5` (old plain
+    // ranking on non-tank tasks) and confirm both the runtime stamp rolled and
+    // resume rejects it cleanly.
+    let manifest_path = dir.join("checkpoint.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["contract"]["selection"], "islands_pinned_nes_v6");
+    assert_ne!(
+        manifest["runtime"], "c3_train_v2/v1/clock-duck/996384fd91d5764f",
+        "v6 selection contract must produce a distinct compatibility stamp"
+    );
+    manifest["contract"]["selection"] = serde_json::Value::String("islands_pinned_nes_v5".into());
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let err = match Trainer::resume(dir) {
+        Ok(_) => panic!("stale islands_pinned_nes_v5 checkpoint must be rejected"),
+        Err(err) => err,
+    };
+    assert_eq!(err, "Invalid trainer checkpoint");
 }
