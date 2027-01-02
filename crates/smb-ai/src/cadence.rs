@@ -805,7 +805,7 @@ fn select_search_budget(
         _ => (config.beam.min(24), config.horizon.min(90)),
     };
     if buffer_len < 20 {
-        (base_beam.min(config.low_buffer_beam), base_horizon.min(180))
+        (base_beam.min(config.low_buffer_beam), base_horizon)
     } else if buffer_len < 45 {
         (
             base_beam.min((config.beam / 2).max(config.low_buffer_beam)),
@@ -1194,19 +1194,19 @@ fn step_lookahead_frame(
             spec.fall_limit_pixels = spec.fall_limit_pixels.max(mouth.y - seed.y);
         }
 
-        // Springboard walls (e.g. 2-1, 3-1, 8-2) require west-stepping recovery if
-        // Mario overshoots into the pocket between the spring and wall, and benefit
-        // from wider beam search when the lookahead buffer has headroom.
+        // Springboard walls (2-1, 3-1, 8-2) need west-stepping recovery if Mario
+        // overshoots into the pocket between the spring and wall. Springboards,
+        // underwater stages (2-2), and maze/pipe castles (4-4, 7-4, 8-4) also
+        // benefit from the full 384-wide beam when the host is not overloaded.
         let has_spring = seed.bodies.iter().any(|b| b.kind == Some(0x32));
+        let is_underwater = seed.swimming.is_some_and(|s| s.underwater);
+        let is_maze_castle = rt.journey.active || seed.maze.is_some();
         if has_spring {
             spec.press_west = true;
-            if overload_level == 0 {
-                spec.beam = if buffer_len >= 45 {
-                    spec.beam.max(384)
-                } else {
-                    spec.beam.max(192)
-                };
-            }
+        }
+        if (has_spring || is_underwater || is_maze_castle) && overload_level == 0 {
+            spec.horizon = spec.horizon.max(config.horizon);
+            spec.beam = spec.beam.max(384);
         }
 
         // Ensure `down_input` is active whenever Down search words are enabled.
