@@ -3927,6 +3927,7 @@ mod tests {
             tick: 100,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![spacewars_control::SceneActor {

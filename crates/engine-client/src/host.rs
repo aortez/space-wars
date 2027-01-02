@@ -152,6 +152,8 @@ pub(crate) enum SceneMutationRequest {
     Direct(spacewars_control::SceneDirectRequest),
     Clear(spacewars_control::SceneClearRequest),
     Say(spacewars_control::SceneSayRequest),
+    Camera(spacewars_control::SceneCameraRequest),
+    Cue(spacewars_control::SceneCueRequest),
 }
 
 impl SceneMutationRequest {
@@ -161,6 +163,8 @@ impl SceneMutationRequest {
             Self::Direct(_) => "scene direct",
             Self::Clear(_) => "scene clear",
             Self::Say(_) => "scene say",
+            Self::Camera(_) => "scene camera",
+            Self::Cue(_) => "scene cue",
         }
     }
 
@@ -170,6 +174,8 @@ impl SceneMutationRequest {
             Self::Direct(request) => request.expected_scenario_revision,
             Self::Clear(request) => request.expected_scenario_revision,
             Self::Say(request) => request.expected_scenario_revision,
+            Self::Camera(request) => request.expected_scenario_revision,
+            Self::Cue(request) => request.expected_scenario_revision,
         }
     }
 
@@ -179,6 +185,8 @@ impl SceneMutationRequest {
             Self::Direct(request) => request.timeout_ms,
             Self::Clear(request) => request.timeout_ms,
             Self::Say(request) => request.timeout_ms,
+            Self::Camera(request) => request.timeout_ms,
+            Self::Cue(request) => request.timeout_ms,
         }
     }
 }
@@ -189,6 +197,8 @@ pub(crate) enum SceneMutationReply {
     Direct(spacewars_control::SceneDirectResult),
     Clear(spacewars_control::SceneClearResult),
     Say(spacewars_control::SceneSayResult),
+    Camera(spacewars_control::SceneCameraResult),
+    Cue(spacewars_control::SceneCueResult),
 }
 
 impl SceneMutationReply {
@@ -198,6 +208,8 @@ impl SceneMutationReply {
             Self::Direct(result) => result.to_json(),
             Self::Clear(result) => result.to_json(),
             Self::Say(result) => result.to_json(),
+            Self::Camera(result) => result.to_json(),
+            Self::Cue(result) => result.to_json(),
         }
     }
 
@@ -208,6 +220,8 @@ impl SceneMutationReply {
             Self::Direct(result) => &result.state,
             Self::Clear(result) => &result.state,
             Self::Say(result) => &result.state,
+            Self::Camera(result) => &result.state,
+            Self::Cue(result) => &result.state,
         }
     }
 }
@@ -664,11 +678,11 @@ impl ScenarioControls {
         Some(serial)
     }
 
-    fn take_scene_mutation(&mut self) -> Option<(u64, SceneMutationRequest, Instant)> {
+    pub(crate) fn take_scene_mutation(&mut self) -> Option<(u64, SceneMutationRequest, Instant)> {
         self.scene_mutation_pending.take()
     }
 
-    fn answer_scene_mutation(
+    pub(crate) fn answer_scene_mutation(
         &mut self,
         serial: u64,
         result: Result<SceneMutationReply, SceneBrainFailure>,
@@ -1317,12 +1331,21 @@ pub fn start_scenario_loop(
     }
     let art_controls = Rc::clone(&controls);
     let render_live = move |scenario: &HostedScenario, viewport| {
+        let transform = scenario.live_camera_transform();
+        let apply_fn = transform.as_ref().map(|t| {
+            move |pane_idx: usize, base: engine_common::Camera2, pane: Viewport| {
+                t.apply(pane_idx, base, pane)
+            }
+        });
+        let override_ref: Option<&crate::client_scenarios::CameraOverrideFn<'_>> = apply_fn
+            .as_ref()
+            .map(|f| f as &crate::client_scenarios::CameraOverrideFn<'_>);
         if scenario.registration().id == "clock"
             && let Some(pack) = &art_controls.borrow().clock_art
         {
-            return pack.draw_frame(|| scenario.render_frames(viewport));
+            return pack.draw_frame(|| scenario.render_frames_with_camera(viewport, override_ref));
         }
-        scenario.render_frames(viewport)
+        scenario.render_frames_with_camera(viewport, override_ref)
     };
     let initial_frames = render_live(&scenario, initial_viewport);
     window.set_compact_hud_visible(
@@ -1442,6 +1465,7 @@ pub fn start_scenario_loop(
         let viewport = Viewport::from_window(window.window());
         scenario.set_viewport(viewport);
         if viewport != projection_viewport {
+            scenario.refresh_live_camera_viewport(viewport);
             let projection_frames = render_live(&scenario, viewport);
             input_projections =
                 render::frame_projections(&projection_frames, viewport, scenario.frame_layout());
@@ -1550,6 +1574,8 @@ pub fn start_scenario_loop(
             )));
         }
 
+        scenario.sync_live_camera(step_result.updates, viewport, paused);
+
         let pending_scene_mutation = controls.borrow_mut().take_scene_mutation();
         if let Some((serial, request, deadline)) = pending_scene_mutation {
             let reply = if Instant::now() >= deadline {
@@ -1582,6 +1608,12 @@ pub fn start_scenario_loop(
                     SceneMutationRequest::Say(say) => scenario
                         .apply_say(&say, scenario_revision, paused)
                         .map(SceneMutationReply::Say),
+                    SceneMutationRequest::Camera(camera) => scenario
+                        .apply_camera(&camera, scenario_revision, paused, viewport, Some(deadline))
+                        .map(SceneMutationReply::Camera),
+                    SceneMutationRequest::Cue(cue) => scenario
+                        .apply_cue(&cue, scenario_revision, paused, viewport, Some(deadline))
+                        .map(SceneMutationReply::Cue),
                 }
             };
             controls.borrow_mut().answer_scene_mutation(serial, reply);
@@ -1701,10 +1733,14 @@ pub fn start_scenario_loop(
             now.elapsed().as_secs_f32() * 1000.0,
             &window,
         );
-        let worker_frame = scenario
-            .inner
-            .simulation_worker_frame()
-            .map(|frame| (frame, viewport, scenario.speech_revision()));
+        let worker_frame = scenario.inner.simulation_worker_frame().map(|frame| {
+            (
+                frame,
+                viewport,
+                scenario.speech_revision(),
+                scenario.camera_revision(),
+            )
+        });
         if scenario.has_realtime_runtime() {
             input_projections.clear();
             projection_viewport = viewport;
@@ -2372,6 +2408,7 @@ fn restart_scenario(
 ) -> Result<(), HostError> {
     if !*benchmark_active && scenario.inner.reset_round() {
         scenario.clear_speech(None);
+        scenario.reset_live_camera();
     } else {
         let asset = scenario.asset.clone();
         replace_scenario(scenario, || {
@@ -2679,11 +2716,11 @@ fn measured_diagnostics_label(value: Option<f32>) -> String {
 }
 
 /// A simulation worker publishes frames on its own schedule. One already
-/// presented at the current viewport and speech overlay revision stays on
-/// screen without presenting again.
+/// presented at the current viewport, speech overlay revision, and live camera
+/// revision stays on screen without presenting again.
 fn worker_frame_on_screen(
-    frame: Option<(u64, Viewport, u64)>,
-    presented: Option<(u64, Viewport, u64)>,
+    frame: Option<(u64, Viewport, u64, u64)>,
+    presented: Option<(u64, Viewport, u64, u64)>,
 ) -> bool {
     frame.is_some() && frame == presented
 }
@@ -3434,10 +3471,222 @@ fn duration_ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+#[allow(clippy::too_many_arguments)]
+fn cue_camera_beat_request(
+    mode: Option<spacewars_control::StageCameraMode>,
+    target: Option<spacewars_control::DirectorTarget>,
+    targets: Vec<spacewars_control::DirectorTarget>,
+    zoom: Option<f32>,
+    padding: Option<f32>,
+    offset: Option<[f32; 2]>,
+    ease_seconds: f32,
+    camera_ttl_ms: Option<u32>,
+) -> spacewars_control::SceneCameraRequest {
+    let resolved = spacewars_control::StageCameraMode::resolve(
+        mode,
+        target.is_some(),
+        !targets.is_empty(),
+        zoom.is_some(),
+        offset.is_some(),
+    );
+    spacewars_control::SceneCameraRequest {
+        schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+        mode,
+        target,
+        targets,
+        zoom,
+        padding,
+        offset,
+        ease_seconds,
+        ttl_ms: if resolved == spacewars_control::StageCameraMode::Wide {
+            None
+        } else {
+            camera_ttl_ms
+        },
+        expected_scenario_revision: None,
+        timeout_ms: None,
+    }
+}
+
+/// Validates a Clock `Trigger` beat in a live `scene cue` using the live
+/// Clock gameplay admission rules while preserving director co-staging
+/// (`Crow`, `Spider`, `Duck` beside compatible active events/visits, and
+/// timed events staged during `Cooldown` when no timed event is active).
+pub(crate) fn validate_live_clock_trigger(
+    event: engine_common::ClockEventKind,
+    clock: &spacewars_control::ClockState,
+    paused: bool,
+    staged_in_cue: &[engine_common::ClockEventKind],
+) -> Result<(), (spacewars_control::ControlFailureCode, &'static str)> {
+    use engine_common::ClockEventKind;
+    use spacewars_control::ControlFailureCode;
+    if paused {
+        return Err((
+            ControlFailureCode::WrongScreen,
+            "Resume Clock gameplay before triggering an event",
+        ));
+    }
+    if staged_in_cue.contains(&event) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Duplicate Clock event trigger in the same cue",
+        ));
+    }
+    let is_resident_visitor = |kind: ClockEventKind| {
+        matches!(
+            kind,
+            ClockEventKind::Crow | ClockEventKind::Spider | ClockEventKind::Duck
+        )
+    };
+    let staged_timed = staged_in_cue
+        .iter()
+        .copied()
+        .find(|kind| !is_resident_visitor(*kind));
+    if staged_timed.is_some() && !is_resident_visitor(event) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Clock cue cannot start two timed events on the same tick",
+        ));
+    }
+    if staged_in_cue.contains(&ClockEventKind::Calendar)
+        || (event == ClockEventKind::Calendar && !staged_in_cue.is_empty())
+    {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Calendar needs a quiet room",
+        ));
+    }
+    if staged_in_cue.contains(&ClockEventKind::CountingSheep)
+        || (event == ClockEventKind::CountingSheep && !staged_in_cue.is_empty())
+    {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Counting Sheep waits for a quiet room",
+        ));
+    }
+    if staged_in_cue.contains(&ClockEventKind::Life)
+        || (event == ClockEventKind::Life && !staged_in_cue.is_empty())
+    {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Game of Life waits for a quiet room",
+        ));
+    }
+    let entry = clock.events.iter().find(|entry| entry.kind == event);
+    if entry.is_some_and(|e| e.blocked_by_unknown_time) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Digit events wait until the clock knows the time",
+        ));
+    }
+    if clock.event_kind == Some(ClockEventKind::CountingSheep) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Counting Sheep is running",
+        ));
+    }
+    if clock.life.is_some() {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Game of Life is running",
+        ));
+    }
+    if entry.is_some_and(|e| e.blocked_by_chess) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "The birds are playing chess; wait for them and their board to leave",
+        ));
+    }
+    if entry.is_some_and(|e| e.blocked_by_duck) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            if event == ClockEventKind::Calendar {
+                "Calendar needs a quiet room. Wait for departure or dismiss the duck."
+            } else {
+                "This event needs the duck's arena; wait for departure, or take control and dismiss the duck"
+            },
+        ));
+    }
+    if let Some(block) = entry.and_then(|e| e.blocked_by_calendar) {
+        return Err((ControlFailureCode::ActionUnavailable, block.notice()));
+    }
+    if entry.is_some_and(|e| e.blocked_by_tanks) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Tanks is using the arena; wait for departure",
+        ));
+    }
+    if entry.is_some_and(|e| e.blocked_by_crow) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "A crow is already visiting; wait for departure",
+        ));
+    }
+    if entry.is_some_and(|e| e.blocked_by_spider) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            if clock.spider.is_some() {
+                "A spider is visiting; wait for departure"
+            } else {
+                "The spider waits for the visitor or event to finish"
+            },
+        ));
+    }
+    if entry.is_some_and(|e| e.blocked_by_life) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Game of Life waits for a quiet room",
+        ));
+    }
+    if entry.is_some_and(|e| e.blocked_by_sheep) {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Counting Sheep waits for a quiet room",
+        ));
+    }
+    if event == ClockEventKind::Chess
+        && clock
+            .stranded
+            .as_ref()
+            .is_some_and(|stranded| stranded.spaceling.is_some())
+    {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Chess waits for the spaceling to leave",
+        ));
+    }
+    if let Some(unavailable) = entry.and_then(|e| e.blocked_by_arena) {
+        let notice = if event == ClockEventKind::CountingSheep
+            && unavailable == engine_common::ClockArenaUnavailable::Placement
+        {
+            "The sheep need a clear, dry path across the floor"
+        } else {
+            unavailable.notice()
+        };
+        return Err((ControlFailureCode::ActionUnavailable, notice));
+    }
+    let staged_co_admissible = !clock.time_unknown
+        && (matches!(event, ClockEventKind::Crow | ClockEventKind::Spider)
+            || (event == ClockEventKind::Duck
+                && (clock.lifecycle == "cooldown"
+                    || clock.event_kind == Some(ClockEventKind::Tanks)
+                    || staged_timed == Some(ClockEventKind::Tanks)))
+            || (clock.event_kind.is_none() && clock.lifecycle == "cooldown"));
+    if !clock.can_trigger && !staged_co_admissible {
+        return Err((
+            ControlFailureCode::ActionUnavailable,
+            "Clock is busy; wait for idle before triggering another event",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) struct HostedScenario {
     inner: Box<dyn ClientScenario>,
     asset: ScenarioAsset,
     speech: std::cell::RefCell<crate::director::SpeechClockState>,
+    live_camera: std::cell::RefCell<crate::film::camera::LiveStageCamera>,
+    last_viewport: std::cell::Cell<Viewport>,
 }
 
 impl HostedScenario {
@@ -3476,6 +3725,8 @@ impl HostedScenario {
             inner,
             asset: asset.clone(),
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+            live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            last_viewport: std::cell::Cell::new(viewport),
         })
     }
 
@@ -3489,6 +3740,8 @@ impl HostedScenario {
             inner: client_scenarios::create_clock_for_film(seed, settings, viewport, time),
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+            live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            last_viewport: std::cell::Cell::new(viewport),
         }
     }
 
@@ -3618,9 +3871,908 @@ impl HostedScenario {
         hasher.finish().max(1)
     }
 
+    /// Authoritative simulation tick for worker-backed scenarios, falling back
+    /// to `simulation_worker_updates()` for worker scenarios (like Pizza) that
+    /// do not publish a `SceneState`.
+    fn authoritative_worker_tick(&self, state_tick: u64) -> u64 {
+        self.inner
+            .scene_state()
+            .map(|s| s.tick)
+            .or_else(|| self.inner.simulation_worker_updates())
+            .unwrap_or(state_tick)
+    }
+
     pub(crate) fn annotate_scene_state(&self, state: &mut spacewars_control::SceneState) {
         self.sync_worker_speech_for_tick(state.tick);
         self.speech.borrow().table.annotate_scene(state);
+        let live_primary = if self.live_camera.borrow().is_active() {
+            let viewport = self.last_viewport.get();
+            self.inner
+                .native_player_panes(viewport)
+                .and_then(|panes| panes.into_iter().next())
+                .or_else(|| {
+                    if !self.inner.has_simulation_worker() {
+                        self.live_player_panes(viewport).into_iter().next()
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+        state.camera = self.live_camera.borrow().summary(live_primary);
+    }
+
+    pub(crate) fn live_player_panes(
+        &self,
+        viewport: Viewport,
+    ) -> Vec<(engine_common::Camera2, Viewport)> {
+        self.last_viewport.set(viewport);
+        if let Some(panes) = self.inner.native_player_panes(viewport) {
+            return panes;
+        }
+        let frames = self.inner.render_frames(viewport);
+        let frame_count = frames.len();
+        let layout = self.frame_layout();
+        let panes = render::frame_viewports(viewport, frame_count, layout);
+        let limit = crate::client_scenarios::player_pane_limit(layout, frame_count);
+        frames
+            .into_iter()
+            .zip(panes)
+            .enumerate()
+            .filter(|(idx, _)| *idx < limit && !layout.is_minimap(frame_count, *idx))
+            .map(|(_, (frame, pane))| (frame.camera, pane))
+            .collect()
+    }
+
+    pub(crate) fn live_camera_transform(
+        &self,
+    ) -> Option<crate::film::camera::StageCameraTransform> {
+        self.live_camera.borrow().active_transform()
+    }
+
+    pub(crate) fn camera_revision(&self) -> u64 {
+        self.live_camera.borrow().revision()
+    }
+
+    pub(crate) fn refresh_live_camera_viewport(&self, viewport: Viewport) {
+        self.last_viewport.set(viewport);
+        if !self.live_camera.borrow().is_active() {
+            return;
+        }
+        let live_panes = self.live_player_panes(viewport);
+        if live_panes.is_empty() {
+            return;
+        }
+        let scene = self.scene_state_snapshot(0, true);
+        let (transform, revision) = {
+            let mut cam = self.live_camera.borrow_mut();
+            cam.refresh_viewport(&scene, &live_panes);
+            (cam.active_transform(), cam.revision())
+        };
+        if self.inner.has_simulation_worker() {
+            self.inner
+                .set_live_camera_transform(transform, revision, true, None);
+        }
+    }
+
+    pub(crate) fn reset_live_camera(&self) {
+        let (was_active, revision) = {
+            let mut cam = self.live_camera.borrow_mut();
+            let was_active = cam.reset();
+            (was_active, cam.revision())
+        };
+        if was_active && self.inner.has_simulation_worker() {
+            self.inner
+                .set_live_camera_transform(None, revision, true, None);
+        }
+    }
+
+    pub(crate) fn sync_live_camera(&self, fixed_steps: usize, viewport: Viewport, paused: bool) {
+        self.last_viewport.set(viewport);
+        if !self.live_camera.borrow().is_active() {
+            return;
+        }
+        let scene = self.scene_state_snapshot(0, paused);
+        let (rev_before, was_active) = {
+            let cam = self.live_camera.borrow();
+            (cam.revision(), cam.active_transform().is_some())
+        };
+        let (rev_after, transform_after) = {
+            let mut cam = self.live_camera.borrow_mut();
+            if self.inner.has_simulation_worker() {
+                let worker_tick = self.authoritative_worker_tick(scene.tick);
+                cam.sync_worker_ticks(worker_tick, &scene, paused, || {
+                    self.live_player_panes(viewport)
+                });
+            } else if !paused && fixed_steps > 0 {
+                cam.step_ticks(fixed_steps as u64, &scene, || {
+                    self.live_player_panes(viewport)
+                });
+            }
+            (cam.revision(), cam.active_transform())
+        };
+        if self.inner.has_simulation_worker() && rev_after != rev_before {
+            let wait = was_active && transform_after.is_none();
+            self.inner
+                .set_live_camera_transform(transform_after, rev_after, wait, None);
+        }
+    }
+
+    fn validate_camera_request_capabilities(
+        &self,
+        request: &spacewars_control::SceneCameraRequest,
+        beat_index: usize,
+    ) -> Result<(), SceneBrainFailure> {
+        let scenario_id = self.registration().id;
+        let capabilities =
+            spacewars_control::StageScenarioCapabilities::for_live_scenario(scenario_id);
+        if let Some(target) = &request.target {
+            spacewars_control::validate_target_capabilities(
+                target,
+                "camera target",
+                capabilities,
+                scenario_id,
+                beat_index,
+            )
+            .map_err(|error| SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: error.to_string(),
+            })?;
+        }
+        for target in &request.targets {
+            spacewars_control::validate_target_capabilities(
+                target,
+                "camera fit target",
+                capabilities,
+                scenario_id,
+                beat_index,
+            )
+            .map_err(|error| SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: error.to_string(),
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_camera(
+        &mut self,
+        request: &spacewars_control::SceneCameraRequest,
+        revision: u64,
+        paused: bool,
+        viewport: Viewport,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneCameraResult, SceneBrainFailure> {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::Timeout,
+                message: "scene camera expired before the host applied it".into(),
+            });
+        }
+        if self.registration().capabilities.native_video {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                message: format!(
+                    "scene camera is not supported by native-video scenario {:?}",
+                    self.registration().id
+                ),
+            });
+        }
+        if let Err(error) = request.validate() {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: error.to_string(),
+            });
+        }
+        self.validate_camera_request_capabilities(request, 0)?;
+        self.last_viewport.set(viewport);
+        let live_panes = self.live_player_panes(viewport);
+        if live_panes.is_empty() {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                message: format!(
+                    "scenario {:?} exposes no player camera panes",
+                    self.registration().id
+                ),
+            });
+        }
+        let scene = self.scene_state_snapshot(revision, paused);
+        let clamp_to_base_bounds = self.inner.clock_state().is_some();
+        let worker_tick = self
+            .inner
+            .has_simulation_worker()
+            .then(|| self.authoritative_worker_tick(scene.tick));
+        let mut next_cam = self.live_camera.borrow().clone();
+        let summary = next_cam
+            .apply_request(
+                request,
+                clamp_to_base_bounds,
+                &scene,
+                &live_panes,
+                worker_tick,
+            )
+            .map_err(|message| SceneBrainFailure {
+                code: if message.contains("not found") {
+                    spacewars_control::ControlFailureCode::ActionUnavailable
+                } else {
+                    spacewars_control::ControlFailureCode::InvalidRequest
+                },
+                message,
+            })?;
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::Timeout,
+                message: "scene camera expired before committing".into(),
+            });
+        }
+        if self.inner.has_simulation_worker()
+            && !self.inner.set_live_camera_transform(
+                next_cam.active_transform(),
+                next_cam.revision(),
+                true,
+                deadline,
+            )
+        {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::Timeout,
+                message: "match worker did not apply live camera update before deadline".into(),
+            });
+        }
+        *self.live_camera.borrow_mut() = next_cam;
+        let state = self.scene_state_snapshot(revision, paused);
+        Ok(spacewars_control::SceneCameraResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            camera: summary,
+            state,
+        })
+    }
+
+    pub(crate) fn apply_cue(
+        &mut self,
+        request: &spacewars_control::SceneCueRequest,
+        revision: u64,
+        paused: bool,
+        viewport: Viewport,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneCueResult, SceneBrainFailure> {
+        use std::collections::BTreeSet;
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::Timeout,
+                message: "scene cue expired before the host applied it".into(),
+            });
+        }
+        if let Err(error) = request.validate() {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: error.to_string(),
+            });
+        }
+        let expanded: Vec<spacewars_control::StageBeat> =
+            request.expanded_beats().into_iter().cloned().collect();
+        let scenario_id = self.registration().id;
+        let capabilities =
+            spacewars_control::StageScenarioCapabilities::for_live_scenario(scenario_id);
+        self.last_viewport.set(viewport);
+        let initial_scene = self.scene_state_snapshot(revision, paused);
+        let initial_clock = self.inner.clock_state();
+        let has_camera_beat = expanded
+            .iter()
+            .any(|b| matches!(b, spacewars_control::StageBeat::Camera { .. }));
+        let live_panes = if has_camera_beat {
+            if self.registration().capabilities.native_video {
+                return Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                    message: format!(
+                        "scene camera is not supported by native-video scenario {:?}",
+                        scenario_id
+                    ),
+                });
+            }
+            let panes = self.live_player_panes(viewport);
+            if panes.is_empty() {
+                return Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                    message: format!("scenario {scenario_id:?} exposes no player camera panes"),
+                });
+            }
+            panes
+        } else {
+            Vec::new()
+        };
+
+        // Pass 1 — strictly preflight every beat against scenario capabilities,
+        // live Clock admission rules, actor presence, and camera target validity
+        // BEFORE committing any mutation (B3, B5, N4).
+        let mut present_actors: BTreeSet<String> =
+            initial_scene.actors.iter().map(|a| a.id.clone()).collect();
+        let mut spawned_actors: BTreeSet<String> = BTreeSet::new();
+        let mut staged_events: Vec<engine_common::ClockEventKind> = Vec::new();
+        let clamp_to_base_bounds = initial_clock.is_some();
+        let worker_tick = self
+            .inner
+            .has_simulation_worker()
+            .then(|| self.authoritative_worker_tick(initial_scene.tick));
+        let mut preflight_cam = self.live_camera.borrow().clone();
+
+        for (idx, beat) in expanded.iter().enumerate() {
+            let kind = beat.kind_name();
+            match beat {
+                spacewars_control::StageBeat::Trigger {
+                    event, crow_count, ..
+                } => {
+                    let Some(clock) = initial_clock.as_ref() else {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): clock trigger requires an active Clock scenario ('clock', 'clock-launch', or 'clock-crewed-launch'), not {scenario_id:?}"
+                            ),
+                        });
+                    };
+                    if !capabilities.clock_triggers {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): scenario {scenario_id:?} does not support Clock triggers"
+                            ),
+                        });
+                    }
+                    if let Err((code, msg)) =
+                        validate_live_clock_trigger(*event, clock, paused, &staged_events)
+                    {
+                        return Err(SceneBrainFailure {
+                            code,
+                            message: format!("cue beat #{idx} ({kind}): {msg}"),
+                        });
+                    }
+                    staged_events.push(*event);
+                    match event {
+                        engine_common::ClockEventKind::Crow => {
+                            let count = usize::from(crow_count.unwrap_or(1))
+                                .clamp(1, engine_common::CLOCK_MAX_CROWS);
+                            for member in 0..count {
+                                let id = format!("clock.crow:{member}");
+                                present_actors.insert(id.clone());
+                                spawned_actors.insert(id);
+                            }
+                        }
+                        engine_common::ClockEventKind::Spider => {
+                            present_actors.insert("clock.spider".into());
+                            spawned_actors.insert("clock.spider".into());
+                        }
+                        _ => {}
+                    }
+                }
+                spacewars_control::StageBeat::Brain { actor, brain } => {
+                    if !capabilities.brain_swap {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): scenario {scenario_id:?} does not host hot-swappable brains"
+                            ),
+                        });
+                    }
+                    let op = crate::client_scenarios::WorkerSceneOp::Brain {
+                        beat_index: idx,
+                        request: spacewars_control::SceneBrainRequest::new(
+                            actor.clone(),
+                            brain.clone(),
+                        ),
+                    };
+                    self.inner
+                        .preflight_scene_cue_op(&op)
+                        .map_err(|err| SceneBrainFailure {
+                            code: err.code(),
+                            message: format!("cue beat #{idx} ({kind}): {}", err.into_message()),
+                        })?;
+                }
+                spacewars_control::StageBeat::Direct {
+                    actor,
+                    goal,
+                    save_lease_as,
+                } => {
+                    if !capabilities.direct_and_clear {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): scenario {scenario_id:?} does not accept leased director goals"
+                            ),
+                        });
+                    }
+                    spacewars_control::validate_target_capabilities(
+                        &goal.target,
+                        "direct target",
+                        capabilities,
+                        scenario_id,
+                        idx,
+                    )
+                    .map_err(|error| SceneBrainFailure {
+                        code: spacewars_control::ControlFailureCode::InvalidRequest,
+                        message: format!("cue beat #{idx} ({kind}): {error}"),
+                    })?;
+                    if let Some(face) = &goal.face {
+                        spacewars_control::validate_target_capabilities(
+                            face,
+                            "direct face target",
+                            capabilities,
+                            scenario_id,
+                            idx,
+                        )
+                        .map_err(|error| SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::InvalidRequest,
+                            message: format!("cue beat #{idx} ({kind}): {error}"),
+                        })?;
+                    }
+                    let op = crate::client_scenarios::WorkerSceneOp::Direct {
+                        beat_index: idx,
+                        request: spacewars_control::SceneDirectRequest::new(
+                            actor.clone(),
+                            goal.clone(),
+                        ),
+                        save_lease_as: save_lease_as.clone(),
+                    };
+                    self.inner
+                        .preflight_scene_cue_op(&op)
+                        .map_err(|err| SceneBrainFailure {
+                            code: err.code(),
+                            message: format!("cue beat #{idx} ({kind}): {}", err.into_message()),
+                        })?;
+                }
+                spacewars_control::StageBeat::Clear { actor } => {
+                    if !capabilities.direct_and_clear {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): scenario {scenario_id:?} does not hold director leases"
+                            ),
+                        });
+                    }
+                    let op = crate::client_scenarios::WorkerSceneOp::Clear {
+                        beat_index: idx,
+                        request: spacewars_control::SceneClearRequest::new(actor.clone()),
+                    };
+                    self.inner
+                        .preflight_scene_cue_op(&op)
+                        .map_err(|err| SceneBrainFailure {
+                            code: err.code(),
+                            message: format!("cue beat #{idx} ({kind}): {}", err.into_message()),
+                        })?;
+                }
+                spacewars_control::StageBeat::Say { actor, text, .. } => {
+                    if !capabilities.say {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): scenario {scenario_id:?} does not publish speech actors"
+                            ),
+                        });
+                    }
+                    let trimmed_actor = actor.trim();
+                    if trimmed_actor.is_empty() {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::InvalidRequest,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): scene say actor must not be empty"
+                            ),
+                        });
+                    }
+                    if !text.trim().is_empty() && !present_actors.contains(trimmed_actor) {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::InvalidRequest,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): actor {trimmed_actor:?} is not currently present in scene"
+                            ),
+                        });
+                    }
+                }
+                spacewars_control::StageBeat::Camera {
+                    mode,
+                    target,
+                    targets,
+                    zoom,
+                    padding,
+                    offset,
+                    ease_seconds,
+                } => {
+                    let cam_req = cue_camera_beat_request(
+                        *mode,
+                        target.clone(),
+                        targets.clone(),
+                        *zoom,
+                        *padding,
+                        *offset,
+                        *ease_seconds,
+                        request.camera_ttl_ms,
+                    );
+                    if let Err(error) = cam_req.validate() {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::InvalidRequest,
+                            message: format!("cue beat #{idx} ({kind}): {error}"),
+                        });
+                    }
+                    self.validate_camera_request_capabilities(&cam_req, idx)
+                        .map_err(|err| SceneBrainFailure {
+                            code: err.code,
+                            message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                        })?;
+                    let defers_to_spawned = cam_req.resolved_mode()
+                        == spacewars_control::StageCameraMode::Focus
+                        && matches!(
+                            &cam_req.target,
+                            Some(spacewars_control::DirectorTarget::Actor { id })
+                                if spawned_actors.contains(id.trim())
+                        );
+                    if !defers_to_spawned {
+                        preflight_cam
+                            .apply_request(
+                                &cam_req,
+                                clamp_to_base_bounds,
+                                &initial_scene,
+                                &live_panes,
+                                worker_tick,
+                            )
+                            .map_err(|message| SceneBrainFailure {
+                                code: if message.contains("not found") {
+                                    spacewars_control::ControlFailureCode::ActionUnavailable
+                                } else {
+                                    spacewars_control::ControlFailureCode::InvalidRequest
+                                },
+                                message: format!("cue beat #{idx} ({kind}): {message}"),
+                            })?;
+                    }
+                }
+                other => {
+                    return Err(SceneBrainFailure {
+                        code: spacewars_control::ControlFailureCode::InvalidRequest,
+                        message: format!(
+                            "cue beat #{idx} ({}): unsupported live cue beat",
+                            other.kind_name()
+                        ),
+                    });
+                }
+            }
+        }
+
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::Timeout,
+                message: "scene cue expired before committing".into(),
+            });
+        }
+
+        // Pass 2A — Worker-backed scenarios (Spacewars / Pizza): submit all
+        // actor/lease ops and any live camera transform at ONE worker boundary
+        // so bundled leases install on the exact same simulation tick (B2).
+        if self.inner.has_simulation_worker() {
+            let mut worker_ops = Vec::new();
+            let mut scratch_speech = self.speech.borrow().clone();
+            let mut speech_touched = false;
+            let mut scratch_camera = self.live_camera.borrow().clone();
+            let mut camera_touched = false;
+            let applied_beats = expanded.len();
+
+            for (idx, beat) in expanded.into_iter().enumerate() {
+                match beat {
+                    spacewars_control::StageBeat::Brain { actor, brain } => {
+                        worker_ops.push(crate::client_scenarios::WorkerSceneOp::Brain {
+                            beat_index: idx,
+                            request: spacewars_control::SceneBrainRequest::new(actor, brain),
+                        });
+                    }
+                    spacewars_control::StageBeat::Direct {
+                        actor,
+                        goal,
+                        save_lease_as,
+                    } => {
+                        worker_ops.push(crate::client_scenarios::WorkerSceneOp::Direct {
+                            beat_index: idx,
+                            request: spacewars_control::SceneDirectRequest::new(actor, goal),
+                            save_lease_as,
+                        });
+                    }
+                    spacewars_control::StageBeat::Clear { actor } => {
+                        worker_ops.push(crate::client_scenarios::WorkerSceneOp::Clear {
+                            beat_index: idx,
+                            request: spacewars_control::SceneClearRequest::new(actor),
+                        });
+                    }
+                    spacewars_control::StageBeat::Say {
+                        actor,
+                        text,
+                        ttl_ms,
+                        style,
+                        ..
+                    } => {
+                        scratch_speech.table.set(
+                            actor.trim().to_owned(),
+                            text.trim(),
+                            style,
+                            ttl_ms,
+                        );
+                        scratch_speech.revision = scratch_speech.revision.wrapping_add(1);
+                        speech_touched = true;
+                    }
+                    spacewars_control::StageBeat::Camera {
+                        mode,
+                        target,
+                        targets,
+                        zoom,
+                        padding,
+                        offset,
+                        ease_seconds,
+                    } => {
+                        let cam_req = cue_camera_beat_request(
+                            mode,
+                            target,
+                            targets,
+                            zoom,
+                            padding,
+                            offset,
+                            ease_seconds,
+                            request.camera_ttl_ms,
+                        );
+                        scratch_camera
+                            .apply_request(
+                                &cam_req,
+                                clamp_to_base_bounds,
+                                &initial_scene,
+                                &live_panes,
+                                worker_tick,
+                            )
+                            .map_err(|message| SceneBrainFailure {
+                                code: if message.contains("not found") {
+                                    spacewars_control::ControlFailureCode::ActionUnavailable
+                                } else {
+                                    spacewars_control::ControlFailureCode::InvalidRequest
+                                },
+                                message: format!("cue beat #{idx} (camera): {message}"),
+                            })?;
+                        camera_touched = true;
+                    }
+                    _ => {}
+                }
+            }
+
+            if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                return Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::Timeout,
+                    message: "scene cue expired before submitting to simulation worker".into(),
+                });
+            }
+
+            let mut leases = std::collections::BTreeMap::new();
+            let mut worker_state: Option<spacewars_control::SceneState> = None;
+
+            if !worker_ops.is_empty() {
+                let cam_payload = camera_touched
+                    .then(|| (scratch_camera.active_transform(), scratch_camera.revision()));
+                match self
+                    .inner
+                    .apply_worker_scene_ops_before(&worker_ops, cam_payload, deadline)
+                {
+                    Some(Ok(ops_res)) => {
+                        leases = ops_res.leases;
+                        worker_state = Some(ops_res.state);
+                    }
+                    Some(Err(err)) => {
+                        return Err(SceneBrainFailure {
+                            code: err.code(),
+                            message: err.into_message(),
+                        });
+                    }
+                    None => {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                            message: format!(
+                                "worker scenario {scenario_id:?} does not support atomic scene ops"
+                            ),
+                        });
+                    }
+                }
+            } else if camera_touched
+                && !self.inner.set_live_camera_transform(
+                    scratch_camera.active_transform(),
+                    scratch_camera.revision(),
+                    true,
+                    deadline,
+                )
+            {
+                return Err(SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::Timeout,
+                    message: "simulation worker did not apply cue camera update before deadline"
+                        .into(),
+                });
+            }
+
+            let committed_tick = worker_state
+                .as_ref()
+                .map(|s| s.tick)
+                .unwrap_or_else(|| self.authoritative_worker_tick(initial_scene.tick));
+            if speech_touched {
+                scratch_speech.last_worker_tick = Some(committed_tick);
+                *self.speech.borrow_mut() = scratch_speech;
+            }
+            if camera_touched {
+                scratch_camera.set_last_worker_tick(committed_tick);
+                *self.live_camera.borrow_mut() = scratch_camera;
+            }
+
+            let state = if let Some(mut state) = worker_state {
+                self.annotate_scene_state(&mut state);
+                state.scenario_revision = revision;
+                state.paused = paused;
+                state.game_over |= self.is_game_over();
+                state
+            } else {
+                self.scene_state_snapshot(revision, paused)
+            };
+            return Ok(spacewars_control::SceneCueResult {
+                schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+                applied_beats,
+                leases,
+                camera: state.camera.clone(),
+                state,
+            });
+        }
+
+        // Pass 2B — Synchronous (non-worker) scenarios: snapshot speech, camera,
+        // and director leases so any unexpected runtime failure rolls back
+        // completely without leaving partial mutations (B3).
+        let saved_speech = self.speech.borrow().clone();
+        let saved_camera = self.live_camera.borrow().clone();
+        let saved_leases = self.inner.snapshot_leases();
+        let mut leases = std::collections::BTreeMap::new();
+        let mut applied_beats = 0usize;
+
+        let apply_result: Result<(), SceneBrainFailure> = (|| {
+            for (idx, beat) in expanded.into_iter().enumerate() {
+                if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                    return Err(SceneBrainFailure {
+                        code: spacewars_control::ControlFailureCode::Timeout,
+                        message: format!("scene cue timed out before beat #{idx}"),
+                    });
+                }
+                let kind = beat.kind_name();
+                match beat {
+                    spacewars_control::StageBeat::Trigger {
+                        event,
+                        crow_count,
+                        flat_stage,
+                        entry_side,
+                    } => {
+                        let expected_event_id =
+                            self.inner.clock_state().map_or(0, |clock| clock.event_id);
+                        let trigger_req = spacewars_control::ClockTriggerRequest {
+                            schema_version: spacewars_control::CLOCK_STATE_SCHEMA_VERSION,
+                            event,
+                            expected_scenario_revision: revision,
+                            expected_event_id,
+                            crow_count,
+                            flat_stage,
+                            entry_side,
+                        };
+                        if !self.apply_clock_trigger(&trigger_req) {
+                            return Err(SceneBrainFailure {
+                                code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                                message: format!(
+                                    "cue beat #{idx} ({kind}): clock trigger {:?} was refused by current clock state",
+                                    event.as_str()
+                                ),
+                            });
+                        }
+                    }
+                    spacewars_control::StageBeat::Brain { actor, brain } => {
+                        let req = spacewars_control::SceneBrainRequest::new(actor, brain);
+                        self.apply_brain_swap(&req, revision, paused, deadline)
+                            .map_err(|err| SceneBrainFailure {
+                                code: err.code,
+                                message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                            })?;
+                    }
+                    spacewars_control::StageBeat::Direct {
+                        actor,
+                        goal,
+                        save_lease_as,
+                    } => {
+                        let req = spacewars_control::SceneDirectRequest::new(actor, goal);
+                        let res = self
+                            .apply_direct(&req, revision, paused, deadline)
+                            .map_err(|err| SceneBrainFailure {
+                                code: err.code,
+                                message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                            })?;
+                        if let Some(alias) = save_lease_as {
+                            leases.insert(
+                                alias,
+                                spacewars_control::StageLeaseBinding {
+                                    actor: res.actor,
+                                    lease_id: res.lease.lease_id,
+                                },
+                            );
+                        }
+                    }
+                    spacewars_control::StageBeat::Clear { actor } => {
+                        let req = spacewars_control::SceneClearRequest::new(actor);
+                        self.apply_clear(&req, revision, paused, deadline)
+                            .map_err(|err| SceneBrainFailure {
+                                code: err.code,
+                                message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                            })?;
+                    }
+                    spacewars_control::StageBeat::Say {
+                        actor,
+                        text,
+                        ttl_ms,
+                        style,
+                        ..
+                    } => {
+                        let mut req = spacewars_control::SceneSayRequest::new(actor, text, ttl_ms);
+                        req.style = style;
+                        self.apply_say(&req, revision, paused).map_err(|err| {
+                            SceneBrainFailure {
+                                code: err.code,
+                                message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                            }
+                        })?;
+                    }
+                    spacewars_control::StageBeat::Camera {
+                        mode,
+                        target,
+                        targets,
+                        zoom,
+                        padding,
+                        offset,
+                        ease_seconds,
+                    } => {
+                        let req = cue_camera_beat_request(
+                            mode,
+                            target,
+                            targets,
+                            zoom,
+                            padding,
+                            offset,
+                            ease_seconds,
+                            request.camera_ttl_ms,
+                        );
+                        self.apply_camera(&req, revision, paused, viewport, deadline)
+                            .map_err(|err| SceneBrainFailure {
+                                code: err.code,
+                                message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                            })?;
+                    }
+                    other => {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::InvalidRequest,
+                            message: format!(
+                                "cue beat #{idx} ({}): unsupported live cue beat",
+                                other.kind_name()
+                            ),
+                        });
+                    }
+                }
+                applied_beats += 1;
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = apply_result {
+            *self.speech.borrow_mut() = saved_speech;
+            *self.live_camera.borrow_mut() = saved_camera;
+            if let Some(leases_snapshot) = saved_leases {
+                self.inner.restore_leases(leases_snapshot);
+            }
+            return Err(err);
+        }
+
+        let state = self.scene_state_snapshot(revision, paused);
+        Ok(spacewars_control::SceneCueResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            applied_beats,
+            leases,
+            camera: state.camera.clone(),
+            state,
+        })
     }
 
     pub(crate) fn scene_state_snapshot(
@@ -3638,6 +4790,7 @@ impl HostedScenario {
                 tick: 0,
                 paused,
                 game_over: self.is_game_over(),
+                camera: None,
                 clock: None,
                 spacewars: None,
                 actors: Vec::new(),
@@ -3833,6 +4986,12 @@ impl HostedScenario {
 
     /// Renders per-guest tailored views with the same host-level speech bubble
     /// composition applied to the host's own player views.
+    ///
+    /// Live camera directing scope: tailored per-seat guest views (such as
+    /// remote Spacewars seats) deliberately retain each guest's own native seat
+    /// camera so directing the host's screen does not hijack another human
+    /// player's flight viewport, whereas shared-frame mirror scenarios (such as
+    /// Clock or Pizza) mirror the host's directed frames directly.
     pub(crate) fn render_guest_views(
         &mut self,
         targets: &[crate::stations::remote::GuestViewTarget],
@@ -3930,6 +5089,7 @@ impl HostedScenario {
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {
+        self.last_viewport.set(viewport);
         self.inner.set_viewport(viewport);
     }
 
@@ -4644,6 +5804,8 @@ mod tests {
             }),
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+            live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
         };
 
         let failed = replace_scenario(&mut current, || {
@@ -4673,6 +5835,10 @@ mod tests {
                 }),
                 asset: ScenarioAsset::None,
                 speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+                live_camera: std::cell::RefCell::new(
+                    crate::film::camera::LiveStageCamera::default(),
+                ),
+                last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
             })
         })
         .unwrap();
@@ -6388,6 +7554,7 @@ mod tests {
                     tick: self.tick.load(Ordering::Relaxed),
                     paused: false,
                     game_over: false,
+                    camera: None,
                     clock: None,
                     spacewars: None,
                     actors: vec![spacewars_control::SceneActor {
@@ -6427,6 +7594,8 @@ mod tests {
             }),
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
+            live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            last_viewport: std::cell::Cell::new(Viewport::new(800.0, 480.0)),
         };
 
         // N10: Nonempty speech for an absent actor is rejected; empty clear stays idempotent.
@@ -6449,9 +7618,10 @@ mod tests {
         let rev_after_say = hosted.speech_revision();
         assert_ne!(rev_after_say, rev_before);
         let vp = Viewport::new(800.0, 480.0);
+        let cam_rev = hosted.camera_revision();
         assert!(!worker_frame_on_screen(
-            Some((1, vp, rev_after_say)),
-            Some((1, vp, rev_before))
+            Some((1, vp, rev_after_say, cam_rev)),
+            Some((1, vp, rev_before, cam_rev))
         ));
 
         // While paused (worker tick unchanged at 10), speech remains active.
@@ -6520,5 +7690,634 @@ mod tests {
             engine_common::NesSmbPlayerMode::Human
         );
         assert_eq!(linked.creature_brains.nes_brain, None);
+    }
+
+    #[test]
+    fn live_scene_camera_ttl_auto_returns_to_wide_and_atomic_cue_stages_ensemble() {
+        use engine_common::ClockEventKind;
+        use spacewars_control::{
+            DirectorDirective, DirectorExitSide, DirectorGoal, DirectorTarget,
+            LIVE_CAMERA_RETURN_EASE_SECONDS, SCENE_STATE_SCHEMA_VERSION, SceneCameraRequest,
+            SceneCueRequest, StageBeat, StageCameraMode,
+        };
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let vp = TEST_VIEWPORT;
+        let mut clock =
+            HostedScenario::new("clock", 42, &settings, vp, ScenarioStartMode::Normal).unwrap();
+        clock.step(&[], Duration::from_nanos(16_666_667));
+        let native_h = clock.render_frames(vp)[0].camera.height;
+
+        // Apply one atomic live cue that spawns duck+crow, directs both,
+        // adds a speech bubble, and frames both with camera fit + 600ms TTL.
+        let mut cue = SceneCueRequest::from_beats(vec![
+            StageBeat::Trigger {
+                event: ClockEventKind::Duck,
+                crow_count: None,
+                flat_stage: Some(true),
+                entry_side: Some(DirectorExitSide::Left),
+            },
+            StageBeat::Trigger {
+                event: ClockEventKind::Crow,
+                crow_count: Some(1),
+                flat_stage: None,
+                entry_side: None,
+            },
+            StageBeat::Parallel {
+                beats: vec![
+                    StageBeat::Direct {
+                        actor: "clock.duck".into(),
+                        goal: DirectorGoal::new(
+                            DirectorDirective::GoTo,
+                            DirectorTarget::Floor { x: -10.0 },
+                            20_000,
+                        ),
+                        save_lease_as: Some("duck_mark".into()),
+                    },
+                    StageBeat::Direct {
+                        actor: "clock.crow:0".into(),
+                        goal: DirectorGoal::new(
+                            DirectorDirective::Perch,
+                            DirectorTarget::Digit { slot: 2 },
+                            20_000,
+                        ),
+                        save_lease_as: Some("crow_mark".into()),
+                    },
+                    StageBeat::Say {
+                        actor: "clock.crow:0".into(),
+                        text: "Live stage!".into(),
+                        ttl_ms: 4_000,
+                        style: spacewars_control::SpeechBubbleStyle::Speech,
+                        voice: None,
+                        rate_wpm: None,
+                        wait: false,
+                        hold_seconds: None,
+                    },
+                    StageBeat::Camera {
+                        mode: Some(StageCameraMode::Focus),
+                        target: Some(DirectorTarget::Actor {
+                            id: "clock.crow:0".into(),
+                        }),
+                        targets: Vec::new(),
+                        zoom: Some(2.0),
+                        padding: None,
+                        offset: None,
+                        ease_seconds: 0.0,
+                    },
+                ],
+            },
+        ]);
+        cue.camera_ttl_ms = Some(600);
+        let res = clock.apply_cue(&cue, 1, false, vp, None).unwrap();
+        assert_eq!(res.applied_beats, 6);
+        assert!(res.leases.contains_key("duck_mark"));
+        assert!(res.leases.contains_key("crow_mark"));
+        let cam = res.camera.as_ref().expect("active live camera summary");
+        assert_eq!(cam.mode, StageCameraMode::Focus);
+        assert!((cam.zoom - 2.0).abs() < 0.05);
+        assert_eq!(cam.remaining_ms, Some(600));
+        assert_eq!(res.state.camera, res.camera);
+        let crow = res
+            .state
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.crow:0")
+            .expect("crow spawned atomically");
+        assert_eq!(crow.saying.as_deref(), Some("Live stage!"));
+
+        // Live render applies the active 2.0x camera transform.
+        let transform = clock.live_camera_transform().expect("camera transform");
+        let apply = |idx: usize, base: engine_common::Camera2, pane: Viewport| {
+            transform.apply(idx, base, pane)
+        };
+        let framed_h = clock.render_frames_with_camera(vp, Some(&apply))[0]
+            .camera
+            .height;
+        assert!(
+            (framed_h - native_h * 0.5).abs() < 0.5,
+            "expected ~2.0x zoomed height ({}), got {framed_h}",
+            native_h * 0.5
+        );
+
+        // Pausing must freeze the live camera TTL without expiring.
+        clock.sync_live_camera(10, vp, true);
+        assert_eq!(
+            clock
+                .scene_state_snapshot(1, true)
+                .camera
+                .unwrap()
+                .remaining_ms,
+            Some(600)
+        );
+
+        // Unpaused 36 ticks (600 ms) expires the TTL and auto-starts Wide return ease.
+        let dt = Duration::from_nanos(16_666_667);
+        for _ in 0..36 {
+            clock.step(&[], dt);
+            clock.sync_live_camera(1, vp, false);
+        }
+        let returning = clock
+            .scene_state_snapshot(1, false)
+            .camera
+            .expect("auto-returning camera should ease back to wide");
+        assert_eq!(returning.mode, StageCameraMode::Wide);
+        assert!(returning.easing);
+        assert_eq!(returning.remaining_ms, None);
+
+        // Completing the 0.8s return ease restores resting native Wide framing.
+        let return_ticks = (LIVE_CAMERA_RETURN_EASE_SECONDS * 60.0).ceil() as usize + 2;
+        for _ in 0..return_ticks {
+            clock.step(&[], dt);
+            clock.sync_live_camera(1, vp, false);
+        }
+        assert!(clock.live_camera_transform().is_none());
+        assert!(clock.scene_state_snapshot(1, false).camera.is_none());
+
+        // Live `scene camera` also supports multi-target Fit on Spacewars (< 1.0x zoom).
+        let mut sw =
+            HostedScenario::new("spacewars", 42, &settings, vp, ScenarioStartMode::Normal).unwrap();
+        let rev_before = sw.camera_revision();
+        let sw_fit = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Fit),
+            target: None,
+            targets: vec![
+                DirectorTarget::Actor {
+                    id: "spacewars.ship:0".into(),
+                },
+                DirectorTarget::Actor {
+                    id: "spacewars.ship:1".into(),
+                },
+            ],
+            zoom: None,
+            padding: Some(8.0),
+            offset: None,
+            ease_seconds: 0.0,
+            ttl_ms: Some(10_000),
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let sw_res = sw.apply_camera(&sw_fit, 1, true, vp, None).unwrap();
+        assert_ne!(sw.camera_revision(), rev_before);
+        let sw_cam = sw_res.camera.expect("spacewars live fit summary");
+        assert_eq!(sw_cam.mode, StageCameraMode::Fit);
+        assert_eq!(sw_cam.target_found, Some(true));
+        assert!(
+            sw_cam.zoom < 1.0,
+            "expected <1.0x unbounded fit, got {}",
+            sw_cam.zoom
+        );
+        assert_eq!(sw_cam.remaining_ms, Some(10_000));
+    }
+
+    #[test]
+    fn codex_pr1_live_camera_and_cue_regressions() {
+        use engine_common::ClockEventKind;
+        use spacewars_control::{
+            ControlFailureCode, DirectorDirective, DirectorGoal, DirectorTarget,
+            LIVE_CAMERA_RETURN_EASE_SECONDS, SCENE_STATE_SCHEMA_VERSION, SceneCameraRequest,
+            SceneCueRequest, StageBeat, StageCameraMode,
+        };
+
+        let vp = Viewport::new(1280.0, 720.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let dt = Duration::from_nanos(16_666_667);
+
+        // --- B3 + B5 + N1 + N3 + N4 on Clock ---
+        let mut clock = HostedScenario::new_clock_for_film(
+            42,
+            &settings,
+            vp,
+            client_scenarios::ClockTimeSource::from_override(Some("12:34:56")),
+        );
+        clock.step(&[], dt);
+
+        // B5: Paused Clock cue trigger returns WrongScreen and does not start Rain.
+        let paused_trigger = SceneCueRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: Some(StageBeat::Trigger {
+                event: ClockEventKind::Rain,
+                crow_count: None,
+                flat_stage: None,
+                entry_side: None,
+            }),
+            beats: Vec::new(),
+            camera_ttl_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let err = clock
+            .apply_cue(&paused_trigger, 1, true, vp, None)
+            .unwrap_err();
+        assert_eq!(err.code, ControlFailureCode::WrongScreen);
+        assert_eq!(clock.inner.clock_state().unwrap().event_kind, None);
+
+        // B3: Failed cue on paused Clock (`[camera focus 3x, say missing]`) leaves NO camera mutation.
+        let failing_clock_cue = SceneCueRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: None,
+            beats: vec![
+                StageBeat::Camera {
+                    mode: Some(StageCameraMode::Focus),
+                    target: None,
+                    targets: Vec::new(),
+                    zoom: Some(3.0),
+                    padding: None,
+                    offset: None,
+                    ease_seconds: 0.0,
+                },
+                StageBeat::Say {
+                    actor: "missing".into(),
+                    text: "hello".into(),
+                    ttl_ms: 1_500,
+                    style: spacewars_control::SpeechBubbleStyle::Speech,
+                    wait: false,
+                    hold_seconds: None,
+                    voice: None,
+                    rate_wpm: None,
+                },
+            ],
+            camera_ttl_ms: Some(8_000),
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let err = clock
+            .apply_cue(&failing_clock_cue, 1, true, vp, None)
+            .unwrap_err();
+        assert_eq!(err.code, ControlFailureCode::InvalidRequest);
+        assert!(
+            clock.live_camera_transform().is_none(),
+            "failed cue must not leak camera mutation (B3)"
+        );
+        assert!(clock.scene_state_snapshot(1, true).camera.is_none());
+
+        // B3: `[trigger crow, direct invalid_directive]` fails preflight BEFORE spawning Crow.
+        let failing_trigger_cue = SceneCueRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: None,
+            beats: vec![
+                StageBeat::Trigger {
+                    event: ClockEventKind::Crow,
+                    crow_count: Some(1),
+                    flat_stage: None,
+                    entry_side: None,
+                },
+                StageBeat::Direct {
+                    actor: "clock.crow:0".into(),
+                    goal: DirectorGoal::new(
+                        DirectorDirective::LandOn,
+                        DirectorTarget::SelfPos,
+                        4_000,
+                    ),
+                    save_lease_as: None,
+                },
+            ],
+            camera_ttl_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let err = clock
+            .apply_cue(&failing_trigger_cue, 1, false, vp, None)
+            .unwrap_err();
+        assert_eq!(err.code, ControlFailureCode::InvalidRequest);
+        assert!(
+            clock.inner.clock_state().unwrap().crow.is_none(),
+            "preflight failure must prevent Clock Trigger side effects (B3)"
+        );
+
+        // N4: Clock rejects unsupported `planet(1)` camera target.
+        let bad_planet_cam = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Follow),
+            target: Some(DirectorTarget::Planet { id: 1 }),
+            targets: Vec::new(),
+            zoom: None,
+            padding: None,
+            offset: None,
+            ease_seconds: 0.0,
+            ttl_ms: Some(10_000),
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let err = clock
+            .apply_camera(&bad_planet_cam, 1, true, vp, None)
+            .unwrap_err();
+        assert_eq!(err.code, ControlFailureCode::InvalidRequest);
+        assert!(clock.live_camera_transform().is_none());
+
+        // N3: Expired deadline rejects `apply_camera` cleanly without mutating state.
+        let expired_focus = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Focus),
+            target: None,
+            targets: Vec::new(),
+            zoom: Some(2.0),
+            padding: None,
+            offset: None,
+            ease_seconds: 0.0,
+            ttl_ms: Some(8_000),
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let err = clock
+            .apply_camera(
+                &expired_focus,
+                1,
+                true,
+                vp,
+                Some(Instant::now() - Duration::from_millis(5)),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ControlFailureCode::Timeout);
+        assert!(clock.live_camera_transform().is_none());
+
+        // N1: Paused viewport resize immediately recomputes Fit framing without
+        // advancing simulation tick or TTL.
+        let fit_req = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Fit),
+            target: None,
+            targets: vec![
+                DirectorTarget::Point { pos: [-42.0, 0.0] },
+                DirectorTarget::Point { pos: [42.0, 0.0] },
+            ],
+            zoom: None,
+            padding: Some(1.0),
+            offset: None,
+            ease_seconds: 0.0,
+            ttl_ms: Some(8_000),
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let fit_landscape = clock.apply_camera(&fit_req, 1, true, vp, None).unwrap();
+        let tick_before = fit_landscape.state.tick;
+        let portrait = Viewport::new(560.0, 940.0);
+        clock.set_viewport(portrait);
+        clock.refresh_live_camera_viewport(portrait);
+        let resized_snap = clock.scene_state_snapshot(1, true);
+        let resized_cam = resized_snap.camera.expect("fit stays active after resize");
+        assert_eq!(resized_snap.tick, tick_before);
+        assert_eq!(resized_cam.remaining_ms, Some(8_000));
+        // Compare against an identical fresh Fit request at the portrait viewport.
+        let fresh_portrait = clock
+            .apply_camera(&fit_req, 1, true, portrait, None)
+            .unwrap()
+            .camera
+            .unwrap();
+        assert!(
+            (resized_cam.zoom - fresh_portrait.zoom).abs() < 0.02,
+            "paused resize Fit zoom ({:.3}) must match fresh portrait Fit ({:.3}) (N1)",
+            resized_cam.zoom,
+            fresh_portrait.zoom
+        );
+        assert!(resized_cam.zoom < 2.5, "portrait Fit must not clip at 4.0x");
+
+        // B5: `clock-launch` accepts unpaused Clock Trigger in `scene cue`.
+        let mut clock_launch =
+            HostedScenario::new("clock-launch", 42, &settings, vp, ScenarioStartMode::Normal)
+                .unwrap();
+        clock_launch.step(&[], dt);
+        let launch_rain = clock_launch
+            .apply_cue(&paused_trigger, 1, false, vp, None)
+            .expect("clock-launch should admit unpaused Rain trigger in scene cue (B5)");
+        assert_eq!(launch_rain.applied_beats, 1);
+        assert_eq!(
+            clock_launch.inner.clock_state().unwrap().event_kind,
+            Some(ClockEventKind::Rain)
+        );
+
+        // --- B3 + N2 on Spacewars ---
+        let mut sw =
+            HostedScenario::new("spacewars", 42, &settings, vp, ScenarioStartMode::Normal).unwrap();
+        let bad_sw_cue = SceneCueRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: None,
+            beats: vec![
+                StageBeat::Direct {
+                    actor: "spacewars.ship:0".into(),
+                    goal: DirectorGoal::new(
+                        DirectorDirective::Hold,
+                        DirectorTarget::SelfPos,
+                        20_000,
+                    ),
+                    save_lease_as: Some("early".into()),
+                },
+                StageBeat::Say {
+                    actor: "missing".into(),
+                    text: "nope".into(),
+                    ttl_ms: 1_500,
+                    style: spacewars_control::SpeechBubbleStyle::Speech,
+                    wait: false,
+                    hold_seconds: None,
+                    voice: None,
+                    rate_wpm: None,
+                },
+            ],
+            camera_ttl_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let err = sw.apply_cue(&bad_sw_cue, 1, false, vp, None).unwrap_err();
+        assert_eq!(err.code, ControlFailureCode::InvalidRequest);
+        assert!(
+            sw.scene_state_snapshot(1, false)
+                .actors
+                .iter()
+                .find(|a| a.id == "spacewars.ship:0")
+                .unwrap()
+                .lease
+                .is_none(),
+            "failed Spacewars cue must not leave orphan direct lease (B3)"
+        );
+
+        // N2: Moving Wide ease summary in Spacewars matches live displayed transform.
+        let sw_focus = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Focus),
+            target: Some(DirectorTarget::Actor {
+                id: "spacewars.ship:0".into(),
+            }),
+            targets: Vec::new(),
+            zoom: Some(2.0),
+            padding: None,
+            offset: None,
+            ease_seconds: 0.0,
+            ttl_ms: Some(15_000),
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        sw.apply_camera(&sw_focus, 1, false, vp, None).unwrap();
+        let sw_wide = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Wide),
+            target: None,
+            targets: Vec::new(),
+            zoom: None,
+            padding: None,
+            offset: None,
+            ease_seconds: 3.0,
+            ttl_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        sw.apply_camera(&sw_wide, 1, false, vp, None).unwrap();
+        for _ in 0..45 {
+            sw.step(&[], dt);
+            sw.sync_live_camera(1, vp, false);
+        }
+        let reported = sw
+            .scene_state_snapshot(1, false)
+            .camera
+            .expect("mid-ease Wide summary");
+        let live_primary = sw.live_player_panes(vp)[0];
+        let displayed =
+            sw.live_camera_transform()
+                .unwrap()
+                .apply(0, live_primary.0, live_primary.1);
+        let displayed_zoom = live_primary.0.height / displayed.height;
+        assert!(
+            (reported.center[0] - displayed.center.x).abs() < 0.1
+                && (reported.center[1] - displayed.center.y).abs() < 0.1,
+            "SceneState.camera center {:?} must match displayed center ({:.2},{:.2}) (N2)",
+            reported.center,
+            displayed.center.x,
+            displayed.center.y
+        );
+        assert!(
+            (reported.zoom - displayed_zoom).abs() < 0.02,
+            "SceneState.camera zoom {:.3} must match displayed zoom {:.3} (N2)",
+            reported.zoom,
+            displayed_zoom
+        );
+
+        // --- B4: Pizza worker (scene_state == None, simulation_worker_updates == Some(n))
+        // advances TTL, eases back to Wide, and honors long stall jumps without dropping TTL. ---
+        let mut pizza =
+            HostedScenario::new("pizza", 42, &settings, vp, ScenarioStartMode::Normal).unwrap();
+        let pizza_state = {
+            let direct = pizza
+                .inner
+                .as_any_mut()
+                .downcast_mut::<client_scenarios::PizzaClientScenario>()
+                .unwrap();
+            std::mem::replace(
+                &mut direct.state,
+                <scenario_pizza::PizzaScenario as engine_common::Scenario>::init(
+                    Default::default(),
+                    0,
+                ),
+            )
+        };
+        let pizza_worker = client_scenarios::PizzaWorkerClientScenario::spawn(
+            pizza_state,
+            None,
+            vp.aspect_ratio(),
+        )
+        .unwrap();
+        pizza_worker.worker().use_manual_pacing();
+        pizza.inner = Box::new(pizza_worker);
+        assert!(pizza.inner.has_simulation_worker());
+        assert!(pizza.inner.scene_state().is_none());
+
+        let pizza_focus = SceneCameraRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            mode: Some(StageCameraMode::Focus),
+            target: None,
+            targets: Vec::new(),
+            zoom: Some(2.0),
+            padding: None,
+            offset: None,
+            ease_seconds: 0.0,
+            ttl_ms: Some(500),
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let res = pizza
+            .apply_camera(&pizza_focus, 1, false, vp, None)
+            .unwrap();
+        assert_eq!(res.camera.as_ref().unwrap().remaining_ms, Some(500));
+
+        // Paused: advancing zero ticks freezes TTL.
+        pizza.sync_live_camera(0, vp, true);
+        assert_eq!(
+            pizza
+                .scene_state_snapshot(1, true)
+                .camera
+                .unwrap()
+                .remaining_ms,
+            Some(500)
+        );
+
+        // Unpause worker and advance by 35 updates (> 500ms) -> auto-starts Wide return ease!
+        pizza.set_realtime_paused(false);
+        pizza
+            .inner
+            .as_any()
+            .downcast_ref::<client_scenarios::PizzaWorkerClientScenario>()
+            .unwrap()
+            .worker()
+            .advance(35);
+        assert_eq!(pizza.inner.simulation_worker_updates(), Some(35));
+        pizza.sync_live_camera(0, vp, false);
+        let pizza_returning = pizza
+            .scene_state_snapshot(1, false)
+            .camera
+            .expect("Pizza camera should be easing back to Wide");
+        assert_eq!(pizza_returning.mode, StageCameraMode::Wide);
+        assert!(pizza_returning.easing);
+        assert_eq!(pizza_returning.remaining_ms, None);
+
+        // Simulate a long 120-tick host stall (> 60 ticks) -> finishes return ease cleanly!
+        let stall_ticks = ((LIVE_CAMERA_RETURN_EASE_SECONDS * 60.0).ceil() as u64).max(80) + 40;
+        pizza
+            .inner
+            .as_any()
+            .downcast_ref::<client_scenarios::PizzaWorkerClientScenario>()
+            .unwrap()
+            .worker()
+            .advance(stall_ticks);
+        pizza.sync_live_camera(0, vp, false);
+        assert!(
+            pizza.live_camera_transform().is_none(),
+            "Pizza worker camera must finish return ease even across a >60-tick stall (B4)"
+        );
+        pizza.inner.shutdown_realtime();
+
+        // --- N6: In-place `reset_round()` (`scorched-earth`) clears live camera ---
+        let mut scorched = HostedScenario::new(
+            "scorched-earth",
+            42,
+            &settings,
+            vp,
+            ScenarioStartMode::Normal,
+        )
+        .unwrap();
+        let sc_cam = scorched
+            .apply_camera(&pizza_focus, 1, false, vp, None)
+            .unwrap();
+        assert!(sc_cam.camera.is_some());
+        assert!(scorched.live_camera_transform().is_some());
+        let mut acc = Duration::ZERO;
+        let mut input = ClientInput::default();
+        let mut paused = true;
+        let mut bench = false;
+        restart_scenario(
+            &mut scorched,
+            "scorched-earth",
+            42,
+            &mut acc,
+            &mut input,
+            &mut paused,
+            &mut bench,
+            &settings,
+            vp,
+        )
+        .unwrap();
+        assert!(
+            scorched.live_camera_transform().is_none(),
+            "in-place reset_round() must clear active live camera (N6)"
+        );
+        assert!(scorched.scene_state_snapshot(2, false).camera.is_none());
     }
 }

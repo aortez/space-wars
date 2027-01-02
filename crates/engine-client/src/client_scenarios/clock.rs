@@ -4728,6 +4728,275 @@ impl ClientScenario for ClockClientScenario {
         })
     }
 
+    fn snapshot_leases(&self) -> Option<crate::director::LeaseTable> {
+        Some(self.leases.clone())
+    }
+
+    fn restore_leases(&mut self, leases: crate::director::LeaseTable) {
+        self.leases = leases;
+    }
+
+    fn preflight_scene_cue_op(
+        &self,
+        op: &super::WorkerSceneOp,
+    ) -> Result<(), super::SceneBrainError> {
+        use spacewars_control::{DirectorDirective, DirectorEmote};
+        match op {
+            super::WorkerSceneOp::Brain { request, .. } => {
+                let actor = request.actor.trim();
+                let spec = request.brain.trim();
+                if actor == "clock.duck" {
+                    let dir = self
+                        .duck_brain
+                        .as_ref()
+                        .and_then(|b| b.library_dir_override.as_deref());
+                    crate::creature_brain_host::resolve_explicit_roster_with_dir(
+                        dir,
+                        spec,
+                        CreatureTask::ClockDuck,
+                        BodyProfile::duck(),
+                    )
+                    .map_err(super::SceneBrainError::InvalidRequest)?;
+                    Ok(())
+                } else if actor == "clock.crow" {
+                    let dir = self
+                        .crow_brain
+                        .as_ref()
+                        .and_then(|b| b.library_dir_override.as_deref());
+                    crate::creature_brain_host::resolve_explicit_roster_with_dir(
+                        dir,
+                        spec,
+                        CreatureTask::ClockCrow,
+                        BodyProfile::crow(),
+                    )
+                    .map_err(super::SceneBrainError::InvalidRequest)?;
+                    Ok(())
+                } else if let Some(rest) = actor.strip_prefix("clock.crow:") {
+                    let member: usize = rest.parse().map_err(|_| {
+                        super::SceneBrainError::InvalidRequest(format!(
+                            "invalid crow member index in {actor:?}"
+                        ))
+                    })?;
+                    if member >= engine_common::CLOCK_MAX_CROWS {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "crow member {member} out of range (max {})",
+                            engine_common::CLOCK_MAX_CROWS - 1
+                        )));
+                    }
+                    let dir = self
+                        .crow_brain
+                        .as_ref()
+                        .and_then(|b| b.library_dir_override.as_deref());
+                    crate::creature_brain_host::resolve_explicit_driver_with_dir(
+                        dir,
+                        spec,
+                        Some(CreatureTask::ClockCrow),
+                        BodyProfile::crow(),
+                    )
+                    .map_err(super::SceneBrainError::InvalidRequest)?;
+                    Ok(())
+                } else if actor == "clock.tank" {
+                    let dir = self
+                        .tank_brain
+                        .as_ref()
+                        .and_then(|b| b.library_dir_override.as_deref());
+                    crate::creature_brain_host::resolve_explicit_roster_with_dir(
+                        dir,
+                        spec,
+                        CreatureTask::ClockTank,
+                        BodyProfile::tank(),
+                    )
+                    .map_err(super::SceneBrainError::InvalidRequest)?;
+                    Ok(())
+                } else if let Some(rest) = actor.strip_prefix("clock.tank:") {
+                    let slot: usize = rest.parse().map_err(|_| {
+                        super::SceneBrainError::InvalidRequest(format!(
+                            "invalid tank slot index in {actor:?}"
+                        ))
+                    })?;
+                    if slot >= 2 {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "tank slot {slot} out of range (expected 0 or 1)"
+                        )));
+                    }
+                    let dir = self
+                        .tank_brain
+                        .as_ref()
+                        .and_then(|b| b.library_dir_override.as_deref());
+                    crate::creature_brain_host::resolve_explicit_driver_with_dir(
+                        dir,
+                        spec,
+                        Some(CreatureTask::ClockTank),
+                        BodyProfile::tank(),
+                    )
+                    .map_err(super::SceneBrainError::InvalidRequest)?;
+                    Ok(())
+                } else {
+                    Err(super::SceneBrainError::InvalidRequest(format!(
+                        "unknown Clock actor {actor:?}; expected clock.duck, clock.crow[:<member>], or clock.tank[:<slot>]"
+                    )))
+                }
+            }
+            super::WorkerSceneOp::Direct { request, .. } => {
+                request
+                    .goal
+                    .validate()
+                    .map_err(|e| super::SceneBrainError::InvalidRequest(e.to_string()))?;
+                let actor = request.actor.trim();
+                let directive = request.goal.directive;
+                if actor == "clock.duck" {
+                    if !matches!(
+                        directive,
+                        DirectorDirective::GoTo
+                            | DirectorDirective::Follow
+                            | DirectorDirective::Hold
+                            | DirectorDirective::Dwell
+                            | DirectorDirective::Exit
+                            | DirectorDirective::Emote
+                    ) {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "directive {:?} is not supported on clock.duck",
+                            directive.as_str()
+                        )));
+                    }
+                    if directive == DirectorDirective::Emote {
+                        let emote = request.goal.emote.unwrap_or(DirectorEmote::Hop);
+                        if !matches!(
+                            emote,
+                            DirectorEmote::Hop | DirectorEmote::Dive | DirectorEmote::Look
+                        ) {
+                            return Err(super::SceneBrainError::InvalidRequest(format!(
+                                "emote {:?} is not supported on clock.duck; supported emotes: hop, dive, look",
+                                emote.as_str()
+                            )));
+                        }
+                    }
+                } else if actor == "clock.crow"
+                    || actor
+                        .strip_prefix("clock.crow:")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .is_some_and(|m| m < engine_common::CLOCK_MAX_CROWS)
+                {
+                    if !matches!(
+                        directive,
+                        DirectorDirective::GoTo
+                            | DirectorDirective::Follow
+                            | DirectorDirective::Hold
+                            | DirectorDirective::Perch
+                            | DirectorDirective::Peck
+                            | DirectorDirective::Exit
+                            | DirectorDirective::Emote
+                    ) {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "directive {:?} is not supported on clock.crow",
+                            directive.as_str()
+                        )));
+                    }
+                    if directive == DirectorDirective::Emote {
+                        let emote = request.goal.emote.unwrap_or(DirectorEmote::Hop);
+                        if !matches!(
+                            emote,
+                            DirectorEmote::Hop | DirectorEmote::Flap | DirectorEmote::Look
+                        ) {
+                            return Err(super::SceneBrainError::InvalidRequest(format!(
+                                "emote {:?} is not supported on clock.crow; supported emotes: hop, flap, look",
+                                emote.as_str()
+                            )));
+                        }
+                    }
+                } else if actor == "clock.spider" {
+                    if !matches!(
+                        directive,
+                        DirectorDirective::GoTo
+                            | DirectorDirective::Perch
+                            | DirectorDirective::Follow
+                            | DirectorDirective::Hold
+                            | DirectorDirective::Emote
+                            | DirectorDirective::Exit
+                    ) {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "directive {:?} is not supported on clock.spider",
+                            directive.as_str()
+                        )));
+                    }
+                    if directive == DirectorDirective::Emote {
+                        let emote = request.goal.emote.unwrap_or(DirectorEmote::Dive);
+                        if !matches!(emote, DirectorEmote::Dive | DirectorEmote::Hop) {
+                            return Err(super::SceneBrainError::InvalidRequest(format!(
+                                "emote {:?} is not supported on clock.spider; supported emotes: dive, hop",
+                                emote.as_str()
+                            )));
+                        }
+                    }
+                } else if actor == "clock.lamp:left" || actor == "clock.lamp:right" {
+                    if !matches!(
+                        directive,
+                        DirectorDirective::GoTo
+                            | DirectorDirective::Follow
+                            | DirectorDirective::Hold
+                    ) {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "directive {:?} is not supported on {actor}",
+                            directive.as_str()
+                        )));
+                    }
+                } else if actor
+                    .strip_prefix("clock.tank:")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .is_some_and(|s| s < 2)
+                {
+                    if !matches!(
+                        directive,
+                        DirectorDirective::GoTo
+                            | DirectorDirective::Follow
+                            | DirectorDirective::Hold
+                            | DirectorDirective::Engage
+                    ) {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "directive {:?} is not supported on clock.tank",
+                            directive.as_str()
+                        )));
+                    }
+                } else {
+                    return Err(super::SceneBrainError::InvalidRequest(format!(
+                        "unknown Clock actor {actor:?}; expected clock.duck, clock.crow[:<member>], clock.spider, clock.tank:<0|1>, or clock.lamp:<left|right>"
+                    )));
+                }
+                Ok(())
+            }
+            super::WorkerSceneOp::Clear { request, .. } => {
+                if let Some(raw) = request
+                    .actor
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let valid = raw == "clock.duck"
+                        || raw == "clock.crow"
+                        || raw == "clock.spider"
+                        || raw == "clock.tank"
+                        || raw == "clock.lamp"
+                        || raw == "clock.lamp:left"
+                        || raw == "clock.lamp:right"
+                        || raw
+                            .strip_prefix("clock.crow:")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .is_some_and(|m| m < engine_common::CLOCK_MAX_CROWS)
+                        || raw
+                            .strip_prefix("clock.tank:")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .is_some_and(|s| s < 2);
+                    if !valid {
+                        return Err(super::SceneBrainError::InvalidRequest(format!(
+                            "unknown Clock actor {raw:?}"
+                        )));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn scene_state(&self) -> Option<spacewars_control::SceneState> {
         let reading = self.state.reading();
         let time_label = reading.map(|r| r.time_label(self.state.time_format()));
@@ -5301,6 +5570,7 @@ impl ClientScenario for ClockClientScenario {
             tick: self.state.simulation_tick(),
             paused: false,
             game_over: false,
+            camera: None,
             clock: Some(spacewars_control::SceneClockSummary {
                 time_label,
                 theme: theme.into(),

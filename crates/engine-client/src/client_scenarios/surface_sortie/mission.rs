@@ -1244,6 +1244,12 @@ impl ClientScenario for MaterialMissionClientScenario {
         self.append_controller_hud_for(&mut frames, viewport, &visible);
         frames
     }
+    fn native_player_panes(
+        &self,
+        viewport: Viewport,
+    ) -> Option<Vec<(engine_common::Camera2, Viewport)>> {
+        Some(self.native_player_panes_inner(viewport))
+    }
     fn render_frames_pooled(
         &self,
         viewport: Viewport,
@@ -1324,6 +1330,18 @@ impl ClientScenario for MaterialMissionClientScenario {
             self.sortie
                 .build_scene_state(self.registration.id, Some(&self.bots), Some(&labels)),
         )
+    }
+    fn snapshot_leases(&self) -> Option<crate::director::LeaseTable> {
+        self.sortie.snapshot_leases()
+    }
+    fn restore_leases(&mut self, leases: crate::director::LeaseTable) {
+        self.sortie.restore_leases(leases);
+    }
+    fn preflight_scene_cue_op(
+        &self,
+        op: &super::super::WorkerSceneOp,
+    ) -> Result<(), super::super::SceneBrainError> {
+        self.preflight_worker_scene_op(op)
     }
     fn swap_scene_brain(
         &mut self,
@@ -1843,6 +1861,130 @@ impl MaterialMissionClientScenario {
         defer_retained: bool,
     ) -> Vec<RenderFrame> {
         self.frames_for_seats(viewport, &self.local_views, Some(points), defer_retained)
+    }
+
+    /// Pooled picture with an optional purely visual stage camera override
+    /// applied before terrain culling, starfields, and minimap footprints.
+    pub(super) fn frames_pooled_with_camera(
+        &self,
+        viewport: Viewport,
+        points: &mut engine_common::RenderPointPool,
+        defer_retained: bool,
+        camera_override: Option<&super::super::CameraOverrideFn<'_>>,
+    ) -> Vec<RenderFrame> {
+        let visible = self.visible_seats(&self.local_views);
+        let mut frames = self.sortie.frames_for_seats_with_storage_and_camera(
+            viewport,
+            &visible,
+            true,
+            Some(points),
+            defer_retained,
+            camera_override,
+        );
+        self.append_controller_hud_for(&mut frames, viewport, &visible);
+        frames
+    }
+
+    /// Side-channel native `(Camera2, Viewport)` for every visible local player
+    /// pane without allocating terrain, starfield, or minimap polygons.
+    pub(super) fn native_player_panes_inner(
+        &self,
+        viewport: Viewport,
+    ) -> Vec<(engine_common::Camera2, Viewport)> {
+        let visible = self.visible_seats(&self.local_views);
+        self.sortie
+            .native_player_panes_for_seats(viewport, &visible)
+    }
+
+    /// Preflights a bundled [`WorkerSceneOp`] before mutating scenario state so
+    /// multi-beat worker cues never leave partial brain/control mutations on error.
+    pub(super) fn preflight_worker_scene_op(
+        &self,
+        op: &crate::client_scenarios::WorkerSceneOp,
+    ) -> Result<(), crate::client_scenarios::SceneBrainError> {
+        use crate::client_scenarios::WorkerSceneOp;
+        match op {
+            WorkerSceneOp::Brain { request, .. } => {
+                let (is_ship, _) = self.sortie.parse_surface_actor_id(&request.actor)?;
+                let spec = request.brain.trim();
+                if !spec.eq_ignore_ascii_case("human")
+                    && !crate::creature_brain_host::is_scripted_spec(spec)
+                {
+                    let (task, body) = if is_ship {
+                        (
+                            Some(engine_common::CreatureTask::SpacewarsShip),
+                            BodyProfile::ship(),
+                        )
+                    } else {
+                        (
+                            Some(engine_common::CreatureTask::Spaceling),
+                            BodyProfile::spaceling(),
+                        )
+                    };
+                    crate::creature_brain_host::resolve_explicit_driver(spec, task, body)
+                        .map_err(crate::client_scenarios::SceneBrainError::InvalidRequest)?
+                        .ok_or_else(|| {
+                            crate::client_scenarios::SceneBrainError::InvalidRequest(
+                                "brain specifier resolved to none".into(),
+                            )
+                        })?;
+                }
+                Ok(())
+            }
+            WorkerSceneOp::Direct { request, .. } => {
+                use spacewars_control::DirectorDirective;
+                request.goal.validate().map_err(|e| {
+                    crate::client_scenarios::SceneBrainError::InvalidRequest(e.to_string())
+                })?;
+                let (is_ship, _) = self.sortie.parse_surface_actor_id(&request.actor)?;
+                let directive = request.goal.directive;
+                let supported = if is_ship {
+                    matches!(
+                        directive,
+                        DirectorDirective::GoTo
+                            | DirectorDirective::Follow
+                            | DirectorDirective::Hold
+                            | DirectorDirective::LandOn
+                            | DirectorDirective::Engage
+                            | DirectorDirective::Escort
+                            | DirectorDirective::ExitShip
+                    )
+                } else {
+                    matches!(
+                        directive,
+                        DirectorDirective::GoTo
+                            | DirectorDirective::Follow
+                            | DirectorDirective::Hold
+                            | DirectorDirective::Dwell
+                            | DirectorDirective::Grip
+                            | DirectorDirective::BoardShip
+                    )
+                };
+                if !supported {
+                    return Err(crate::client_scenarios::SceneBrainError::InvalidRequest(
+                        format!(
+                            "directive {:?} is not supported on {}",
+                            directive.as_str(),
+                            if is_ship {
+                                "spacewars.ship"
+                            } else {
+                                "spacewars.pilot"
+                            }
+                        ),
+                    ));
+                }
+                Ok(())
+            }
+            WorkerSceneOp::Clear { request, .. } => {
+                if let Some(raw) = request.actor.as_deref() {
+                    let trimmed = raw.trim();
+                    if trimmed != "spacewars.ship" && trimmed != "spacewars.pilot" {
+                        self.sortie.parse_surface_actor_id(trimmed)?;
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     fn learned_diagnostic(&self, seat: usize) -> String {

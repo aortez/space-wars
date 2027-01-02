@@ -1997,6 +1997,7 @@ mod tests {
             tick: 10,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![
@@ -2112,6 +2113,7 @@ mod tests {
             tick: 1,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![SceneActor {

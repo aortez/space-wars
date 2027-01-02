@@ -1530,18 +1530,7 @@ fn live_player_panes(
     scenario: &HostedScenario,
     viewport: Viewport,
 ) -> Vec<(engine_common::Camera2, Viewport)> {
-    let frames = scenario.render_frames(viewport);
-    let frame_count = frames.len();
-    let layout = scenario.frame_layout();
-    let panes = render::frame_viewports(viewport, frame_count, layout);
-    let limit = crate::client_scenarios::player_pane_limit(layout, frame_count);
-    frames
-        .into_iter()
-        .zip(panes)
-        .enumerate()
-        .filter(|(idx, _)| *idx < limit && !layout.is_minimap(frame_count, *idx))
-        .map(|(_, (frame, pane))| (frame.camera, pane))
-        .collect()
+    scenario.live_player_panes(viewport)
 }
 
 fn record_resolved_brain(list: &mut Vec<FilmResolvedBrain>, item: FilmResolvedBrain) {
@@ -2020,6 +2009,7 @@ mod tests {
             tick: 1,
             paused: false,
             game_over: false,
+            camera: None,
             clock: None,
             spacewars: None,
             actors: vec![SceneActor {

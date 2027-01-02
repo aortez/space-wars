@@ -325,6 +325,32 @@ pub(crate) fn apply_camera_override_to_frames(
     }
 }
 
+/// One actor/lease mutation bundled inside an atomic worker-boundary `scene cue`.
+#[derive(Debug, Clone)]
+pub(crate) enum WorkerSceneOp {
+    Brain {
+        beat_index: usize,
+        request: spacewars_control::SceneBrainRequest,
+    },
+    Direct {
+        beat_index: usize,
+        request: spacewars_control::SceneDirectRequest,
+        save_lease_as: Option<String>,
+    },
+    Clear {
+        beat_index: usize,
+        request: spacewars_control::SceneClearRequest,
+    },
+}
+
+/// Result of executing a bundled sequence of [`WorkerSceneOp`]s at a single
+/// worker simulation boundary.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkerSceneOpsResult {
+    pub leases: std::collections::BTreeMap<String, spacewars_control::StageLeaseBinding>,
+    pub state: spacewars_control::SceneState,
+}
+
 /// Bedtime display state published by the Clock scenario for backlight control (#1283).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockBedtimeDisplayState {
@@ -352,6 +378,27 @@ pub trait ClientScenario {
             apply_camera_override_to_frames(&mut frames, viewport, self.frame_layout(), transform);
         }
         frames
+    }
+    /// Side-channel native player pane `(Camera2, Viewport)` geometry for
+    /// worker-backed scenarios so live camera framing and summaries can read
+    /// live base cameras without consuming or rebuilding a published picture.
+    fn native_player_panes(
+        &self,
+        _viewport: Viewport,
+    ) -> Option<Vec<(engine_common::Camera2, Viewport)>> {
+        None
+    }
+    /// Delivers the active live visual stage camera transform to a worker-backed
+    /// scenario so the worker applies it BEFORE terrain culling, starfield
+    /// projection, and minimap footprints. Returns `false` if waiting timed out.
+    fn set_live_camera_transform(
+        &self,
+        _transform: Option<crate::film::camera::StageCameraTransform>,
+        _revision: u64,
+        _wait: bool,
+        _deadline: Option<Instant>,
+    ) -> bool {
+        true
     }
     /// Opt-in allocation reuse, with exactly the ordinary owned frame contents.
     /// None leaves this adapter on its existing producer and avoids recycling.
@@ -605,6 +652,35 @@ pub trait ClientScenario {
 
     /// Compact canonical-meter snapshot of active actors and scenario context.
     fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        None
+    }
+
+    /// Snapshots active director leases so a transactional `scene cue` can roll
+    /// back partial lease changes if a later beat fails.
+    fn snapshot_leases(&self) -> Option<crate::director::LeaseTable> {
+        None
+    }
+
+    /// Restores a lease snapshot captured by [`Self::snapshot_leases`].
+    fn restore_leases(&mut self, _leases: crate::director::LeaseTable) {}
+
+    /// Read-only preflight check for a `Brain`, `Direct`, or `Clear` beat in a
+    /// live `scene cue` before any earlier beat (such as a Clock `Trigger`)
+    /// mutates scenario state.
+    fn preflight_scene_cue_op(&self, _op: &WorkerSceneOp) -> Result<(), SceneBrainError> {
+        Ok(())
+    }
+
+    /// Executes a batch of actor/lease mutations (and optional live camera
+    /// transform update) atomically at one worker simulation boundary so no
+    /// simulation ticks advance between bundled beats. Returns `None` for
+    /// synchronous non-worker scenarios.
+    fn apply_worker_scene_ops_before(
+        &mut self,
+        _ops: &[WorkerSceneOp],
+        _camera: Option<(Option<crate::film::camera::StageCameraTransform>, u64)>,
+        _deadline: Option<Instant>,
+    ) -> Option<Result<WorkerSceneOpsResult, SceneBrainError>> {
         None
     }
 
