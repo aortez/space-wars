@@ -2403,7 +2403,8 @@ impl ClockState {
         // wait for both.
         debug_assert_eq!(self.floor.mode(), engine_common::ClockFloorMode::Closed);
         let layout = Layout::new(self.aspect_ratio());
-        // The ceiling closes, so that nothing comes down on the board.
+        // The ceiling closes without seeding new moss, so nothing comes down
+        // on the board or obstructs the stage that `chess_admission` validated.
         self.cancel_ceiling();
         let cleared_offline_marquee = self.clear_offline_marquee();
         self.schedule.start(ClockEventKind::Chess);
@@ -5748,9 +5749,13 @@ impl Scenario for ClockScenario {
                 (state.ceiling.material.len() as u64).saturating_sub(added);
             state.ceiling.material.clear();
         }
-        // Succession runs at the natural end of the hold. A cancelled ceiling
-        // is already Closed before this point, so it never seeds a mat.
-        if closing && state.ceiling.phase == ceiling::Phase::Closed {
+        // Succession runs at the natural end of a delivered hold. A cancelled
+        // ceiling is already Closed before this point, and an opening whose
+        // delivery was disabled never delivered, so neither seeds a mat.
+        if closing
+            && state.ceiling.phase == ceiling::Phase::Closed
+            && state.ceiling.take_delivered()
+        {
             state.introduce_moss();
         }
         state.synchronize_soil();

@@ -34,6 +34,7 @@ pub struct Ceiling {
     pub deliveries: u64,
     pub cancellations: u64,
     pending: bool,
+    delivered: bool,
     pub(crate) preview: bool,
     pub(crate) material: Vec<crate::grass::SoilSite>,
     pub cancelled_material: u64,
@@ -65,6 +66,7 @@ impl Ceiling {
         self.phase = Phase::Opening;
         self.elapsed = Duration::ZERO;
         self.pending = true;
+        self.delivered = false;
         self.openings = Self::plan_openings(seed);
         true
     }
@@ -94,6 +96,7 @@ impl Ceiling {
             self.elapsed = Duration::ZERO;
         }
         self.pending = false;
+        self.delivered = false;
         self.preview = false;
         self.cancelled_material += self.material.len() as u64;
         self.material.clear();
@@ -102,6 +105,11 @@ impl Ceiling {
         self.cancelled_material += self.material.len() as u64;
         self.material.clear();
         self.pending = false;
+    }
+    /// Consumes whether the current ceiling sequence completed its intended
+    /// delivery at the `Opening -> Open` boundary.
+    pub(crate) fn take_delivered(&mut self) -> bool {
+        std::mem::take(&mut self.delivered)
     }
     /// Normal simulation time only. Consume overshoot without shortening the hold.
     /// Reports whether the pending introduction was delivered at the open boundary.
@@ -125,6 +133,7 @@ impl Ceiling {
                 }
                 if next == Phase::Open && std::mem::take(&mut self.pending) {
                     delivered = true;
+                    self.delivered = true;
                     self.deliveries += 1;
                 }
             }
@@ -311,13 +320,16 @@ impl ClockState {
     }
 
     /// Retire an active ceiling because an incompatible event (such as
-    /// Meltdown, Aquarium or Tanks) is starting. If the opening already
-    /// delivered soil and sunlit the floor (`Open` or `Closing`), seed moss
-    /// succession so normal Clock schedules still establish moss reliably;
-    /// interrupting during `Opening` before delivery leaves no mat.
+    /// Meltdown, Aquarium or Tanks) is starting. If this ceiling sequence
+    /// completed its delivery at `Opening -> Open` (`Open` or `Closing` with
+    /// soil present), seed moss succession so normal Clock schedules still
+    /// establish moss reliably; interrupting during `Opening` or after a
+    /// disabled delivery leaves no mat. Chess cancels the ceiling directly on
+    /// admission so newly seeded moss cannot obstruct its validated stage.
     pub(crate) fn retire_ceiling_for_event(&mut self) {
-        let delivered =
-            matches!(self.ceiling.phase, Phase::Open | Phase::Closing) && self.soil.is_some();
+        let delivered = matches!(self.ceiling.phase, Phase::Open | Phase::Closing)
+            && self.ceiling.delivered
+            && self.soil.is_some();
         self.cancel_ceiling();
         if delivered {
             self.introduce_moss();
@@ -357,19 +369,22 @@ impl ClockState {
             .filter_map(|(left, right)| soil.columns_within(left, right))
             .collect();
         let surface_row = grass::SOIL_DEPTH_CELLS as i32 - 1;
+        let support = Some(soil.material_support());
         let observation = self.plants.plants.observe();
         let settled: Vec<i32> = observation
             .tissues
             .iter()
-            .filter(|t| t.role == Role::Moss && t.health > 0)
+            .filter(|t| t.support == support && t.role == Role::Moss && t.health > 0)
             .map(|t| t.cell[0])
             .collect();
-        // Any tissue in the mat's row refuses the cell by occupancy, living or
-        // not, so those columns are passed over rather than tried.
+        // Any tissue attached to this soil support in the mat's row refuses
+        // the cell by occupancy, living or not, so those columns are passed
+        // over rather than tried. Uprooted clippings clear `support` and do
+        // not occupy their former ground cell.
         let occupied: Vec<i32> = observation
             .tissues
             .iter()
-            .filter(|t| t.cell[1] == grass::MOSS_ROW)
+            .filter(|t| t.support == support && t.cell[1] == grass::MOSS_ROW)
             .map(|t| t.cell[0])
             .collect();
         let mut orders: Vec<Vec<i32>> = Vec::with_capacity(spans.len());

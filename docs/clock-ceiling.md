@@ -106,7 +106,9 @@ ceiling reference sequence.
 | Duck, Crow | Coexist as independent residents with existing world/step ownership | Gradual contact wear bruises briefly brushed cells and clobbers cells walked steadily across, and an exported door interval retires them; surviving mats heal and regrow |
 | Marquee, Digit Slide, Cell Swap | Coexist; transformed face geometry shades normally | A mat receives light like a blade, so geometry over its cell removes the room light it lives on; it stresses and recovers on the shared rates |
 | Rain | Coexist with its actual course or responsive floor | Retained with its soil; a course or responsive floor moves the mat through the same habitat adapters |
-| Meltdown, Aquarium, Tanks (including water lab replacements) | Retire sunlight and pending delivery; preserve committed soil/residents | Retained and still paid; if the ceiling had already opened and delivered soil, retiring it for an incompatible event seeds moss succession as the light closes |
+| Meltdown, Aquarium, Tanks (including water lab replacements) | Retire sunlight and pending delivery; preserve committed soil/residents | Retained and still paid; if the current ceiling sequence completed delivery at `Opening -> Open` and soil is present, retiring it for an incompatible event seeds moss succession as the light closes |
+| Chess | Cancel ceiling directly on admission | Existing mats are retained; Chess does not seed new moss on admission so freshly planted cushions cannot obstruct the stage `chess_admission` just validated |
+| Life, Counting Sheep, Calendar | Wait for a closed ceiling (`room_busy`) | Existing mats are retained (Counting Sheep requires a clear floor route) |
 | Another active Grass request | Refuse without extending the hold or admitting more inputs | Unaffected; a mat is not grass occupancy, so the refusal is the ceiling's own |
 | Next/skip, explicit cancellation, resize | Retire source and pending work once; retain committed habitat under real support rules | An explicitly cancelled ceiling leaves no new mat; an existing mat is retained habitat |
 | Disable Grass | Prevent pending/future admission; an existing sunlight phase may finish | Refused exactly as the seed batch is refused, and no corridor window is retained |
@@ -149,11 +151,11 @@ single shoot die and make room for new growth even while the room is sunny.
 | 305 | Closing | 64 | 16 | 16 | 0 | 6400 | 0 |
 | 335 | Closing | 64 | 16 | 16 | 6 | 6400 | 0 |
 | 365 | Closed | 64 | 16 | 16 | 24 | 6400 | 2 |
-| 425 | Closed, one minute later | 64 | 16 | 16 | 59 | 5816 | 3 |
-| 485 | Closed, two minutes later | 61 | 13 | 13 | 57 | 2477 | 3 |
-| 545 | Closed, three minutes later | 5 | 0 | 0 | 5 | 497 | 14 |
-| 605 | Closed, four minutes later | 5 | 0 | 0 | 5 | 300 | 18 |
-| 665 | Closed, five minutes later | 3 | 0 | 0 | 3 | 28 | 18 |
+| 425 | Closed, one minute later | 64 | 16 | 16 | 59 | 5816 | 16 |
+| 485 | Closed, two minutes later | 61 | 13 | 13 | 57 | 2477 | 27 |
+| 545 | Closed, three minutes later | 5 | 0 | 0 | 5 | 497 | 36 |
+| 605 | Closed, four minutes later | 5 | 0 | 0 | 5 | 300 | 36 |
+| 665 | Closed, five minutes later | 3 | 0 | 0 | 3 | 28 | 36 |
 
 For this seed the first shoot appears at second 6. The ceiling starts closing
 at second 305, stress starts at 313 and the first health damage occurs at
@@ -275,9 +277,9 @@ and floor light.
 Spread is paid and slow. A new cell costs 20 of each resource while a mat cell
 nets one of each per tick, so a mat accelerates as it grows rather than arriving
 whole. In the reference sequence seed 4242 admits two mats at the closing
-boundary, one per corridor; they hold 6 cells one minute later and reach the
-full 36 cells within the aftermath window. These are measured outcomes of the
-current tuning, not a promised schedule.
+boundary, one per corridor; they hold 16 cells one minute later and reach the
+full 36 cells within three minutes of closing. These are measured outcomes of
+the current tuning, not a promised schedule.
 
 Light response is measured on the same fixture. Dropping the room to zero
 accrues shade on every cell within 10 seconds without damaging any of them;

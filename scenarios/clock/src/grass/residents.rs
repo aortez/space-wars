@@ -342,7 +342,12 @@ impl ClockPlants {
         let wear = dt
             .as_nanos()
             .saturating_mul(u128::from(super::TRAMPLE_DAMAGE_PER_SECOND));
-        let mut damaged = false;
+        // Compute wear for every hit tissue before mutating `self.plants`,
+        // then apply lethal thresholds chronologically via `damage_many()` so
+        // simultaneous hits lose pre-damage shares and resource accounting is
+        // invariant across timestep partitions.
+        let mut lethal: BTreeMap<u128, Vec<u64>> = BTreeMap::new();
+        let mut non_lethal: BTreeMap<u16, Vec<u64>> = BTreeMap::new();
         for tissue in self.plants.observe().tissues {
             if (tissue.role == Role::Root && tissue.support.is_some()) || tissue.health == 0 {
                 continue;
@@ -370,19 +375,34 @@ impl ClockPlants {
                 polygons.iter().any(|p| convex_overlap(&square, p))
             };
             if hit_world || hit_polygon {
-                let entry = self.trample_debt.entry(tissue.id).or_insert(0);
-                let total = entry.saturating_add(wear);
-                let whole = (total / 1_000_000_000).min(100) as u16;
-                *entry = total % 1_000_000_000;
-                if whole > 0 {
-                    self.plants
-                        .damage(tissue.id, whole)
-                        .expect("current trampled tissue");
-                    damaged = true;
+                let debt = *self.trample_debt.get(&tissue.id).unwrap_or(&0);
+                let total = debt.saturating_add(wear);
+                let whole_u128 = total / 1_000_000_000;
+                if whole_u128 >= u128::from(tissue.health) {
+                    let lethal_wear =
+                        (u128::from(tissue.health) * 1_000_000_000).saturating_sub(debt);
+                    lethal.entry(lethal_wear).or_default().push(tissue.id);
+                    self.trample_debt.remove(&tissue.id);
+                } else {
+                    *self.trample_debt.entry(tissue.id).or_insert(0) = total % 1_000_000_000;
+                    let whole = whole_u128 as u16;
+                    if whole > 0 {
+                        non_lethal.entry(whole).or_default().push(tissue.id);
+                    }
                 }
             }
         }
-        if damaged {
+        for ids in lethal.values() {
+            self.plants
+                .damage_many(ids, 100)
+                .expect("current trampled tissues");
+        }
+        for (whole, ids) in &non_lethal {
+            self.plants
+                .damage_many(ids, *whole)
+                .expect("current trampled tissues");
+        }
+        if !lethal.is_empty() {
             self.revalidate(soil);
         }
     }
@@ -566,10 +586,14 @@ impl ClockPlants {
         // Probe adjacent empty columns inside the moss spread windows so moss
         // expands cleanly along lit floor and stops at real shadows instead of
         // repeatedly growing into pitch-black digit shadows and starving.
+        // Match Core's support-scoped occupancy check so uprooted clippings
+        // (which clear `support` while keeping their former cell coordinates)
+        // never suppress a frontier light probe.
+        let support = Some(soil.material_support());
         let occupied_moss_row: BTreeSet<i32> = before
             .tissues
             .iter()
-            .filter(|t| t.cell[1] == super::MOSS_ROW)
+            .filter(|t| t.support == support && t.cell[1] == super::MOSS_ROW)
             .map(|t| t.cell[0])
             .collect();
         let mut moss_frontiers: BTreeSet<[i32; 2]> = BTreeSet::new();
