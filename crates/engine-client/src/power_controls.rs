@@ -706,15 +706,27 @@ mod tests {
             window
                 .window()
                 .set_size(slint::LogicalSize::new(width, height));
-            let page_height = (height - 24.0).min(520.0);
+            let compact = width.min(height) <= 540.0;
+            let page_height = if compact {
+                height - 16.0
+            } else {
+                (height - 24.0).min(520.0)
+            };
             let page_top = (height - page_height) / 2.0;
             let right_x = width * 0.70;
-            // Test both the center and bottom edge of Restart (page y 96..154)
-            // and Shut Down (page y 168..226), including the exact right-half
+            let btn_h = if compact { 64.0f32 } else { 58.0f32 };
+            // Test both the center and bottom edge of Restart (96..96+btn_h)
+            // and Shut Down (96+btn_h+14..96+2*btn_h+14), including the right-half
             // coordinates that previously overlapped Confirm Shut Down.
             for (expected_action, y_offsets) in [
-                ("restart", [125.0f32, 150.0]),
-                ("shut-down", [197.0f32, 222.0]),
+                ("restart", [96.0 + btn_h * 0.5, 96.0 + btn_h - 4.0]),
+                (
+                    "shut-down",
+                    [
+                        96.0 + btn_h + 14.0 + btn_h * 0.5,
+                        96.0 + btn_h + 14.0 + btn_h - 4.0,
+                    ],
+                ),
             ] {
                 for dy in y_offsets {
                     window.invoke_power_open();

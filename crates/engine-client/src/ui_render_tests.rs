@@ -153,8 +153,17 @@ fn training_setup_and_errors_render_with_working_back_controls() {
                     &pixels,
                 );
             }
-            let page_width = (width as f32 - 32.0).min(760.0);
-            let page_height = (height as f32 - 24.0).min(520.0);
+            let compact = width.min(height) <= 540;
+            let page_width = if compact {
+                width as f32 - 16.0
+            } else {
+                (width as f32 - 32.0).min(760.0)
+            };
+            let page_height = if compact {
+                height as f32 - 16.0
+            } else {
+                (height as f32 - 24.0).min(520.0)
+            };
             let body_width = page_width - 48.0;
             let buttons: Vec<(&str, bool)> = if ui.get_training_has_job() {
                 vec![
@@ -1571,32 +1580,64 @@ fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
         };
         // The Look page's help line says what Auto does while Theme is
         // selected, and what Lamps do while they are. Follow the Look
-        // list's actual height with a 4 px gap between adjacent rows.
-        for (index, menu, chrome, above_foot, widest, page) in [
-            (0, Menu::Pause, 176, 108, 600, "live"),
-            (1, Menu::Launcher, 184, 106, 760, "launcher"),
+        // list's actual height at each layout size.
+        let compact = width.min(height) <= 540;
+        let portrait = compact && height > width;
+        let row_stride: u32 = if portrait {
+            64
+        } else if compact {
+            60
+        } else {
+            48
+        };
+        let row_gap: u32 = if compact { 6 } else { 4 };
+        for (index, menu, chrome, above_foot, widest, pad, page) in [
+            (
+                0,
+                Menu::Pause,
+                if compact { 164 } else { 176 },
+                if compact { 106 } else { 108 },
+                600,
+                if compact { 16 } else { 24 },
+                "live",
+            ),
+            (
+                1,
+                Menu::Launcher,
+                if compact { 192 } else { 184 },
+                if compact { 116 } else { 106 },
+                760,
+                24,
+                "launcher",
+            ),
         ] {
             let theme = shoot(menu, 2);
             let rows = crate::clock_menu::page_rows(&ui, menu).row_count() as u32;
-            let available = if height > width {
+            let available = if compact {
+                height - 16
+            } else if height > width {
                 height - 24
             } else {
                 (height - 24).min(520)
             };
-            let panel_height = (chrome + rows * 48 - 4).min(available);
+            let panel_height = (chrome + rows * row_stride - row_gap).min(available);
             let status = (height - panel_height) / 2 + panel_height - above_foot + 8;
             assert_ne!(
                 band(&theme, status, 20),
                 band(&shoot(menu, 3), status, 20),
                 "{menu:?} at {width}x{height}"
             );
-            let panel_width = (width - 32).min(widest);
+            let panel_width = if compact {
+                width - 16
+            } else {
+                (width - 32).min(widest)
+            };
             widths[index].push(ink(
                 &theme,
                 status,
                 20,
-                (width - panel_width) / 2 + 24,
-                (width + panel_width) / 2 - 24,
+                (width - panel_width) / 2 + pad,
+                (width + panel_width) / 2 - pad,
             ));
             if let Some(directory) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {
                 let directory = std::path::PathBuf::from(directory);
@@ -2278,8 +2319,15 @@ fn stations_request_keyboard_and_touch_on_cabinet_and_clock_layouts() {
                 &pixels,
             );
         }
-        let top = (height as f32 - (height as f32 - 24.).min(680.)) / 2.;
-        let position = slint::LogicalPosition::new(width as f32 / 2., top + 164. + 26.);
+        let compact = width.min(height) <= 540;
+        let page_h = if compact {
+            height as f32 - 16.
+        } else {
+            (height as f32 - 24.).min(680.)
+        };
+        let top = (height as f32 - page_h) / 2.;
+        let row_h = if compact { 58. } else { 52. };
+        let position = slint::LogicalPosition::new(width as f32 / 2., top + 158. + row_h / 2.);
         ui.window().dispatch_event(WindowEvent::PointerPressed {
             position,
             button: PointerEventButton::Left,
@@ -2385,8 +2433,17 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
                 );
             }
 
-            let page_w = (width as f32 - 32.0).min(760.0);
-            let page_h = (height as f32 - 24.0).min(if width < 600 { 680.0 } else { 440.0 });
+            let compact = width.min(height) <= 540;
+            let page_w = if compact {
+                width as f32 - 16.0
+            } else {
+                (width as f32 - 32.0).min(760.0)
+            };
+            let page_h = if compact {
+                height as f32 - 16.0
+            } else {
+                (height as f32 - 24.0).min(if width < 600 { 680.0 } else { 440.0 })
+            };
             let bar_y = (height as f32 + page_h) / 2.0 - 38.0;
 
             if tag == "settings-2v2-bottom" {
