@@ -131,12 +131,13 @@ impl TankCase {
                 || super::canonical::TANKS_CELLS.contains(&entity.value()))
     }
 
-    pub(super) fn range_width(self) -> Option<f32> {
+    pub fn range_width(self) -> Option<f32> {
         (self.pattern == ClockTankCoursePattern::TankRange).then(|| {
+            let geom_seed = self.seed & !Self::RANGE_CEASEFIRE_BIT;
             if self.second_variant() {
-                56.0 + (self.seed % 25) as f32
+                56.0 + (geom_seed % 25) as f32
             } else {
-                36.0 + (self.seed % 21) as f32
+                36.0 + (geom_seed % 21) as f32
             }
         })
     }
@@ -144,18 +145,19 @@ impl TankCase {
     /// Symmetric central dirt wall on `TankRange` so flat `5°` direct-fire
     /// shots hit the barrier (and blast a charging tank at close range) while
     /// elevated ballistic arcs clear cleanly onto the stationary target.
-    pub(super) fn range_wall(self) -> Option<scenario_scorched_earth::host::RangeWall> {
+    pub fn range_wall(self) -> Option<scenario_scorched_earth::host::RangeWall> {
         let width = self.range_width()?;
+        let geom_seed = self.seed & !Self::RANGE_CEASEFIRE_BIT;
         let (gap, height, min_half_width) = if self.second_variant() {
             (
-                7.0 + ((self.seed >> 4) % 5) as f32,
-                7.0 + ((self.seed >> 7) % 4) as f32,
+                7.0 + ((geom_seed >> 4) % 5) as f32,
+                7.0 + ((geom_seed >> 7) % 4) as f32,
                 8.0_f32,
             )
         } else {
             (
-                8.0 + ((self.seed >> 4) % 5) as f32,
-                6.0 + ((self.seed >> 7) % 3) as f32,
+                8.0 + ((geom_seed >> 4) % 5) as f32,
+                6.0 + ((geom_seed >> 7) % 3) as f32,
                 5.0_f32,
             )
         };
@@ -2086,6 +2088,30 @@ mod tests {
                             "central wall must stand at least {:.1} m above deck: {crest_y} vs {deck_y}",
                             wall.height
                         );
+                        if !case.range_delayed_fire() {
+                            let delayed_case = TankCase::seeded(
+                                case.seed | TankCase::RANGE_CEASEFIRE_BIT,
+                                TankRange,
+                                false,
+                            );
+                            assert_eq!(delayed_case.range_width(), case.range_width());
+                            assert_eq!(delayed_case.range_wall(), case.range_wall());
+                            let delayed_ep =
+                                TankEpisode::new(delayed_case, TankDriver::External).unwrap();
+                            let d_left = delayed_ep.tick_sample().unwrap();
+                            let (dw, dd) = delayed_ep.state.parts().unwrap();
+                            let d_crest = find_hill_surface_y(
+                                dw,
+                                dd.placement().origin.x,
+                                dd.placement().origin.y + 12.0,
+                                dd.placement().origin.y - 12.0,
+                                &[],
+                            )
+                            .expect("delayed central range wall surface");
+                            assert_eq!(d_left.position, left.position);
+                            assert_eq!(d_left.enemy_position, left.enemy_position);
+                            assert!((d_crest - crest_y).abs() < 1e-4);
+                        }
                     }
                     TankHills => {
                         let dy = left.position.y - right.position.y;
@@ -2639,7 +2665,7 @@ mod tests {
     fn scripted_artillery_clears_all_four_walled_range_cells_from_both_sides() {
         let mut wins = 0usize;
         let mut total = 0usize;
-        for base in [7u64, 19, 42, 101] {
+        for base in [7u64, 19, 42, 101, 315, 777] {
             for range_bit in [0u64, 1 << 10] {
                 for delay_bit in [0u64, TankCase::RANGE_CEASEFIRE_BIT] {
                     for entrance_right in [false, true] {

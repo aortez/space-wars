@@ -302,8 +302,10 @@ memory. This check cannot isolate a single cause. The game and the default bench
 The `clock_tank_duel_v6` recipe keeps `tank_polar_v5`, `tank_controls_v1`,
 and `islands_pinned_nes_v6` unchanged while decoupling T1 `tank-range` into an
 independent 2×2 of range (`36–56 m` vs. `56–80 m`) × fire authorization
-(immediate vs. `0.75–2.0 s` ceasefire) across every training generation,
-validation sample, and graduation exam. Start with a fresh tank training run
-(earlier tank checkpoints roll forward under the new recipe without affecting
-non-tank runs), while existing `tank_polar_v5` library brains remain compatible
-with live Clock, standalone Scorched, and `tank-bench`.
+(immediate vs. `0.75–2.0 s` ceasefire, preserving identical range width and
+wall geometry across matched pairs) across every training generation,
+validation sample, graduation exam, and default `tank-bench --range` suite.
+Start with a fresh tank training run (earlier tank checkpoints roll forward
+under the new recipe without affecting non-tank runs), while existing
+`tank_polar_v5` library brains remain compatible with live Clock, standalone
+Scorched, and `tank-bench`.

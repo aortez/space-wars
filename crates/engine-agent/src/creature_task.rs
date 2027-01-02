@@ -2158,8 +2158,9 @@ fn balance_ship_batch(entries: &mut [(u64, CoursePattern)], phase: u64) {
 /// For `TankRange` (T1), rotate across all four `(range, fire_delay)` cells of
 /// the 2×2 (`bit 10` = short/long range, `bit 11` = immediate/delayed fire) so
 /// every 5-pair T1 generation covers all four combinations plus a rotating 5th
-/// pair, every 8-pair T1 exam covers 2/2/2/2, and singleton T2+ range reviews
-/// cycle through all four combinations.
+/// pair, every 8-pair T1 exam covers 2/2/2/2, T2 range reviews cycle cleanly
+/// through all four combinations, and T3+ range reviews sample across all four
+/// cells when selected.
 fn balance_tank_seed(seed: u64, pattern: ClockTankCoursePattern, slot: usize, phase: u64) -> u64 {
     let bit = TankCase::variant_bit(pattern);
     if pattern == ClockTankCoursePattern::TankRange {

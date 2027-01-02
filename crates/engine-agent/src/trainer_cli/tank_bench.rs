@@ -304,6 +304,19 @@ struct Report {
     battles: Vec<Battle>,
 }
 
+/// Default 40 seeds for `tank-bench --range`: 10 short-range (`36–55 m`) and
+/// 10 long-range (`56–80 m`) layouts spaced by stride 103 (coprime to both 21
+/// and 25), each played once with immediate fire and once with
+/// `TankCase::RANGE_CEASEFIRE_BIT` on identical battlefield geometry.
+fn default_range_seeds() -> Vec<u64> {
+    (0..20)
+        .flat_map(|i| {
+            let base = 42 + 103 * i;
+            [base, base | TankCase::RANGE_CEASEFIRE_BIT]
+        })
+        .collect()
+}
+
 fn play(
     opts: &Options,
     pilot: &LiveCreatureDriver,
@@ -313,7 +326,9 @@ fn play(
     if seeds.is_empty() {
         // The hill profile changes slowly with seed % 1000. Clock uses low
         // bits to choose the opponent and grain shape.
-        seeds = if opts.clock || opts.range || opts.patrol {
+        seeds = if opts.range {
+            default_range_seeds()
+        } else if opts.clock || opts.patrol {
             (0..40).map(|i| 42 + 101 * i).collect()
         } else {
             (0..20).map(|i| 42 + 50 * i).collect()
@@ -712,16 +727,42 @@ mod tests {
                     .all(|b| b.shots == b.gunnery.rounds.len() as u64)
             );
         }
-        // Verify the 40 default `--range` seeds cover all 4 (range x ceasefire)
-        // cells evenly (10 seeds per cell).
+        // Verify the 40 default `--range` seeds form 10 short-range and 10
+        // long-range matched pairs (identical geometry under immediate and
+        // delayed fire) spanning the full short and long distance bands.
+        let default_seeds = default_range_seeds();
+        assert_eq!(default_seeds.len(), 40);
+        let mut sorted = default_seeds.clone();
+        sorted.sort_unstable();
+        assert!(sorted.windows(2).all(|w| w[0] != w[1]));
         let mut default_cells = [0usize; 4];
-        for i in 0..40u64 {
-            let case = TankCase::seeded(42 + 101 * i, ClockTankCoursePattern::TankRange, false);
-            let idx =
-                usize::from(case.second_variant()) | (usize::from(case.range_delayed_fire()) << 1);
-            default_cells[idx] += 1;
+        let mut short_widths = Vec::new();
+        let mut long_widths = Vec::new();
+        for pair in default_seeds.chunks_exact(2) {
+            let imm = TankCase::seeded(pair[0], ClockTankCoursePattern::TankRange, false);
+            let del = TankCase::seeded(pair[1], ClockTankCoursePattern::TankRange, false);
+            assert!(!imm.range_delayed_fire());
+            assert!(del.range_delayed_fire());
+            assert_eq!(imm.second_variant(), del.second_variant());
+            assert_eq!(imm.range_width(), del.range_width());
+            assert_eq!(imm.range_wall(), del.range_wall());
+            let w = imm.range_width().unwrap();
+            if imm.second_variant() {
+                long_widths.push(w);
+            } else {
+                short_widths.push(w);
+            }
+            for case in [imm, del] {
+                let idx = usize::from(case.second_variant())
+                    | (usize::from(case.range_delayed_fire()) << 1);
+                default_cells[idx] += 1;
+            }
         }
         assert_eq!(default_cells, [10, 10, 10, 10]);
+        assert!(short_widths.iter().copied().fold(f32::INFINITY, f32::min) <= 38.0);
+        assert!(short_widths.iter().copied().fold(0.0, f32::max) >= 54.0);
+        assert!(long_widths.iter().copied().fold(f32::INFINITY, f32::min) <= 58.0);
+        assert!(long_widths.iter().copied().fold(0.0, f32::max) >= 78.0);
     }
 
     #[test]
