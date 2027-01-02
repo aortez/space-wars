@@ -393,7 +393,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
 - **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
   mirrored dense perturbations `leader ± δ` (`0.08 × σ × √(64/fan_in)` across
   every layer), aggregates tie-averaged centered lexicographic ranks from
-  `Fitness::cmp` (or graduation-aligned `FitnessOrder` on Clock Tank tiers with
+  `Fitness::cmp` (or graduation-aligned `FitnessOrder` on curriculum tiers with
   review slots; see [clock-tanks-brain.md](clock-tanks-brain.md#scoring-and-live-duels))
   into a consensus direction + evolution-path momentum (`β = 0.25`,
   idle decay `0.90` expiring below `0.25` RMS), and proposes up to two
@@ -1125,11 +1125,12 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   - **T1 (`smb-gym-rooms`)**: 100% 1-screen mirrored bidirectional rooms for
     precision jumping, reversals, and dynamic sequential multi-waypoint goals
     (`goal` sensor + `ClockExit` beacon flip live upon each capture, guided by
-    a gravity-aware 15×13 BFS geodesic progress field so backing out around
-    overhangs and dividers improves progress smoothly): low-ceiling pit
-    clearance, 2-waypoint switchback climb, 3-waypoint Zig-Zag Tower, and
-    3-waypoint Dual-Wing Bridge + Drop, with T0 sprint rooms retained in review
-    so `Run/B` stays intact.
+    a gravity-aware 15×13 BFS geodesic progress field without synthetic sub-leg
+    gap quantization so backing out around overhangs and dividers improves
+    progress smoothly without vetoing full opposite-door clears): low-ceiling
+    pit clearance, wall-flush 2-waypoint switchback climb, 3-waypoint Zig-Zag
+    Tower, and 3-waypoint Dual-Wing Bridge + Drop, with T0 sprint rooms
+    retained in review so `Run/B` stays intact.
   - **T2 (`smb-gym-scroll`)**: 4-screen randomized scrolling obstacle runs
     (pipes `h = 2–5`, pits `w = 2–6`, Goombas, Koopas, and 2-Goomba squads at
     irregular 6–10 tile spacing) ending at a flagpole.

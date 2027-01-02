@@ -1014,11 +1014,15 @@ fn build_t1_bidirectional_room(
         }
         1 => {
             // 2-Waypoint Switchback Climb:
-            // Leg 0: traverse away from spawn onto the unbreakable `y = 8` step ledge.
-            // Leg 1: goal flips live to the unbreakable `y = 5` high roof above spawn,
-            // forcing Mario to reverse direction and climb across the 1-tile gap.
-            let step_col = mirror_span(10, 3, entrance_right);
-            b.h_blocks(0, step_col, 8, 3);
+            // Leg 0: traverse away from spawn onto the wall-flush unbreakable
+            // `y = 8` step ledge (`cols 10..=14`), climbing from the front
+            // `col 9` shaft (consistent with 3-WP Zig-Zag rather than leaving
+            // an open far-wall chimney bypass at `cols 13..=14`).
+            // Leg 1: goal flips live to the unbreakable `y = 5` high roof above
+            // spawn, forcing Mario to reverse direction and climb across the
+            // 1-tile gap.
+            let step_col = mirror_span(10, 5, entrance_right);
+            b.h_blocks(0, step_col, 8, 5);
             let high_col = mirror_span(3, 6, entrance_right);
             b.h_blocks(0, high_col, 5, 6);
 
@@ -2422,19 +2426,35 @@ mod tests {
             }
         };
 
-        // 1. 2-WP Switchback: floor row 11..12, step ledge y=8 cols 10..=12,
+        // 1. 2-WP Switchback: floor row 11..12, wall-flush step ledge y=8 cols 10..=14,
         //    high roof y=5 cols 3..=8, target WP1 grounded at (col 5, row 4).
         let mut sw_solid = [[false; RoomGeodesicField::ROWS]; RoomGeodesicField::COLS];
         for col in &mut sw_solid {
             col[11] = true;
             col[12] = true;
         }
-        for c in 10..=12 {
+        for c in 10..=14 {
             sw_solid[c][8] = true;
         }
         for c in 3..=8 {
             sw_solid[c][5] = true;
         }
+        // Leg 0 (WP0 at col 11, row 7): backing out from the dead-end cave under
+        // the wall-flush step ledge (`col 12, row 10`) toward the `col 9` climb
+        // shaft must strictly reduce geodesic distance.
+        let (wx0, wy0) = tile_center_world(11, 7);
+        let sw_leg0 = RoomGeodesicField::build(
+            &sw_solid,
+            GymWaypoint::ledge(wx0, wy0, tile_surface_world_y(8), 24.0),
+            4,
+        );
+        let d_cave = expect_px(&sw_leg0, 12.5 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
+        let d_shaft = expect_px(&sw_leg0, 9.5 * 16.0, 32.0 + 10.5 * 16.0, true, 4);
+        let d_ledge0 = expect_px(&sw_leg0, 10.5 * 16.0, 32.0 + 7.5 * 16.0, true, 4);
+        assert!(
+            d_cave > d_shaft && d_shaft > d_ledge0,
+            "wall-flush Switchback Leg 0 must guide Mario out of dead-end cave: cave={d_cave}, shaft={d_shaft}, ledge={d_ledge0}"
+        );
         let (gx, gy) = tile_center_world(5, 4);
         let sw_wp = GymWaypoint::ledge(gx, gy, tile_surface_world_y(5), 18.0);
         let sw = RoomGeodesicField::build(&sw_solid, sw_wp, 4);
@@ -3101,6 +3121,19 @@ mod tests {
                     cam_x, 0,
                     "1-screen room should stay scroll-locked at cam_x=0"
                 );
+                if seed == 1 {
+                    // 2-WP Switchback `y = 8` step ledge must be wall-flush
+                    // (`cols 10..=14` on L->R, `cols 0..=4` on R->L) with no open
+                    // far-wall chimney bypass.
+                    let expected_cols = if entrance_right { 0..=4 } else { 10..=14 };
+                    for col in expected_cols {
+                        assert_eq!(
+                            smb::classify_metatile(ram[0x0500 + 8 * 16 + col]),
+                            smb::SmbTileKind::Solid,
+                            "2-WP Switchback step ledge must seal col {col} at row 8 (right={entrance_right})"
+                        );
+                    }
+                }
 
                 // Stepping left on a right-side spawn genuinely moves Mario left!
                 if entrance_right {
@@ -3175,9 +3208,23 @@ mod tests {
 
                     let mut flipped_after_leg0 = false;
                     let mut flipped_after_leg1 = false;
+                    let mut saw_gap_reached = false;
                     let mut prev_crossings = 0_u32;
                     for _ in 0..case.visit_ticks() {
                         let p = scripted.step_headless(CreatureControls::default());
+                        assert_eq!(
+                            p.crossing_cleared, 0,
+                            "bidirectional room seed {seed} right={entrance_right} must not emit synthetic sub-leg gaps (progress={p:?})"
+                        );
+                        if saw_gap_reached {
+                            assert!(
+                                p.gap_reached,
+                                "bidirectional liveness gap_reached must stay monotonic on seed {seed} right={entrance_right} (progress={p:?})"
+                            );
+                        }
+                        if p.gap_reached {
+                            saw_gap_reached = true;
+                        }
                         if p.crossings > prev_crossings && p.outcome.is_none() {
                             scripted.observation_into(&mut obs).unwrap();
                             if p.crossings == 1 && obs.self_goal[0] * (-expected_sign) > 0.1 {
@@ -3192,6 +3239,10 @@ mod tests {
                             break;
                         }
                     }
+                    assert!(
+                        saw_gap_reached,
+                        "expected scripted Mario to cross off-spawn liveness threshold on seed {seed} right={entrance_right}"
+                    );
 
                     match seed {
                         0 => {
@@ -3231,9 +3282,10 @@ mod tests {
                                 "B4: bonking underside of switchback ledge falsely credited Leg 0 (seed {seed} right={entrance_right}, progress={:?})",
                                 bonk_ep.progress()
                             );
-                            assert!(
-                                scripted.progress().crossings >= 1,
-                                "T1 2-WP Switchback seed {seed} right={entrance_right} failed to reach Leg 0 (progress={:?})",
+                            assert_eq!(
+                                scripted.progress().outcome,
+                                Some(ClockDuckOutcome::Exited),
+                                "T1 wall-flush 2-WP Switchback seed {seed} right={entrance_right} failed scripted exit (progress={:?})",
                                 scripted.progress()
                             );
                             assert!(
@@ -4563,5 +4615,75 @@ mod tests {
         assert_eq!(way_ov.markers.len(), 1);
         assert_eq!(way_ov.markers[0].kind, ViewerGoalKind::Active);
         assert!(way_ov.markers[0].offscreen);
+    }
+
+    #[test]
+    #[ignore = "requires user-supplied NTSC SMB1 ROM in roms/ or SPACEWARS_NES_SMB_ROM"]
+    fn real_rom_t0_bidirectional_liveness_rejects_wrong_wall_jump_exploit() {
+        use crate::creature_task::{CreatureCase, EpisodeDriver, curriculum_training_cases};
+        use crate::duck_recipe::{self, Score};
+        use crate::nes_training::{NesEpisode, smb};
+        use engine_common::{CreatureTask, brain_controls::CreatureControls};
+        use engine_nes::VideoOutput;
+
+        let rom = smb::resolve_rom().expect("SMB1 ROM required");
+        let pairs = curriculum_training_cases(CreatureTask::NesSmbGym, 4, 2, 0, 2).unwrap();
+
+        let eval_policy = |policy_b: bool| {
+            let mut score_pairs = Vec::with_capacity(pairs.len());
+            for [left_case, right_case] in &pairs {
+                let mut pair_scores = [Score::default(); 2];
+                for (slot, &case) in [*left_case, *right_case].iter().enumerate() {
+                    let CreatureCase::NesSmbGym(gym_case) = case else {
+                        unreachable!()
+                    };
+                    let mut ep = NesEpisode::new_smb_gym_with_rom(
+                        gym_case,
+                        EpisodeDriver::External,
+                        VideoOutput::Disabled,
+                        Arc::clone(&rom),
+                    )
+                    .unwrap();
+                    let dir = if policy_b && gym_case.entrance_right {
+                        -1000_i16
+                    } else {
+                        1000_i16
+                    };
+                    for tick in 0..gym_case.visit_ticks() {
+                        let jump = policy_b || tick >= 30;
+                        let p = ep.step_headless(CreatureControls {
+                            move_milli: dir,
+                            jump,
+                            run: true,
+                            dive: false,
+                        });
+                        if p.outcome.is_some() {
+                            break;
+                        }
+                    }
+                    pair_scores[slot] = Score::of_for_case(ep.progress(), case);
+                }
+                score_pairs.push(pair_scores);
+            }
+            duck_recipe::merged(score_pairs)
+        };
+
+        // Policy A runs right into the wrong wall on R->L and jumps from tick 30
+        // (earning vertical geodesic height on pipes without moving toward WP0);
+        // Policy B genuinely advances toward the goal from both entrances.
+        let always_right = eval_policy(false);
+        let both_ways = eval_policy(true);
+        assert_eq!(
+            always_right.worse.gap_reached, 0,
+            "jumping against the wrong wall must not earn bidirectional liveness (fit={always_right:?})"
+        );
+        assert_eq!(
+            both_ways.worse.gap_reached, 2,
+            "advancing toward the goal from both entrances must earn liveness (fit={both_ways:?})"
+        );
+        assert!(
+            both_ways > always_right,
+            "bidirectional movement ({both_ways:?}) must strictly outrank constant-right wrong-wall jumper ({always_right:?})"
+        );
     }
 }

@@ -53,7 +53,7 @@ pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v5";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v3";
-pub const NES_SMB_GYM_RECIPE: &str = "nes_smb_gym_v3";
+pub const NES_SMB_GYM_RECIPE: &str = "nes_smb_gym_v4";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
 pub const NES_SMB2_RECIPE: &str = "nes_smb2_clear_v2";
 pub const NES_BUBBLE_BOBBLE_RECIPE: &str = "nes_bubble_bobble_coop_v1";
@@ -1721,7 +1721,7 @@ pub fn scoring_contract(
             (
                 vec!["Milestones", "Hits", "Zone", "Progress"],
                 Vec::new(),
-                "Terms are compared lexicographically left-to-right (Success > Milestones > Hits > Zone > Progress > Tick score). Milestones, Hits, Zone, and Progress track residual progress on non-Success episodes and reset to 0 on episodes that achieve Success. On navigation tiers (T0-T2), 'Hits' counts dwell/settle-started episodes (not weapon hits) and Progress caps at 800/1000 per episode (550 approach + 250 sustained in-zone stabilization) until dwell starts. When champion_review_terms is present, primary tier progress ranks ahead of review retention.",
+                "Terms are compared lexicographically left-to-right (Success > Milestones > Hits > Zone > Progress > Tick score). Milestones, Hits, Zone, and Progress track residual progress on non-Success episodes and reset to 0 on episodes that achieve Success. On navigation tiers (T0-T2), 'Hits' counts dwell/settle-started episodes (not weapon hits) and Progress caps at 800/1000 per episode (550 approach + 250 sustained in-zone stabilization) until dwell starts. On curriculum tiers with earlier-tier review slots, once worse-side primary successes reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary successes above the bar before normal lexicographic ordering resumes.",
                 focus,
             )
         }
@@ -1736,29 +1736,61 @@ pub fn scoring_contract(
         CreatureTask::NesFalling => (
             vec!["Stage progress"],
             Vec::new(),
-            "Terms are compared lexicographically left-to-right (Survived > Stages > Coins > Lives > Stage progress > Ticks alive). Stage progress resets at each stage boundary.",
+            "Terms are compared lexicographically left-to-right (Survived > Stages > Coins > Lives > Stage progress > Ticks alive). Stage progress resets at each stage boundary. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
             format!("NES Falling survival & stage progression ({mix_list})."),
         ),
         CreatureTask::ClockDuck => (
             vec![term_priority[2], term_priority[3], term_priority[4]],
             Vec::new(),
-            "Terms are compared lexicographically left-to-right (term 0 > term 1 > ... > term 5). Lower-order terms measure residual progress within the current higher-order waypoint/crossing and reset when a higher-order milestone increments; a champion with higher Waypoints/Crossings and lower residual Geodesic/Progress strictly outranks a population mean with lower Waypoints/Crossings.",
+            "Terms are compared lexicographically left-to-right (term 0 > term 1 > ... > term 5). Lower-order terms measure residual progress within the current higher-order waypoint/crossing and reset when a higher-order milestone increments; a champion with higher Waypoints/Crossings and lower residual Geodesic/Progress strictly outranks a population mean with lower Waypoints/Crossings. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
             format!("Clock duck navigation ({mix_list})."),
         ),
         CreatureTask::ClockCrow => (
             vec!["Milestones", "Zone reached", "Approach"],
             Vec::new(),
-            "Terms are compared lexicographically left-to-right (Visits > Stops > Milestones > Zone reached > Approach > Tick score). Lower-order approach terms reset at each Stop/Milestone boundary.",
+            "Terms are compared lexicographically left-to-right (Visits > Stops > Milestones > Zone reached > Approach > Tick score). Lower-order approach terms reset at each Stop/Milestone boundary. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
             format!("Clock crow flight & foraging ({mix_list})."),
         ),
         CreatureTask::Spaceling => (
             vec!["Obstacles", "Zone reached", "Progress"],
             Vec::new(),
-            "Terms are compared lexicographically left-to-right (Exits > Legs > Obstacles > Zone reached > Progress > Tick score). Residual progress resets at each Leg/Obstacle boundary.",
+            "Terms are compared lexicographically left-to-right (Exits > Legs > Obstacles > Zone reached > Progress > Tick score). Residual progress resets at each Leg/Obstacle boundary. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
             format!("Spaceling locomotion & recovery ({mix_list})."),
         ),
+        CreatureTask::NesSmbGym => {
+            use engine_common::NesSmbGymCoursePattern as P;
+            let purely_bidirectional = !case_mix.is_empty()
+                && case_mix
+                    .iter()
+                    .all(|p| matches!(p, CoursePattern::NesSmbGym(P::GymBasics | P::GymRooms)));
+            let purely_scrolling = !case_mix.is_empty()
+                && case_mix.iter().all(|p| {
+                    matches!(p, CoursePattern::NesSmbGym(P::GymScroll | P::GymRealSlices))
+                });
+            if purely_bidirectional {
+                (
+                    vec!["Distance"],
+                    vec!["Segments"],
+                    "Terms are compared lexicographically left-to-right (Clears > Zones > Segments > Midpoint > Distance > Tick score). Bidirectional 1-screen Gym rooms keep Segments inactive (0) and use Midpoint as a persistent off-spawn liveness milestone (latched once Mario advances >= 2 tiles toward Leg 0's waypoint and reaches >= 12.5% geodesic progress) rather than a resetting sub-leg slice. Distance resets to 0 when a Zone waypoint or room Clear completes. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
+                    format!("Bidirectional SMB Gym rooms ({mix_list})."),
+                )
+            } else if purely_scrolling {
+                (
+                    vec![term_priority[2], term_priority[3], term_priority[4]],
+                    Vec::new(),
+                    "Terms are compared lexicographically left-to-right (Clears > Zones > Segments > Midpoint > Distance > Tick score). Distance, Midpoint, and Segments reset to 0 whenever a higher-order Zone checkpoint or stage Clear increments. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
+                    format!("Scrolling SMB Gym courses ({mix_list})."),
+                )
+            } else {
+                (
+                    vec![term_priority[2], term_priority[3], term_priority[4]],
+                    Vec::new(),
+                    "Terms are compared lexicographically left-to-right (Clears > Zones > Segments > Midpoint > Distance > Tick score). Scrolling courses use active Segments/Midpoint (resetting at Zone checkpoints or Clears), while bidirectional 1-screen rooms (GymBasics, GymRooms, and T3 overhang switchbacks) keep Segments inactive (0) with a persistent off-spawn liveness Midpoint bit so fractional geodesic Distance never vetoes opposite-door clears. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
+                    format!("Mixed SMB Gym curriculum ({mix_list})."),
+                )
+            }
+        }
         CreatureTask::NesSmb
-        | CreatureTask::NesSmbGym
         | CreatureTask::NesContra
         | CreatureTask::NesSmb2
         | CreatureTask::NesBubbleBobble
@@ -1766,7 +1798,7 @@ pub fn scoring_contract(
         | CreatureTask::NesLifeForce => (
             vec![term_priority[2], term_priority[3], term_priority[4]],
             Vec::new(),
-            "Terms are compared lexicographically left-to-right (Clears > Zones > Segments/Milestones > Midpoint > Distance/Progress > Tick score). Distance/Progress and Segments reset to 0 whenever a higher-order Zone checkpoint or stage Clear increments; therefore a champion with higher Zones and smaller residual Distance strictly outranks a population mean with fewer Zones and larger Distance. When champion_review_terms is present, primary stage progress ranks ahead of review retention.",
+            "Terms are compared lexicographically left-to-right (Clears > Zones > Segments/Milestones > Midpoint > Distance/Progress > Tick score). Distance/Progress and Segments reset to 0 whenever a higher-order Zone checkpoint or stage Clear increments; therefore a champion with higher Zones and smaller residual Distance strictly outranks a population mean with fewer Zones and larger Distance. On curriculum tiers with earlier-tier review slots, once worse-side primary clears reach the 75% graduation bar, review retention up to 50% ranks ahead of extra primary clears above the bar before normal lexicographic ordering resumes.",
             format!("NES stage progression on {mix_list}."),
         ),
     };

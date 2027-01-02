@@ -910,7 +910,127 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
         "distinct leader meeting grad_threshold must still run robust_check"
     );
 
-    // On the top tier (no graduation possible), the same slower challenger stays skipped.
+    // On T1 with review slots (2 cases -> 1 primary + 1 review, thresholds 1 + 1),
+    // explicitly exercise the graduation-retry exception between two Band-2
+    // candidates where the challenger loses ordinary comparison on primary ticks.
+    let t1_order = fitness_order(config.task, Some(1), config.cases_per_generation);
+    let band2_faster = duck_recipe::merged_with_review(
+        [[
+            Score {
+                exits: 1,
+                ticks: 18_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 18_000,
+                ..Default::default()
+            },
+        ]],
+        [[
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+        ]],
+    );
+    let band2_slower = duck_recipe::merged_with_review(
+        [[
+            Score {
+                exits: 1,
+                ticks: 16_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 16_000,
+                ..Default::default()
+            },
+        ]],
+        [[
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+        ]],
+    );
+    assert!(
+        t1_order.le(&band2_slower, &band2_faster),
+        "ordinary comparison must reject slower Band-2 challenger so retry path is exercised"
+    );
+    let (t1_check, t1_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(1),
+            &challenger,
+            band2_slower,
+            Some(band2_faster),
+        )
+        .unwrap();
+    assert!(
+        t1_check.is_some() && t1_visits > 0,
+        "distinct Band-2 challenger must earn a robust_check retry on non-final T1 despite slower ticks"
+    );
+
+    // And a Band-2 (1/1 + 1/1) challenger beats a Band-1 overfitter with MORE
+    // primary exits (2/2 + 0/1) directly under curriculum ordering (reversed on plain).
+    let band1_overfitter = duck_recipe::merged_with_review(
+        [[
+            Score {
+                exits: 2,
+                ticks: 18_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 2,
+                ticks: 18_000,
+                ..Default::default()
+            },
+        ]],
+        [[
+            Score {
+                exits: 0,
+                ticks: 200,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+        ]],
+    );
+    assert!(FitnessOrder::plain().gt(&band1_overfitter, &band2_slower));
+    assert!(t1_order.gt(&band2_slower, &band1_overfitter));
+    let (overfit_check, overfit_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(1),
+            &challenger,
+            band2_slower,
+            Some(band1_overfitter),
+        )
+        .unwrap();
+    assert!(
+        overfit_check.is_some() && overfit_visits > 0,
+        "Band-2 challenger must run robust_check against review-failing Band-1 overfitter"
+    );
+
+    // On the top tier (no graduation possible), the slower Band-2 challenger stays skipped.
     let max_tier = (config.task.tier_count() - 1) as u8;
     let (top_check, top_visits) = job
         .robust_check(
@@ -918,8 +1038,8 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
             2,
             Some(max_tier),
             &challenger,
-            slower_challenger,
-            Some(benchmark),
+            band2_slower,
+            Some(band2_faster),
         )
         .unwrap();
     assert!(top_check.is_none() && top_visits == 0);
@@ -2694,24 +2814,38 @@ fn curriculum_thresholds_fitness_order_promotes_graduating_review_retention_in_s
     phase.update(Some(grad_four), order);
     assert_eq!(phase.phase(), Phase::Recovery);
 
-    // Non-tank runs keep plain Fitness::cmp ordering under `islands_pinned_nes_v5`,
-    // while ClockTank uses graduation-aligned review ranking on T1+ only.
-    for other_task in [
+    // All auto-curriculum tasks with review slots use graduation-aligned review
+    // ranking on T1+, while T0, non-curriculum runs (`None`), and single-case
+    // runs (zero review slots) retain plain Fitness::cmp ordering.
+    for task in [
+        CreatureTask::ClockTank,
+        CreatureTask::NesSmbGym,
         CreatureTask::ClockDuck,
         CreatureTask::SpacewarsShip,
         CreatureTask::NesSmb2,
         CreatureTask::Spaceling,
     ] {
         assert_eq!(
-            fitness_order(other_task, Some(1), 6),
+            fitness_order(task, None, 6),
             FitnessOrder::plain(),
-            "{other_task:?} must retain plain FitnessOrder"
+            "{task:?} non-curriculum must retain plain FitnessOrder"
+        );
+        assert_eq!(
+            fitness_order(task, Some(0), 6),
+            FitnessOrder::plain(),
+            "{task:?} T0 (no review slots) must retain plain FitnessOrder"
+        );
+        assert_eq!(
+            fitness_order(task, Some(1), 1),
+            FitnessOrder::plain(),
+            "{task:?} 1-case run (no review slots) must retain plain FitnessOrder"
+        );
+        assert_eq!(
+            fitness_order(task, Some(1), 6),
+            CurriculumThresholds::new(task, 1, 6).fitness_order(),
+            "{task:?} T1 with review slots must use graduation-aligned FitnessOrder"
         );
     }
-    assert_eq!(
-        fitness_order(CreatureTask::ClockTank, Some(0), 6),
-        FitnessOrder::plain()
-    );
     assert_eq!(fitness_order(CreatureTask::ClockTank, Some(1), 6), order);
 
     // Mixed-band 3-sample robust median: under plain ordering, A(3/5+1/1) < B(4/5+1/1) < C(5/5+0/1)
@@ -2800,4 +2934,95 @@ fn curriculum_thresholds_fitness_order_promotes_graduating_review_retention_in_s
         "24-way tournament across T1->T2 must pick T1 winner (slot 1), got {:?}",
         non_nes.iter().map(|c| c.parent_slot).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn smb_gym_t1_ranking_promotes_opposite_door_clear_and_review_recovery() {
+    let order = fitness_order(CreatureTask::NesSmbGym, Some(1), 6);
+    assert_eq!(order, FitnessOrder::curriculum(4, 1));
+
+    let make = |exits, crossings, gaps, gap_reached, progress, ticks| Score {
+        exits,
+        crossings,
+        gaps,
+        gap_reached,
+        progress,
+        ticks,
+    };
+
+    // Without synthetic 25% `gaps` on bidirectional geodesic rooms, a challenger
+    // that clears 5/5 on the better door (with 707 milli on the worse door)
+    // strictly beats a stuck 4/5+4/5 incumbent (even with 753 milli on the worse
+    // door and 2 crossings on the better door).
+    let stuck_incumbent = duck_recipe::merged_with_review(
+        [[make(4, 0, 0, 1, 753, 8294), make(4, 2, 0, 1, 560, 9312)]],
+        [[make(1, 0, 0, 0, 0, 2230), make(1, 0, 0, 0, 0, 2230)]],
+    );
+    let better_door_clear = duck_recipe::merged_with_review(
+        [[make(4, 0, 0, 1, 707, 8274), make(5, 0, 0, 0, 0, 10500)]],
+        [[make(1, 0, 0, 0, 0, 2230), make(1, 0, 0, 0, 0, 2230)]],
+    );
+    assert!(
+        order.gt(&better_door_clear, &stuck_incumbent),
+        "clearing 5/5 on the opposite door must outrank higher fractional geodesic milli on the weaker door"
+    );
+
+    // Under graduation-aligned T1 ordering, a review-retaining 4/5 + 1/1 brain
+    // strictly beats a review-failing 4/5 + 0/1 (or 5/5 + 0/1) overfitter.
+    let review_failing = duck_recipe::merged_with_review(
+        [[make(4, 0, 0, 1, 753, 8294), make(5, 0, 0, 0, 0, 10500)]],
+        [[make(0, 0, 0, 1, 275, 85), make(1, 0, 0, 0, 0, 2233)]],
+    );
+    assert!(
+        order.gt(&stuck_incumbent, &review_failing),
+        "T1 Band-2 (4/5 + 1/1) must strictly beat T1 Band-1 (5/5 + 0/1)"
+    );
+
+    // Preserves gen-1 anti-wall-hugger ordering: moving off spawn on both doors
+    // (`gap_reached = 1`) still beats exiting one door while stalling on the other.
+    let both_moving =
+        duck_recipe::merged([[make(0, 0, 0, 1, 150, 300), make(0, 0, 0, 1, 150, 300)]]);
+    let one_sided = duck_recipe::merged([[make(0, 0, 0, 0, 20, 300), make(1, 0, 0, 0, 0, 2200)]]);
+    assert!(order.gt(&both_moving, &one_sided));
+}
+
+#[test]
+fn stale_v5_selection_contract_checkpoint_is_rejected_on_resume() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 1,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let _g1 = job.run_generation().unwrap();
+    drop(job);
+
+    // Simulate a pre-v6 checkpoint written under `islands_pinned_nes_v5` (old plain
+    // ranking on non-tank tasks) and confirm both the runtime stamp rolled and
+    // resume rejects it cleanly.
+    let manifest_path = dir.join("checkpoint.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["contract"]["selection"], "islands_pinned_nes_v6");
+    assert_ne!(
+        manifest["runtime"], "c3_train_v2/v1/clock-duck/996384fd91d5764f",
+        "v6 selection contract must produce a distinct compatibility stamp"
+    );
+    manifest["contract"]["selection"] = serde_json::Value::String("islands_pinned_nes_v5".into());
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let err = match Trainer::resume(dir) {
+        Ok(_) => panic!("stale islands_pinned_nes_v5 checkpoint must be rejected"),
+        Err(err) => err,
+    };
+    assert_eq!(err, "Invalid trainer checkpoint");
 }

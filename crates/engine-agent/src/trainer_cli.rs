@@ -3614,6 +3614,30 @@ mod tests {
         );
         assert!(smb.resetting_residual_terms.contains(&"Distance"));
         assert!(smb.note.contains("reset to 0"));
+        assert!(smb.note.contains("75% graduation bar"));
+        assert!(ship_t0.note.contains("75% graduation bar"));
+
+        let gym_bidir = creature_task::scoring_contract(
+            CreatureTask::NesSmbGym,
+            true,
+            &[CoursePattern::NesSmbGym(
+                engine_common::NesSmbGymCoursePattern::GymRooms,
+            )],
+        );
+        assert_eq!(gym_bidir.inactive_terms, vec!["Segments"]);
+        assert_eq!(gym_bidir.resetting_residual_terms, vec!["Distance"]);
+        assert!(gym_bidir.note.contains("persistent off-spawn liveness"));
+        assert!(gym_bidir.note.contains("75% graduation bar"));
+
+        let gym_combos = creature_task::scoring_contract(
+            CreatureTask::NesSmbGym,
+            true,
+            &[CoursePattern::NesSmbGym(
+                engine_common::NesSmbGymCoursePattern::GymCombos,
+            )],
+        );
+        assert!(gym_combos.inactive_terms.is_empty());
+        assert!(gym_combos.note.contains("bidirectional 1-screen rooms"));
     }
 
     #[test]
