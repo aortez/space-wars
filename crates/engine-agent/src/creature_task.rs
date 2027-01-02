@@ -46,7 +46,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v2";
-pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v5";
+pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v6";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
@@ -2154,9 +2154,28 @@ fn balance_ship_batch(entries: &mut [(u64, CoursePattern)], phase: u64) {
 
 /// Rotate the opening variant, including singleton reviews, independently
 /// within each tank tier. Never change the two seed-domain bits.
+///
+/// For `TankRange` (T1), rotate across all four `(range, fire_delay)` cells of
+/// the 2×2 (`bit 10` = short/long range, `bit 11` = immediate/delayed fire) so
+/// every 5-pair T1 generation covers all four combinations plus a rotating 5th
+/// pair, every 8-pair T1 exam covers 2/2/2/2, and singleton T2+ range reviews
+/// cycle through all four combinations.
 fn balance_tank_seed(seed: u64, pattern: ClockTankCoursePattern, slot: usize, phase: u64) -> u64 {
     let bit = TankCase::variant_bit(pattern);
-    if (phase ^ slot as u64) & 1 == 0 {
+    if pattern == ClockTankCoursePattern::TankRange {
+        let delay_bit = TankCase::RANGE_CEASEFIRE_BIT;
+        let cell = phase.wrapping_add(slot as u64) & 3;
+        let seed = if (cell & 1) == 0 {
+            seed & !bit
+        } else {
+            seed | bit
+        };
+        if ((cell >> 1) & 1) == 0 {
+            seed & !delay_bit
+        } else {
+            seed | delay_bit
+        }
+    } else if (phase ^ slot as u64) & 1 == 0 {
         seed & !bit
     } else {
         seed | bit

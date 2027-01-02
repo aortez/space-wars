@@ -118,7 +118,7 @@ directions. Both tanks settle before the 25-second clock starts.
 | Tier | Pattern | Exercises | Success |
 | --- | --- | --- | --- |
 | T0 | `tank-patrol` | Drive to a waypoint ahead and return to the start. | Hold fire throughout and stop at both destinations within 25 seconds. |
-| T1 | `tank-range` | Level firing bays split by a steep central destructible dirt wall (`6–8 m` high at `36–56 m` range, or `7–10 m` high at `56–80 m` range with a `0.75–2 s` ceasefire). | Survive, obey the Variant 1 ceasefire, and earn a credited kill on the stationary target (the wall blocks flat `5°` direct fire and punishes charging into the wall with self-damage). |
+| T1 | `tank-range` | Level firing bays split by a steep central destructible dirt wall, crossing two independent factors in a 2×2: short (`36–56 m`, `6–8 m` wall) vs. long (`56–80 m`, `7–10 m` wall) range × immediate fire vs. a `0.75–2 s` opening ceasefire. Every T1 generation covers all four cells plus one rotating fifth pair; graduation exams draw 2 pairs per cell. | Survive, obey delayed-fire ceasefires when active, and earn a credited kill on the stationary target (the wall blocks flat `5°` direct fire and punishes charging into the wall with self-damage). |
 | T2 | `tank-hills` | Open hills with the left or the right end higher. | Kill the stationary target, including from below. Fire is authorized immediately. |
 | T3 | `tank-cover` | Standing Clock digits or a standard standalone Scorched pine field. Clock can issue a staging order. | Observe a 1.5–4 s ceasefire, then kill the stationary target. |
 | T4 | `tank-digits` | Destructible digits and a Sweep or Reactive CPU with dodging off. | Win under return fire. |
@@ -299,10 +299,11 @@ memory. This check cannot isolate a single cause. The game and the default bench
 
 ### Six-tier artillery training
 
-The `clock_tank_duel_v5` recipe keeps `tank_polar_v5` and `tank_controls_v1`
-unchanged while adding the walled `tank-range` terrain (central dirt berm plus
-Variant 1 ceasefire) to training and `tank-bench --range` benchmarks, alongside
-graduation-aligned review ranking on curriculum tiers with review slots. Start
-with a fresh tank training run (earlier tank checkpoints roll forward under the
-new recipe), while existing `tank_polar_v5` library brains remain compatible
+The `clock_tank_duel_v6` recipe keeps `tank_polar_v5`, `tank_controls_v1`,
+and `islands_pinned_nes_v6` unchanged while decoupling T1 `tank-range` into an
+independent 2×2 of range (`36–56 m` vs. `56–80 m`) × fire authorization
+(immediate vs. `0.75–2.0 s` ceasefire) across every training generation,
+validation sample, and graduation exam. Start with a fresh tank training run
+(earlier tank checkpoints roll forward under the new recipe without affecting
+non-tank runs), while existing `tank_polar_v5` library brains remain compatible
 with live Clock, standalone Scorched, and `tank-bench`.

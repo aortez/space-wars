@@ -690,8 +690,9 @@ mod tests {
     fn range_pairs_stationary_targets_with_both_kinds_of_cover() {
         let mut args = opts(&["--range", "--without-impact"]);
         args.seeds.push(42 + 1024);
+        args.seeds.push(42 + 2048);
         let report = play(&args, &pilot(), None).unwrap();
-        assert_eq!(report.battles.len(), 12);
+        assert_eq!(report.battles.len(), 18);
         assert!(report.sensors.without_impact);
         assert!(table(&report).contains("Cover (pines)"));
         assert!(table(&report).contains("Cover (digits)"));
@@ -699,7 +700,7 @@ mod tests {
         assert!(report.battles.iter().all(|b| {
             b.unauthorized_shots == 0
                 || b.opponent.starts_with("Cover")
-                || (b.opponent == "Range" && b.seed & (1 << 10) != 0)
+                || (b.opponent == "Range" && b.seed & TankCase::RANGE_CEASEFIRE_BIT != 0)
         }));
         for pair in report.battles.chunks_exact(2) {
             assert_eq!(
@@ -711,6 +712,16 @@ mod tests {
                     .all(|b| b.shots == b.gunnery.rounds.len() as u64)
             );
         }
+        // Verify the 40 default `--range` seeds cover all 4 (range x ceasefire)
+        // cells evenly (10 seeds per cell).
+        let mut default_cells = [0usize; 4];
+        for i in 0..40u64 {
+            let case = TankCase::seeded(42 + 101 * i, ClockTankCoursePattern::TankRange, false);
+            let idx =
+                usize::from(case.second_variant()) | (usize::from(case.range_delayed_fire()) << 1);
+            default_cells[idx] += 1;
+        }
+        assert_eq!(default_cells, [10, 10, 10, 10]);
     }
 
     #[test]
