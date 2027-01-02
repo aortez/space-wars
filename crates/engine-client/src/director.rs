@@ -206,6 +206,7 @@ const MAX_COMPLETED_LEASES: usize = 32;
 #[derive(Debug, Default, Clone)]
 pub(crate) struct LeaseTable {
     next_lease_id: u64,
+    last_tick: u64,
     leases: BTreeMap<String, ActiveLease>,
     completed: VecDeque<SceneCompletedLease>,
 }
@@ -221,8 +222,35 @@ impl LeaseTable {
         self.next_lease_id = self.next_lease_id.wrapping_add(1).max(1);
         let lease = ActiveLease::new(self.next_lease_id, goal, self_pos);
         let status = lease.to_status();
-        self.leases.insert(actor, lease);
+        if let Some(replaced) = self.leases.insert(actor.clone(), lease) {
+            self.record_removal_outcome(actor, &replaced, "replaced");
+        }
         status
+    }
+
+    fn record_removal_outcome(&mut self, actor: String, lease: &ActiveLease, default_status: &str) {
+        if self
+            .completed
+            .iter()
+            .any(|prev| prev.lease_id == lease.lease_id)
+        {
+            return;
+        }
+        let status = match lease.status {
+            LeaseEvalStatus::Arrived => LeaseEvalStatus::Arrived.as_str(),
+            LeaseEvalStatus::Blocked => LeaseEvalStatus::Blocked.as_str(),
+            LeaseEvalStatus::HumanOverride => LeaseEvalStatus::HumanOverride.as_str(),
+            LeaseEvalStatus::TargetLost => LeaseEvalStatus::TargetLost.as_str(),
+            LeaseEvalStatus::Active => default_status,
+        };
+        self.upsert_completed_lease(SceneCompletedLease {
+            lease_id: lease.lease_id,
+            actor,
+            directive: lease.goal.directive.as_str().into(),
+            target: lease.goal.target.format_compact(),
+            status: status.into(),
+            completed_tick: self.last_tick,
+        });
     }
 
     /// Snapshots any newly arrived terminal leases (`exit`, `exit_ship`,
@@ -234,6 +262,7 @@ impl LeaseTable {
     /// are NOT frozen here; scenarios call [`Self::record_completed_lease`]
     /// only when a definitive terminal failure occurs.
     pub(crate) fn sync_completed_leases(&mut self, current_tick: u64) {
+        self.last_tick = current_tick;
         let arrived: Vec<(String, u64, String, String)> = self
             .leases
             .iter()
@@ -275,6 +304,7 @@ impl LeaseTable {
         status: LeaseEvalStatus,
         current_tick: u64,
     ) {
+        self.last_tick = current_tick;
         let Some(lease) = self.leases.get_mut(actor) else {
             return;
         };
@@ -325,6 +355,7 @@ impl LeaseTable {
             Some(id) => {
                 let mut removed = Vec::new();
                 if let Some(lease) = self.leases.remove(id) {
+                    self.record_removal_outcome(id.to_owned(), &lease, "cleared");
                     removed.push(ExpiredLease {
                         actor: id.to_owned(),
                         human_overridden: lease.human_overridden,
@@ -340,6 +371,7 @@ impl LeaseTable {
                     .collect();
                 for key in keys {
                     if let Some(lease) = self.leases.remove(&key) {
+                        self.record_removal_outcome(key.clone(), &lease, "cleared");
                         removed.push(ExpiredLease {
                             actor: key,
                             human_overridden: lease.human_overridden,
@@ -349,15 +381,16 @@ impl LeaseTable {
                 removed
             }
             None => {
-                let removed: Vec<ExpiredLease> = self
-                    .leases
-                    .iter()
-                    .map(|(actor, lease)| ExpiredLease {
-                        actor: actor.clone(),
+                let all: Vec<(String, ActiveLease)> =
+                    std::mem::take(&mut self.leases).into_iter().collect();
+                let mut removed = Vec::with_capacity(all.len());
+                for (actor, lease) in all {
+                    self.record_removal_outcome(actor.clone(), &lease, "cleared");
+                    removed.push(ExpiredLease {
+                        actor,
                         human_overridden: lease.human_overridden,
-                    })
-                    .collect();
-                self.leases.clear();
+                    });
+                }
                 removed
             }
         }
@@ -423,9 +456,11 @@ impl LeaseTable {
     }
 
     /// Advances all leases by one 60 Hz simulation tick and removes expired
-    /// entries, returning metadata for the leases that expired.
+    /// entries, returning metadata for the leases that expired and recording
+    /// authoritative removal outcomes in `completed_leases`.
     pub(crate) fn tick_all(&mut self) -> Vec<ExpiredLease> {
         let mut expired = Vec::new();
+        let mut removed_leases = Vec::new();
         self.leases.retain(|actor, lease| {
             lease.remaining_ticks = lease.remaining_ticks.saturating_sub(1);
             if lease.remaining_ticks == 0 {
@@ -433,11 +468,15 @@ impl LeaseTable {
                     actor: actor.clone(),
                     human_overridden: lease.human_overridden,
                 });
+                removed_leases.push((actor.clone(), lease.clone()));
                 false
             } else {
                 true
             }
         });
+        for (actor, lease) in removed_leases {
+            self.record_removal_outcome(actor, &lease, "expired");
+        }
         expired
     }
 }
@@ -2303,5 +2342,75 @@ mod tests {
         let updated = table.completed_leases();
         assert_eq!(updated[0].status, "arrived");
         assert_eq!(updated[0].completed_tick, 260);
+
+        // Clearing an already-arrived lease does not downgrade it to "cleared".
+        let _ = table.clear(Some("clock.crow:0"));
+        assert_eq!(table.completed_leases()[0].status, "arrived");
+        assert_eq!(table.completed_leases()[0].completed_tick, 260);
+    }
+
+    #[test]
+    fn lease_table_records_authoritative_cleared_replaced_and_expired_without_touching_obscured_flock()
+     {
+        let mut table = LeaseTable::default();
+        table.sync_completed_leases(10);
+
+        let flock = table.set(
+            "clock.crow",
+            DirectorGoal::new(
+                DirectorDirective::GoTo,
+                spacewars_control::DirectorTarget::Digit { slot: 1 },
+                5_000,
+            ),
+            None,
+        );
+        let indiv = table.set(
+            "clock.crow:0",
+            DirectorGoal::new(
+                DirectorDirective::GoTo,
+                spacewars_control::DirectorTarget::Digit { slot: 2 },
+                5_000,
+            ),
+            None,
+        );
+        // Obscuring flock lease with an individual crow lease does NOT complete flock lease!
+        assert!(table.completed_leases().is_empty());
+
+        // Clearing the individual lease records ONLY the individual lease as "cleared";
+        // flock lease remains active and uncompleted.
+        table.sync_completed_leases(25);
+        let _ = table.clear(Some("clock.crow:0"));
+        let completed = table.completed_leases();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].lease_id, indiv.lease_id);
+        assert_eq!(completed[0].actor, "clock.crow:0");
+        assert_eq!(completed[0].status, "cleared");
+        assert_eq!(completed[0].completed_tick, 25);
+        assert!(table.get("clock.crow").is_some());
+
+        // Replacing the flock lease records the old flock lease as "replaced".
+        table.sync_completed_leases(40);
+        let flock2 = table.set(
+            "clock.crow",
+            DirectorGoal::new(
+                DirectorDirective::GoTo,
+                spacewars_control::DirectorTarget::Digit { slot: 3 },
+                16, // 1 tick at 60 Hz
+            ),
+            None,
+        );
+        assert_eq!(table.completed_leases().len(), 2);
+        assert_eq!(table.completed_leases()[1].lease_id, flock.lease_id);
+        assert_eq!(table.completed_leases()[1].status, "replaced");
+
+        // Expiring the replacement lease records it as "expired".
+        table.sync_completed_leases(41);
+        let expired = table.tick_all();
+        assert_eq!(expired.len(), 1);
+        let completed = table.completed_leases();
+        assert_eq!(completed.len(), 3);
+        assert_eq!(completed[2].lease_id, flock2.lease_id);
+        assert_eq!(completed[2].status, "expired");
+        assert_eq!(completed[2].completed_tick, 41);
     }
 }

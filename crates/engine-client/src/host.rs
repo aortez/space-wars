@@ -3722,6 +3722,7 @@ pub(crate) struct HostedScenario {
     live_camera: std::cell::RefCell<crate::film::camera::LiveStageCamera>,
     stage_audio: std::cell::RefCell<crate::stage_audio::StageAudioEngine>,
     last_viewport: std::cell::Cell<Viewport>,
+    fallback_sim_ticks: u64,
 }
 
 impl HostedScenario {
@@ -3765,6 +3766,7 @@ impl HostedScenario {
                 settings.audio,
             )),
             last_viewport: std::cell::Cell::new(viewport),
+            fallback_sim_ticks: 0,
         })
     }
 
@@ -3783,6 +3785,7 @@ impl HostedScenario {
                 settings.audio,
             )),
             last_viewport: std::cell::Cell::new(viewport),
+            fallback_sim_ticks: 0,
         }
     }
 
@@ -4298,6 +4301,27 @@ impl HostedScenario {
             initial_scene.actors.iter().map(|a| a.id.clone()).collect();
         let mut spawned_actors: BTreeSet<String> = BTreeSet::new();
         let mut staged_events: Vec<engine_common::ClockEventKind> = Vec::new();
+        // N3: Track live/projected Clock crow flock state so indexed
+        // `clock.crow:<member>` brain swaps fail in Pass 1 BEFORE committing any
+        // preceding `trigger crow` beat.
+        let mut active_crow_members: Option<BTreeSet<usize>> = None;
+        let mut crow_visit_neural = false;
+        let mut crow_human_controlled = false;
+        for actor in &initial_scene.actors {
+            if let Some(rest) = actor.id.strip_prefix("clock.crow:")
+                && let Ok(member) = rest.parse::<usize>()
+            {
+                active_crow_members
+                    .get_or_insert_with(BTreeSet::new)
+                    .insert(member);
+                if actor.controller == spacewars_control::SceneActorController::C3 {
+                    crow_visit_neural = true;
+                }
+                if actor.controller == spacewars_control::SceneActorController::Human {
+                    crow_human_controlled = true;
+                }
+            }
+        }
         let clamp_to_base_bounds = initial_clock.is_some();
         let worker_tick = self
             .inner
@@ -4342,11 +4366,18 @@ impl HostedScenario {
                         engine_common::ClockEventKind::Crow => {
                             let count = usize::from(crow_count.unwrap_or(1))
                                 .clamp(1, engine_common::CLOCK_MAX_CROWS);
+                            let mut members = BTreeSet::new();
                             for member in 0..count {
                                 let id = format!("clock.crow:{member}");
                                 present_actors.insert(id.clone());
                                 spawned_actors.insert(id);
+                                members.insert(member);
                             }
+                            active_crow_members = Some(members);
+                            // Newly triggered crow visits start scripted until the next
+                            // simulation tick claims them for neural flock controls.
+                            crow_visit_neural = false;
+                            crow_human_controlled = false;
                         }
                         engine_common::ClockEventKind::Spider => {
                             present_actors.insert("clock.spider".into());
@@ -4377,6 +4408,38 @@ impl HostedScenario {
                             code: err.code(),
                             message: format!("cue beat #{idx} ({kind}): {}", err.into_message()),
                         })?;
+                    if initial_clock.is_some()
+                        && let Some(rest) = actor.trim().strip_prefix("clock.crow:")
+                        && let Ok(member) = rest.parse::<usize>()
+                        && let Some(members) = &active_crow_members
+                        && !crow_human_controlled
+                    {
+                        if !members.contains(&member) {
+                            return Err(SceneBrainFailure {
+                                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                                message: format!(
+                                    "cue beat #{idx} ({kind}): clock.crow:{member} is not currently active in this visit"
+                                ),
+                            });
+                        }
+                        let wants_scripted = crate::creature_brain_host::is_scripted_spec(brain);
+                        if crow_visit_neural && wants_scripted {
+                            return Err(SceneBrainFailure {
+                                code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                                message: format!(
+                                    "cue beat #{idx} ({kind}): cannot switch an individual crow to scripted mid-visit while the neural flock is active; use clock.crow scripted to schedule scripted mode for the next visit"
+                                ),
+                            });
+                        }
+                        if !crow_visit_neural && !wants_scripted {
+                            return Err(SceneBrainFailure {
+                                code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                                message: format!(
+                                    "cue beat #{idx} ({kind}): cannot switch an individual crow to C3 mid-visit while the flock is in scripted mode without respawning the flock; configure before the visit or target clock.crow"
+                                ),
+                            });
+                        }
+                    }
                 }
                 spacewars_control::StageBeat::Direct {
                     actor,
@@ -4569,7 +4632,7 @@ impl HostedScenario {
             && !self
                 .stage_audio
                 .borrow()
-                .can_enqueue_speech(cue_queued_speech, false)
+                .can_enqueue_speech(cue_queued_speech, request.interrupt_speech)
         {
             return Err(SceneBrainFailure {
                 code: spacewars_control::ControlFailureCode::ActionUnavailable,
@@ -4815,8 +4878,11 @@ impl HostedScenario {
                 scratch_camera.set_last_worker_tick(committed_tick);
                 *self.live_camera.borrow_mut() = scratch_camera;
             }
-            if !deferred_audio.is_empty() {
+            if request.interrupt_speech || !deferred_audio.is_empty() {
                 let mut audio = self.stage_audio.borrow_mut();
+                if request.interrupt_speech {
+                    audio.interrupt_speech();
+                }
                 let mut sfx_batch = Vec::new();
                 for op in deferred_audio {
                     match op {
@@ -5093,8 +5159,11 @@ impl HostedScenario {
             return Err(err);
         }
 
-        if !deferred_audio.is_empty() {
+        if request.interrupt_speech || !deferred_audio.is_empty() {
             let mut audio = self.stage_audio.borrow_mut();
+            if request.interrupt_speech {
+                audio.interrupt_speech();
+            }
             let mut sfx_batch = Vec::new();
             for op in deferred_audio {
                 match op {
@@ -5162,7 +5231,10 @@ impl HostedScenario {
                 schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
                 scenario: self.registration().id.into(),
                 scenario_revision: revision,
-                tick: 0,
+                tick: self
+                    .inner
+                    .simulation_worker_updates()
+                    .unwrap_or(self.fallback_sim_ticks),
                 paused,
                 game_over: self.is_game_over(),
                 camera: None,
@@ -5372,6 +5444,7 @@ impl HostedScenario {
     pub(crate) fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
         let result = self.inner.step(actions, dt);
         if !dt.is_zero() && !self.inner.has_simulation_worker() {
+            self.fallback_sim_ticks = self.fallback_sim_ticks.saturating_add(1);
             let mut speech = self.speech.borrow_mut();
             if speech.table.tick_all() {
                 speech.revision = speech.revision.wrapping_add(1);
@@ -6321,6 +6394,7 @@ mod tests {
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
             stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::default()),
             last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
+            fallback_sim_ticks: 0,
         };
 
         let failed = replace_scenario(&mut current, || {
@@ -6357,6 +6431,7 @@ mod tests {
                     crate::stage_audio::StageAudioEngine::default(),
                 ),
                 last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
+                fallback_sim_ticks: 0,
             })
         })
         .unwrap();
@@ -8116,6 +8191,7 @@ mod tests {
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
             stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::default()),
             last_viewport: std::cell::Cell::new(Viewport::new(800.0, 480.0)),
+            fallback_sim_ticks: 0,
         };
 
         // N10: Nonempty speech for an absent actor is rejected; empty clear stays idempotent.
@@ -8425,6 +8501,7 @@ mod tests {
             beats: Vec::new(),
             camera_ttl_ms: None,
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -8461,6 +8538,7 @@ mod tests {
             ],
             camera_ttl_ms: Some(8_000),
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -8497,6 +8575,7 @@ mod tests {
             ],
             camera_ttl_ms: None,
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -8639,6 +8718,7 @@ mod tests {
             ],
             camera_ttl_ms: None,
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -8783,6 +8863,11 @@ mod tests {
             .worker()
             .advance(35);
         assert_eq!(pizza.inner.simulation_worker_updates(), Some(35));
+        assert_eq!(
+            pizza.scene_state_snapshot(1, false).tick,
+            35,
+            "N2: worker-backed Pizza fallback scene snapshot must report simulation_worker_updates"
+        );
         pizza.sync_live_camera(0, vp, false);
         let pizza_returning = pizza
             .scene_state_snapshot(1, false)
@@ -8955,6 +9040,7 @@ mod tests {
             ],
             camera_ttl_ms: None,
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -9003,6 +9089,7 @@ mod tests {
             ],
             camera_ttl_ms: None,
             speech_pad_ms: None,
+            interrupt_speech: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -9059,6 +9146,210 @@ mod tests {
         let say_res = clock.apply_say(&interrupt_say, 1, false).unwrap();
         assert!(say_res.voiced);
         assert_eq!(say_res.state.audio.unwrap().queued_speech, 1);
+
+        // 5b. Reactive `scene cue` with `interrupt_speech: true` atomically flushes
+        // prior queued speech ONLY when preflight succeeds.
+        let mut bad_interrupt_cue = SceneCueRequest::from_beat(StageBeat::Say {
+            actor: "clock.missing".into(),
+            text: "Never".into(),
+            ttl_ms: 1_000,
+            style: SpeechBubbleStyle::Speech,
+            voice: Some("espeak:en-us".into()),
+            rate_wpm: None,
+            wait: false,
+            hold_seconds: None,
+        });
+        bad_interrupt_cue.interrupt_speech = true;
+        assert!(
+            clock
+                .apply_cue(&bad_interrupt_cue, 1, false, vp, None)
+                .is_err()
+        );
+        assert_eq!(
+            clock
+                .scene_state_snapshot(1, false)
+                .audio
+                .unwrap()
+                .queued_speech,
+            1,
+            "failed cue with interrupt_speech=true must not flush running speech"
+        );
+        let mut reactive_cue = SceneCueRequest::from_beats(vec![
+            StageBeat::Sfx {
+                sound: StageSfxKind::Rimshot,
+                volume: 0.9,
+                pitch: 1.0,
+                wait: false,
+            },
+            StageBeat::Caption {
+                text: "Breaking in live!".into(),
+                voice: Some("espeak:en-us".into()),
+                rate_wpm: None,
+                wait: false,
+                hold_seconds: None,
+            },
+        ]);
+        reactive_cue.interrupt_speech = true;
+        let reactive_res = clock.apply_cue(&reactive_cue, 1, false, vp, None).unwrap();
+        assert_eq!(reactive_res.state.audio.unwrap().queued_speech, 1);
+
+        // 5c. N3: An interrupting cue with [trigger crow(2), caption, brain clock.crow:0 <c3-brain>]
+        // on an idle scripted Clock must fail in Pass 1 BEFORE spawning crows or flushing speech.
+        let crow_brain_dir = tempfile::tempdir().unwrap();
+        let crow_brain_entry = engine_agent::creature_brains::CreatureBrainEntry::new(
+            "test-crow-c3",
+            engine_agent::creature_brains::CreatureBrainOrigin {
+                name: "test-crow-c3".into(),
+                task: engine_common::CreatureTask::ClockCrow,
+                source_run_id: None,
+                generation: Some(1),
+                recipe: None,
+                notes: None,
+            },
+            spacewars_ai::c3::C3Genome::random_for_binding(
+                41,
+                0,
+                engine_common::brain_controls::BrainBinding::crow(),
+            ),
+        )
+        .unwrap();
+        let crow_brain_path = engine_agent::creature_brains::save_compressed(
+            crow_brain_dir.path(),
+            &crow_brain_entry,
+            false,
+        )
+        .unwrap();
+        let mut clock_fresh =
+            HostedScenario::new("clock", 9, &settings, vp, ScenarioStartMode::Normal).unwrap();
+        *clock_fresh.stage_audio.borrow_mut() =
+            crate::stage_audio::StageAudioEngine::with_test_narrator(StubNarrator);
+        let mut prior_cap = SceneCaptionRequest::spoken("Existing narration");
+        prior_cap.duration_ms = Some(3_000);
+        clock_fresh
+            .apply_caption(&prior_cap, 1, false, None)
+            .unwrap();
+        let mut atomic_fail_cue = SceneCueRequest::from_beats(vec![
+            StageBeat::Trigger {
+                event: engine_common::ClockEventKind::Crow,
+                crow_count: Some(2),
+                flat_stage: None,
+                entry_side: None,
+            },
+            StageBeat::Caption {
+                text: "Should never play".into(),
+                voice: Some("espeak:en-us".into()),
+                rate_wpm: None,
+                wait: false,
+                hold_seconds: None,
+            },
+            StageBeat::Brain {
+                actor: "clock.crow:0".into(),
+                brain: crow_brain_path.display().to_string(),
+            },
+        ]);
+        atomic_fail_cue.interrupt_speech = true;
+        let atomic_err = clock_fresh
+            .apply_cue(&atomic_fail_cue, 1, false, vp, None)
+            .unwrap_err();
+        assert_eq!(atomic_err.code, ControlFailureCode::ActionUnavailable);
+        let after_fail = clock_fresh.scene_state_snapshot(1, false);
+        assert!(
+            !after_fail
+                .actors
+                .iter()
+                .any(|a| a.id.starts_with("clock.crow:")),
+            "N3: failed cue must not leave spawned crows behind"
+        );
+        assert_eq!(
+            after_fail.audio.unwrap().queued_speech,
+            1,
+            "N3: failed cue must preserve prior active/queued narration"
+        );
+
+        // 5d. B2 live Clock host check: individual lease obscuring flock lease does NOT
+        // mark flock lease terminal; clearing individual lease completes only individual lease.
+        let trigger_one = SceneCueRequest::from_beat(StageBeat::Trigger {
+            event: engine_common::ClockEventKind::Crow,
+            crow_count: Some(1),
+            flat_stage: None,
+            entry_side: None,
+        });
+        clock_fresh
+            .apply_cue(&trigger_one, 1, false, vp, None)
+            .unwrap();
+        let flock_direct = spacewars_control::SceneDirectRequest::new(
+            "clock.crow",
+            spacewars_control::DirectorGoal::new(
+                spacewars_control::DirectorDirective::GoTo,
+                spacewars_control::DirectorTarget::Digit { slot: 1 },
+                5_000,
+            ),
+        );
+        let flock_res = clock_fresh
+            .apply_direct(&flock_direct, 1, false, None)
+            .unwrap();
+        let flock_id = flock_res.lease.lease_id;
+        let indiv_direct = spacewars_control::SceneDirectRequest::new(
+            "clock.crow:0",
+            spacewars_control::DirectorGoal::new(
+                spacewars_control::DirectorDirective::GoTo,
+                spacewars_control::DirectorTarget::Digit { slot: 2 },
+                5_000,
+            ),
+        );
+        let indiv_res = clock_fresh
+            .apply_direct(&indiv_direct, 1, false, None)
+            .unwrap();
+        let indiv_id = indiv_res.lease.lease_id;
+        let snap_obscured = clock_fresh.scene_state_snapshot(1, false);
+        let flock_term_pred = spacewars_control::SceneStatePredicate {
+            lease_id: Some(flock_id),
+            lease_terminal: true,
+            ..spacewars_control::SceneStatePredicate::default()
+        };
+        assert!(
+            !flock_term_pred.matches(&snap_obscured),
+            "B2: obscured active flock lease must NOT match lease_terminal"
+        );
+        clock_fresh
+            .apply_clear(
+                &spacewars_control::SceneClearRequest::new(Some("clock.crow:0".into())),
+                1,
+                false,
+                None,
+            )
+            .unwrap();
+        let snap_after_indiv_clear = clock_fresh.scene_state_snapshot(1, false);
+        let indiv_term_pred = spacewars_control::SceneStatePredicate {
+            actor: Some("clock.crow:0".into()),
+            lease_id: Some(indiv_id),
+            lease_terminal: true,
+            ..spacewars_control::SceneStatePredicate::default()
+        };
+        assert!(indiv_term_pred.matches(&snap_after_indiv_clear));
+        assert!(
+            !flock_term_pred.matches(&snap_after_indiv_clear),
+            "B2: flock lease resumes active after clearing individual lease"
+        );
+
+        // 5e. N2: Fallback scene snapshot on worker-backed Pizza reports advancing worker ticks.
+        let mut pizza =
+            HostedScenario::new("pizza", 7, &settings, vp, ScenarioStartMode::Normal).unwrap();
+        let pizza_start = pizza.scene_state_snapshot(1, false).tick;
+        let pizza_deadline = Instant::now() + Duration::from_secs(5);
+        let mut pizza_after = pizza_start;
+        while Instant::now() < pizza_deadline {
+            pizza.step(&[], dt);
+            pizza_after = pizza.scene_state_snapshot(1, false).tick;
+            if pizza_after > pizza_start {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            pizza_after > pizza_start,
+            "N2: Pizza fallback scene snapshot must report advancing simulation ticks ({pizza_start} -> {pizza_after})"
+        );
 
         // 6. N7: Cue with > LIVE_CUE_MAX_SFX is rejected cleanly without leaking SFX.
         clock.reset_live_audio();

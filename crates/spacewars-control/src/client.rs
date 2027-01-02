@@ -30,7 +30,7 @@ impl ControlClient {
     }
 
     pub fn request(&self, request: &str) -> Result<String, ControlClientError> {
-        self.request_with_timeout(request, None)
+        self.request_until(request, None)
     }
 
     pub fn request_before(
@@ -38,11 +38,10 @@ impl ControlClient {
         request: &str,
         deadline: Instant,
     ) -> Result<String, ControlClientError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        if deadline.saturating_duration_since(Instant::now()).is_zero() {
             return Err(ControlClientError::DeadlineElapsed);
         }
-        self.request_with_timeout(request, Some(remaining))
+        self.request_until(request, Some(deadline))
     }
 
     pub fn ui_state(&self) -> Result<UiState, ControlClientError> {
@@ -189,30 +188,90 @@ impl ControlClient {
     }
 
     #[cfg(unix)]
-    fn request_with_timeout(
+    fn request_until(
         &self,
         request: &str,
-        timeout: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> Result<String, ControlClientError> {
-        use std::io::{Read, Write};
+        use std::io::{ErrorKind, Read, Write};
         use std::os::unix::net::UnixStream;
 
+        fn remaining_budget(
+            deadline: Option<Instant>,
+        ) -> Result<Option<Duration>, ControlClientError> {
+            let Some(limit) = deadline else {
+                return Ok(None);
+            };
+            let remaining = limit.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(ControlClientError::DeadlineElapsed);
+            }
+            Ok(Some(remaining))
+        }
+
+        let initial_timeout = remaining_budget(deadline)?;
         let mut stream = UnixStream::connect(&self.socket_path)?;
-        stream.set_read_timeout(timeout)?;
-        stream.set_write_timeout(timeout)?;
-        stream.write_all(request.as_bytes())?;
+        stream.set_write_timeout(initial_timeout)?;
+        stream.set_read_timeout(initial_timeout)?;
+
+        let mut written = 0usize;
+        let payload = request.as_bytes();
+        while written < payload.len() {
+            if let Some(rem) = remaining_budget(deadline)? {
+                stream.set_write_timeout(Some(rem))?;
+            }
+            match stream.write(&payload[written..]) {
+                Ok(0) => {
+                    return Err(ControlClientError::Io(io::Error::new(
+                        ErrorKind::WriteZero,
+                        "control socket closed while writing request",
+                    )));
+                }
+                Ok(n) => written += n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if deadline.is_some() && is_deadline_io_error(&error) => {
+                    return Err(ControlClientError::DeadlineElapsed);
+                }
+                Err(error) => return Err(ControlClientError::Io(error)),
+            }
+        }
         stream.shutdown(std::net::Shutdown::Write)?;
 
-        let mut response = String::new();
-        stream.read_to_string(&mut response)?;
+        let mut response_bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(rem) = remaining_budget(deadline)? {
+                stream.set_read_timeout(Some(rem))?;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    response_bytes.extend_from_slice(&chunk[..n]);
+                    if deadline.is_some_and(|limit| Instant::now() > limit) {
+                        return Err(ControlClientError::DeadlineElapsed);
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if deadline.is_some() && is_deadline_io_error(&error) => {
+                    return Err(ControlClientError::DeadlineElapsed);
+                }
+                Err(error) => return Err(ControlClientError::Io(error)),
+            }
+        }
+        if deadline.is_some_and(|limit| Instant::now() > limit) {
+            return Err(ControlClientError::DeadlineElapsed);
+        }
+
+        let response = String::from_utf8(response_bytes)
+            .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
         parse_response(&response)
     }
 
     #[cfg(not(unix))]
-    fn request_with_timeout(
+    fn request_until(
         &self,
         _request: &str,
-        _timeout: Option<Duration>,
+        _deadline: Option<Instant>,
     ) -> Result<String, ControlClientError> {
         Err(ControlClientError::UnsupportedPlatform)
     }

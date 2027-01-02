@@ -98,6 +98,7 @@ impl Session {
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
             stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::default()),
             last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
+            fallback_sim_ticks: 0,
         };
         session
     }

@@ -104,6 +104,7 @@ pub(crate) struct StageAudioStep {
 pub(crate) struct LiveCaptionSnapshot {
     text: String,
     remaining_ms: f64,
+    playback_owned: bool,
 }
 
 struct PlayingClip {
@@ -1031,13 +1032,21 @@ impl StageAudioEngine {
         had
     }
 
-    /// Stops active & queued speech, purges stale jobs from the TTS worker
-    /// queue, and cancels any in-flight subprocess while keeping overlapping
-    /// SFX intact (N1).
+    /// Stops active & queued speech, dismisses any playback-owned narrator
+    /// caption (even after its speech clip finished and is lingering), purges
+    /// stale jobs from the TTS worker queue, and cancels any in-flight
+    /// subprocess while keeping overlapping SFX and manual captions intact (N1, B4).
     pub(crate) fn interrupt_speech(&mut self) {
         let new_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(worker) = self.tts_worker.as_ref() {
             worker.purge_stale(new_gen);
+        }
+        if self
+            .caption
+            .as_ref()
+            .is_some_and(|caption| caption.playback_owned)
+        {
+            self.caption = None;
         }
         self.pending_speech.clear();
         self.active_speech = None;
@@ -1203,6 +1212,7 @@ impl StageAudioEngine {
         self.caption = Some(LiveCaptionSnapshot {
             text: trimmed.to_owned(),
             remaining_ms: f64::from(clamped_ms),
+            playback_owned: false,
         });
         Some(trimmed.to_owned())
     }
@@ -1492,6 +1502,7 @@ impl StageAudioEngine {
                 // N5: keep playback-owned caption alive through entire audio/hold.
                 if active.owns_caption
                     && let Some(cap) = self.caption.as_mut()
+                    && cap.playback_owned
                 {
                     let min_cap_ms = active_body_ms + f64::from(BUBBLE_HOLD_PADDING_MS);
                     if cap.remaining_ms < min_cap_ms {
@@ -1651,6 +1662,7 @@ impl StageAudioEngine {
                         self.caption = Some(LiveCaptionSnapshot {
                             text,
                             remaining_ms: visual_ms,
+                            playback_owned: true,
                         });
                         step.caption_changed = true;
                     }
@@ -2310,5 +2322,122 @@ mod tests {
             refreshed,
             "36s actor speech must refresh bubble before 30s expiry"
         );
+    }
+
+    #[test]
+    fn interrupt_speech_dismisses_playback_owned_caption_but_preserves_unvoiced_caption() {
+        let mut engine = StageAudioEngine::with_test_narrator(FakeNarrator {
+            samples_per_clip: 4_410,
+            fail: false,
+        });
+        engine
+            .enqueue_voiced_caption(
+                "Spoken caption".into(),
+                Some(5_000),
+                None,
+                None,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+        let step = wait_for_started_bubble(&mut engine, None);
+        assert!(step.caption_changed);
+        assert_eq!(engine.active_caption(), Some("Spoken caption"));
+
+        // Interrupting active spoken caption clears it immediately so stale text doesn't linger.
+        engine.interrupt_speech();
+        assert!(engine.active_caption().is_none());
+        assert!(engine.snapshot().is_none());
+
+        // Manually shown unvoiced caption stays visible if interrupt_speech runs.
+        engine.set_caption_immediate("Manual title", 4_000, false);
+        engine.interrupt_speech();
+        assert_eq!(engine.active_caption(), Some("Manual title"));
+
+        // B4a: Playback-owned caption that lingers after a short 200 ms narration
+        // finishes (`active_speech == None`) is still cleared by interrupt_speech().
+        engine.set_caption_immediate("", 1_000, false);
+        engine
+            .enqueue_voiced_caption("Hello".into(), None, None, None, None, false, false)
+            .unwrap();
+        let step = wait_for_started_bubble(&mut engine, None);
+        assert!(step.caption_changed);
+        // Advance 400 ms (past 200 ms audio + 150 ms breath gap; readable caption still lingering).
+        engine.tick(Duration::from_millis(400), false, None);
+        let snap = engine
+            .snapshot()
+            .expect("caption should still be lingering");
+        assert_eq!(snap.queued_speech, 0);
+        assert!(snap.active_speaker.is_none());
+        assert_eq!(snap.caption.as_deref(), Some("Hello"));
+        engine.interrupt_speech();
+        assert!(
+            engine.active_caption().is_none(),
+            "B4: lingering playback-owned caption must clear on interrupt_speech()"
+        );
+
+        // B4b: Playback-owned caption lingering while a subsequent actor speaks is
+        // ALSO cleared by interrupt_speech(), unless manually replaced first.
+        let present: BTreeSet<String> = ["clock.duck".into()].into_iter().collect();
+        engine
+            .enqueue_voiced_caption(
+                "Narrator lead-in".into(),
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+        engine
+            .enqueue_voiced_say(
+                "clock.duck".into(),
+                "Quack reply!".into(),
+                SpeechBubbleStyle::Speech,
+                2_000,
+                "espeak:en-us".into(),
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        let _ = wait_for_started_bubble(&mut engine, Some(&present));
+        // Advance until narrator's 200 ms clip + 150 ms breath gap finish and clock.duck starts
+        // speaking while the narrator's readable caption is still lingering.
+        let mut duck_speaking = false;
+        for _ in 0..80 {
+            engine.tick(Duration::from_millis(25), false, Some(&present));
+            if engine.snapshot().and_then(|s| s.active_speaker).as_deref() == Some("clock.duck") {
+                duck_speaking = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            duck_speaking,
+            "clock.duck should take active_speech while narrator caption lingers"
+        );
+        let snap2 = engine
+            .snapshot()
+            .expect("duck speaking while caption lingers");
+        assert_eq!(snap2.active_speaker.as_deref(), Some("clock.duck"));
+        assert_eq!(snap2.caption.as_deref(), Some("Narrator lead-in"));
+        engine.interrupt_speech();
+        assert!(
+            engine.active_caption().is_none(),
+            "B4: playback-owned caption must clear even after a subsequent actor took active_speech"
+        );
+
+        // Manual caption replacing a spoken caption during playback survives interrupt_speech().
+        engine
+            .enqueue_voiced_caption("Spoken".into(), Some(3_000), None, None, None, false, false)
+            .unwrap();
+        let _ = wait_for_started_bubble(&mut engine, None);
+        engine.set_caption_immediate("Manual override", 4_000, false);
+        engine.interrupt_speech();
+        assert_eq!(engine.active_caption(), Some("Manual override"));
     }
 }
