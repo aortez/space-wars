@@ -1135,8 +1135,16 @@ impl FoundryLauncher {
                 } else {
                     -15.5
                 };
+                // On tightly curved small homeworlds (`r < 30 m`), stay clear
+                // of the foundry hearth's left bedrock footing so early surface
+                // mining never undercuts our own anchored foundry.
+                let protect_foundry_footing =
+                    state.combat_enabled() && surface_radius < 30.0 && obs.turret.is_none();
+                let foundry_clear_x = (fx - FOUNDRY_HALF.x - 0.50).min(-6.95);
                 let max_stand = if shifted_foundry {
                     (fx - FOUNDRY_HALF.x - 0.20).min(-6.55)
+                } else if protect_foundry_footing {
+                    foundry_clear_x
                 } else {
                     -6.55
                 };
@@ -1331,7 +1339,9 @@ impl FoundryLauncher {
                 }
                 let err = stand_x - here.x;
                 let stand_tol = if self.stage_ticks > 350 { 0.85 } else { 0.36 };
-                if !suit.grounded() || on_foundry || err.abs() > stand_tol {
+                let too_close_to_foundry =
+                    protect_foundry_footing && here.x > fx - FOUNDRY_HALF.x - 0.42;
+                if !suit.grounded() || on_foundry || too_close_to_foundry || err.abs() > stand_tol {
                     let sy = -(here.x * here.x) / (2.0 * surface_radius);
                     if here.y < sy - 0.15 && err.abs() > 0.85 {
                         if suit.grounded() && energy < 0.65 {

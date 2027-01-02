@@ -268,8 +268,17 @@ impl MultiSeatView {
             let dist = origin.distance_to(op.motion.position);
             let combat = combat_target_for(o, op.owner);
             let mut score = 1000.0 / (dist + 120.0);
+            let grounded_pre_launch = crate::mission_pilot::is_grounded_pre_launch_worker(
+                o,
+                op.owner,
+                combat.and_then(|t| t.ship_form),
+                op.tank.is_some(),
+                op.motion.position,
+            );
 
-            if let Some(target) = combat {
+            if let Some(target) = combat
+                && !grounded_pre_launch
+            {
                 if target.visible && !target.ground_occluded && op.tank.is_none() {
                     if dist < 300.0 {
                         score += 2.5;
@@ -283,7 +292,9 @@ impl MultiSeatView {
                     score += 0.9;
                 }
             }
-            if op.tank.is_some() {
+            if grounded_pre_launch {
+                score *= 0.25;
+            } else if op.tank.is_some() {
                 score *= 0.65;
             }
             if let Some(planet) = target_planet {

@@ -2873,30 +2873,37 @@ impl ForwardOutpostBuilder {
             } else {
                 1.0
             };
+            let b_vel = world.motion(physics::primary_body(boulder_id)).map_or_else(
+                || motion::point_velocity(frame, b_pos),
+                |m| m.linear_velocity,
+            );
+            // Measure approach velocity relative to the target boulder in the
+            // planet's local tangent frame rather than `suit.relative_speed`,
+            // which falls back to absolute world velocity while airborne on an
+            // orbiting planet.
+            let rel_tangent_speed = (suit.motion.linear_velocity - b_vel).dot(suit_right);
             let dy = (b_pos - suit.motion.position).dot(suit_up);
             if standing_on_boulder || dist > 1.05 || dx.abs() > 0.72 || dx.abs() < 0.25 {
                 if self.hop_ticks > 0 {
-                    let hop_dir = if standing_on_boulder {
-                        stand_side * 0.55
-                    } else {
-                        dx.signum() * 0.65
-                    };
-                    action = self.step_jetpack_hop(hop_dir, 22);
+                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
                     return (action, fasten_held, mining);
                 }
-                // Walk calmly into the `0.25..=0.72 m` side grip pocket once
-                // close on the same level, while still stepping firmly into
-                // mine pits when vertically separated (`dist > 1.05`).
-                let approach_err = if standing_on_boulder || dx.abs() < 0.25 {
-                    stand_side * 0.45
-                } else if dist > 1.05 {
-                    dx
+                action.horizontal = if standing_on_boulder || dx.abs() < 0.25 {
+                    stand_side * 0.75
                 } else {
-                    dx - dx.signum() * 0.46
+                    dx.signum() * 0.85
                 };
-                action.horizontal = (approach_err * 1.6).clamp(-0.80, 0.80);
-                if dist <= 1.25 && approach_err.abs() < 0.40 && suit.relative_speed.abs() > 1.2 {
-                    action.horizontal = (-suit.relative_speed * 0.5).clamp(-0.45, 0.45);
+                // Brake grounded runaway overspeed toward the boulder (above
+                // normal 0.85 * 5.0 = 4.25 m/s walking speed, e.g. sprinting
+                // downhill after a dropped carry) using boulder-relative
+                // surface tangent velocity so orbital planet motion while
+                // airborne never causes false reverse braking.
+                if suit.grounded()
+                    && !standing_on_boulder
+                    && dist <= 1.40
+                    && rel_tangent_speed * dx.signum() > 4.35
+                {
+                    action.horizontal = 0.0;
                 }
                 let moved = (dx - self.last_x).abs();
                 if moved < 0.01 {
@@ -2905,22 +2912,14 @@ impl ForwardOutpostBuilder {
                     self.stuck_ticks = 0;
                 }
                 self.last_x = dx;
-                if (self.stuck_ticks > 20 || (dy > 0.55 && dist > 1.05 && dist <= 2.4))
+                if (self.stuck_ticks > 18 || (dy > 0.55 && dist > 1.05 && dist <= 2.2))
                     && suit.grounded()
                     && jetpack_charge >= 0.45
                 {
                     self.hop_ticks = 22;
                     self.stuck_ticks = 0;
-                    let hop_dir = if standing_on_boulder {
-                        stand_side * 0.55
-                    } else {
-                        dx.signum() * 0.65
-                    };
-                    action = self.step_jetpack_hop(hop_dir, 22);
+                    action = self.step_jetpack_hop(dx.signum() * 0.75, 22);
                 }
-            } else if suit.relative_speed.abs() > 0.85 {
-                self.hop_ticks = 0;
-                action.horizontal = (-suit.relative_speed * 0.6).clamp(-0.40, 0.40);
             } else if self.toggle_cooldown == 0 {
                 self.hop_ticks = 0;
                 action.horizontal = if dx.abs() > 0.05 {

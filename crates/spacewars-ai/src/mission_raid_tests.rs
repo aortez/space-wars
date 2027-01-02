@@ -752,8 +752,8 @@ fn grounded_pre_launch_worker_does_not_preempt_raid_into_hunt() {
             site.foundry_velocity,
         )
     };
-    // Expose the rival spaceling working on foot right beside its pre-launch
-    // foundry (`ship_form: None`, distance ~104 m < 400 m).
+    // 1. Grounded rival spaceling working on foot beside its pre-launch
+    //    foundry (`ship_form: None`, distance ~104 m < 400 m) stays on Raid.
     o.local.combat.target = Some(CombatTarget {
         owner: site_owner,
         health: 100.0,
@@ -781,22 +781,50 @@ fn grounded_pre_launch_worker_does_not_preempt_raid_into_hunt() {
         "grounded pre-launch worker must not trigger orbital Hunt pursuit"
     );
 
-    // Once that rival reaches space in an escape pod / ship (`pre_launch = false`,
-    // `ship_form = Some(EscapePod)`), ordinary pursuit resumes cleanly.
+    // 2. An airborne ascending pilot (`ship_form: None`, 51 m above the
+    //    foundry) is NOT treated as a grounded surface worker even if
+    //    `pre_launch` were still true, so orbital pursuit engages cleanly.
+    let mut ascent_bot = MaterialMissionPilot::with_policy(
+        BrainReset {
+            actor: o.local.combat.recovery.flight.pilot.owner,
+            episode_seed: 42,
+        },
+        MissionPolicy::Legacy,
+    );
+    let mut ascent_o = o.clone();
+    ascent_o
+        .local
+        .combat
+        .target
+        .as_mut()
+        .unwrap()
+        .motion
+        .position = hearth + pad_up * 51.0;
+    let _ = ascent_bot.intent(&ascent_o);
+    assert!(
+        ascent_bot.telemetry.pursuit.is_some()
+            && matches!(
+                ascent_bot.telemetry.goal,
+                MissionGoal::Hunt | MissionGoal::Watch
+            ),
+        "airborne ascending pilot (51 m above pad) must trigger orbital pursuit: goal={:?}, pursuit={:?}",
+        ascent_bot.telemetry.goal,
+        ascent_bot.telemetry.pursuit
+    );
+
+    // 3. Clearing `pre_launch` on powered ascent (while `ship_form` is still
+    //    `None`) also allows orbital pursuit immediately.
     o.local.combat.recovery.flight.pilot.tick += 1;
     o.launch_sites
         .iter_mut()
         .find(|s| s.hostile && s.owner == site_owner)
         .unwrap()
         .pre_launch = false;
-    let target = o.local.combat.target.as_mut().unwrap();
-    target.ship_form = Some(ShipForm::EscapePod);
-    target.motion.position = hearth + pad_up * 60.0;
     let _ = bot.intent(&o);
     assert!(
         bot.telemetry.pursuit.is_some()
             && matches!(bot.telemetry.goal, MissionGoal::Hunt | MissionGoal::Watch),
-        "airborne escape pod after pre-launch must still trigger orbital pursuit: goal={:?}, pursuit={:?}",
+        "clearing pre_launch during powered ascent must resume orbital pursuit even while ship_form is None: goal={:?}, pursuit={:?}",
         bot.telemetry.goal,
         bot.telemetry.pursuit
     );
@@ -816,8 +844,9 @@ fn foundry_raid_aims_beside_hearth_footing_and_alternates_sides() {
     assert!(a2.x < a0.x);
 
     // 2. Live `MaterialMissionPilot` raid against an exposed anchored
-    //    FieldFoundry steers off-center toward `-pad_right` on shot 0 and
-    //    flips toward `+pad_right` after firing its first cannon shot.
+    //    FieldFoundry steers off-center toward `-pad_right` on shot 0,
+    //    publishes the same footing target to C3 `ShipOrders`, and flips
+    //    toward `+pad_right` after firing its first confirmed foundry shot.
     let (mut bot, mut o, _) = base_planetary_raid_fixture();
     let (pad_up, hearth, hearth_vel) = {
         let site = o.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
@@ -831,7 +860,6 @@ fn foundry_raid_aims_beside_hearth_footing_and_alternates_sides() {
         let p = &mut o.local.combat.recovery.flight.pilot;
         p.ship.position = hearth + pad_up * CANOPY_POST_RANGE;
         p.ship.velocity = hearth_vel;
-        // Point dead straight down at the hearth center (`-pad_up`).
         let straight_down = (-pad_up).normalized();
         p.ship.angle = libm::atan2f(-straight_down.x, straight_down.y);
         p.ship.spin = 0.0;
@@ -843,6 +871,18 @@ fn foundry_raid_aims_beside_hearth_footing_and_alternates_sides() {
     assert_eq!(bot.telemetry.goal, MissionGoal::Raid);
     assert_eq!(bot.telemetry.raid.unwrap().phase, RaidTargetKind::Foundry);
     assert!(shot0.weapons.cannon && !shot0.weapons.laser);
+    assert_eq!(bot.telemetry.raid.unwrap().foundry_shots, 1);
+    let orders0 = bot
+        .ship_orders()
+        .and_then(|so| so.fire_target)
+        .expect("C3 ship orders fire target on shot 0");
+    assert!(
+        orders0
+            .position
+            .distance_to(foundry_footing_aim(hearth, pad_up, 0))
+            < 1e-4,
+        "C3 ShipOrders must share shot 0 foundry footing target"
+    );
     let turn0 = shot0.flight.controls.horizontal;
     assert!(
         turn0.abs() > 1e-4,
@@ -851,9 +891,328 @@ fn foundry_raid_aims_beside_hearth_footing_and_alternates_sides() {
 
     o.local.combat.recovery.flight.pilot.tick += 1;
     let shot1 = bot.intent(&o);
+    let orders1 = bot
+        .ship_orders()
+        .and_then(|so| so.fire_target)
+        .expect("C3 ship orders fire target on shot 1");
+    assert!(
+        orders1
+            .position
+            .distance_to(foundry_footing_aim(hearth, pad_up, 1))
+            < 1e-4,
+        "C3 ShipOrders must share shot 1 alternating footing target"
+    );
     let turn1 = shot1.flight.controls.horizontal;
     assert!(
         turn0 * turn1 < 0.0,
         "shot 1 should alternate to the opposite bedrock footing side: turn0={turn0}, turn1={turn1}"
+    );
+}
+
+#[test]
+fn friendly_fire_suppression_does_not_advance_foundry_footing_sequence() {
+    use scenario_spacewars::surface_sortie::mission::MissionOpponent;
+
+    let (mut bot, mut o, _) = base_planetary_raid_fixture();
+    let (pad_up, hearth, hearth_vel) = {
+        let site = o.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
+        site.foundry_anchored = true;
+        site.foundry_visible = true;
+        site.turret = None;
+        site.canopy = None;
+        (site.pad_up, site.foundry_position, site.foundry_velocity)
+    };
+    let ship_pos = hearth + pad_up * CANOPY_POST_RANGE;
+    {
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.ship.position = ship_pos;
+        p.ship.velocity = hearth_vel;
+        let straight_down = (-pad_up).normalized();
+        p.ship.angle = libm::atan2f(-straight_down.x, straight_down.y);
+        p.ship.spin = 0.0;
+    }
+    o.local.combat.cannon_ready = true;
+    o.local.combat.laser_available = true;
+    // Place an allied ship directly in the muzzle corridor halfway down to the hearth.
+    o.allies.push(MissionOpponent {
+        owner: PlayerId::PLAYER_3,
+        motion: PilotMotion {
+            position: hearth + pad_up * (CANOPY_POST_RANGE * 0.5),
+            velocity: hearth_vel,
+            angle: 0.0,
+            spin: 0.0,
+        },
+        tank: None,
+    });
+
+    for _ in 0..3 {
+        let suppressed = bot.intent(&o);
+        assert!(
+            !suppressed.weapons.cannon,
+            "friendly-fire guard must hold cannon fire while an ally crosses the corridor"
+        );
+        let raid = bot.telemetry.raid.expect("active raid");
+        assert_eq!(raid.cannon_shots, 0);
+        assert_eq!(raid.foundry_shots, 0);
+        let fire_pos = bot
+            .ship_orders()
+            .and_then(|so| so.fire_target)
+            .expect("ship orders fire target")
+            .position;
+        assert!(
+            fire_pos.distance_to(foundry_footing_aim(hearth, pad_up, 0)) < 1e-4,
+            "suppressed shots must keep footing aim locked on shot 0"
+        );
+        o.local.combat.recovery.flight.pilot.tick += 1;
+    }
+
+    // Once the ally clears the corridor, shot 0 fires cleanly and advances foundry_shots to 1.
+    o.allies.clear();
+    let fired = bot.intent(&o);
+    assert!(fired.weapons.cannon);
+    let raid = bot.telemetry.raid.expect("active raid");
+    assert_eq!(raid.cannon_shots, 1);
+    assert_eq!(raid.foundry_shots, 1);
+}
+
+#[test]
+fn multi_seat_airborne_attacker_outranks_grounded_pre_launch_worker() {
+    use crate::multi_seat::MultiSeatView;
+    use scenario_spacewars::{
+        SideId,
+        surface_sortie::{
+            combat::CombatTarget,
+            mission::{MissionMatchContext, MissionOpponent, SeatMatchContext},
+        },
+    };
+
+    let (mut bot, mut o, _) = base_planetary_raid_fixture();
+    let (worker_owner, pad_up, hearth, hearth_vel) = {
+        let site = o.launch_sites.iter_mut().find(|s| s.hostile).unwrap();
+        site.pre_launch = true;
+        site.foundry_anchored = true;
+        site.foundry_visible = true;
+        site.turret = None;
+        site.canopy = None;
+        (
+            site.owner,
+            site.pad_up,
+            site.foundry_position,
+            site.foundry_velocity,
+        )
+    };
+    let my_owner = o.local.combat.recovery.flight.pilot.owner;
+    let ship_pos = hearth + pad_up * CANOPY_POST_RANGE;
+    let attacker_owner = PlayerId::PLAYER_3;
+    let attacker_pos = ship_pos + Vec2::new(pad_up.y, -pad_up.x) * 95.0;
+    {
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.ship.position = ship_pos;
+        p.ship.velocity = hearth_vel;
+        o.local.combat.weapons.last_hit_taken_tick = Some(p.tick.saturating_sub(5));
+    }
+    o.match_context = Some(MissionMatchContext {
+        remaining_seconds: None,
+        owned_planets: [1, 1],
+        pilots_alive: [true, true],
+        pilot_health: [100.0, 100.0],
+        finished: false,
+        seats: Some(vec![
+            SeatMatchContext {
+                owner: worker_owner,
+                side: SideId::SIDE_1,
+                alive: true,
+                health: 100.0,
+                owned_planets: 1,
+            },
+            SeatMatchContext {
+                owner: my_owner,
+                side: SideId::SIDE_2,
+                alive: true,
+                health: 100.0,
+                owned_planets: 1,
+            },
+            SeatMatchContext {
+                owner: attacker_owner,
+                side: SideId::SIDE_3,
+                alive: true,
+                health: 100.0,
+                owned_planets: 1,
+            },
+        ]),
+    });
+    let worker_motion = PilotMotion {
+        position: hearth,
+        velocity: hearth_vel,
+        angle: 0.0,
+        spin: 0.0,
+    };
+    let attacker_motion = PilotMotion {
+        position: attacker_pos,
+        velocity: hearth_vel,
+        angle: 0.0,
+        spin: 0.0,
+    };
+    o.opponents = vec![
+        MissionOpponent {
+            owner: worker_owner,
+            motion: worker_motion,
+            tank: None,
+        },
+        MissionOpponent {
+            owner: attacker_owner,
+            motion: attacker_motion,
+            tank: None,
+        },
+    ];
+    o.local.combat.targets = vec![
+        CombatTarget {
+            owner: worker_owner,
+            health: 100.0,
+            health_fraction: 1.0,
+            ship_form: None,
+            tank: None,
+            visible: true,
+            ground_occluded: false,
+            motion: worker_motion,
+        },
+        CombatTarget {
+            owner: attacker_owner,
+            health: 100.0,
+            health_fraction: 1.0,
+            ship_form: Some(ShipForm::Ship),
+            tank: None,
+            visible: true,
+            ground_occluded: false,
+            motion: attacker_motion,
+        },
+    ];
+
+    let mut view = MultiSeatView::default();
+    let projected = view.project(&o, None, false);
+    assert_eq!(
+        projected.opponent.map(|op| op.owner),
+        Some(attacker_owner),
+        "nearby attacking airborne starship must outrank a grounded pre-launch worker"
+    );
+
+    let _ = bot.intent(&projected);
+    assert!(
+        bot.telemetry.pursuit.is_some()
+            && matches!(bot.telemetry.goal, MissionGoal::Hunt | MissionGoal::Watch),
+        "orbital bot under fire from an airborne attacker must engage pursuit rather than ignoring it behind a grounded worker: goal={:?}, pursuit={:?}",
+        bot.telemetry.goal,
+        bot.telemetry.pursuit
+    );
+}
+
+#[test]
+fn live_exposed_foundry_raid_clears_ascent_pre_launch_and_unbolts_hearth() {
+    // Full live physics E2E: Seat 1 anchors its FieldFoundry on Planet 2 and
+    // pauses (unfortified, exposed hearth). Seat 0 builds, lifts off under
+    // real powered ascent (verifying `pre_launch` clears while ascending!),
+    // flies interplanetary, and drops real ship cannon shells onto Seat 1's
+    // exposed bedrock footing until the hearth anchor releases cleanly.
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    let mut launcher0 = state
+        .foundry_controller_for_with_doctrine(0, PlanetaryDoctrine::Rusher)
+        .expect("seat 0 foundry launcher");
+    let mut launcher1 = state
+        .foundry_controller_for_with_doctrine(1, PlanetaryDoctrine::Balanced)
+        .expect("seat 1 foundry launcher");
+    let mut orbital_bot0 = MaterialMissionPilot::with_policy(
+        BrainReset {
+            actor: PlayerId::PLAYER_1,
+            episode_seed: 42,
+        },
+        MissionPolicy::Legacy,
+    );
+
+    let mut seat1_parked = false;
+    let mut seat0_in_orbit = false;
+    let mut saw_ascent_clears_pre_launch = false;
+    let mut saw_foundry_unbolted = false;
+    let mut raid_shots = 0u32;
+
+    for _tick in 0..32_000_u32 {
+        let mut actions = Vec::new();
+        if !seat1_parked
+            && state
+                .heavy_launch(1)
+                .is_some_and(|o| o.foundry.is_some_and(|f| f.anchored) && o.sills[1].is_some())
+            && state.spaceling_snapshot(1).is_some_and(|s| s.grounded())
+        {
+            seat1_parked = true;
+        }
+        if !seat1_parked && let Some(a1) = state.foundry_actions(&mut launcher1) {
+            actions.extend(a1);
+        }
+        if !seat0_in_orbit {
+            if let Some(a0) = state.foundry_actions(&mut launcher0) {
+                actions.extend(a0);
+            }
+        } else {
+            let o0 = state.mission_observation(0, orbital_bot0.site_request());
+            let intent = orbital_bot0.intent(&o0);
+            if let Some(raid) = orbital_bot0.telemetry().raid {
+                raid_shots = raid_shots.max(raid.foundry_shots);
+            }
+            actions.extend(intent.encode(PlayerId::PLAYER_1));
+        }
+
+        SurfaceSortieScenario::step(&mut state, &actions, DT);
+
+        if !seat0_in_orbit
+            && state
+                .heavy_launch(0)
+                .is_some_and(|obs| obs.airborne && !obs.boarded)
+        {
+            let site0 = state
+                .mission_observation(1, None)
+                .launch_sites
+                .into_iter()
+                .find(|s| s.hostile && s.owner == PlayerId::PLAYER_1)
+                .expect("seat 0 site visible during powered ascent");
+            assert!(
+                !site0.pre_launch,
+                "ascending scratch rocket must clear pre_launch immediately on liftoff"
+            );
+            saw_ascent_clears_pre_launch = true;
+        }
+        if !seat0_in_orbit && state.heavy_launch(0).is_some_and(|obs| obs.boarded) {
+            seat0_in_orbit = true;
+        }
+        if seat0_in_orbit
+            && state
+                .heavy_launch(1)
+                .and_then(|o| o.foundry)
+                .is_some_and(|f| !f.anchored)
+        {
+            saw_foundry_unbolted = true;
+            break;
+        }
+    }
+
+    assert!(
+        saw_ascent_clears_pre_launch,
+        "test must observe powered ascent clearing pre_launch"
+    );
+    assert!(
+        seat0_in_orbit,
+        "seat 0 must launch its scratch starship into orbit"
+    );
+    assert!(
+        saw_foundry_unbolted && raid_shots > 0 && raid_shots <= 8,
+        "live exposed-foundry raid must crater bedrock and unbolt seat 1 hearth cleanly (unbolted={saw_foundry_unbolted}, foundry_shots={raid_shots}, outcome={:?}, p0_loc={:?}, p1_loc={:?}, goal={:?}, reason={:?}, events={:?})",
+        state.match_outcome(),
+        state.location(0),
+        state.location(1),
+        orbital_bot0.telemetry().goal,
+        orbital_bot0.telemetry().reason,
+        orbital_bot0.telemetry().events
     );
 }

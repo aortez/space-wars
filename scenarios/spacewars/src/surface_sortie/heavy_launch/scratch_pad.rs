@@ -39,6 +39,21 @@ const FRONT_PIER_TARGET_X: f32 = -0.986;
 const REAR_PIER_TARGET_X: f32 = SCRATCH_REAR_PIER_X;
 const LEFT_SILL_EDGE_X: f32 = -4.31;
 
+/// Horizontal upwind offset applied to the windy `LaunchDeck` seating target in
+/// pad-local coordinates (`+pad_right`). Positive atmosphere wind circulates
+/// counter-clockwise (`-pad_right`, see `atmosphere.rs::wind_at`), so `+6 mm`
+/// for `wind > 0` and `-6 mm` for `wind < 0` keeps the deck centered inside the
+/// physical `[-0.880, -0.838]` bolt window.
+pub(crate) fn launch_deck_upwind_bias(wind: i8) -> f32 {
+    if wind > 0 {
+        0.006
+    } else if wind < 0 {
+        -0.006
+    } else {
+        0.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScratchPadStage {
     AnchorLeftSill,
@@ -296,10 +311,51 @@ impl ScratchPadLauncher {
                 if here.x < 0.38 {
                     let at_vent_step = !on_right_sill && here.x > -0.42;
                     let step_lift = at_vent_step && here.y < SILL_TOP + half_h + 0.32;
+                    // When a mid-build orbital raid unbolts `RIGHT_SILL` while
+                    // the engineer is out in the quarry or left of an already-
+                    // built gantry, climb cleanly over terrain cliffs, the
+                    // turret, the foundry notch, and any standing piers/deck on
+                    // the way back to `RIGHT_SILL`.
+                    let raid_return = state.combat_enabled() && state.has_foundry_for(self.player);
+                    let left_of_sill =
+                        raid_return && !on_left_sill && !on_right_sill && here.x < -4.15;
+                    let turret_ahead = raid_return
+                        && obs.turret.is_some_and(|t| {
+                            let t_loc = to_local(t.position);
+                            here.x > t_loc.x - 1.65
+                                && here.x < t_loc.x + 0.85
+                                && here.y < t_loc.y + 1.05 + half_h
+                        });
+                    let climb_quarry =
+                        left_of_sill && (here.y < SILL_TOP + half_h + 0.32 || turret_ahead);
+                    let has_gantry = raid_return
+                        && (obs.deck_bolted || obs.piers[0].is_some() || obs.piers[1].is_some());
+                    let over_gantry = has_gantry
+                        && here.x > -3.65
+                        && here.x < -0.25
+                        && here.y
+                            < if obs.deck_bolted {
+                                gantry_top + half_h + 0.30
+                            } else {
+                                1.15 + half_h
+                            };
+                    let climbing_gantry =
+                        over_gantry && here.x < -3.05 && here.y < gantry_top + half_h + 0.10;
+                    let stuck_hop = raid_return
+                        && suit.grounded()
+                        && suit.relative_speed.abs() < 0.12
+                        && self.stage_ticks > 180
+                        && energy >= 0.45;
+                    if (climb_quarry || over_gantry) && suit.grounded() && energy < 0.70 {
+                        return Some(neutral());
+                    }
                     return Some(pack_action(
                         SurfaceSortieAction {
-                            horizontal: 0.62,
-                            primary_held: self.jump_if(step_lift, suit.grounded()),
+                            horizontal: if climbing_gantry { 0.0 } else { 0.62 },
+                            primary_held: self.jump_if(
+                                step_lift || climb_quarry || over_gantry || stuck_hop,
+                                suit.grounded(),
+                            ),
                             ..Default::default()
                         },
                         false,
@@ -366,7 +422,15 @@ impl ScratchPadLauncher {
                 }
                 let pier_pose = state.world.physics.world.motion(front_pier.body)?;
                 let pier_loc = to_local(pier_pose.position);
-                if !(-0.990..=-0.952).contains(&pier_loc.x)
+                let windy = state.combat_enabled()
+                    && state.planet_winds().get(heavy.planet).copied().unwrap_or(0) != 0;
+                let front_x_max =
+                    if state.has_foundry_for(self.player) && (windy || self.pier_retries >= 2) {
+                        -0.950
+                    } else {
+                        -0.952
+                    };
+                if !(-0.990..=front_x_max).contains(&pier_loc.x)
                     || (pier_loc.y - (SILL_TOP + SCRATCH_PIER_HALF.y)).abs() > 0.04
                 {
                     self.pier_retries = self.pier_retries.saturating_add(1);
@@ -488,10 +552,7 @@ impl ScratchPadLauncher {
                 let wind = state.planet_winds().get(heavy.planet).copied().unwrap_or(0);
                 let target_deck_x = if state.has_foundry_for(self.player) {
                     if state.combat_enabled() && wind != 0 {
-                        // Center inside the physical `[-0.880, -0.838]` deck bolt
-                        // window with a 6 mm upwind bias so gusts cannot slide the
-                        // unbolted deck past the edge while the pilot hops aboard.
-                        front_x - 0.859 + if wind < 0 { 0.006 } else { -0.006 }
+                        front_x - 0.859 + launch_deck_upwind_bias(wind)
                     } else {
                         front_x - 0.869
                     }
@@ -753,8 +814,48 @@ impl ScratchPadLauncher {
         } else {
             (0.12, -3.08..=-2.59)
         };
+        let flat_y = SILL_TOP + SCRATCH_PIER_HALF.y;
+        // Engage pier velocity damping on windy planets or after repeated
+        // `BoltFrontPier` bounce-backs (`pier_retries >= 2`), basing coasting
+        // and settling strictly on measured pier velocity relative to
+        // `LEFT_SILL` rather than pilot speed so a stationary heavy pier never
+        // stalls while sliding piers settle cleanly inside the bolt window.
+        let windy_pier = state
+            .world
+            .terrain
+            .heavy_launch(self.player)
+            .is_some_and(|h| state.planet_winds().get(h.planet).copied().unwrap_or(0) != 0);
+        let retry_pier_damp = state.combat_enabled()
+            && state.has_foundry_for(self.player)
+            && bolt_stage == ScratchPadStage::BoltFrontPier
+            && (windy_pier || self.pier_retries >= 2);
+        let pier_rel_motion = if retry_pier_damp
+            && let Some(heavy) = state.world.terrain.heavy_launch(self.player)
+            && let Some(sill_pose) = state.world.physics.world.motion(heavy.sills[0].timber.body)
+            && let Some(pose) = state.world.physics.world.motion(pier.body)
+            && let Some(sill_vel) = state
+                .world
+                .physics
+                .world
+                .velocity_at_point(heavy.sills[0].timber.body, pose.position)
+            && let Some(pier_vel) = state
+                .world
+                .physics
+                .world
+                .velocity_at_point(pier.body, pose.position)
+        {
+            Some((
+                pier_vel - sill_vel,
+                (pose.angular_velocity - sill_pose.angular_velocity).abs(),
+            ))
+        } else {
+            None
+        };
+        let pier_slot_calm = !retry_pier_damp
+            || pier_rel_motion.is_none_or(|(v, w)| v.length() <= 0.18 && w <= 0.24);
         let on_sill_slot = slot_x_range.contains(&pier_loc.x)
-            && (pier_loc.y - (SILL_TOP + SCRATCH_PIER_HALF.y)).abs() <= 0.038;
+            && (pier_loc.y - flat_y).abs() <= 0.038
+            && pier_slot_calm;
 
         if on_sill_slot && holding.is_none() {
             self.enter(bolt_stage);
@@ -803,19 +904,49 @@ impl ScratchPadLauncher {
                 // ~1.2 * Δy rightward) and rocks back leftward by the same
                 // amount on release. Compensate so the flat settled center lands
                 // dead-center in the `[-0.990, -0.952]` bolt window.
-                let flat_y = SILL_TOP + SCRATCH_PIER_HALF.y;
                 let settled_x = if state.has_foundry_for(self.player)
                     && bolt_stage == ScratchPadStage::BoltFrontPier
                 {
-                    pier_loc.x - ((pier_loc.y - flat_y - 0.010).max(0.0) * 1.1).min(0.015)
+                    // On windy planets or retries, check the signed lean of
+                    // whichever square face currently points closest to
+                    // `pad_up`: CW lean (`tilt_right > 0`) rocks back leftward
+                    // on release, while CCW lean (`tilt_right < 0`, e.g.
+                    // pulling left or wind torque) rocks back rightward.
+                    let tilt_sign = if retry_pier_damp {
+                        state
+                            .world
+                            .physics
+                            .world
+                            .motion(pier.body)
+                            .zip(state.heavy_pad_pose_for(self.player))
+                            .map_or(1.0_f32, |(pose, (_, pad_up, pad_right))| {
+                                let p_up = Vec2::Y.rotate_radians(pose.angle);
+                                let p_right = Vec2::new(p_up.y, -p_up.x);
+                                let top_face = [p_up, -p_up, p_right, -p_right]
+                                    .into_iter()
+                                    .max_by(|a, b| a.dot(pad_up).total_cmp(&b.dot(pad_up)))
+                                    .unwrap_or(p_up);
+                                let tilt_right = top_face.dot(pad_right);
+                                if tilt_right.abs() < 0.015 {
+                                    0.0
+                                } else {
+                                    tilt_right.signum()
+                                }
+                            })
+                    } else {
+                        1.0
+                    };
+                    pier_loc.x
+                        - tilt_sign * ((pier_loc.y - flat_y - 0.010).max(0.0) * 1.1).min(0.015)
                 } else {
                     pier_loc.x
                 };
                 let err = target_x - settled_x;
+                let tilt_drop_y = if retry_pier_damp { 0.032 } else { 0.072 };
                 if state.has_foundry_for(self.player)
-                    && self.stage_ticks > 750
+                    && (retry_pier_damp || self.stage_ticks > 750)
                     && err.abs() <= 0.14
-                    && pier_loc.y > SILL_TOP + SCRATCH_PIER_HALF.y + 0.072
+                    && pier_loc.y > flat_y + tilt_drop_y
                     && self.grip_cooldown == 0
                 {
                     // Pier tilted up on a sharp corner and wedged against
@@ -831,25 +962,18 @@ impl ScratchPadLauncher {
                     && bolt_stage == ScratchPadStage::BoltFrontPier
                     && self.stage_ticks > 600
                     && (-0.980..=-0.962).contains(&settled_x);
-                let combat_pier_damp = state.combat_enabled()
-                    && state.has_foundry_for(self.player)
-                    && bolt_stage == ScratchPadStage::BoltFrontPier
-                    && (self.pier_retries >= 1
-                        || state
-                            .world
-                            .terrain
-                            .heavy_launch(self.player)
-                            .is_some_and(|h| {
-                                state.planet_winds().get(h.planet).copied().unwrap_or(0) != 0
-                            }));
                 if err.abs() > release_tol && !in_bolt_window {
                     self.settle_ticks = 0;
-                    if combat_pier_damp
+                    if retry_pier_damp
                         && err.abs() < 0.08
-                        && suit.relative_speed * err.signum()
-                            > if err.abs() < 0.03 { 0.16 } else { 0.30 }
+                        && let Some((rel_vel, _)) = pier_rel_motion
+                        && let Some((_, _, pad_right)) = state.heavy_pad_pose_for(self.player)
                     {
-                        return pack_action(SurfaceSortieAction::default());
+                        let pier_vx = rel_vel.dot(pad_right);
+                        let coast_speed = if err.abs() < 0.03 { 0.08 } else { 0.20 };
+                        if pier_vx * err.signum() > coast_speed {
+                            return pack_action(SurfaceSortieAction::default());
+                        }
                     }
                     let stuck = suit.relative_speed.abs() < 0.06;
                     let mag: f32 = if state.has_foundry_for(self.player) {
@@ -874,24 +998,8 @@ impl ScratchPadLauncher {
                         ..Default::default()
                     });
                 }
-                let pier_calm = if combat_pier_damp
-                    && let Some(heavy) = state.world.terrain.heavy_launch(self.player)
-                    && let Some(pose) = state.world.physics.world.motion(pier.body)
-                    && let Some(sill_vel) = state
-                        .world
-                        .physics
-                        .world
-                        .velocity_at_point(heavy.sills[0].timber.body, pose.position)
-                    && let Some(pier_vel) = state
-                        .world
-                        .physics
-                        .world
-                        .velocity_at_point(pier.body, pose.position)
-                {
-                    (pier_vel - sill_vel).length() <= 0.14
-                } else {
-                    true
-                };
+                let pier_calm =
+                    pier_rel_motion.is_none_or(|(v, w)| v.length() <= 0.18 && w <= 0.24);
                 if suit.relative_speed.abs() <= 0.16 && pier_calm {
                     self.settle_ticks = self.settle_ticks.saturating_add(1);
                 } else {
@@ -1032,6 +1140,28 @@ impl ScratchPadLauncher {
                     ..Default::default()
                 });
             }
+            // If the spaceling slipped down into the 34 cm notch between
+            // FOUNDRY (`-4.65 m`) and LEFT_SILL (`-4.31 m`) while holding a
+            // pier and wedged off its feet (`!suit.grounded()`, >4 cm below
+            // deck level), `Carry` cannot satisfy its grounded takeoff gate.
+            // Release the pier so the empty-handed notch escape pops up clean.
+            if state.combat_enabled()
+                && heavy.foundry.is_some()
+                && !launched
+                && !on_left_sill
+                && !suit.grounded()
+                && (-4.64..=-4.32).contains(&here.x)
+                && here.y < SILL_TOP + half_h - 0.04
+                && self.stage_ticks >= 400
+                && self.grip_cooldown == 0
+            {
+                self.grip_cooldown = 16;
+                self.carry = None;
+                return pack_action(SurfaceSortieAction {
+                    brake_held: true,
+                    ..Default::default()
+                });
+            }
             if suit.grounded() && !on_left_sill && launched && self.stage_ticks % 45 == 0 {
                 self.carry = None;
             }
@@ -1134,7 +1264,12 @@ impl ScratchPadLauncher {
         // step onto LEFT_SILL if approaching rightward from bare rock (or across
         // the 34 cm foundry/sill gap in foundry mode).
         let err = approach_x - here.x;
-        if err.abs() > 0.14 {
+        let wedged_in_notch = state.combat_enabled()
+            && state.has_foundry_for(self.player)
+            && !suit.grounded()
+            && (-4.64..=-4.32).contains(&here.x)
+            && here.y < SILL_TOP + half_h - 0.04;
+        if err.abs() > 0.14 || wedged_in_notch {
             let step_onto_sill = err > 0.0
                 && !on_left_sill
                 && here.x > LEFT_SILL_EDGE_X - 0.55
@@ -1183,13 +1318,20 @@ impl ScratchPadLauncher {
                 ..Default::default()
             });
         }
-        if state.heavy_grip_ready_for(self.player, pier_collider) && self.grip_cooldown == 0 {
-            self.grip_cooldown = 14;
-            self.carry = None;
-            return pack_action(SurfaceSortieAction {
-                brake_held: true,
-                ..Default::default()
-            });
+        if state.heavy_grip_ready_for(self.player, pier_collider) {
+            if self.grip_cooldown == 0 {
+                self.grip_cooldown = 14;
+                self.carry = None;
+                return pack_action(SurfaceSortieAction {
+                    brake_held: true,
+                    ..Default::default()
+                });
+            }
+            // Already within grip reach while waiting on cooldown: hold still
+            // on retries rather than walking into and kicking the unheld pier.
+            if retry_pier_damp {
+                return pack_action(SurfaceSortieAction::default());
+            }
         }
         pack_action(SurfaceSortieAction {
             horizontal: 0.22 * want_facing,

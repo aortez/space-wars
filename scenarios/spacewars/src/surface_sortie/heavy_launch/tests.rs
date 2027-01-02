@@ -4105,7 +4105,7 @@ fn planetary_doctrines_control_proactive_reactive_and_turret_first_fortification
 }
 
 #[test]
-fn dead_pre_launch_pilot_clears_pre_launch_flag_in_mission_observation() {
+fn dead_or_crash_recovered_pilot_clears_pre_launch_flag_in_mission_observation() {
     let mut state = SurfaceSortieScenario::init_material_match(42);
     state.enable_seeded_atmospheres(42);
     state.enable_seeded_planet_water(42);
@@ -4123,6 +4123,26 @@ fn dead_pre_launch_pilot_clears_pre_launch_flag_in_mission_observation() {
         "living pre-launch rival must report pre_launch=true"
     );
 
+    // 1. Completed crash recovery ends the opening launch phase cleanly.
+    let mut crashed = state.clone();
+    crashed
+        .world
+        .terrain
+        .heavy_launch_mut(0)
+        .expect("seat 0 heavy site")
+        .crash_recovered = true;
+    let after_crash = crashed
+        .mission_observation(1, None)
+        .launch_sites
+        .into_iter()
+        .find(|s| s.hostile)
+        .expect("hostile site after crash recovery");
+    assert!(
+        !after_crash.pre_launch,
+        "crash-recovered rival must clear pre_launch"
+    );
+
+    // 2. Pilot death clears pre_launch while keeping hostile site visible for turret keep-out.
     let tick = state.tick();
     let vitals = state.pilots[0]
         .vitals
@@ -4141,4 +4161,309 @@ fn dead_pre_launch_pilot_clears_pre_launch_flag_in_mission_observation() {
         !after.pre_launch,
         "dead pre-launch rival must clear pre_launch so orbital bots do not keep raiding an empty pad"
     );
+}
+
+#[test]
+fn windy_deck_target_bias_opposes_atmosphere_wind_direction() {
+    let mut checked_pos = false;
+    let mut checked_neg = false;
+    for seed in 1u64..=8 {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        state.enable_seeded_atmospheres(seed);
+        state.enable_seeded_wind(seed);
+        assert!(state.enable_planetary_start());
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        let field = state.atmosphere_field().expect("atmosphere field");
+
+        for seat in 0..2 {
+            let heavy = state.world.terrain.heavy_launch(seat).unwrap();
+            let wind = state.planet_winds().get(heavy.planet).copied().unwrap_or(0);
+            if wind == 0 {
+                continue;
+            }
+            let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(seat).unwrap();
+            let sample = field
+                .sample(pad_origin + pad_up * 4.0)
+                .expect("atmosphere sample above pad");
+            let frame = state.planet_frame(heavy.planet);
+            let carried = motion::point_velocity(frame, pad_origin + pad_up * 4.0);
+            let wind_along_pad = (sample.air.velocity - carried).dot(pad_right);
+            let upwind_bias = super::scratch_pad::launch_deck_upwind_bias(wind);
+            assert!(
+                wind_along_pad * upwind_bias < 0.0,
+                "deck bias must point upwind against live atmospheric flow: seed={seed}, seat={seat}, wind={wind}, wind_along_pad={wind_along_pad}, upwind_bias={upwind_bias}"
+            );
+            if wind > 0 {
+                checked_pos = true;
+            } else {
+                checked_neg = true;
+            }
+        }
+        if checked_pos && checked_neg {
+            break;
+        }
+    }
+    assert!(checked_pos && checked_neg);
+}
+
+#[test]
+fn planetary_start_windy_front_pier_and_deck_bolting_stay_healthy_across_seeds() {
+    for (seed, max_front_pier_tick, max_deck_tick) in [
+        (2u64, 4_500u32, 9_500u32),
+        (8u64, 4_500u32, 9_500u32),
+        (21u64, 4_500u32, 9_500u32),
+        (22u64, 4_500u32, 9_500u32),
+        (25u64, 4_500u32, 9_500u32),
+        (42u64, 4_500u32, 9_500u32),
+    ] {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        state.set_match_time_limit(None);
+        state.enable_seeded_atmospheres(seed);
+        state.enable_seeded_wind(seed);
+        state.enable_seeded_storms(seed);
+        state.enable_seeded_planet_water(seed);
+        assert!(state.enable_planetary_start());
+
+        let mut launchers = [
+            state
+                .foundry_controller_for_with_doctrine(0, PlanetaryDoctrine::Balanced)
+                .expect("seat 0 launcher"),
+            state
+                .foundry_controller_for_with_doctrine(1, PlanetaryDoctrine::Balanced)
+                .expect("seat 1 launcher"),
+        ];
+        let mut front_pier_tick = None;
+        let mut deck_tick = None;
+        for tick in 0..max_deck_tick {
+            let mut actions = Vec::new();
+            for launcher in &mut launchers {
+                if let Some(a) = state.foundry_actions(launcher) {
+                    actions.extend(a);
+                }
+            }
+            SurfaceSortieScenario::step(&mut state, &actions, STEP);
+            let obs0 = state.heavy_launch(0).expect("seat 0 heavy obs");
+            assert_ne!(
+                launchers[0].stage(),
+                FoundryStage::Stopped,
+                "seed={seed} seat 0 halted prematurely at tick {tick}: obs0={obs0:?}"
+            );
+            if front_pier_tick.is_none() && obs0.piers[0].is_some() {
+                front_pier_tick = Some(tick);
+            }
+            if obs0.deck_bolted {
+                deck_tick = Some(tick);
+                break;
+            }
+        }
+        let fp = front_pier_tick.unwrap_or_else(|| {
+            panic!(
+                "seed={seed} seat 0 failed to bolt FrontPier within {max_deck_tick} ticks: stage={:?}",
+                launchers[0].stage()
+            )
+        });
+        assert!(
+            fp <= max_front_pier_tick,
+            "seed={seed} seat 0 FrontPier bolt regressed to tick {fp} (limit {max_front_pier_tick})"
+        );
+        assert!(
+            deck_tick.is_some(),
+            "seed={seed} seat 0 failed to bolt TrussDeck within {max_deck_tick} ticks: front_pier={fp}, stage={:?}",
+            launchers[0].stage()
+        );
+    }
+}
+
+#[test]
+fn forward_outpost_hauls_ore_cleanly_on_orbiting_planets_seeds_8_and_23() {
+    for seed in [8u64, 23u64] {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        state.enable_seeded_atmospheres(seed);
+        state.enable_seeded_planet_water(seed);
+        assert!(state.enable_planetary_start());
+
+        let home0 = state.world.terrain.heavy_launch(0).unwrap().planet;
+        let home1 = state.world.terrain.heavy_launch(1).unwrap().planet;
+        let planet1 = (0..state.world.planets.len())
+            .find(|&p| p != home0 && p != home1)
+            .expect("neutral Planet 1");
+
+        for _ in 0..2 {
+            SurfaceSortieScenario::step(&mut state, &[], STEP);
+        }
+        state.world.clear_tanks();
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+
+        state
+            .world
+            .terrain
+            .heavy_launch_mut(0)
+            .unwrap()
+            .boarded_once = true;
+        state.pilots[0].outpost_kit_loaded = true;
+
+        let frame1 = state.planet_frame(planet1);
+        let ore_pos = state
+            .nearest_ore_cell_on_planet(
+                planet1,
+                frame1.position + Vec2::Y * state.world.planets[planet1].radius,
+            )
+            .expect("natural dry golden ORE on Planet 1");
+        let ore_up = (ore_pos - frame1.position).normalized();
+        let ore_right = Vec2::new(ore_up.y, -ore_up.x);
+        let ray_r = state.world.planets[planet1].radius * 1.35 + 4.0;
+        let ground_hit = state
+            .world
+            .physics
+            .material_ground_ray(
+                planet1,
+                frame1.position + ore_up * ray_r + ore_right * 3.2,
+                -ore_up,
+                ray_r,
+            )
+            .expect("dry solid rock beside Planet 1 ore vein");
+        let up = (ground_hit.point - frame1.position).normalized();
+        let right = Vec2::new(up.y, -up.x);
+        let angle = rotation_for_direction(up);
+
+        let ship_up = (ground_hit.point + right * 10.5 - frame1.position).normalized();
+        let ship_hit = state
+            .world
+            .physics
+            .material_ground_ray(planet1, frame1.position + ship_up * ray_r, -ship_up, ray_r)
+            .expect("solid landing spot beside Planet 1 outpost");
+        let ship_pos = ship_hit.point + ship_up * 5.8;
+        let planet_body1 = state.world.physics.planet_body(planet1);
+        let ship_vel1 = state
+            .world
+            .physics
+            .world
+            .velocity_at_point(planet_body1, ship_pos)
+            .unwrap();
+        let planet_spin1 = state
+            .world
+            .physics
+            .world
+            .motion(planet_body1)
+            .unwrap()
+            .angular_velocity;
+        let mut ship = state.replacement_ship(0);
+        ship.position = ship_pos - SHIP_PIVOT;
+        ship.rotation_radians = rotation_for_direction(ship_up);
+        ship.direction = ship_up;
+        ship.velocity = ship_vel1;
+        ship.omega = physics::control_angular_velocity(&ship, planet_spin1);
+        ship.dead = false;
+        ship.life = ship.life_max;
+        ship.form = ShipForm::Ship;
+        state.world.ships[0] = ship;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(0, &state.world.ships[0]);
+
+        let spec = SurfaceSortieState::spec();
+        let pilot_pos = ground_hit.point + up * (spec.half_height() + 0.04);
+        let pilot_body = state.pilots[0].body().unwrap().body();
+        let _ = state
+            .world
+            .physics
+            .world
+            .set_pose(pilot_body, pilot_pos, angle, true);
+        let _ = state.world.physics.world.set_velocity(
+            pilot_body,
+            motion::point_velocity(frame1, pilot_pos),
+            frame1.angular_velocity,
+            true,
+        );
+        state.pilots[0].planet = planet1;
+        state.pilots[0].controls_armed = true;
+        state.pilots[0].facing = -1.0;
+
+        let claim_p1 = [SurfaceSortieAction {
+            claim_held: true,
+            ..Default::default()
+        }
+        .encode(PlayerId::PLAYER_1)];
+        for _ in 0..320 {
+            SurfaceSortieScenario::step(&mut state, &claim_p1, STEP);
+            if state.committed_owner(planet1) == Some(PlayerId::PLAYER_1)
+                && state.pilots[0].landing.phase == LandingPhase::Landed
+            {
+                break;
+            }
+        }
+        SurfaceSortieScenario::step(
+            &mut state,
+            &[SurfaceSortieAction::default().encode(PlayerId::PLAYER_1)],
+            STEP,
+        );
+
+        let mut builder = ForwardOutpostBuilder::new(0, planet1).with_mineral_smelting(false);
+        let mut saw_airborne_orbiting_approach = false;
+        for _ in 0..4_800 {
+            let (act, fasten, mine) = builder.step(&state);
+            if builder.stage() == ForwardOutpostStage::HaulOre
+                && state.pilots[0]
+                    .body()
+                    .and_then(|b| b.grip(&state.world.physics.world))
+                    .is_none()
+                && let Some(suit) = state.spaceling_snapshot(0)
+                && !suit.grounded()
+                && !suit.needs_get_up()
+                && suit.relative_speed.abs() > 4.0
+                && let Some(outpost) = state
+                    .world
+                    .terrain
+                    .forward_outposts
+                    .iter()
+                    .find(|o| o.planet == planet1)
+                && let Some(piece) = outpost.feedstock.first()
+                && let Some(bm) = state.world.physics.world.motion(piece.body)
+            {
+                let frame = state.planet_frame(planet1);
+                let suit_up = (suit.motion.position - frame.position).normalized();
+                let suit_right = Vec2::new(suit_up.y, -suit_up.x);
+                let b_up = (bm.position - frame.position).normalized();
+                let arc = libm::atan2f(suit_up.x * b_up.y - suit_up.y * b_up.x, suit_up.dot(b_up));
+                let dx = -arc * outpost.surface_radius;
+                let rel_v = (suit.motion.linear_velocity - bm.linear_velocity).dot(suit_right);
+                if dx.abs() > 0.72 && rel_v.abs() < 1.5 && act.horizontal != 0.0 {
+                    assert!(
+                        act.horizontal * dx > 0.0,
+                        "seed={seed} airborne orbital velocity ({:.2} m/s) must never reverse-brake HaulOre away from boulder (dx={dx:.3}, rel_v={rel_v:.3}, h={:.2})",
+                        suit.relative_speed,
+                        act.horizontal,
+                    );
+                    saw_airborne_orbiting_approach = true;
+                }
+            }
+            let actions = [
+                act.encode(PlayerId::PLAYER_1),
+                SurfaceWingAction { closed: fasten }.encode(PlayerId::PLAYER_1),
+                mine.encode(PlayerId::PLAYER_1),
+            ];
+            SurfaceSortieScenario::step(&mut state, &actions, STEP);
+            if builder.is_done() {
+                break;
+            }
+        }
+        assert!(
+            saw_airborne_orbiting_approach,
+            "seed={seed} test must exercise airborne orbital HaulOre approach with high world velocity and low boulder-relative velocity"
+        );
+        assert!(
+            builder.is_done(),
+            "seed={seed} ForwardOutpostBuilder stalled on orbiting planet at stage {:?}: outposts={:?}",
+            builder.stage(),
+            state.forward_outpost_observations()
+        );
+        assert!(
+            state
+                .forward_outpost_observations()
+                .iter()
+                .any(|o| o.planet == planet1 && o.stronghold),
+            "seed={seed} must finish hardened forward stronghold cleanly"
+        );
+    }
 }

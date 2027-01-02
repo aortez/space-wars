@@ -419,6 +419,28 @@ pub struct MaterialMissionPilot {
     planetary_doctrine: scenario_spacewars::surface_sortie::PlanetaryDoctrine,
 }
 
+/// Maximum distance from a hostile `pre_launch` Field Foundry within which an
+/// on-foot rival (`ship_form == None`, not in a tank) is treated as a surface
+/// launch-complex worker rather than an ascending/airborne orbital target.
+const PRE_LAUNCH_WORKER_SITE_RADIUS: f32 = 45.0;
+
+pub(crate) fn is_grounded_pre_launch_worker(
+    o: &MissionObservationV1,
+    owner: PlayerId,
+    ship_form: Option<ShipForm>,
+    in_tank: bool,
+    position: Vec2,
+) -> bool {
+    ship_form.is_none()
+        && !in_tank
+        && o.launch_sites.iter().any(|site| {
+            site.hostile
+                && site.pre_launch
+                && site.owner == owner
+                && position.distance_to(site.foundry_position) <= PRE_LAUNCH_WORKER_SITE_RADIUS
+        })
+}
+
 impl MaterialMissionPilot {
     pub fn new(context: BrainReset) -> Self {
         Self::with_policy(context, crate::mission_policy::MissionPolicy::Legacy)
@@ -1106,6 +1128,7 @@ impl MaterialMissionPilot {
         self.telemetry.capture = self.capture.as_ref().map(|c| c.telemetry().clone());
         self.telemetry.recovery = self.recovery.as_ref().map(|r| r.telemetry().clone());
         self.ship_orders = self.derive_ship_orders(o, result);
+        self.commit_raid_weapons(p.tick, result.weapons);
         self.previous_tick = Some(p.tick);
         self.previous_intent = result;
         if let Some(trial) = continuation {
@@ -1664,11 +1687,13 @@ impl MaterialMissionPilot {
         // (which targets their launch complex directly) instead of breaking off
         // raids or transfers into an orbital `Hunt` that loops above surface
         // altitude. Standard `Start: Ships` matches leave `o.launch_sites` empty.
-        let grounded_pre_launch = target.ship_form.is_none()
-            && o.launch_sites
-                .iter()
-                .any(|site| site.hostile && site.pre_launch && site.owner == target.owner);
-        if grounded_pre_launch {
+        if is_grounded_pre_launch_worker(
+            o,
+            target.owner,
+            target.ship_form,
+            target.tank.is_some(),
+            target.motion.position,
+        ) {
             self.end_pursuit(p.tick, "pre-launch worker handled by raid");
             return false;
         }
