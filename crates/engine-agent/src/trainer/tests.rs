@@ -3149,3 +3149,89 @@ fn smb_gym_sketch_backend_runs_with_authentic_nes_replays_and_shortlist() {
         verify_authentic_nes_replay(&format!("sample[{idx}]"), sample);
     }
 }
+
+#[test]
+fn smb_gym_sketch_preserves_last_finished_and_live_feed_identity() {
+    let rom_path = std::env::var(crate::nes_training::smb::ENV_SMB_ROM)
+        .ok()
+        .or_else(|| std::env::var("SPACEWARS_SMB_ROM").ok())
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            let local = PathBuf::from("/home/oldman/.config/spacewars/roms/smb.nes");
+            local.exists().then_some(local)
+        });
+    let Some(rom_path) = rom_path else {
+        return;
+    };
+    let rom = crate::nes_training::smb::load_rom_path(&rom_path).unwrap();
+
+    // T1 (`GymRooms`) with 3 pairs puts 2 primary T1 rooms first and 1 T0 review
+    // room last. With a single worker, the actual last completed visit MUST be
+    // the final T0 review room of the final candidate — NOT the leader's T1 best.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 2,
+        islands: 1,
+        tournament: 2,
+        generations: 1,
+        cases_per_generation: 3,
+        case_mix: vec![CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymRooms)],
+        auto_curriculum: true,
+        workers: 1,
+        smb_sim: SmbSimBackend::Sketch,
+        ..TrainerConfig::nes_smb_gym(Some(rom_path))
+    };
+    let expected_last_case = creature_task::curriculum_training_cases(
+        config.task,
+        config.seed,
+        1,
+        1,
+        config.cases_per_generation,
+    )
+    .unwrap()
+    .last()
+    .unwrap()[1];
+    assert_eq!(
+        expected_last_case.pattern(),
+        CoursePattern::NesSmbGym(NesSmbGymCoursePattern::GymBasics),
+        "T1 final case must be a T0 review room"
+    );
+
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let expected_last_genome = job.population[1].id().to_owned();
+    let mut feed = None;
+    let record = job
+        .run_generation_live(|_, _, latest| {
+            assert!(latest.take().is_none());
+            feed = Some(latest);
+        })
+        .unwrap();
+    drop(job);
+
+    let feed = feed.unwrap();
+    let live_latest = feed.take().expect("live feed must publish last_finished");
+    assert!(feed.take().is_none());
+    assert_eq!(live_latest.case, expected_last_case);
+    assert_eq!(live_latest.genome_id, expected_last_genome);
+    let live_genome = live_latest.live_genome().expect("live genome attached");
+    assert_eq!(live_genome.id(), expected_last_genome);
+    assert_eq!(
+        duck_recipe::run_model_with_rom(expected_last_case, &live_genome, true, Some(rom)).unwrap(),
+        live_latest.visit,
+        "live feed replay must match authentic real-NES execution"
+    );
+
+    let (saved, _) = Trainer::read_replay(&dir, Some(1)).unwrap();
+    assert_eq!(saved.last_finished.case, expected_last_case);
+    assert_eq!(saved.last_finished.genome_id, expected_last_genome);
+    assert_eq!(saved.last_finished.visit, live_latest.visit);
+    assert_eq!(record.last_finished.visit, live_latest.visit);
+    assert_eq!(
+        Trainer::read_genome(&dir, &saved.last_finished.genome_id)
+            .unwrap()
+            .id(),
+        expected_last_genome
+    );
+}

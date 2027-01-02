@@ -784,18 +784,17 @@ mod tests {
         let mut test_brains: Vec<C3Genome> = (0..3)
             .map(|i| C3Genome::random(303 + i as u64, i))
             .collect();
-        // Include a real trained SMB Gym champion if present on this workstation.
+        // Include a real trained SMB Gym champion if present on this workstation,
+        // loading via `creature_brains::decode_entry_bytes` so schema drift cannot
+        // silently drop the champion.
         let brain_path = Path::new(
             "/home/oldman/.config/spacewars/training/creature-brains/smb-gym-v3.json.zst",
         );
-        if let Ok(compressed) = std::fs::read(brain_path)
-            && let Ok(bytes) = zstd::stream::decode_all(compressed.as_slice())
-            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            && let Some(genome_val) = val.get("genome")
-            && let Ok(genome_json) = serde_json::to_vec(genome_val)
-            && let Ok(champ) = C3Genome::from_json(&genome_json)
-        {
-            test_brains.push(champ);
+        if brain_path.exists() {
+            let raw = std::fs::read(brain_path).expect("read local smb-gym-v3 brain");
+            let entry = crate::creature_brains::decode_entry_bytes(&raw)
+                .expect("decode local smb-gym-v3 brain via creature_brains");
+            test_brains.push(entry.genome);
         }
 
         // Verify closed-loop frame-for-frame parity on T3 Small-Mario Overhang Switchbacks

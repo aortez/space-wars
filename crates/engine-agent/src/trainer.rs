@@ -1904,6 +1904,11 @@ impl Trainer {
                         )
                 )
             });
+        // Rate-limits opportunistic real-NES live previews during Sketch
+        // population scoring so attached viewers keep receiving authentic
+        // replays without stalling Sketch workers.
+        let live_preview_gate: Mutex<Option<Instant>> = Mutex::new(None);
+        let live_preview_interval = std::time::Duration::from_millis(750);
         let Some(raw_results) = self.pool.map_with_start_cancellable(
             &tasks,
             cancel,
@@ -1963,10 +1968,37 @@ impl Trainer {
                     live_genome: (!use_sketch && live).then(|| population[slot].clone()),
                     visit,
                 });
-                if !use_sketch {
+                let flat_index = slot * cases.len() + case;
+                if use_sketch {
+                    // Always record the true completion identity so
+                    // `last_finished` recaptures the exact final visit on real
+                    // NES after the batch ends.
+                    latest.0.lock().unwrap().index = flat_index;
+                    if live
+                        && let Ok(mut gate) = live_preview_gate.try_lock()
+                        && gate.is_none_or(|t| t.elapsed() >= live_preview_interval)
+                        && latest.0.lock().unwrap().pending.is_none()
+                    {
+                        let preview_visit = duck_recipe::run_model_with_rom(
+                            cases[case],
+                            &population[slot],
+                            true,
+                            smb_rom.clone(),
+                        )
+                        .map_err(reason)?;
+                        let preview_replay = Arc::new(Replay {
+                            generation,
+                            genome_id: population[slot].id().into(),
+                            live_genome: Some(population[slot].clone()),
+                            visit: preview_visit,
+                        });
+                        latest.0.lock().unwrap().pending = Some(preview_replay);
+                        *gate = Some(Instant::now());
+                    }
+                } else {
                     // Publish and select the archival replay at the same completion point.
                     *latest.0.lock().unwrap() = Completion {
-                        index: slot * cases.len() + case,
+                        index: flat_index,
                         pending: live.then(|| replay.clone()),
                     };
                     if slot == sample_slot
@@ -2003,9 +2035,9 @@ impl Trainer {
 
         // When population scoring used `Sketch`, re-evaluate a per-island
         // shortlist on the authentic real NES emulator on the exact same
-        // generation `cases` before `robust_check`, and capture authentic
-        // real-NES traces for all published/archived replays (`best`,
-        // `current`, `last_finished`, and `on_sample`).
+        // generation `cases` before `robust_check`, and recapture authentic
+        // real-NES traces for `current` (`sample_slot`, case 0) and the actual
+        // final completion (`last_finished`, `latest`).
         let (leader, leader_replays_owned, sketch_current, sketch_last_finished) = if use_sketch {
             let slot_island = |slot: usize| {
                 if slot < first_child {
@@ -2032,14 +2064,27 @@ impl Trainer {
                     shortlist.push(slot);
                 }
             }
-            let sample_in_shortlist = shortlist.iter().position(|&s| s == sample_slot);
             let mut nes_tasks: Vec<(usize, usize)> = shortlist
                 .iter()
                 .flat_map(|&slot| (0..cases.len()).map(move |case| (slot, case)))
                 .collect();
-            if sample_in_shortlist.is_none() {
-                nes_tasks.push((sample_slot, 0));
-            }
+            let sample_task_idx =
+                if let Some(pos) = nes_tasks.iter().position(|&t| t == (sample_slot, 0)) {
+                    pos
+                } else {
+                    let pos = nes_tasks.len();
+                    nes_tasks.push((sample_slot, 0));
+                    pos
+                };
+            let last_index = latest.0.lock().unwrap().index;
+            let last_pair = (last_index / cases.len(), last_index % cases.len());
+            let last_task_idx = if let Some(pos) = nes_tasks.iter().position(|&t| t == last_pair) {
+                pos
+            } else {
+                let pos = nes_tasks.len();
+                nes_tasks.push(last_pair);
+                pos
+            };
             let Some(nes_raw) = self.pool.map_with_start_cancellable(
                 &nes_tasks,
                 cancel,
@@ -2067,7 +2112,6 @@ impl Trainer {
                 return Ok(None);
             }
             checked += nes_replays.len();
-            let shortlist_total = shortlist.len() * cases.len();
             for (idx, &slot) in shortlist.iter().enumerate() {
                 let slice = &nes_replays[idx * cases.len()..][..cases.len()];
                 fitness[slot] = merged_for_tier(
@@ -2084,17 +2128,14 @@ impl Trainer {
                 .position(|&s| s == nes_leader)
                 .expect("shortlist winner present in shortlist");
             let leader_slice = nes_replays[leader_pos * cases.len()..][..cases.len()].to_vec();
-            let sample_replay = match sample_in_shortlist {
-                Some(pos) => nes_replays[pos * cases.len()].as_ref().clone(),
-                None => nes_replays[shortlist_total].as_ref().clone(),
-            };
+            let sample_replay = nes_replays[sample_task_idx].as_ref().clone();
             if let Some(on_sample) = on_sample {
                 store::save_genome(&self.dir, &population[sample_slot])?;
                 on_sample(&sample_replay);
             }
-            let last_replay = pick_best_replay(&leader_slice, config.task, active_tier);
+            let last_replay = nes_replays[last_task_idx].as_ref().clone();
             *latest.0.lock().unwrap() = Completion {
-                index: nes_leader * cases.len(),
+                index: last_index,
                 pending: live.then(|| Arc::new(last_replay.clone())),
             };
             (
@@ -2454,11 +2495,7 @@ impl Trainer {
         }
 
         // The kept genomes, and the children that the record replays.
-        let last_finished_slot = if use_sketch {
-            leader
-        } else {
-            last_index / cases.len()
-        };
+        let last_finished_slot = last_index / cases.len();
         let replayed = [sample_slot, last_finished_slot, leader].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
         let behavior = summarize_generation_behavior(results.iter().map(|r| &r.visit));
