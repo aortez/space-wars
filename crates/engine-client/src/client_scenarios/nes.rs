@@ -1204,6 +1204,13 @@ impl SmbRaceRealtimeCore {
         })
     }
 
+    fn should_pulse_title_start(game_mode: u8, frame_counter: u64) -> bool {
+        // Only press Start on the SMB1 title/attract screen ($0770 == MODE_ATTRACT).
+        // Never press Start during Bowser/Toad victory cutscenes (MODE_END_WORLD)
+        // or the Game Over screen (MODE_END_GAME).
+        game_mode == smb_model::profile::MODE_ATTRACT && frame_counter % 30 == 0
+    }
+
     fn update_racer_stats_from_state(
         st: &smb_model::profile::SmbState,
         buttons: ControllerButtons,
@@ -1213,6 +1220,18 @@ impl SmbRaceRealtimeCore {
         counted_clear: &mut bool,
     ) {
         let a_down = buttons.contains(ControllerButtons::A);
+        if st.game_mode == smb_model::profile::MODE_END_WORLD {
+            // Castle victory cutscene (Bowser axe -> Toad speech -> next World):
+            // keep stage state intact so entering the next world banks 1-4's
+            // distance cleanly, and count the clear once on cutscene entry.
+            if stats.stage_initialized && !*counted_clear {
+                *counted_clear = true;
+                stats.levels_cleared = stats.levels_cleared.saturating_add(1);
+            }
+            *prev_a = a_down;
+            stats.active_buttons = buttons;
+            return;
+        }
         if !st.is_playing() {
             // Game Over / title reset returns the racer cleanly to World 1-1.
             stats.stage_initialized = false;
@@ -1307,9 +1326,13 @@ impl RealtimeNesCore for SmbRaceRealtimeCore {
         let cad_st = read_smb_state(self.cadence_state.machine());
         let neu_st = read_smb_state(self.neural_state.machine());
 
-        let (cad_btn, neu_btn) = if !cad_st.is_playing() && !neu_st.is_playing() {
+        let (cad_btn, neu_btn) = if cad_st.game_mode == smb_model::profile::MODE_ATTRACT
+            && neu_st.game_mode == smb_model::profile::MODE_ATTRACT
+        {
             self.title_frames = self.title_frames.saturating_add(1);
-            let start = if self.title_frames >= 36 && self.title_frames % 30 == 0 {
+            let start = if self.title_frames >= 36
+                && Self::should_pulse_title_start(cad_st.game_mode, u64::from(self.title_frames))
+            {
                 ControllerButtons::START
             } else {
                 ControllerButtons::NONE
@@ -1322,16 +1345,17 @@ impl RealtimeNesCore for SmbRaceRealtimeCore {
             if self.race_started {
                 self.race_frames = self.race_frames.saturating_add(1);
             }
-            let c_btn = if cad_st.is_playing() {
-                self.cadence.next_buttons(self.cadence_state.machine())
-            } else if self.race_frames % 30 == 0 {
-                ControllerButtons::START
-            } else {
-                ControllerButtons::NONE
-            };
+            let c_btn =
+                if cad_st.is_playing() || cad_st.game_mode == smb_model::profile::MODE_END_WORLD {
+                    self.cadence.next_buttons(self.cadence_state.machine())
+                } else if Self::should_pulse_title_start(cad_st.game_mode, self.race_frames) {
+                    ControllerButtons::START
+                } else {
+                    ControllerButtons::NONE
+                };
             let n_btn = if neu_st.is_playing() {
                 self.neural.next_buttons(&self.neural_state)
-            } else if self.race_frames % 30 == 0 {
+            } else if Self::should_pulse_title_start(neu_st.game_mode, self.race_frames) {
                 ControllerButtons::START
             } else {
                 ControllerButtons::NONE
@@ -2703,14 +2727,53 @@ mod tests {
         assert_eq!(stats.deaths, 1);
         assert_eq!(stats.completed_distance_px, 3157);
 
-        // Castle completion (direct transition from 1-4 -> 2-1 without flagpole state).
+        // Castle completion through Bowser/Toad victory cutscene (MODE_END_WORLD):
+        // must NEVER pulse Start and must count the castle clear & bank 1-4 distance
+        // cleanly when control enters World 2-1.
+        assert!(SmbRaceRealtimeCore::should_pulse_title_start(
+            smb_model::profile::MODE_ATTRACT,
+            60
+        ));
+        assert!(!SmbRaceRealtimeCore::should_pulse_title_start(
+            smb_model::profile::MODE_END_WORLD,
+            60
+        ));
+        assert!(!SmbRaceRealtimeCore::should_pulse_title_start(
+            smb_model::profile::MODE_END_GAME,
+            60
+        ));
         SmbRaceRealtimeCore::update_racer_stats_from_state(
-            &make_state(0, 2, 2300, STATE_NORMAL, FLOAT_GROUNDED),
+            &make_state(0, 4, 2300, STATE_NORMAL, FLOAT_GROUNDED),
             ControllerButtons::RIGHT,
             &mut stats,
             &mut prev_a,
             &mut was_dying,
             &mut counted_clear,
+        );
+        // Enter 1-4 castle (from 1-2 directly in this synthetic test) -> banks 1-2 (500px).
+        let after_1_2_bank = i64::from(stats.completed_distance_px);
+        let clears_before_castle = stats.levels_cleared;
+        let mut victory_state = make_state(0, 4, 2300, STATE_NORMAL, FLOAT_GROUNDED);
+        victory_state.game_mode = smb_model::profile::MODE_END_WORLD;
+        for _ in 0..3 {
+            SmbRaceRealtimeCore::update_racer_stats_from_state(
+                &victory_state,
+                ControllerButtons::NONE,
+                &mut stats,
+                &mut prev_a,
+                &mut was_dying,
+                &mut counted_clear,
+            );
+        }
+        assert_eq!(
+            stats.levels_cleared,
+            clears_before_castle + 1,
+            "victory cutscene must credit the castle clear exactly once"
+        );
+        assert_eq!(
+            stats.total_progress_px(),
+            after_1_2_bank + 2300,
+            "victory cutscene must preserve 1-4 progress monotonically"
         );
         SmbRaceRealtimeCore::update_racer_stats_from_state(
             &make_state(1, 0, 40, STATE_NORMAL, FLOAT_GROUNDED),
@@ -2720,8 +2783,12 @@ mod tests {
             &mut was_dying,
             &mut counted_clear,
         );
-        assert_eq!(stats.levels_cleared, 2);
-        assert_eq!(stats.total_progress_px(), 3157 + 2300 + 40);
+        assert_eq!(
+            stats.levels_cleared,
+            clears_before_castle + 1,
+            "entering World 2-1 must not double-count the castle clear"
+        );
+        assert_eq!(stats.total_progress_px(), after_1_2_bank + 2300 + 40);
     }
 
     #[test]
