@@ -5571,6 +5571,7 @@ impl ClientScenario for ClockClientScenario {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: Some(spacewars_control::SceneClockSummary {
                 time_label,
                 theme: theme.into(),

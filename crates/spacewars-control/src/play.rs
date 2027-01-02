@@ -221,6 +221,18 @@ impl StageSfxKind {
     pub const fn duration_seconds(self) -> f32 {
         self.duration_ticks() as f32 / 60.0
     }
+
+    /// Canonical synthesized clip length in milliseconds, matching
+    /// [`Self::duration_ticks`] at 60 Hz.
+    pub const fn duration_ms(self) -> u32 {
+        ((self.duration_ticks() * 1000) / 60) as u32
+    }
+
+    /// Parses a snake_case or hyphenated SFX name (e.g. `"rimshot"`, `"sad-trombone"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
+        Self::ALL.into_iter().find(|kind| kind.as_str() == norm)
+    }
 }
 
 /// Framing mode for a purely visual headless stage-film camera beat.
@@ -780,7 +792,7 @@ impl StageNarrationConfig {
     }
 }
 
-fn validate_voice_name(raw: &str, field: &str) -> Result<(), ProtocolError> {
+pub(crate) fn validate_voice_name(raw: &str, field: &str) -> Result<(), ProtocolError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > STAGE_MAX_VOICE_CHARS {
         return Err(ProtocolError::InvalidInput(format!(
@@ -1534,15 +1546,6 @@ impl StagePlayScript {
         }
         if self.title_card_seconds > 0.0 {
             features.push("opening title card");
-        }
-        if self.narration.enabled {
-            features.push("spoken narration audio");
-            if self.beats.iter().any(beat_has_character_voice) {
-                features.push("spoken character dialogue audio");
-            }
-        }
-        if self.beats.iter().any(beat_has_sfx) {
-            features.push("procedural sound effects (sfx)");
         }
         features
     }
@@ -2803,23 +2806,7 @@ pub(crate) fn validate_alias(alias: &str, beat_index: usize) -> Result<(), Proto
     Ok(())
 }
 
-fn beat_has_character_voice(beat: &StageBeat) -> bool {
-    match beat {
-        StageBeat::Say { voice, .. } => voice.is_some(),
-        StageBeat::Parallel { beats } => beats.iter().any(beat_has_character_voice),
-        _ => false,
-    }
-}
-
-fn beat_has_sfx(beat: &StageBeat) -> bool {
-    match beat {
-        StageBeat::Sfx { .. } => true,
-        StageBeat::Parallel { beats } => beats.iter().any(beat_has_sfx),
-        _ => false,
-    }
-}
-
-fn validate_display_text(
+pub(crate) fn validate_display_text(
     raw: &str,
     field: &str,
     max_chars: usize,
@@ -2897,6 +2884,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: None,
             actors: vec![
@@ -3312,6 +3300,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("20:15:04".into()),
                 theme: "normal".into(),
@@ -3411,6 +3400,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: Some(SceneSpacewarsSummary {
                 planets: vec![
@@ -3584,6 +3574,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: None,
             actors: vec![SceneActor {
@@ -4033,8 +4024,9 @@ mod tests {
             ok.beats = vec![parsed];
             ok.validate().unwrap();
             assert!(
-                ok.offline_only_features()
-                    .contains(&"procedural sound effects (sfx)")
+                !ok.offline_only_features()
+                    .contains(&"procedural sound effects (sfx)"),
+                "sfx beats are live-supported"
             );
         }
 

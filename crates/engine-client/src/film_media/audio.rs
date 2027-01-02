@@ -666,6 +666,7 @@ pub struct SystemNarrator {
     used_espeak: bool,
     last_backend: Option<&'static str>,
     timeout_override: Option<Duration>,
+    cancel_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl SystemNarrator {
@@ -711,7 +712,16 @@ impl SystemNarrator {
             used_espeak: false,
             last_backend: None,
             timeout_override: None,
+            cancel_check: None,
         })
+    }
+
+    /// Attaches a cooperative cancellation predicate checked while waiting for
+    /// external TTS subprocesses so interrupted live lines terminate and reap
+    /// their child process group promptly.
+    pub fn with_cancel_check(mut self, check: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.cancel_check = Some(check);
+        self
     }
 
     #[cfg(test)]
@@ -799,6 +809,7 @@ impl Narrator for SystemNarrator {
         clip_index: usize,
     ) -> Result<Vec<i16>, String> {
         let route = self.resolve_route(voice)?;
+        let cancel = self.cancel_check.as_deref();
         match route {
             VoiceRoute::Piper { binary, model } => {
                 let pcm = synthesize_piper_pcm16(
@@ -809,6 +820,7 @@ impl Narrator for SystemNarrator {
                     &self.temp_dir,
                     clip_index,
                     self.timeout_override.unwrap_or(PIPER_TIMEOUT),
+                    cancel,
                 )?;
                 if !pcm.is_empty() {
                     self.used_piper = true;
@@ -826,6 +838,7 @@ impl Narrator for SystemNarrator {
                     &self.temp_dir,
                     clip_index,
                     self.timeout_override.unwrap_or(ESPEAK_TIMEOUT),
+                    cancel,
                 )?;
                 if !pcm.is_empty() {
                     self.used_espeak = true;
@@ -1351,9 +1364,14 @@ fn wait_child_with_timeout(
     timeout: Duration,
     label: &str,
     clip_index: usize,
+    cancel: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> Result<ExitStatus, String> {
     let deadline = Instant::now() + timeout;
     loop {
+        if cancel.is_some_and(|is_canceled| is_canceled()) {
+            terminate_process_tree(tts);
+            return Err(format!("{label} synthesis canceled for clip {clip_index}"));
+        }
         match tts.child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
@@ -1369,6 +1387,10 @@ fn wait_child_with_timeout(
             }
             // N1: Enforce absolute timeout even across repeated EINTR interruptions.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if cancel.is_some_and(|is_canceled| is_canceled()) {
+                    terminate_process_tree(tts);
+                    return Err(format!("{label} synthesis canceled for clip {clip_index}"));
+                }
                 if Instant::now() >= deadline {
                     terminate_process_tree(tts);
                     return Err(format!(
@@ -1430,6 +1452,7 @@ fn read_bounded_wav_bytes(wav_path: &Path, label: &str) -> Result<Vec<u8>, Strin
 /// piping text safely on stdin, enforcing a bounded process-group timeout,
 /// validating/resampling the WAV payload to 22,050 Hz mono PCM16, and removing
 /// the temporary file.
+#[allow(clippy::too_many_arguments)]
 fn synthesize_piper_pcm16(
     piper_bin: &Path,
     model_path: &Path,
@@ -1438,6 +1461,7 @@ fn synthesize_piper_pcm16(
     temp_dir: &Path,
     clip_index: usize,
     timeout: Duration,
+    cancel: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> Result<Vec<i16>, String> {
     let wav_path = temp_dir.join(format!("piper-clip-{clip_index:04}.wav"));
     let length_scale = (PIPER_BASELINE_WPM / f32::from(rate_wpm.max(1))).clamp(0.55, 1.85);
@@ -1471,7 +1495,7 @@ fn synthesize_piper_pcm16(
     });
     let stderr_rx = tts.child.stderr.take().map(spawn_draining_stderr);
 
-    let status = match wait_child_with_timeout(&mut tts, timeout, "Piper", clip_index) {
+    let status = match wait_child_with_timeout(&mut tts, timeout, "Piper", clip_index, cancel) {
         Ok(status) => status,
         Err(message) => {
             let _ = fs::remove_file(&wav_path);
@@ -1524,6 +1548,7 @@ fn synthesize_espeak_pcm16(
     temp_dir: &Path,
     clip_index: usize,
     timeout: Duration,
+    cancel: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> Result<Vec<i16>, String> {
     let wav_path = temp_dir.join(format!("narration-clip-{clip_index:04}.wav"));
     let mut cmd = Command::new("espeak-ng");
@@ -1542,7 +1567,7 @@ fn synthesize_espeak_pcm16(
 
     let stderr_rx = tts.child.stderr.take().map(spawn_draining_stderr);
 
-    let status = match wait_child_with_timeout(&mut tts, timeout, "espeak-ng", clip_index) {
+    let status = match wait_child_with_timeout(&mut tts, timeout, "espeak-ng", clip_index, cancel) {
         Ok(status) => status,
         Err(message) => {
             let _ = fs::remove_file(&wav_path);
@@ -2809,5 +2834,44 @@ time.sleep(30)
         solo_peak.write_mixed_wav(&solo_wav, 30, 30).unwrap();
         let solo_parsed = parse_pcm16_mono_22050_wav(&fs::read(&solo_wav).unwrap()).unwrap();
         assert_eq!(solo_parsed[10], i16::MAX);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_check_terminates_slow_tts_subprocess_promptly() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let canceled = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&canceled);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            trigger.store(true, Ordering::Release);
+        });
+
+        let mut cmd = Command::new("sleep");
+        cmd.arg("10")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut tts = TtsChild::spawn(&mut cmd, "sleep-test").unwrap();
+        let started = Instant::now();
+        let check = move || canceled.load(Ordering::Acquire);
+        let err = wait_child_with_timeout(
+            &mut tts,
+            Duration::from_secs(10),
+            "sleep-test",
+            0,
+            Some(&check),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("canceled"),
+            "expected cancellation error, got: {err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancellation should abort promptly instead of waiting 10s (elapsed {:?})",
+            started.elapsed()
+        );
     }
 }

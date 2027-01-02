@@ -1514,6 +1514,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("00:00".into()),
                 theme: "normal".into(),

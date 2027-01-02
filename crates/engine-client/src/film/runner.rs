@@ -1304,6 +1304,11 @@ fn apply_say_beat(
         text: text.to_owned(),
         ttl_ms,
         style,
+        voice: None,
+        rate_wpm: None,
+        hold_ms: None,
+        pad_ms: None,
+        interrupt: false,
         expected_scenario_revision: None,
         timeout_ms: None,
     };
@@ -2010,6 +2015,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: None,
             actors: vec![SceneActor {

@@ -5922,10 +5922,11 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Full-window narrator subtitle bar for offline stage filming (--film).
+    // Full-window narrator subtitle bar for offline stage filming (--film) and
+    // live directed captions (`scene caption` / `scene cue`).
     // Shrink-wraps horizontally to the unwrapped caption width (capped to
     // 86% of the window); longer captions wrap within the height cap.
-    if root.film-caption-visible && root.film-caption-text != "" && !root.film-title-card-visible: Rectangle {
+    if root.film-caption-visible && root.film-caption-text != "" && !root.film-title-card-visible && !root.launcher-visible && !root.ingame-menu-visible: Rectangle {
         property <length> pad-x: parent.width >= 640px ? 20px : 12px;
         property <length> pad-y: parent.height >= 480px ? 8px : 6px;
         property <length> margin-x: Math.max(20px, parent.width * 0.07);

@@ -154,6 +154,8 @@ pub(crate) enum SceneMutationRequest {
     Say(spacewars_control::SceneSayRequest),
     Camera(spacewars_control::SceneCameraRequest),
     Cue(spacewars_control::SceneCueRequest),
+    Sfx(spacewars_control::SceneSfxRequest),
+    Caption(spacewars_control::SceneCaptionRequest),
 }
 
 impl SceneMutationRequest {
@@ -165,6 +167,8 @@ impl SceneMutationRequest {
             Self::Say(_) => "scene say",
             Self::Camera(_) => "scene camera",
             Self::Cue(_) => "scene cue",
+            Self::Sfx(_) => "scene sfx",
+            Self::Caption(_) => "scene caption",
         }
     }
 
@@ -176,6 +180,8 @@ impl SceneMutationRequest {
             Self::Say(request) => request.expected_scenario_revision,
             Self::Camera(request) => request.expected_scenario_revision,
             Self::Cue(request) => request.expected_scenario_revision,
+            Self::Sfx(request) => request.expected_scenario_revision,
+            Self::Caption(request) => request.expected_scenario_revision,
         }
     }
 
@@ -187,6 +193,8 @@ impl SceneMutationRequest {
             Self::Say(request) => request.timeout_ms,
             Self::Camera(request) => request.timeout_ms,
             Self::Cue(request) => request.timeout_ms,
+            Self::Sfx(request) => request.timeout_ms,
+            Self::Caption(request) => request.timeout_ms,
         }
     }
 }
@@ -199,6 +207,8 @@ pub(crate) enum SceneMutationReply {
     Say(spacewars_control::SceneSayResult),
     Camera(spacewars_control::SceneCameraResult),
     Cue(spacewars_control::SceneCueResult),
+    Sfx(spacewars_control::SceneSfxResult),
+    Caption(spacewars_control::SceneCaptionResult),
 }
 
 impl SceneMutationReply {
@@ -210,6 +220,8 @@ impl SceneMutationReply {
             Self::Say(result) => result.to_json(),
             Self::Camera(result) => result.to_json(),
             Self::Cue(result) => result.to_json(),
+            Self::Sfx(result) => result.to_json(),
+            Self::Caption(result) => result.to_json(),
         }
     }
 
@@ -222,6 +234,8 @@ impl SceneMutationReply {
             Self::Say(result) => &result.state,
             Self::Camera(result) => &result.state,
             Self::Cue(result) => &result.state,
+            Self::Sfx(result) => &result.state,
+            Self::Caption(result) => &result.state,
         }
     }
 }
@@ -1428,6 +1442,11 @@ pub fn start_scenario_loop(
             return;
         };
         if window.get_launcher_visible() {
+            scenario.release_stage_audio_device();
+            if window.get_film_caption_visible() {
+                window.set_film_caption_visible(false);
+                window.set_film_caption_text(SharedString::default());
+            }
             controls.borrow().wake_bedtime_full(&window);
             return;
         }
@@ -1447,7 +1466,7 @@ pub fn start_scenario_loop(
             && settings.audio != audio
         {
             settings.audio = audio;
-            scenario.inner.set_audio_settings(audio);
+            scenario.set_audio_settings(audio);
         }
         if let Some(error) = realtime_presenter
             .borrow_mut()
@@ -1560,6 +1579,11 @@ pub fn start_scenario_loop(
             }
         }
         if window.get_launcher_visible() {
+            scenario.release_stage_audio_device();
+            if window.get_film_caption_visible() {
+                window.set_film_caption_visible(false);
+                window.set_film_caption_text(SharedString::default());
+            }
             controls.borrow().wake_bedtime_full(&window);
             return;
         }
@@ -1575,6 +1599,7 @@ pub fn start_scenario_loop(
         }
 
         scenario.sync_live_camera(step_result.updates, viewport, paused);
+        scenario.sync_live_audio(elapsed, paused);
 
         let pending_scene_mutation = controls.borrow_mut().take_scene_mutation();
         if let Some((serial, request, deadline)) = pending_scene_mutation {
@@ -1614,10 +1639,18 @@ pub fn start_scenario_loop(
                     SceneMutationRequest::Cue(cue) => scenario
                         .apply_cue(&cue, scenario_revision, paused, viewport, Some(deadline))
                         .map(SceneMutationReply::Cue),
+                    SceneMutationRequest::Sfx(sfx) => scenario
+                        .apply_sfx(&sfx, scenario_revision, paused, Some(deadline))
+                        .map(SceneMutationReply::Sfx),
+                    SceneMutationRequest::Caption(caption) => scenario
+                        .apply_caption(&caption, scenario_revision, paused, Some(deadline))
+                        .map(SceneMutationReply::Caption),
                 }
             };
             controls.borrow_mut().answer_scene_mutation(serial, reply);
         }
+
+        scenario.sync_live_caption_to_window(&window);
 
         controls.borrow_mut().publish_clock_state(&scenario, scenario_revision, paused);
         controls.borrow_mut().publish_scene_state(&scenario, scenario_revision, paused);
@@ -2409,6 +2442,7 @@ fn restart_scenario(
     if !*benchmark_active && scenario.inner.reset_round() {
         scenario.clear_speech(None);
         scenario.reset_live_camera();
+        scenario.reset_live_audio();
     } else {
         let asset = scenario.asset.clone();
         replace_scenario(scenario, || {
@@ -3686,6 +3720,7 @@ pub(crate) struct HostedScenario {
     asset: ScenarioAsset,
     speech: std::cell::RefCell<crate::director::SpeechClockState>,
     live_camera: std::cell::RefCell<crate::film::camera::LiveStageCamera>,
+    stage_audio: std::cell::RefCell<crate::stage_audio::StageAudioEngine>,
     last_viewport: std::cell::Cell<Viewport>,
 }
 
@@ -3726,6 +3761,9 @@ impl HostedScenario {
             asset: asset.clone(),
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::new(
+                settings.audio,
+            )),
             last_viewport: std::cell::Cell::new(viewport),
         })
     }
@@ -3741,6 +3779,9 @@ impl HostedScenario {
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::new(
+                settings.audio,
+            )),
             last_viewport: std::cell::Cell::new(viewport),
         }
     }
@@ -3901,6 +3942,74 @@ impl HostedScenario {
             None
         };
         state.camera = self.live_camera.borrow().summary(live_primary);
+        state.audio = self.stage_audio.borrow().snapshot();
+    }
+
+    pub(crate) fn set_audio_settings(&mut self, settings: engine_common::AudioSettings) {
+        self.inner.set_audio_settings(settings);
+        self.stage_audio.borrow_mut().set_audio_settings(settings);
+    }
+
+    pub(crate) fn release_stage_audio_device(&self) {
+        self.stage_audio.borrow_mut().release_output_device();
+    }
+
+    pub(crate) fn reset_live_audio(&self) {
+        self.stage_audio.borrow_mut().reset();
+    }
+
+    /// Advances live stage TTS queue, SFX/speech playback timers, and caption
+    /// expiry, revealing queued voiced actor bubbles in lockstep with audio.
+    pub(crate) fn sync_live_audio(&self, dt: Duration, paused: bool) {
+        let present_actors: Option<std::collections::BTreeSet<String>> = self
+            .inner
+            .scene_state()
+            .map(|s| s.actors.into_iter().map(|a| a.id).collect());
+        let step = self
+            .stage_audio
+            .borrow_mut()
+            .tick(dt, paused, present_actors.as_ref());
+        if !step.started_bubbles.is_empty() {
+            let worker_tick = self
+                .inner
+                .has_simulation_worker()
+                .then(|| self.authoritative_worker_tick(0));
+            if let Some(tick) = worker_tick {
+                // N3: advance existing worker-backed bubbles before stamping
+                // `last_worker_tick` for newly started voiced lines.
+                self.sync_worker_speech_for_tick(tick);
+            }
+            let mut speech = self.speech.borrow_mut();
+            for bubble in step.started_bubbles {
+                speech
+                    .table
+                    .set(bubble.actor, &bubble.text, bubble.style, bubble.ttl_ms);
+            }
+            if let Some(tick) = worker_tick {
+                speech.last_worker_tick = Some(tick);
+            }
+            speech.revision = speech.revision.wrapping_add(1);
+        }
+    }
+
+    /// Mirrors the active live bottom narrator caption into `MainWindow`
+    /// without redundant Slint property writes.
+    pub(crate) fn sync_live_caption_to_window(&self, window: &MainWindow) {
+        let audio = self.stage_audio.borrow();
+        match audio.active_caption() {
+            Some(text) => {
+                if !window.get_film_caption_visible() || window.get_film_caption_text() != text {
+                    window.set_film_caption_text(SharedString::from(text));
+                    window.set_film_caption_visible(true);
+                }
+            }
+            None => {
+                if window.get_film_caption_visible() {
+                    window.set_film_caption_visible(false);
+                    window.set_film_caption_text(SharedString::default());
+                }
+            }
+        }
     }
 
     pub(crate) fn live_player_panes(
@@ -4195,6 +4304,8 @@ impl HostedScenario {
             .has_simulation_worker()
             .then(|| self.authoritative_worker_tick(initial_scene.tick));
         let mut preflight_cam = self.live_camera.borrow().clone();
+        let mut cue_queued_speech = 0usize;
+        let mut cue_sfx_count = 0usize;
 
         for (idx, beat) in expanded.iter().enumerate() {
             let kind = beat.kind_name();
@@ -4339,7 +4450,9 @@ impl HostedScenario {
                             message: format!("cue beat #{idx} ({kind}): {}", err.into_message()),
                         })?;
                 }
-                spacewars_control::StageBeat::Say { actor, text, .. } => {
+                spacewars_control::StageBeat::Say {
+                    actor, text, voice, ..
+                } => {
                     if !capabilities.say {
                         return Err(SceneBrainFailure {
                             code: spacewars_control::ControlFailureCode::ActionUnavailable,
@@ -4365,6 +4478,24 @@ impl HostedScenario {
                             ),
                         });
                     }
+                    if voice.is_some() && !text.trim().is_empty() {
+                        cue_queued_speech += 1;
+                    }
+                }
+                spacewars_control::StageBeat::Sfx { .. } => {
+                    cue_sfx_count += 1;
+                    if cue_sfx_count > spacewars_control::LIVE_CUE_MAX_SFX {
+                        return Err(SceneBrainFailure {
+                            code: spacewars_control::ControlFailureCode::InvalidRequest,
+                            message: format!(
+                                "cue beat #{idx} ({kind}): scene cue exceeds maximum of {} sfx beats",
+                                spacewars_control::LIVE_CUE_MAX_SFX
+                            ),
+                        });
+                    }
+                }
+                spacewars_control::StageBeat::Caption { .. } => {
+                    cue_queued_speech += 1;
                 }
                 spacewars_control::StageBeat::Camera {
                     mode,
@@ -4434,11 +4565,47 @@ impl HostedScenario {
             }
         }
 
+        if cue_queued_speech > 0
+            && !self
+                .stage_audio
+                .borrow()
+                .can_enqueue_speech(cue_queued_speech, false)
+        {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                message: "live speech queue is full; wait for active speech to drain before queueing more voiced lines".into(),
+            });
+        }
+
         if deadline.is_some_and(|limit| Instant::now() >= limit) {
             return Err(SceneBrainFailure {
                 code: spacewars_control::ControlFailureCode::Timeout,
                 message: "scene cue expired before committing".into(),
             });
+        }
+
+        enum DeferredCueAudio {
+            Sfx {
+                sound: spacewars_control::StageSfxKind,
+                volume: f32,
+                pitch: f32,
+            },
+            VoicedSay {
+                actor: String,
+                text: String,
+                style: spacewars_control::SpeechBubbleStyle,
+                min_ttl_ms: u32,
+                voice: String,
+                rate_wpm: Option<u16>,
+                pad_ms: Option<u32>,
+            },
+            VoicedCaption {
+                text: String,
+                explicit_hold_ms: Option<u32>,
+                voice: Option<String>,
+                rate_wpm: Option<u16>,
+                pad_ms: Option<u32>,
+            },
         }
 
         // Pass 2A — Worker-backed scenarios (Spacewars / Pizza): submit all
@@ -4450,6 +4617,7 @@ impl HostedScenario {
             let mut speech_touched = false;
             let mut scratch_camera = self.live_camera.borrow().clone();
             let mut camera_touched = false;
+            let mut deferred_audio: Vec<DeferredCueAudio> = Vec::new();
             let applied_beats = expanded.len();
 
             for (idx, beat) in expanded.into_iter().enumerate() {
@@ -4482,16 +4650,66 @@ impl HostedScenario {
                         text,
                         ttl_ms,
                         style,
+                        voice,
+                        rate_wpm,
                         ..
                     } => {
-                        scratch_speech.table.set(
-                            actor.trim().to_owned(),
-                            text.trim(),
-                            style,
-                            ttl_ms,
-                        );
-                        scratch_speech.revision = scratch_speech.revision.wrapping_add(1);
-                        speech_touched = true;
+                        let trimmed_text = text.trim();
+                        if let Some(voice_name) = voice
+                            && !trimmed_text.is_empty()
+                        {
+                            deferred_audio.push(DeferredCueAudio::VoicedSay {
+                                actor: actor.trim().to_owned(),
+                                text: trimmed_text.to_owned(),
+                                style,
+                                min_ttl_ms: ttl_ms,
+                                voice: voice_name,
+                                rate_wpm,
+                                pad_ms: request.speech_pad_ms,
+                            });
+                        } else {
+                            scratch_speech.table.set(
+                                actor.trim().to_owned(),
+                                trimmed_text,
+                                style,
+                                ttl_ms,
+                            );
+                            scratch_speech.revision = scratch_speech.revision.wrapping_add(1);
+                            speech_touched = true;
+                        }
+                    }
+                    spacewars_control::StageBeat::Sfx {
+                        sound,
+                        volume,
+                        pitch,
+                        ..
+                    } => {
+                        deferred_audio.push(DeferredCueAudio::Sfx {
+                            sound,
+                            volume,
+                            pitch,
+                        });
+                    }
+                    spacewars_control::StageBeat::Caption {
+                        text,
+                        voice,
+                        rate_wpm,
+                        hold_seconds,
+                        ..
+                    } => {
+                        let explicit_hold_ms = hold_seconds.map(|s| {
+                            ((s * 1000.0).round() as u32).clamp(
+                                spacewars_control::LIVE_CAPTION_MIN_DURATION_MS,
+                                spacewars_control::LIVE_CAPTION_MAX_DURATION_MS,
+                            )
+                        });
+                        deferred_audio.push(DeferredCueAudio::VoicedCaption {
+                            text: text.trim().to_owned(),
+                            explicit_hold_ms,
+                            voice,
+                            rate_wpm,
+                            pad_ms: request.speech_pad_ms,
+                        });
                     }
                     spacewars_control::StageBeat::Camera {
                         mode,
@@ -4597,6 +4815,53 @@ impl HostedScenario {
                 scratch_camera.set_last_worker_tick(committed_tick);
                 *self.live_camera.borrow_mut() = scratch_camera;
             }
+            if !deferred_audio.is_empty() {
+                let mut audio = self.stage_audio.borrow_mut();
+                let mut sfx_batch = Vec::new();
+                for op in deferred_audio {
+                    match op {
+                        DeferredCueAudio::Sfx {
+                            sound,
+                            volume,
+                            pitch,
+                        } => {
+                            sfx_batch.push((sound, volume, pitch));
+                        }
+                        DeferredCueAudio::VoicedSay {
+                            actor,
+                            text,
+                            style,
+                            min_ttl_ms,
+                            voice,
+                            rate_wpm,
+                            pad_ms,
+                        } => {
+                            let _ = audio.enqueue_voiced_say(
+                                actor, text, style, min_ttl_ms, voice, rate_wpm, None, pad_ms,
+                                false,
+                            );
+                        }
+                        DeferredCueAudio::VoicedCaption {
+                            text,
+                            explicit_hold_ms,
+                            voice,
+                            rate_wpm,
+                            pad_ms,
+                        } => {
+                            let _ = audio.enqueue_voiced_caption(
+                                text,
+                                explicit_hold_ms,
+                                voice,
+                                rate_wpm,
+                                pad_ms,
+                                false,
+                                false,
+                            );
+                        }
+                    }
+                }
+                audio.play_sfx_batch(&sfx_batch);
+            }
 
             let state = if let Some(mut state) = worker_state {
                 self.annotate_scene_state(&mut state);
@@ -4623,6 +4888,7 @@ impl HostedScenario {
         let saved_camera = self.live_camera.borrow().clone();
         let saved_leases = self.inner.snapshot_leases();
         let mut leases = std::collections::BTreeMap::new();
+        let mut deferred_audio: Vec<DeferredCueAudio> = Vec::new();
         let mut applied_beats = 0usize;
 
         let apply_result: Result<(), SceneBrainFailure> = (|| {
@@ -4705,16 +4971,78 @@ impl HostedScenario {
                         text,
                         ttl_ms,
                         style,
+                        voice,
+                        rate_wpm,
                         ..
                     } => {
-                        let mut req = spacewars_control::SceneSayRequest::new(actor, text, ttl_ms);
-                        req.style = style;
-                        self.apply_say(&req, revision, paused).map_err(|err| {
-                            SceneBrainFailure {
-                                code: err.code,
-                                message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                        let trimmed_text = text.trim();
+                        if let Some(voice_name) = voice
+                            && !trimmed_text.is_empty()
+                        {
+                            // Verify actor is present post-trigger before deferring voiced audio.
+                            let trimmed_actor = actor.trim();
+                            let snap = self.scene_state_snapshot(revision, paused);
+                            if !snap.actors.iter().any(|a| a.id == trimmed_actor) {
+                                return Err(SceneBrainFailure {
+                                    code: spacewars_control::ControlFailureCode::InvalidRequest,
+                                    message: format!(
+                                        "cue beat #{idx} ({kind}): actor {trimmed_actor:?} is not currently present in scene"
+                                    ),
+                                });
                             }
-                        })?;
+                            deferred_audio.push(DeferredCueAudio::VoicedSay {
+                                actor: trimmed_actor.to_owned(),
+                                text: trimmed_text.to_owned(),
+                                style,
+                                min_ttl_ms: ttl_ms,
+                                voice: voice_name,
+                                rate_wpm,
+                                pad_ms: request.speech_pad_ms,
+                            });
+                        } else {
+                            let mut req =
+                                spacewars_control::SceneSayRequest::new(actor, text, ttl_ms);
+                            req.style = style;
+                            self.apply_say(&req, revision, paused).map_err(|err| {
+                                SceneBrainFailure {
+                                    code: err.code,
+                                    message: format!("cue beat #{idx} ({kind}): {}", err.message),
+                                }
+                            })?;
+                        }
+                    }
+                    spacewars_control::StageBeat::Sfx {
+                        sound,
+                        volume,
+                        pitch,
+                        ..
+                    } => {
+                        deferred_audio.push(DeferredCueAudio::Sfx {
+                            sound,
+                            volume,
+                            pitch,
+                        });
+                    }
+                    spacewars_control::StageBeat::Caption {
+                        text,
+                        voice,
+                        rate_wpm,
+                        hold_seconds,
+                        ..
+                    } => {
+                        let explicit_hold_ms = hold_seconds.map(|s| {
+                            ((s * 1000.0).round() as u32).clamp(
+                                spacewars_control::LIVE_CAPTION_MIN_DURATION_MS,
+                                spacewars_control::LIVE_CAPTION_MAX_DURATION_MS,
+                            )
+                        });
+                        deferred_audio.push(DeferredCueAudio::VoicedCaption {
+                            text: text.trim().to_owned(),
+                            explicit_hold_ms,
+                            voice,
+                            rate_wpm,
+                            pad_ms: request.speech_pad_ms,
+                        });
                     }
                     spacewars_control::StageBeat::Camera {
                         mode,
@@ -4765,6 +5093,53 @@ impl HostedScenario {
             return Err(err);
         }
 
+        if !deferred_audio.is_empty() {
+            let mut audio = self.stage_audio.borrow_mut();
+            let mut sfx_batch = Vec::new();
+            for op in deferred_audio {
+                match op {
+                    DeferredCueAudio::Sfx {
+                        sound,
+                        volume,
+                        pitch,
+                    } => {
+                        sfx_batch.push((sound, volume, pitch));
+                    }
+                    DeferredCueAudio::VoicedSay {
+                        actor,
+                        text,
+                        style,
+                        min_ttl_ms,
+                        voice,
+                        rate_wpm,
+                        pad_ms,
+                    } => {
+                        let _ = audio.enqueue_voiced_say(
+                            actor, text, style, min_ttl_ms, voice, rate_wpm, None, pad_ms, false,
+                        );
+                    }
+                    DeferredCueAudio::VoicedCaption {
+                        text,
+                        explicit_hold_ms,
+                        voice,
+                        rate_wpm,
+                        pad_ms,
+                    } => {
+                        let _ = audio.enqueue_voiced_caption(
+                            text,
+                            explicit_hold_ms,
+                            voice,
+                            rate_wpm,
+                            pad_ms,
+                            false,
+                            false,
+                        );
+                    }
+                }
+            }
+            audio.play_sfx_batch(&sfx_batch);
+        }
+
         let state = self.scene_state_snapshot(revision, paused);
         Ok(spacewars_control::SceneCueResult {
             schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
@@ -4791,6 +5166,7 @@ impl HostedScenario {
                 paused,
                 game_over: self.is_game_over(),
                 camera: None,
+                audio: None,
                 clock: None,
                 spacewars: None,
                 actors: Vec::new(),
@@ -4809,13 +5185,13 @@ impl HostedScenario {
         revision: u64,
         paused: bool,
     ) -> Result<spacewars_control::SceneSayResult, SceneBrainFailure> {
-        let actor = request.actor.trim().to_owned();
-        if actor.is_empty() {
+        if let Err(error) = request.validate() {
             return Err(SceneBrainFailure {
                 code: spacewars_control::ControlFailureCode::InvalidRequest,
-                message: "scene say actor must not be empty".into(),
+                message: error.to_string(),
             });
         }
+        let actor = request.actor.trim().to_owned();
         let mut state = self.scene_state_snapshot(revision, paused);
         let trimmed = request.text.trim();
         if !trimmed.is_empty() && !state.actors.iter().any(|a| a.id == actor) {
@@ -4823,6 +5199,40 @@ impl HostedScenario {
                 code: spacewars_control::ControlFailureCode::InvalidRequest,
                 message: format!("actor {actor:?} is not currently present in scene"),
             });
+        }
+        if let Some(voice) = &request.voice
+            && !trimmed.is_empty()
+        {
+            self.stage_audio
+                .borrow_mut()
+                .enqueue_voiced_say(
+                    actor.clone(),
+                    trimmed.to_owned(),
+                    request.style,
+                    request.ttl_ms,
+                    voice.clone(),
+                    request.rate_wpm,
+                    request.hold_ms,
+                    request.pad_ms,
+                    request.interrupt,
+                )
+                .map_err(|message| SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                    message,
+                })?;
+            let state = self.scene_state_snapshot(revision, paused);
+            return Ok(spacewars_control::SceneSayResult {
+                schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+                actor,
+                text: Some(trimmed.to_owned()),
+                style: request.style,
+                ttl_ms: request.ttl_ms,
+                voiced: true,
+                state,
+            });
+        }
+        if request.interrupt {
+            self.stage_audio.borrow_mut().interrupt_speech();
         }
         let text = {
             let mut speech = self.speech.borrow_mut();
@@ -4839,12 +5249,114 @@ impl HostedScenario {
             a.saying = None;
         }
         self.speech.borrow().table.annotate_scene(&mut state);
+        state.audio = self.stage_audio.borrow().snapshot();
         Ok(spacewars_control::SceneSayResult {
             schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
             actor,
             text,
             style: request.style,
             ttl_ms: request.ttl_ms,
+            voiced: false,
+            state,
+        })
+    }
+
+    pub(crate) fn apply_sfx(
+        &mut self,
+        request: &spacewars_control::SceneSfxRequest,
+        revision: u64,
+        paused: bool,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneSfxResult, SceneBrainFailure> {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::Timeout,
+                message: "scene sfx expired before the host applied it".into(),
+            });
+        }
+        if let Err(error) = request.validate() {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: error.to_string(),
+            });
+        }
+        let (duration_ms, output_available) =
+            self.stage_audio
+                .borrow_mut()
+                .play_sfx(request.sound, request.volume, request.pitch);
+        let state = self.scene_state_snapshot(revision, paused);
+        Ok(spacewars_control::SceneSfxResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            sound: request.sound,
+            volume: request.volume,
+            pitch: request.pitch,
+            duration_ms,
+            output_available,
+            state,
+        })
+    }
+
+    pub(crate) fn apply_caption(
+        &mut self,
+        request: &spacewars_control::SceneCaptionRequest,
+        revision: u64,
+        paused: bool,
+        deadline: Option<Instant>,
+    ) -> Result<spacewars_control::SceneCaptionResult, SceneBrainFailure> {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::Timeout,
+                message: "scene caption expired before the host applied it".into(),
+            });
+        }
+        if let Err(error) = request.validate() {
+            return Err(SceneBrainFailure {
+                code: spacewars_control::ControlFailureCode::InvalidRequest,
+                message: error.to_string(),
+            });
+        }
+        let trimmed = request.text.trim();
+        let (text, duration_ms, spoken, output_available) = if request.should_speak() {
+            let mut audio = self.stage_audio.borrow_mut();
+            audio
+                .enqueue_voiced_caption(
+                    trimmed.to_owned(),
+                    request.duration_ms,
+                    request.voice.clone(),
+                    request.rate_wpm,
+                    request.pad_ms,
+                    request.hide_bar,
+                    request.interrupt,
+                )
+                .map_err(|message| SceneBrainFailure {
+                    code: spacewars_control::ControlFailureCode::ActionUnavailable,
+                    message,
+                })?;
+            let reported_ms = request
+                .duration_ms
+                .unwrap_or_else(|| crate::stage_audio::readable_caption_duration_ms(trimmed));
+            (
+                Some(trimmed.to_owned()),
+                reported_ms,
+                true,
+                audio.output_available(),
+            )
+        } else {
+            let mut audio = self.stage_audio.borrow_mut();
+            let resolved_ms = request
+                .duration_ms
+                .unwrap_or(spacewars_control::LIVE_CAPTION_DEFAULT_DURATION_MS);
+            let shown = audio.set_caption_immediate(&request.text, resolved_ms, request.interrupt);
+            let dur = if shown.is_some() { resolved_ms } else { 0 };
+            (shown, dur, false, audio.output_available())
+        };
+        let state = self.scene_state_snapshot(revision, paused);
+        Ok(spacewars_control::SceneCaptionResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            text,
+            duration_ms,
+            spoken,
+            output_available,
             state,
         })
     }
@@ -5061,6 +5573,7 @@ impl HostedScenario {
     }
 
     fn release_realtime_audio(&mut self) -> bool {
+        let _ = self.stage_audio.borrow_mut().release_output_device();
         self.inner.release_realtime_audio()
     }
 
@@ -5069,6 +5582,7 @@ impl HostedScenario {
     }
 
     fn shutdown_realtime(&mut self) {
+        self.stage_audio.borrow_mut().reset();
         self.inner.shutdown_realtime();
     }
 
@@ -5805,6 +6319,7 @@ mod tests {
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::default()),
             last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
         };
 
@@ -5837,6 +6352,9 @@ mod tests {
                 speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
                 live_camera: std::cell::RefCell::new(
                     crate::film::camera::LiveStageCamera::default(),
+                ),
+                stage_audio: std::cell::RefCell::new(
+                    crate::stage_audio::StageAudioEngine::default(),
                 ),
                 last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
             })
@@ -7555,6 +8073,7 @@ mod tests {
                     paused: false,
                     game_over: false,
                     camera: None,
+                    audio: None,
                     clock: None,
                     spacewars: None,
                     actors: vec![spacewars_control::SceneActor {
@@ -7595,6 +8114,7 @@ mod tests {
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::default()),
             last_viewport: std::cell::Cell::new(Viewport::new(800.0, 480.0)),
         };
 
@@ -7904,6 +8424,7 @@ mod tests {
             }),
             beats: Vec::new(),
             camera_ttl_ms: None,
+            speech_pad_ms: None,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -7939,6 +8460,7 @@ mod tests {
                 },
             ],
             camera_ttl_ms: Some(8_000),
+            speech_pad_ms: None,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -7974,6 +8496,7 @@ mod tests {
                 },
             ],
             camera_ttl_ms: None,
+            speech_pad_ms: None,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -8115,6 +8638,7 @@ mod tests {
                 },
             ],
             camera_ttl_ms: None,
+            speech_pad_ms: None,
             expected_scenario_revision: None,
             timeout_ms: None,
         };
@@ -8319,5 +8843,291 @@ mod tests {
             "in-place reset_round() must clear active live camera (N6)"
         );
         assert!(scorched.scene_state_snapshot(2, false).camera.is_none());
+    }
+
+    #[test]
+    fn live_stage_audio_sfx_captions_voiced_say_and_cue_transactionality() {
+        use engine_common::ClockEventKind;
+        use spacewars_control::{
+            ControlFailureCode, SCENE_STATE_SCHEMA_VERSION, SceneCaptionRequest, SceneCueRequest,
+            SceneSayRequest, SceneSfxRequest, SpeechBubbleStyle, StageBeat, StageSfxKind,
+        };
+
+        struct StubNarrator;
+        impl engine_client::film_media::audio::Narrator for StubNarrator {
+            fn synthesize(
+                &mut self,
+                _text: &str,
+                _voice: &str,
+                _rate_wpm: u16,
+                _clip_index: usize,
+            ) -> Result<Vec<i16>, String> {
+                Ok(vec![3_000; 4_410]) // 200ms at 22,050 Hz
+            }
+            fn backend_label(&self) -> Option<String> {
+                Some("stub-tts".into())
+            }
+        }
+
+        let vp = Viewport::new(1280.0, 720.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let dt = Duration::from_nanos(16_666_667);
+
+        let mut clock = HostedScenario::new_clock_for_film(
+            42,
+            &settings,
+            vp,
+            client_scenarios::ClockTimeSource::from_override(Some("12:34:56")),
+        );
+        *clock.stage_audio.borrow_mut() =
+            crate::stage_audio::StageAudioEngine::with_test_narrator(StubNarrator);
+        clock.step(&[], dt);
+
+        // 1. Live SFX plays immediately and drains cleanly on virtual clock.
+        let sfx = clock
+            .apply_sfx(&SceneSfxRequest::new(StageSfxKind::Rimshot), 1, false, None)
+            .unwrap();
+        assert_eq!(sfx.sound, StageSfxKind::Rimshot);
+        assert!(sfx.duration_ms >= 750);
+        assert_eq!(sfx.state.audio.as_ref().unwrap().active_sfx, 1);
+        clock.sync_live_audio(Duration::from_secs(2), false);
+        assert!(clock.scene_state_snapshot(1, false).audio.is_none());
+
+        // 2. Unvoiced live caption shows immediately, freezes while paused, and clears.
+        let cap = clock
+            .apply_caption(
+                &SceneCaptionRequest::new("Intermission", 1_000),
+                1,
+                true,
+                None,
+            )
+            .unwrap();
+        assert!(!cap.spoken);
+        assert_eq!(
+            cap.state.audio.as_ref().unwrap().caption.as_deref(),
+            Some("Intermission")
+        );
+        clock.sync_live_audio(Duration::from_secs(5), true);
+        assert_eq!(
+            clock
+                .scene_state_snapshot(1, true)
+                .audio
+                .unwrap()
+                .caption
+                .as_deref(),
+            Some("Intermission"),
+            "paused caption countdown must freeze"
+        );
+        clock
+            .apply_caption(&SceneCaptionRequest::new("", 1_000), 1, false, None)
+            .unwrap();
+        assert!(clock.scene_state_snapshot(1, false).audio.is_none());
+
+        // 3. Transactional cue failure leaves ZERO leaked SFX, captions, or speech!
+        let bad_cue = SceneCueRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: None,
+            beats: vec![
+                StageBeat::Sfx {
+                    sound: StageSfxKind::Fanfare,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    wait: false,
+                },
+                StageBeat::Caption {
+                    text: "Should never appear".into(),
+                    voice: None,
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: Some(2.0),
+                },
+                StageBeat::Say {
+                    actor: "clock.missing".into(),
+                    text: "Boom".into(),
+                    ttl_ms: 2_000,
+                    style: SpeechBubbleStyle::Speech,
+                    voice: Some("espeak:en-us".into()),
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: None,
+                },
+            ],
+            camera_ttl_ms: None,
+            speech_pad_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let err = clock.apply_cue(&bad_cue, 1, false, vp, None).unwrap_err();
+        assert_eq!(err.code, ControlFailureCode::InvalidRequest);
+        assert!(
+            clock.scene_state_snapshot(1, false).audio.is_none(),
+            "failed cue must not leak SFX, captions, or queued TTS"
+        );
+
+        // 4. Atomic cue with Trigger + SFX + Caption + voiced Say queues speech
+        // sequentially and reveals the actor's bubble only once audio starts.
+        let show_cue = SceneCueRequest {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            beat: None,
+            beats: vec![
+                StageBeat::Trigger {
+                    event: ClockEventKind::Crow,
+                    crow_count: Some(1),
+                    flat_stage: None,
+                    entry_side: None,
+                },
+                StageBeat::Sfx {
+                    sound: StageSfxKind::Fanfare,
+                    volume: 0.9,
+                    pitch: 1.0,
+                    wait: false,
+                },
+                StageBeat::Caption {
+                    text: "Act One: The Crow Arrives".into(),
+                    voice: Some("espeak:en-us".into()),
+                    rate_wpm: Some(170),
+                    wait: false,
+                    hold_seconds: Some(0.5),
+                },
+                StageBeat::Say {
+                    actor: "clock.crow:0".into(),
+                    text: "Caw! Live audio!".into(),
+                    ttl_ms: 2_000,
+                    style: SpeechBubbleStyle::Shout,
+                    voice: Some("espeak:en-us+m3".into()),
+                    rate_wpm: None,
+                    wait: false,
+                    hold_seconds: None,
+                },
+            ],
+            camera_ttl_ms: None,
+            speech_pad_ms: None,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        };
+        let res = clock.apply_cue(&show_cue, 1, false, vp, None).unwrap();
+        assert_eq!(res.applied_beats, 4);
+        let audio = res.state.audio.expect("audio active after cue");
+        assert_eq!(audio.active_sfx, 1);
+        assert_eq!(audio.queued_speech, 2);
+        // Crow bubble is deferred until narrator finishes its line!
+        assert!(
+            res.state
+                .actors
+                .iter()
+                .find(|a| a.id == "clock.crow:0")
+                .unwrap()
+                .saying
+                .is_none()
+        );
+
+        // Wait for narrator caption to start first, then crow's voiced bubble second!
+        let mut saw_narrator = false;
+        let mut saw_crow_bubble = false;
+        for _ in 0..120 {
+            clock.sync_live_audio(Duration::from_millis(20), false);
+            let snap = clock.scene_state_snapshot(1, false);
+            if let Some(a) = &snap.audio
+                && a.active_speaker.as_deref() == Some("narrator")
+                && a.caption.as_deref() == Some("Act One: The Crow Arrives")
+            {
+                saw_narrator = true;
+            }
+            if snap
+                .actors
+                .iter()
+                .find(|a| a.id == "clock.crow:0")
+                .and_then(|a| a.saying.as_deref())
+                == Some("Caw! Live audio!")
+            {
+                saw_crow_bubble = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(saw_narrator, "narrator caption should play first");
+        assert!(
+            saw_crow_bubble,
+            "crow voiced bubble should appear once narrator finishes"
+        );
+
+        // 5. Direct voiced `scene say` with interrupt replaces queue cleanly.
+        let mut interrupt_say = SceneSayRequest::new("clock.crow:0", "Interrupt!", 1_500);
+        interrupt_say.voice = Some("espeak:en-us".into());
+        interrupt_say.interrupt = true;
+        let say_res = clock.apply_say(&interrupt_say, 1, false).unwrap();
+        assert!(say_res.voiced);
+        assert_eq!(say_res.state.audio.unwrap().queued_speech, 1);
+
+        // 6. N7: Cue with > LIVE_CUE_MAX_SFX is rejected cleanly without leaking SFX.
+        clock.reset_live_audio();
+        let mut too_many_sfx = SceneCueRequest::from_beats(vec![
+            StageBeat::Sfx {
+                sound: StageSfxKind::Fanfare,
+                volume: 1.0,
+                pitch: 1.0,
+                wait: false,
+            };
+            spacewars_control::LIVE_CUE_MAX_SFX
+                + 1
+        ]);
+        too_many_sfx.speech_pad_ms = None;
+        let sfx_err = clock
+            .apply_cue(&too_many_sfx, 1, false, vp, None)
+            .unwrap_err();
+        assert_eq!(sfx_err.code, ControlFailureCode::InvalidRequest);
+        assert!(clock.scene_state_snapshot(1, false).audio.is_none());
+
+        // 7. N3: Starting a voiced bubble on worker-backed Spacewars must advance
+        // elapsed worker ticks for existing bubbles instead of freezing them.
+        let mut sw =
+            HostedScenario::new("spacewars", 42, &settings, vp, ScenarioStartMode::Normal).unwrap();
+        *sw.stage_audio.borrow_mut() =
+            crate::stage_audio::StageAudioEngine::with_test_narrator(StubNarrator);
+        let short_bubble = SceneSayRequest::new("spacewars.ship:0", "Brief!", 300);
+        sw.apply_say(&short_bubble, 1, false).unwrap();
+        let start_tick = sw.scene_state_snapshot(1, false).tick;
+        // Let the Spacewars worker advance > 30 ticks (> 500 ms > 300 ms TTL)
+        // WITHOUT calling scene_state_snapshot in between.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            sw.step(&[], dt);
+            if sw.authoritative_worker_tick(start_tick) >= start_tick + 30 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            sw.authoritative_worker_tick(start_tick) >= start_tick + 30,
+            "spacewars worker should advance at least 30 ticks"
+        );
+        // Enqueue a voiced line on ship:1 and sync_live_audio until ship:1 speaks.
+        let mut ship1_say = SceneSayRequest::new("spacewars.ship:1", "Second speaker!", 2_000);
+        ship1_say.voice = Some("espeak:en-us".into());
+        sw.apply_say(&ship1_say, 1, false).unwrap();
+        for _ in 0..100 {
+            sw.sync_live_audio(Duration::from_millis(16), false);
+            let snap = sw.scene_state_snapshot(1, false);
+            let ship1_speaking = snap
+                .actors
+                .iter()
+                .find(|a| a.id == "spacewars.ship:1")
+                .and_then(|a| a.saying.as_deref())
+                == Some("Second speaker!");
+            if ship1_speaking {
+                let ship0_saying = snap
+                    .actors
+                    .iter()
+                    .find(|a| a.id == "spacewars.ship:0")
+                    .and_then(|a| a.saying.as_deref());
+                assert!(
+                    ship0_saying.is_none(),
+                    "N3: expired 300ms bubble on ship:0 must be expired when ship:1 starts speaking (got {ship0_saying:?})"
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }

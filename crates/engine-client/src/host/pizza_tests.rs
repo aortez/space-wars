@@ -96,6 +96,7 @@ impl Session {
             asset: ScenarioAsset::None,
             speech: std::cell::RefCell::new(crate::director::SpeechClockState::default()),
             live_camera: std::cell::RefCell::new(crate::film::camera::LiveStageCamera::default()),
+            stage_audio: std::cell::RefCell::new(crate::stage_audio::StageAudioEngine::default()),
             last_viewport: std::cell::Cell::new(BENCHMARK_VIEWPORT),
         };
         session

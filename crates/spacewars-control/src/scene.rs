@@ -11,11 +11,17 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::play::{actors_overlap, validate_alias, validate_camera_params};
+use crate::play::{
+    actors_overlap, validate_alias, validate_camera_params, validate_display_text,
+    validate_voice_name,
+};
 use crate::{
     ClockEventKind, ControlClient, ControlClientError, ControlFailure, ControlFailureCode,
-    ProtocolError, STAGE_CAMERA_DEFAULT_EASE_SECONDS, StageBeat, StageCameraMode,
-    StageLeaseBinding, StageSessionCameraSummary,
+    ProtocolError, STAGE_CAMERA_DEFAULT_EASE_SECONDS, STAGE_MAX_CAPTION_CHARS,
+    STAGE_NARRATION_MAX_WPM, STAGE_NARRATION_MIN_WPM, STAGE_SFX_DEFAULT_PITCH,
+    STAGE_SFX_DEFAULT_VOLUME, STAGE_SFX_MAX_IN_PARALLEL, STAGE_SFX_MAX_PITCH, STAGE_SFX_MAX_VOLUME,
+    STAGE_SFX_MIN_PITCH, STAGE_SFX_MIN_VOLUME, StageBeat, StageCameraMode, StageLeaseBinding,
+    StageSessionCameraSummary, StageSfxKind,
 };
 
 pub const SCENE_STATE_COMMAND: &str = "scene state";
@@ -25,6 +31,8 @@ pub const SCENE_CLEAR_COMMAND: &str = "scene clear";
 pub const SCENE_SAY_COMMAND: &str = "scene say";
 pub const SCENE_CAMERA_COMMAND: &str = "scene camera";
 pub const SCENE_CUE_COMMAND: &str = "scene cue";
+pub const SCENE_SFX_COMMAND: &str = "scene sfx";
+pub const SCENE_CAPTION_COMMAND: &str = "scene caption";
 pub const SCENE_STATE_SCHEMA_VERSION: u32 = 1;
 
 pub const DIRECTOR_MIN_TTL_MS: u32 = 100;
@@ -36,11 +44,19 @@ pub const SPEECH_MAX_TTL_MS: u32 = 30_000;
 pub const SPEECH_DEFAULT_TTL_MS: u32 = 4_000;
 pub const SPEECH_MAX_CHARS: usize = 120;
 
+pub const LIVE_CAPTION_MIN_DURATION_MS: u32 = 250;
+pub const LIVE_CAPTION_MAX_DURATION_MS: u32 = 30_000;
+pub const LIVE_CAPTION_DEFAULT_DURATION_MS: u32 = 3_500;
+pub const LIVE_SPEECH_MIN_HOLD_MS: u32 = 100;
+pub const LIVE_SPEECH_MAX_HOLD_MS: u32 = 30_000;
+pub const LIVE_SPEECH_MAX_PAD_MS: u32 = 5_000;
+
 pub const LIVE_CAMERA_MIN_TTL_MS: u32 = 500;
 pub const LIVE_CAMERA_MAX_TTL_MS: u32 = 300_000;
 pub const LIVE_CAMERA_DEFAULT_TTL_MS: u32 = 30_000;
 pub const LIVE_CAMERA_RETURN_EASE_SECONDS: f32 = 0.8;
 pub const LIVE_CUE_MAX_BEATS: usize = 32;
+pub const LIVE_CUE_MAX_SFX: usize = 4;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -922,6 +938,33 @@ pub struct SceneSpacewarsSummary {
     pub winner: Option<String>,
 }
 
+/// Live stage audio & narrator caption bar snapshot attached to [`SceneState`]
+/// while audio playback, queued speech, or a live caption is active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneAudioState {
+    /// True when a host audio output device opened successfully (`false` in
+    /// headless/fail-soft virtual-clock mode).
+    pub output_available: bool,
+    /// Discovered default TTS backend (`"piper"`, `"espeak-ng"`, or `"none"`).
+    pub tts_backend: String,
+    /// Number of voiced dialogue/narration lines currently playing or queued.
+    pub queued_speech: u32,
+    /// Actor ID (e.g. `"clock.crow:0"`) or `"narrator"` currently speaking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_speaker: Option<String>,
+    /// Remaining playback milliseconds for the current active speaker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_speech_remaining_ms: Option<u32>,
+    /// Number of currently playing overlapping SFX clips.
+    pub active_sfx: u32,
+    /// Current bottom narrator caption bar text, if visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// Remaining milliseconds on the active bottom caption bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_remaining_ms: Option<u32>,
+}
+
 /// Versioned compact scene snapshot returned by `scene state`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneState {
@@ -935,6 +978,9 @@ pub struct SceneState {
     /// native `wide` framing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<StageSessionCameraSummary>,
+    /// Live stage audio queue and narrator caption bar state (omitted when idle).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<SceneAudioState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<SceneClockSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1188,6 +1234,10 @@ fn default_speech_ttl_ms() -> u32 {
 
 /// Request to attach (or clear, when `text` is empty) an ephemeral speech or
 /// thought bubble above a live actor.
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneSayRequest {
@@ -1199,6 +1249,26 @@ pub struct SceneSayRequest {
     pub ttl_ms: u32,
     #[serde(default)]
     pub style: SpeechBubbleStyle,
+    /// Optional Piper or `espeak:` voice specifier. When set, synthesizes
+    /// spoken audio on the sequential live speech queue and shows the actor's
+    /// bubble when playback starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Optional speaking rate in words per minute (requires `voice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_wpm: Option<u16>,
+    /// Optional explicit minimum turn hold (ms) measured from playback start
+    /// (requires `voice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_ms: Option<u32>,
+    /// Optional trailing silence gap (ms, `0..=5_000`) after voiced audio
+    /// finishes before the next queued line starts (requires `voice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_ms: Option<u32>,
+    /// Flush any currently playing or queued voiced speech before speaking
+    /// (or when clearing with empty text, also flush queued speech).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupt: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_scenario_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1213,6 +1283,11 @@ impl SceneSayRequest {
             text: text.into(),
             ttl_ms,
             style: SpeechBubbleStyle::Speech,
+            voice: None,
+            rate_wpm: None,
+            hold_ms: None,
+            pad_ms: None,
+            interrupt: false,
             expected_scenario_revision: None,
             timeout_ms: None,
         }
@@ -1225,17 +1300,72 @@ impl SceneSayRequest {
                 "scene say actor must not be empty".into(),
             ));
         }
+        if self.text.contains('\0') {
+            return Err(ProtocolError::InvalidInput(
+                "scene say text must not contain NUL characters".into(),
+            ));
+        }
         let trimmed = self.text.trim();
         if trimmed.chars().count() > SPEECH_MAX_CHARS {
             return Err(ProtocolError::InvalidInput(format!(
                 "scene say text exceeds {SPEECH_MAX_CHARS} characters"
             )));
         }
-        if !trimmed.is_empty() && !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(&self.ttl_ms) {
+        if trimmed.is_empty() {
+            if self.voice.is_some()
+                || self.rate_wpm.is_some()
+                || self.hold_ms.is_some()
+                || self.pad_ms.is_some()
+            {
+                return Err(ProtocolError::InvalidInput(
+                    "empty scene say (bubble clear) cannot set voice, rate_wpm, hold_ms, or pad_ms"
+                        .into(),
+                ));
+            }
+        } else if !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(&self.ttl_ms) {
             return Err(ProtocolError::InvalidInput(format!(
                 "scene say ttl_ms {} out of range ({SPEECH_MIN_TTL_MS}..={SPEECH_MAX_TTL_MS})",
                 self.ttl_ms
             )));
+        }
+        if let Some(voice) = &self.voice {
+            validate_voice_name(voice, "scene say voice")?;
+        }
+        if let Some(rate) = self.rate_wpm {
+            if self.voice.is_none() {
+                return Err(ProtocolError::InvalidInput(
+                    "scene say rate_wpm requires voice".into(),
+                ));
+            }
+            if !(STAGE_NARRATION_MIN_WPM..=STAGE_NARRATION_MAX_WPM).contains(&rate) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "scene say rate_wpm {rate} out of range ({STAGE_NARRATION_MIN_WPM}..={STAGE_NARRATION_MAX_WPM})"
+                )));
+            }
+        }
+        if let Some(hold) = self.hold_ms {
+            if self.voice.is_none() {
+                return Err(ProtocolError::InvalidInput(
+                    "scene say hold_ms requires voice".into(),
+                ));
+            }
+            if !(LIVE_SPEECH_MIN_HOLD_MS..=LIVE_SPEECH_MAX_HOLD_MS).contains(&hold) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "scene say hold_ms {hold} out of range ({LIVE_SPEECH_MIN_HOLD_MS}..={LIVE_SPEECH_MAX_HOLD_MS})"
+                )));
+            }
+        }
+        if let Some(pad) = self.pad_ms {
+            if self.voice.is_none() {
+                return Err(ProtocolError::InvalidInput(
+                    "scene say pad_ms requires voice".into(),
+                ));
+            }
+            if pad > LIVE_SPEECH_MAX_PAD_MS {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "scene say pad_ms {pad} out of range (0..={LIVE_SPEECH_MAX_PAD_MS})"
+                )));
+            }
         }
         Ok(())
     }
@@ -1261,10 +1391,294 @@ pub struct SceneSayResult {
     pub text: Option<String>,
     pub style: SpeechBubbleStyle,
     pub ttl_ms: u32,
+    /// True when the line was queued for spoken TTS playback synchronized with
+    /// the live speech bubble.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub voiced: bool,
     pub state: SceneState,
 }
 
 impl SceneSayResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let result: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(result.schema_version)?;
+        validate_scene_schema_version(result.state.schema_version)?;
+        Ok(result)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+fn default_live_sfx_volume() -> f32 {
+    STAGE_SFX_DEFAULT_VOLUME
+}
+
+fn default_live_sfx_pitch() -> f32 {
+    STAGE_SFX_DEFAULT_PITCH
+}
+
+/// Request to play a built-in deterministic procedural sound effect or sting
+/// on the live client audio mixer (fails soft on headless hosts without speakers).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSfxRequest {
+    pub schema_version: u32,
+    pub sound: StageSfxKind,
+    #[serde(default = "default_live_sfx_volume")]
+    pub volume: f32,
+    #[serde(default = "default_live_sfx_pitch")]
+    pub pitch: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl SceneSfxRequest {
+    pub fn new(sound: StageSfxKind) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            sound,
+            volume: STAGE_SFX_DEFAULT_VOLUME,
+            pitch: STAGE_SFX_DEFAULT_PITCH,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        if !self.volume.is_finite()
+            || !(STAGE_SFX_MIN_VOLUME..=STAGE_SFX_MAX_VOLUME).contains(&self.volume)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene sfx volume {} out of range ({STAGE_SFX_MIN_VOLUME}..={STAGE_SFX_MAX_VOLUME})",
+                self.volume
+            )));
+        }
+        if !self.pitch.is_finite()
+            || !(STAGE_SFX_MIN_PITCH..=STAGE_SFX_MAX_PITCH).contains(&self.pitch)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene sfx pitch {} out of range ({STAGE_SFX_MIN_PITCH}..={STAGE_SFX_MAX_PITCH})",
+                self.pitch
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        request.validate()?;
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        self.validate()?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Result of queueing a live procedural SFX clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneSfxResult {
+    pub schema_version: u32,
+    pub sound: StageSfxKind,
+    pub volume: f32,
+    pub pitch: f32,
+    pub duration_ms: u32,
+    pub output_available: bool,
+    pub state: SceneState,
+}
+
+impl SceneSfxResult {
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let result: Self = serde_json::from_str(json)?;
+        validate_scene_schema_version(result.schema_version)?;
+        validate_scene_schema_version(result.state.schema_version)?;
+        Ok(result)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        validate_scene_schema_version(self.state.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Request to show or narrate a live bottom caption bar line (or clear it with
+/// an empty `text`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneCaptionRequest {
+    pub schema_version: u32,
+    /// Caption text (`<= STAGE_MAX_CAPTION_CHARS`). Empty string clears the bar.
+    pub text: String,
+    /// Optional explicit display / minimum turn hold duration in milliseconds
+    /// (`250..=30_000`). For unvoiced captions defaults to `3_500`; for voiced
+    /// captions omitting it lets the next queued line begin immediately after
+    /// spoken audio + breath gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+    /// Synthesize spoken narration on the live sequential speech queue and show
+    /// the caption bar synchronized with playback.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub speak: bool,
+    /// Optional Piper or `espeak:` voice specifier (implies `speak = true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Optional speaking rate in words per minute (requires `speak` or `voice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_wpm: Option<u16>,
+    /// Optional trailing silence gap (ms, `0..=5_000`) after spoken narration
+    /// finishes before the next queued line starts (requires `speak` or `voice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_ms: Option<u32>,
+    /// Speak narration without displaying the bottom subtitle bar (requires
+    /// `speak` or `voice`, used when `narration.subtitle_bar = false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_bar: bool,
+    /// Flush any currently playing or queued speech before showing/speaking
+    /// (or when clearing with empty text, also flush queued speech).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scenario_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl SceneCaptionRequest {
+    pub fn new(text: impl Into<String>, duration_ms: u32) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            text: text.into(),
+            duration_ms: Some(duration_ms),
+            speak: false,
+            voice: None,
+            rate_wpm: None,
+            pad_ms: None,
+            hide_bar: false,
+            interrupt: false,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn spoken(text: impl Into<String>) -> Self {
+        Self {
+            schema_version: SCENE_STATE_SCHEMA_VERSION,
+            text: text.into(),
+            duration_ms: None,
+            speak: true,
+            voice: None,
+            rate_wpm: None,
+            pad_ms: None,
+            hide_bar: false,
+            interrupt: false,
+            expected_scenario_revision: None,
+            timeout_ms: None,
+        }
+    }
+
+    pub fn should_speak(&self) -> bool {
+        !self.text.trim().is_empty() && (self.speak || self.voice.is_some())
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_scene_schema_version(self.schema_version)?;
+        let trimmed = self.text.trim();
+        if trimmed.is_empty() {
+            if self.speak
+                || self.voice.is_some()
+                || self.rate_wpm.is_some()
+                || self.pad_ms.is_some()
+                || self.hide_bar
+            {
+                return Err(ProtocolError::InvalidInput(
+                    "empty scene caption (clear) cannot set speak, voice, rate_wpm, pad_ms, or hide_bar"
+                        .into(),
+                ));
+            }
+            return Ok(());
+        }
+        validate_display_text(
+            &self.text,
+            "scene caption text",
+            STAGE_MAX_CAPTION_CHARS,
+            false,
+        )?;
+        if let Some(duration_ms) = self.duration_ms
+            && !(LIVE_CAPTION_MIN_DURATION_MS..=LIVE_CAPTION_MAX_DURATION_MS).contains(&duration_ms)
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene caption duration_ms {duration_ms} out of range ({LIVE_CAPTION_MIN_DURATION_MS}..={LIVE_CAPTION_MAX_DURATION_MS})"
+            )));
+        }
+        if let Some(voice) = &self.voice {
+            validate_voice_name(voice, "scene caption voice")?;
+        }
+        if let Some(rate) = self.rate_wpm {
+            if !self.should_speak() {
+                return Err(ProtocolError::InvalidInput(
+                    "scene caption rate_wpm requires speak=true or voice".into(),
+                ));
+            }
+            if !(STAGE_NARRATION_MIN_WPM..=STAGE_NARRATION_MAX_WPM).contains(&rate) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "scene caption rate_wpm {rate} out of range ({STAGE_NARRATION_MIN_WPM}..={STAGE_NARRATION_MAX_WPM})"
+                )));
+            }
+        }
+        if let Some(pad) = self.pad_ms {
+            if !self.should_speak() {
+                return Err(ProtocolError::InvalidInput(
+                    "scene caption pad_ms requires speak=true or voice".into(),
+                ));
+            }
+            if pad > LIVE_SPEECH_MAX_PAD_MS {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "scene caption pad_ms {pad} out of range (0..={LIVE_SPEECH_MAX_PAD_MS})"
+                )));
+            }
+        }
+        if self.hide_bar && !self.should_speak() {
+            return Err(ProtocolError::InvalidInput(
+                "scene caption hide_bar requires speak=true or voice".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        let request: Self = serde_json::from_str(json)?;
+        request.validate()?;
+        Ok(request)
+    }
+
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        self.validate()?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Result of showing, narrating, or clearing the live bottom caption bar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneCaptionResult {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub duration_ms: u32,
+    pub spoken: bool,
+    pub output_available: bool,
+    pub state: SceneState,
+}
+
+impl SceneCaptionResult {
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
         let result: Self = serde_json::from_str(json)?;
         validate_scene_schema_version(result.schema_version)?;
@@ -1421,6 +1835,10 @@ pub struct SceneCueRequest {
     /// to non-`wide` `camera` beats in this cue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_ttl_ms: Option<u32>,
+    /// Optional trailing silence gap (ms, `0..=5_000`) applied to voiced `say`
+    /// and `caption` beats in this cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_pad_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_scenario_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1438,6 +1856,7 @@ impl SceneCueRequest {
             beat: None,
             beats,
             camera_ttl_ms: None,
+            speech_pad_ms: None,
             expected_scenario_revision: None,
             timeout_ms: None,
         }
@@ -1449,6 +1868,7 @@ impl SceneCueRequest {
             beat: Some(beat),
             beats: Vec::new(),
             camera_ttl_ms: None,
+            speech_pad_ms: None,
             expected_scenario_revision: None,
             timeout_ms: None,
         }
@@ -1477,6 +1897,13 @@ impl SceneCueRequest {
                 "scene cue camera_ttl_ms {ttl} out of range ({LIVE_CAMERA_MIN_TTL_MS}..={LIVE_CAMERA_MAX_TTL_MS})"
             )));
         }
+        if let Some(pad) = self.speech_pad_ms
+            && pad > LIVE_SPEECH_MAX_PAD_MS
+        {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene cue speech_pad_ms {pad} out of range (0..={LIVE_SPEECH_MAX_PAD_MS})"
+            )));
+        }
         if self.beat.is_some() && !self.beats.is_empty() {
             return Err(ProtocolError::InvalidInput(
                 "scene cue accepts either `beat` or `beats`, not both".into(),
@@ -1488,9 +1915,17 @@ impl SceneCueRequest {
             ));
         }
         let mut total_beats = 0usize;
+        let mut total_sfx = 0usize;
         let mut declared_leases: BTreeSet<String> = BTreeSet::new();
         for (idx, beat) in self.beat.iter().chain(self.beats.iter()).enumerate() {
-            validate_live_cue_beat(beat, idx, false, &mut total_beats, &mut declared_leases)?;
+            validate_live_cue_beat(
+                beat,
+                idx,
+                false,
+                &mut total_beats,
+                &mut total_sfx,
+                &mut declared_leases,
+            )?;
         }
         Ok(())
     }
@@ -1512,6 +1947,7 @@ fn validate_live_cue_beat(
     index: usize,
     in_parallel: bool,
     total_beats: &mut usize,
+    total_sfx: &mut usize,
     declared_leases: &mut BTreeSet<String>,
 ) -> Result<(), ProtocolError> {
     if !matches!(beat, StageBeat::Parallel { .. }) {
@@ -1519,6 +1955,14 @@ fn validate_live_cue_beat(
         if *total_beats > LIVE_CUE_MAX_BEATS {
             return Err(ProtocolError::InvalidInput(format!(
                 "scene cue exceeds maximum of {LIVE_CUE_MAX_BEATS} beats"
+            )));
+        }
+    }
+    if matches!(beat, StageBeat::Sfx { .. }) {
+        *total_sfx += 1;
+        if *total_sfx > LIVE_CUE_MAX_SFX {
+            return Err(ProtocolError::InvalidInput(format!(
+                "scene cue exceeds maximum of {LIVE_CUE_MAX_SFX} sfx beats"
             )));
         }
     }
@@ -1596,11 +2040,6 @@ fn validate_live_cue_beat(
                     "beat {index}: live scene cue does not block on say; omit `wait`/`hold_seconds` and synchronize via `scene wait`"
                 )));
             }
-            if voice.is_some() || rate_wpm.is_some() {
-                return Err(ProtocolError::InvalidInput(format!(
-                    "beat {index}: live scene cue voice synthesis is not yet enabled; omit `voice`/`rate_wpm` for a live speech bubble"
-                )));
-            }
             if text.contains('\0') {
                 return Err(ProtocolError::InvalidInput(format!(
                     "beat {index}: say text must not contain NUL characters"
@@ -1612,10 +2051,100 @@ fn validate_live_cue_beat(
                     "beat {index}: say text exceeds {SPEECH_MAX_CHARS} characters"
                 )));
             }
-            if !trimmed.is_empty() && !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(ttl_ms) {
+            if trimmed.is_empty() {
+                if voice.is_some() || rate_wpm.is_some() {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: empty say beat (bubble clear) cannot set voice or rate_wpm"
+                    )));
+                }
+            } else if !(SPEECH_MIN_TTL_MS..=SPEECH_MAX_TTL_MS).contains(ttl_ms) {
                 return Err(ProtocolError::InvalidInput(format!(
                     "beat {index}: say ttl_ms {ttl_ms} out of range ({SPEECH_MIN_TTL_MS}..={SPEECH_MAX_TTL_MS})"
                 )));
+            }
+            if let Some(voice_name) = voice {
+                validate_voice_name(voice_name, &format!("beat {index}: say voice"))?;
+            }
+            if let Some(rate) = rate_wpm {
+                if voice.is_none() {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: say rate_wpm requires voice"
+                    )));
+                }
+                if !(STAGE_NARRATION_MIN_WPM..=STAGE_NARRATION_MAX_WPM).contains(rate) {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: say rate_wpm {rate} out of range ({STAGE_NARRATION_MIN_WPM}..={STAGE_NARRATION_MAX_WPM})"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        StageBeat::Sfx {
+            sound: _,
+            volume,
+            pitch,
+            wait,
+        } => {
+            if *wait {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: live scene cue does not block on sfx; omit `wait`"
+                )));
+            }
+            if !volume.is_finite()
+                || !(STAGE_SFX_MIN_VOLUME..=STAGE_SFX_MAX_VOLUME).contains(volume)
+            {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: sfx volume {volume} out of range ({STAGE_SFX_MIN_VOLUME}..={STAGE_SFX_MAX_VOLUME})"
+                )));
+            }
+            if !pitch.is_finite() || !(STAGE_SFX_MIN_PITCH..=STAGE_SFX_MAX_PITCH).contains(pitch) {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: sfx pitch {pitch} out of range ({STAGE_SFX_MIN_PITCH}..={STAGE_SFX_MAX_PITCH})"
+                )));
+            }
+            Ok(())
+        }
+        StageBeat::Caption {
+            text,
+            voice,
+            rate_wpm,
+            wait,
+            hold_seconds,
+        } => {
+            if in_parallel {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: caption beat is not allowed inside parallel"
+                )));
+            }
+            if *wait {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: live scene cue does not block on caption; set wait=false (or use `scene caption`) and synchronize via `scene wait --speech-idle`"
+                )));
+            }
+            validate_display_text(
+                text,
+                &format!("beat {index}: caption.text"),
+                STAGE_MAX_CAPTION_CHARS,
+                false,
+            )?;
+            if let Some(voice_name) = voice {
+                validate_voice_name(voice_name, &format!("beat {index}: caption.voice"))?;
+            }
+            if let Some(rate) = rate_wpm
+                && !(STAGE_NARRATION_MIN_WPM..=STAGE_NARRATION_MAX_WPM).contains(rate)
+            {
+                return Err(ProtocolError::InvalidInput(format!(
+                    "beat {index}: caption.rate_wpm {rate} out of range ({STAGE_NARRATION_MIN_WPM}..={STAGE_NARRATION_MAX_WPM})"
+                )));
+            }
+            if let Some(hold) = hold_seconds {
+                let min_s = LIVE_CAPTION_MIN_DURATION_MS as f32 / 1000.0;
+                let max_s = LIVE_CAPTION_MAX_DURATION_MS as f32 / 1000.0;
+                if !hold.is_finite() || !(min_s..=max_s).contains(hold) {
+                    return Err(ProtocolError::InvalidInput(format!(
+                        "beat {index}: caption.hold_seconds {hold} out of range ({min_s}..={max_s})"
+                    )));
+                }
             }
             Ok(())
         }
@@ -1678,11 +2207,13 @@ fn validate_live_cue_beat(
             let mut lease_actors: Vec<Option<&str>> = Vec::new();
             let mut clear_actors: Vec<Option<&str>> = Vec::new();
             let mut say_actors: Vec<&str> = Vec::new();
+            let mut voiced_say_count = 0usize;
             let mut brain_actors: Vec<&str> = Vec::new();
             let mut trigger_events: BTreeSet<&'static str> = BTreeSet::new();
+            let mut sfx_sounds: BTreeSet<StageSfxKind> = BTreeSet::new();
             let mut camera_count = 0usize;
             for sub in beats {
-                validate_live_cue_beat(sub, index, true, total_beats, declared_leases)?;
+                validate_live_cue_beat(sub, index, true, total_beats, total_sfx, declared_leases)?;
                 match sub {
                     StageBeat::Direct { actor, .. } => {
                         if lease_actors.iter().any(|existing| match existing {
@@ -1717,7 +2248,7 @@ fn validate_live_cue_beat(
                         lease_actors.push(actor.as_deref());
                         clear_actors.push(actor.as_deref());
                     }
-                    StageBeat::Say { actor, .. } => {
+                    StageBeat::Say { actor, voice, .. } => {
                         let clear_conflict = clear_actors.iter().any(|existing| match existing {
                             None => true,
                             Some(other) => actors_overlap(other, actor),
@@ -1728,6 +2259,14 @@ fn validate_live_cue_beat(
                             return Err(ProtocolError::InvalidInput(format!(
                                 "beat {index}: conflicting say mutations for actor {actor:?} inside parallel"
                             )));
+                        }
+                        if voice.is_some() {
+                            voiced_say_count += 1;
+                            if voiced_say_count > 1 {
+                                return Err(ProtocolError::InvalidInput(format!(
+                                    "beat {index}: at most one voiced say beat is allowed inside parallel; serialize turns with sequential beats"
+                                )));
+                            }
                         }
                         say_actors.push(actor);
                     }
@@ -1758,6 +2297,19 @@ fn validate_live_cue_beat(
                             )));
                         }
                     }
+                    StageBeat::Sfx { sound, .. } => {
+                        if !sfx_sounds.insert(*sound) {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: duplicate sfx {:?} inside parallel",
+                                sound.as_str()
+                            )));
+                        }
+                        if sfx_sounds.len() > STAGE_SFX_MAX_IN_PARALLEL {
+                            return Err(ProtocolError::InvalidInput(format!(
+                                "beat {index}: at most {STAGE_SFX_MAX_IN_PARALLEL} sfx beats are allowed inside parallel"
+                            )));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1766,12 +2318,6 @@ fn validate_live_cue_beat(
         StageBeat::Wait { .. } | StageBeat::Hold { .. } => {
             Err(ProtocolError::InvalidInput(format!(
                 "beat {index}: live scene cue does not support blocking `{}` beats; synchronize externally with `scene wait`",
-                beat.kind_name()
-            )))
-        }
-        StageBeat::Caption { .. } | StageBeat::Sfx { .. } => {
-            Err(ProtocolError::InvalidInput(format!(
-                "beat {index}: live scene cue `{}` audio/caption beats are not yet enabled",
                 beat.kind_name()
             )))
         }
@@ -1816,6 +2362,7 @@ pub struct SceneStatePredicate {
     pub brain: Option<String>,
     pub event_kind: Option<String>,
     pub event_idle: bool,
+    pub speech_idle: bool,
     pub planet_owner: Option<(usize, Option<usize>)>,
     pub match_over: Option<bool>,
     pub lease_id: Option<u64>,
@@ -1832,6 +2379,7 @@ impl SceneStatePredicate {
             && self.brain.is_none()
             && self.event_kind.is_none()
             && !self.event_idle
+            && !self.speech_idle
             && self.planet_owner.is_none()
             && self.match_over.is_none()
             && self.lease_id.is_none()
@@ -1872,6 +2420,15 @@ impl SceneStatePredicate {
                 .clock
                 .as_ref()
                 .is_some_and(|clock| clock.lifecycle == "idle" && clock.event_kind.is_none());
+            if !is_idle {
+                return false;
+            }
+        }
+        if self.speech_idle {
+            let is_idle = state
+                .audio
+                .as_ref()
+                .is_none_or(|audio| audio.queued_speech == 0 && audio.active_speaker.is_none());
             if !is_idle {
                 return false;
             }
@@ -1976,6 +2533,9 @@ impl SceneStatePredicate {
         }
         if self.event_idle {
             parts.push("event-idle".into());
+        }
+        if self.speech_idle {
+            parts.push("speech-idle".into());
         }
         if let Some((planet_id, owner)) = self.planet_owner {
             match owner {
@@ -2216,6 +2776,55 @@ impl ControlClient {
         Ok(SceneCueResult::from_json(&response)?)
     }
 
+    pub fn scene_sfx(
+        &self,
+        request: &SceneSfxRequest,
+    ) -> Result<SceneSfxResult, ControlClientError> {
+        let payload = request.to_json()?;
+        Ok(SceneSfxResult::from_json(
+            &self.request(&format!("{SCENE_SFX_COMMAND}\n{payload}\n"))?,
+        )?)
+    }
+
+    pub fn scene_sfx_before(
+        &self,
+        request: &SceneSfxRequest,
+        deadline: Instant,
+    ) -> Result<SceneSfxResult, ControlClientError> {
+        let mut wire = request.clone();
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
+        let payload = wire.to_json()?;
+        let sound_label = wire.sound.as_str();
+        let response = self
+            .request_before(&format!("{SCENE_SFX_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_scene_mutation_timeout_error(error, "sfx", sound_label))?;
+        Ok(SceneSfxResult::from_json(&response)?)
+    }
+
+    pub fn scene_caption(
+        &self,
+        request: &SceneCaptionRequest,
+    ) -> Result<SceneCaptionResult, ControlClientError> {
+        let payload = request.to_json()?;
+        Ok(SceneCaptionResult::from_json(&self.request(&format!(
+            "{SCENE_CAPTION_COMMAND}\n{payload}\n"
+        ))?)?)
+    }
+
+    pub fn scene_caption_before(
+        &self,
+        request: &SceneCaptionRequest,
+        deadline: Instant,
+    ) -> Result<SceneCaptionResult, ControlClientError> {
+        let mut wire = request.clone();
+        wire.timeout_ms = Some(cap_wire_timeout_ms(wire.timeout_ms, deadline));
+        let payload = wire.to_json()?;
+        let response = self
+            .request_before(&format!("{SCENE_CAPTION_COMMAND}\n{payload}\n"), deadline)
+            .map_err(|error| map_scene_mutation_timeout_error(error, "caption", "narrator"))?;
+        Ok(SceneCaptionResult::from_json(&response)?)
+    }
+
     pub fn wait_for_scene_state(
         &self,
         predicate: &SceneStatePredicate,
@@ -2315,6 +2924,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("12:34:56".into()),
                 theme: "normal".into(),
@@ -2397,6 +3007,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: Some(SceneSpacewarsSummary {
                 planets: vec![
@@ -3156,18 +3767,19 @@ mod tests {
             cue
         );
 
-        // Blocking / offline / audio-not-yet-enabled beats and whitespace-padded conflicts are rejected.
+        // Blocking beats, invalid audio/voice options, and whitespace-padded conflicts are rejected.
         for bad in [
             r#"{"beat":{"type":"hold","seconds":1.0}}"#,
             r#"{"beat":{"type":"wait","condition":{"actor":"clock.duck"}}}"#,
             r#"{"beat":{"type":"say","actor":"clock.duck","text":"Wait","wait":true}}"#,
-            r#"{"beat":{"type":"say","actor":"clock.duck","text":"Voice","voice":"ryan"}}"#,
+            r#"{"beat":{"type":"say","actor":"clock.duck","text":"Bad voice","voice":"-flag"}}"#,
             r#"{"beat":{"type":"caption","text":"Narrator"}}"#,
-            r#"{"beat":{"type":"sfx","sound":"rimshot"}}"#,
+            r#"{"beat":{"type":"sfx","sound":"rimshot","wait":true}}"#,
             r#"{"beats":[]}"#,
             r#"{"beat":{"type":"clear"},"beats":[{"type":"clear"}]}"#,
             r#"{"beats":[{"type":"parallel","beats":[{"type":"camera","mode":"wide"},{"type":"camera","mode":"wide"}]}]}"#,
             r#"{"beats":[{"type":"parallel","beats":[{"type":"say","actor":" clock.lamp:left","text":"a"},{"type":"say","actor":"clock.lamp:left ","text":"b"}]}]}"#,
+            r#"{"beats":[{"type":"parallel","beats":[{"type":"sfx","sound":"rimshot"},{"type":"sfx","sound":"rimshot"}]}]}"#,
         ] {
             assert!(
                 SceneCueRequest::from_json(bad).is_err(),
@@ -3203,5 +3815,157 @@ mod tests {
             "camera beats are live-supported: {:?}",
             cam_play.offline_only_features()
         );
+    }
+
+    #[test]
+    fn live_audio_sfx_caption_voiced_say_and_cue_validation_round_trip() {
+        let mut sfx = SceneSfxRequest::new(StageSfxKind::Rimshot);
+        sfx.volume = 1.1;
+        sfx.pitch = 0.9;
+        let round = SceneSfxRequest::from_json(&sfx.to_json().unwrap()).unwrap();
+        assert_eq!(round, sfx);
+        assert_eq!(
+            StageSfxKind::parse("sad-trombone"),
+            Some(StageSfxKind::SadTrombone)
+        );
+        assert_eq!(StageSfxKind::parse("rimshot"), Some(StageSfxKind::Rimshot));
+
+        let mut bad_sfx = sfx.clone();
+        bad_sfx.volume = 0.0;
+        assert!(bad_sfx.validate().is_err());
+
+        let mut cap = SceneCaptionRequest::new("Act One: The Duck Enters", 4_000);
+        cap.speak = true;
+        cap.voice = Some("en_US-lessac-medium".into());
+        cap.rate_wpm = Some(170);
+        let cap_round = SceneCaptionRequest::from_json(&cap.to_json().unwrap()).unwrap();
+        assert_eq!(cap_round, cap);
+        assert!(cap_round.should_speak());
+
+        let clear_cap = SceneCaptionRequest::new("", 4_000);
+        assert!(clear_cap.validate().is_ok());
+        assert!(!clear_cap.should_speak());
+
+        let mut bad_clear_cap = clear_cap.clone();
+        bad_clear_cap.speak = true;
+        assert!(bad_clear_cap.validate().is_err());
+
+        let mut voiced_say = SceneSayRequest::new("clock.duck", "Quack!", 3_000);
+        voiced_say.voice = Some("espeak:en-us+m3".into());
+        voiced_say.rate_wpm = Some(180);
+        assert_eq!(
+            SceneSayRequest::from_json(&voiced_say.to_json().unwrap()).unwrap(),
+            voiced_say
+        );
+
+        let mut rate_without_voice = SceneSayRequest::new("clock.duck", "Quack!", 3_000);
+        rate_without_voice.rate_wpm = Some(180);
+        assert!(rate_without_voice.validate().is_err());
+
+        // Live cue accepts voiced Say, non-blocking Sfx (up to 2 distinct in parallel),
+        // and non-blocking Caption.
+        let cue = SceneCueRequest::from_json(
+            r#"{
+                "schema_version": 1,
+                "beats": [
+                    {"type": "caption", "text": "Scene One", "voice": "en_US-lessac-medium", "wait": false},
+                    {"type": "parallel", "beats": [
+                        {"type": "sfx", "sound": "fanfare", "volume": 0.9},
+                        {"type": "sfx", "sound": "rimshot", "pitch": 1.1},
+                        {"type": "say", "actor": "clock.crow:0", "text": "Showtime!", "voice": "en_US-ryan-medium"}
+                    ]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(cue.expanded_beats().len(), 4);
+
+        // Blocking caption (`wait` defaults to true) is rejected inside instant `scene cue`.
+        assert!(
+            SceneCueRequest::from_json(
+                r#"{"schema_version":1,"beat":{"type":"caption","text":"Blocking"}}"#
+            )
+            .is_err()
+        );
+
+        // Two voiced Say beats in one parallel group are rejected (matching StagePlayScript),
+        // while sequential top-level voiced Say beats are accepted.
+        assert!(
+            SceneCueRequest::from_json(
+                r#"{"schema_version":1,"beat":{"type":"parallel","beats":[
+                    {"type":"say","actor":"clock.lamp:left","text":"One","voice":"espeak:en-us"},
+                    {"type":"say","actor":"clock.lamp:right","text":"Two","voice":"espeak:en-gb"}
+                ]}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            SceneCueRequest::from_json(
+                r#"{"schema_version":1,"beats":[
+                    {"type":"say","actor":"clock.lamp:left","text":"One","voice":"espeak:en-us"},
+                    {"type":"say","actor":"clock.lamp:right","text":"Two","voice":"espeak:en-gb"}
+                ]}"#
+            )
+            .is_ok()
+        );
+
+        // N7: Flattened SFX cap per live cue (`LIVE_CUE_MAX_SFX = 4`).
+        let four_sfx = SceneCueRequest::from_beats(vec![
+            StageBeat::Sfx {
+                sound: StageSfxKind::Fanfare,
+                volume: 1.0,
+                pitch: 1.0,
+                wait: false,
+            };
+            LIVE_CUE_MAX_SFX
+        ]);
+        assert!(four_sfx.validate().is_ok());
+        let five_sfx = SceneCueRequest::from_beats(vec![
+            StageBeat::Sfx {
+                sound: StageSfxKind::Fanfare,
+                volume: 1.0,
+                pitch: 1.0,
+                wait: false,
+            };
+            LIVE_CUE_MAX_SFX + 1
+        ]);
+        assert!(five_sfx.validate().is_err());
+
+        // N6: hide_bar and pad_ms require spoken caption / voiced say.
+        let mut hidden_unvoiced = SceneCaptionRequest::new("Silent", 1_000);
+        hidden_unvoiced.hide_bar = true;
+        assert!(hidden_unvoiced.validate().is_err());
+        let mut hidden_voiced = SceneCaptionRequest::spoken("Spoken without bar");
+        hidden_voiced.hide_bar = true;
+        hidden_voiced.pad_ms = Some(500);
+        assert_eq!(
+            SceneCaptionRequest::from_json(&hidden_voiced.to_json().unwrap()).unwrap(),
+            hidden_voiced
+        );
+
+        let mut say_hold_unvoiced = SceneSayRequest::new("clock.duck", "Silent", 2_000);
+        say_hold_unvoiced.hold_ms = Some(2_000);
+        assert!(say_hold_unvoiced.validate().is_err());
+        say_hold_unvoiced.voice = Some("espeak:en-us".into());
+        say_hold_unvoiced.pad_ms = Some(300);
+        assert!(say_hold_unvoiced.validate().is_ok());
+
+        // `speech_idle` predicate matches when audio is None or queued_speech==0 && active_speaker==None.
+        let mut pred = SceneStatePredicate::default();
+        pred.speech_idle = true;
+        assert!(!pred.is_empty());
+        let mut state = sample_clock_scene();
+        assert!(pred.matches(&state));
+        state.audio = Some(SceneAudioState {
+            output_available: true,
+            tts_backend: "piper".into(),
+            queued_speech: 1,
+            active_speaker: Some("clock.crow:0".into()),
+            active_speech_remaining_ms: Some(900),
+            active_sfx: 0,
+            caption: None,
+            caption_remaining_ms: None,
+        });
+        assert!(!pred.matches(&state));
     }
 }
