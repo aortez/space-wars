@@ -261,7 +261,8 @@ fn losing_the_only_root_leaves_a_shoot_that_cannot_attach() {
         p + Vec2::new(-h, -h),
         p + Vec2::new(h, -h),
     ];
-    s.plants.crush_polygons(soil, &[square]);
+    s.plants
+        .crush_polygons(soil, &[square], Duration::from_secs(1));
     assert!(s.plants.clips.attempt(1).is_none());
     step(&mut s, 122);
     assert_eq!(s.grass_state().recovered, 0);
@@ -299,7 +300,14 @@ fn a_runner_must_buy_its_root_before_drinking_on_a_side_bank() {
     s.synchronize_soil();
     let soil = s.soil.as_ref().unwrap();
     assert_eq!(soil.support_state(), SoilSupportState::Drain);
-    let env = HostEnvironment::new(soil, [1000; 2], BTreeMap::new(), None, None);
+    let env = HostEnvironment::new(
+        soil,
+        [1000; 2],
+        BTreeMap::new(),
+        None,
+        None,
+        BTreeSet::new(),
+    );
     for (stores, success) in [([10; 3], true), ([10, 7, 10], false), ([10, 10, 7], false)] {
         let mut bed = ClockPlants::new(351);
         bed.playback = PlantPlayback::OnePerSecond;
@@ -399,6 +407,7 @@ fn capacity_debits_upkeep_but_no_root_or_fresh_reserves() {
         BTreeMap::new(),
         None,
         None,
+        BTreeSet::new(),
     );
     // Use the exact last-slot calculation as for a full bed with ordinary
     // growth already scheduled. The global table still has room for moss.

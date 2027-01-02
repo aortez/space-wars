@@ -1168,12 +1168,9 @@ impl ClockState {
         }
         let actors = render::plant_actor_polygons(self);
         if let Some(soil) = self.soil.as_ref() {
-            if let Some(world) =
-                arena::canonical_world(&self.active_event, self.duck_visit.is_some(), &self.arena)
-            {
-                self.plants.crush(soil, world);
-            }
-            self.plants.crush_polygons(soil, &actors);
+            let world =
+                arena::canonical_world(&self.active_event, self.duck_visit.is_some(), &self.arena);
+            self.plants.trample(soil, world, &actors, dt);
         }
         let mut actors = Some(actors);
         for (physical, biology, tick) in self.plants.intervals(dt) {
@@ -2406,7 +2403,8 @@ impl ClockState {
         // wait for both.
         debug_assert_eq!(self.floor.mode(), engine_common::ClockFloorMode::Closed);
         let layout = Layout::new(self.aspect_ratio());
-        // The ceiling closes, so that nothing comes down on the board.
+        // The ceiling closes without seeding new moss, so nothing comes down
+        // on the board or obstructs the stage that `chess_admission` validated.
         self.cancel_ceiling();
         let cleared_offline_marquee = self.clear_offline_marquee();
         self.schedule.start(ClockEventKind::Chess);
@@ -4048,7 +4046,7 @@ impl ClockState {
             return;
         }
         if !ceiling::compatible_event(kind) {
-            self.cancel_ceiling();
+            self.retire_ceiling_for_event();
         }
         self.chess_face_blend = 0.0;
         if kind == ClockEventKind::Calendar {
@@ -5751,9 +5749,13 @@ impl Scenario for ClockScenario {
                 (state.ceiling.material.len() as u64).saturating_sub(added);
             state.ceiling.material.clear();
         }
-        // Succession runs at the natural end of the hold. A cancelled ceiling
-        // is already Closed before this point, so it never seeds a mat.
-        if closing && state.ceiling.phase == ceiling::Phase::Closed {
+        // Succession runs at the natural end of a delivered hold. A cancelled
+        // ceiling is already Closed before this point, and an opening whose
+        // delivery was disabled never delivered, so neither seeds a mat.
+        if closing
+            && state.ceiling.phase == ceiling::Phase::Closed
+            && state.ceiling.take_delivered()
+        {
             state.introduce_moss();
         }
         state.synchronize_soil();

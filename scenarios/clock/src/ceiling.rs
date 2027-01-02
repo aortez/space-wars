@@ -34,6 +34,7 @@ pub struct Ceiling {
     pub deliveries: u64,
     pub cancellations: u64,
     pending: bool,
+    delivered: bool,
     pub(crate) preview: bool,
     pub(crate) material: Vec<crate::grass::SoilSite>,
     pub cancelled_material: u64,
@@ -65,6 +66,7 @@ impl Ceiling {
         self.phase = Phase::Opening;
         self.elapsed = Duration::ZERO;
         self.pending = true;
+        self.delivered = false;
         self.openings = Self::plan_openings(seed);
         true
     }
@@ -94,6 +96,7 @@ impl Ceiling {
             self.elapsed = Duration::ZERO;
         }
         self.pending = false;
+        self.delivered = false;
         self.preview = false;
         self.cancelled_material += self.material.len() as u64;
         self.material.clear();
@@ -102,6 +105,11 @@ impl Ceiling {
         self.cancelled_material += self.material.len() as u64;
         self.material.clear();
         self.pending = false;
+    }
+    /// Consumes whether the current ceiling sequence completed its intended
+    /// delivery at the `Opening -> Open` boundary.
+    pub(crate) fn take_delivered(&mut self) -> bool {
+        std::mem::take(&mut self.delivered)
     }
     /// Normal simulation time only. Consume overshoot without shortening the hold.
     /// Reports whether the pending introduction was delivered at the open boundary.
@@ -125,6 +133,7 @@ impl Ceiling {
                 }
                 if next == Phase::Open && std::mem::take(&mut self.pending) {
                     delivered = true;
+                    self.delivered = true;
                     self.deliveries += 1;
                 }
             }
@@ -164,6 +173,21 @@ impl Ceiling {
                 -layout.face_origin.x + 2.0 * layout.room_unit(),
                 layout.bounds_max.x - layout.frame_width,
             ),
+        ]
+    }
+
+    /// Floor a retained moss mat may spread along: each sunlit corridor
+    /// extended inward by 1.5x its width (clamped at the room center so both
+    /// sides stay disjoint). Combined with `MAX_MOSS_TISSUES = 36` and
+    /// inner-edge seeding, moss spreads roughly twice as far inward while
+    /// leaving room in the outer sunlit corridors for later grass openings.
+    pub(crate) fn moss_corridors(layout: Layout) -> [(f32, f32); CORRIDORS] {
+        let [left, right] = Self::corridors(layout);
+        let left_extra = (left.1 - left.0).max(0.0) * 1.5;
+        let right_extra = (right.1 - right.0).max(0.0) * 1.5;
+        [
+            (left.0, (left.1 + left_extra).min(0.0)),
+            ((right.0 - right_extra).max(0.0), right.1),
         ]
     }
 
@@ -295,6 +319,23 @@ impl ClockState {
         self.plants.apertures.clear();
     }
 
+    /// Retire an active ceiling because an incompatible event (such as
+    /// Meltdown, Aquarium or Tanks) is starting. If this ceiling sequence
+    /// completed its delivery at `Opening -> Open` (`Open` or `Closing` with
+    /// soil present), seed moss succession so normal Clock schedules still
+    /// establish moss reliably; interrupting during `Opening` or after a
+    /// disabled delivery leaves no mat. Chess cancels the ceiling directly on
+    /// admission so newly seeded moss cannot obstruct its validated stage.
+    pub(crate) fn retire_ceiling_for_event(&mut self) {
+        let delivered = matches!(self.ceiling.phase, Phase::Open | Phase::Closing)
+            && self.ceiling.delivered
+            && self.soil.is_some();
+        self.cancel_ceiling();
+        if delivered {
+            self.introduce_moss();
+        }
+    }
+
     /// Succession on the floor the opening lit. The room's own light saturates
     /// moss where it leaves a grass shoot far below its threshold, so when the
     /// ceiling finishes closing each former opening keeps one bounded mat on
@@ -320,28 +361,30 @@ impl ClockState {
         let Some(soil) = self.soil.as_ref() else {
             return;
         };
-        // A mat may spread along the corridors the openings are cut through.
-        // Those sit beside the face by construction, so the retained window
-        // stays two ranges however many ceilings have come and gone, and no
-        // mat creeps onto floor that this room's light has never reached.
-        let corridors: Vec<(i32, i32)> = Ceiling::corridors(layout)
+        // A mat may spread twice as far inward as the sunlit corridor it was
+        // seeded beside, creeping beneath the outer edges of the face wherever
+        // light reaches while remaining partitioned into two disjoint ranges.
+        let corridors: Vec<(i32, i32)> = Ceiling::moss_corridors(layout)
             .into_iter()
             .filter_map(|(left, right)| soil.columns_within(left, right))
             .collect();
         let surface_row = grass::SOIL_DEPTH_CELLS as i32 - 1;
+        let support = Some(soil.material_support());
         let observation = self.plants.plants.observe();
         let settled: Vec<i32> = observation
             .tissues
             .iter()
-            .filter(|t| t.role == Role::Moss && t.health > 0)
+            .filter(|t| t.support == support && t.role == Role::Moss && t.health > 0)
             .map(|t| t.cell[0])
             .collect();
-        // Any tissue in the mat's row refuses the cell by occupancy, living or
-        // not, so those columns are passed over rather than tried.
+        // Any tissue attached to this soil support in the mat's row refuses
+        // the cell by occupancy, living or not, so those columns are passed
+        // over rather than tried. Uprooted clippings clear `support` and do
+        // not occupy their former ground cell.
         let occupied: Vec<i32> = observation
             .tissues
             .iter()
-            .filter(|t| t.cell[1] == grass::MOSS_ROW)
+            .filter(|t| t.support == support && t.cell[1] == grass::MOSS_ROW)
             .map(|t| t.cell[0])
             .collect();
         let mut orders: Vec<Vec<i32>> = Vec::with_capacity(spans.len());
@@ -349,9 +392,10 @@ impl ClockState {
             let Some((low, high)) = soil.columns_within(left, right) else {
                 continue;
             };
-            let Some(&(start, end)) = corridors
+            let Some((side, &(start, end))) = corridors
                 .iter()
-                .find(|&&(start, end)| start <= low && high <= end)
+                .enumerate()
+                .find(|&(_, &(start, end))| start <= low && high <= end)
             else {
                 continue;
             };
@@ -362,18 +406,34 @@ impl ClockState {
             if settled.iter().any(|x| (start..=end).contains(x)) {
                 continue;
             }
-            let mut order: Vec<i32> = (low..=high).collect();
+            // Start from the face-facing (inner) edge of each opening so moss
+            // colonizes the shadier inward margin first and leaves room along
+            // the outer sunlit corridor for future grass openings.
+            let mut order: Vec<i32> = if side == 0 {
+                (low..=high).rev().collect()
+            } else {
+                (low..=high).collect()
+            };
             for distance in 1.. {
                 let below = low - distance;
                 let above = high + distance;
                 if below < start && above > end {
                     break;
                 }
-                if below >= start {
-                    order.push(below);
-                }
-                if above <= end {
-                    order.push(above);
+                if side == 0 {
+                    if above <= end {
+                        order.push(above);
+                    }
+                    if below >= start {
+                        order.push(below);
+                    }
+                } else {
+                    if below >= start {
+                        order.push(below);
+                    }
+                    if above <= end {
+                        order.push(above);
+                    }
                 }
             }
             orders.push(order);
