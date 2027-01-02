@@ -2873,6 +2873,15 @@ impl ForwardOutpostBuilder {
             } else {
                 1.0
             };
+            let b_vel = world.motion(physics::primary_body(boulder_id)).map_or_else(
+                || motion::point_velocity(frame, b_pos),
+                |m| m.linear_velocity,
+            );
+            // Measure approach velocity relative to the target boulder in the
+            // planet's local tangent frame rather than `suit.relative_speed`,
+            // which falls back to absolute world velocity while airborne on an
+            // orbiting planet.
+            let rel_tangent_speed = (suit.motion.linear_velocity - b_vel).dot(suit_right);
             let dy = (b_pos - suit.motion.position).dot(suit_up);
             if standing_on_boulder || dist > 1.05 || dx.abs() > 0.72 || dx.abs() < 0.25 {
                 if self.hop_ticks > 0 {
@@ -2884,6 +2893,18 @@ impl ForwardOutpostBuilder {
                 } else {
                     dx.signum() * 0.85
                 };
+                // Brake grounded runaway overspeed toward the boulder (above
+                // normal 0.85 * 5.0 = 4.25 m/s walking speed, e.g. sprinting
+                // downhill after a dropped carry) using boulder-relative
+                // surface tangent velocity so orbital planet motion while
+                // airborne never causes false reverse braking.
+                if suit.grounded()
+                    && !standing_on_boulder
+                    && dist <= 1.40
+                    && rel_tangent_speed * dx.signum() > 4.35
+                {
+                    action.horizontal = 0.0;
+                }
                 let moved = (dx - self.last_x).abs();
                 if moved < 0.01 {
                     self.stuck_ticks = self.stuck_ticks.saturating_add(1);

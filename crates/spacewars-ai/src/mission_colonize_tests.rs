@@ -366,6 +366,9 @@ fn live_planetary_start_orbital_bot_autonomously_claims_colonizes_fortifies_and_
                 if let Some(a) = state.forward_outpost_actions(&mut builder) {
                     actions.extend(a);
                 }
+                if builder.stage() == ForwardOutpostStage::BoardShip {
+                    saw_board_ship_stage = true;
+                }
                 if !builder.is_done() {
                     builders[seat] = Some(builder);
                     continue;
@@ -433,11 +436,21 @@ fn live_planetary_start_orbital_bot_autonomously_claims_colonizes_fortifies_and_
     );
     assert!(
         saw_board_ship_stage,
-        "ForwardOutpostBuilder must transition to BoardShip after fortifying"
+        "ForwardOutpostBuilder must transition to BoardShip after fortifying: tick={}, colonizer={colonizer_seat:?}, stage={:?}, outposts={:?}, goal={:?}, events={:?}",
+        state.tick(),
+        colonizer_seat.and_then(|s| builders[s].as_ref().map(|b| b.stage())),
+        state.forward_outpost_observations(),
+        colonizer_seat.map(|s| bots[s].telemetry.goal),
+        colonizer_seat.map(|s| &bots[s].telemetry.events),
     );
-    let planet = colonized_planet.expect(
-        "autonomous bot must deploy forward foundry, mine ORE, smelt and bolt DefenseTurret",
-    );
+    let planet = colonized_planet.unwrap_or_else(|| {
+        panic!(
+            "autonomous bot must deploy forward foundry, mine ORE, smelt and bolt DefenseTurret + FoundryCanopy: colonizer={colonizer_seat:?}, stage={:?}, outposts={:?}, events={:?}",
+            colonizer_seat.and_then(|s| builders[s].as_ref().map(|b| b.stage())),
+            state.forward_outpost_observations(),
+            colonizer_seat.map(|s| &bots[s].telemetry.events),
+        )
+    });
     assert!(
         saw_reboarded_after_fortify,
         "autonomous bot must re-board its starship and complete MissionGoal::Colonize after fortifying Planet {planet}: tick={}, outcome={:?}/{:?}, loc={:?}, stage={:?}, transfer={:?}, suit={:?}, ship={:?}, goal={:?}, events={:?}",

@@ -61,11 +61,19 @@ const TRAVEL_SPEED: f32 = 60.0;
 const SUN_MARGIN: f32 = 60.0;
 const GLIDE_DECELERATION: f32 = 12.0;
 const GLIDE_GAIN: f32 = 0.7;
+/// Lateral aim offsets from a `FieldFoundry` hearth center (`FOUNDRY_HALF.x = 0.85 m`)
+/// so cannon shells clear the rigid hearth slab and strike exposed planetary
+/// bedrock immediately beside its footing, carving a crater beneath its anchor pin.
+const FOUNDRY_FOOTING_OFFSET: f32 = 1.08;
+const FOUNDRY_FOOTING_WIDE_OFFSET: f32 = 1.24;
 /// Weapon engagement gates while on station.
 const LASER_RANGE: f32 = 235.0;
 const CANNON_RANGE: f32 = 215.0;
 const LASER_GATE: f32 = 0.06;
 const CANNON_GATE: f32 = 0.09;
+/// Tighter angular gate (`~2.4 m` lateral at `108 m`) when dropping cannon
+/// shells onto exposed bedrock right beside a `FieldFoundry` footing.
+const FOUNDRY_CANNON_GATE: f32 = 0.022;
 /// Hold ship laser fire briefly after firing a cannon round so the ship's own
 /// laser beam never shoots down its freshly launched shell.
 const SHELL_LASER_CLEARANCE_TICKS: u64 = 12;
@@ -183,6 +191,8 @@ pub struct OrbitalRaid {
     pub jink_side: f32,
     pub hull: f32,
     #[serde(skip)]
+    pub(crate) foundry_shots: u32,
+    #[serde(skip)]
     pub(crate) laser_conserving: bool,
 }
 
@@ -193,6 +203,24 @@ struct RaidAim {
     velocity: Vec2,
     visible: bool,
     post_range: f32,
+}
+
+/// Aim point on exposed planetary bedrock immediately beside a `FieldFoundry`
+/// hearth (`FOUNDRY_HALF.x = 0.85 m`) so cannon shells hit terrain rock rather
+/// than stopping on the rigid hearth slab, alternating sides across shots.
+pub(super) fn foundry_footing_aim(hearth_position: Vec2, up: Vec2, foundry_shots: u32) -> Vec2 {
+    let pad_right = Vec2::new(up.y, -up.x);
+    let side = if foundry_shots.is_multiple_of(2) {
+        -1.0
+    } else {
+        1.0
+    };
+    let offset = if foundry_shots >= 2 {
+        FOUNDRY_FOOTING_WIDE_OFFSET
+    } else {
+        FOUNDRY_FOOTING_OFFSET
+    };
+    hearth_position + pad_right * (side * offset) - up * 0.12
 }
 
 fn raid_aim_for(site: &MissionLaunchSite) -> Option<RaidAim> {
@@ -444,6 +472,7 @@ impl MaterialMissionPilot {
                     cannon_shots: 0,
                     jink_side: 1.0,
                     hull: p.ship_health,
+                    foundry_shots: 0,
                     laser_conserving: false,
                 };
                 self.telemetry.raid = Some(raid);
@@ -567,6 +596,30 @@ impl MaterialMissionPilot {
         self.end_raid(p.tick, reason, retry_later);
     }
 
+    /// Record confirmed raid weapon fire after friendly-fire suppression so
+    /// vetoed cannon requests never advance the foundry footing sequence,
+    /// turret jink cadence, or shot counters.
+    pub(super) fn commit_raid_weapons(&mut self, tick: u64, weapons: SurfaceWeaponAction) {
+        if self.telemetry.goal != MissionGoal::Raid {
+            return;
+        }
+        let Some(raid) = self.telemetry.raid.as_mut() else {
+            return;
+        };
+        if raid.tick != tick || !raid.holding {
+            return;
+        }
+        if weapons.cannon {
+            raid.last_cannon_tick = tick;
+            raid.cannon_shots = raid.cannon_shots.saturating_add(1);
+            if raid.phase == RaidTargetKind::Foundry {
+                raid.foundry_shots = raid.foundry_shots.saturating_add(1);
+            }
+            raid.jink_side = -raid.jink_side;
+        }
+        raid.firing_ticks += u64::from(weapons.laser || weapons.cannon);
+    }
+
     fn raid_flight(
         &mut self,
         o: &MissionObservationV1,
@@ -607,7 +660,12 @@ impl MaterialMissionPilot {
         raid.tick = p.tick;
 
         if raid.holding {
-            let to_target = aim.position - ship;
+            let aim_pos = if aim.kind == RaidTargetKind::Foundry {
+                foundry_footing_aim(aim.position, up, raid.foundry_shots)
+            } else {
+                aim.position
+            };
+            let to_target = aim_pos - ship;
             let dist = to_target.length().max(0.1);
             let outward = (ship - center).normalized();
             let tangent = Vec2::new(-outward.y, outward.x);
@@ -656,7 +714,7 @@ impl MaterialMissionPilot {
             let mut cannon_aim = to_target + (aim.velocity - p.ship.velocity) * t_flight;
             if let Some(air) = &p.atmosphere {
                 let target_motion = PilotMotion {
-                    position: aim.position,
+                    position: aim_pos,
                     velocity: aim.velocity,
                     angle: 0.0,
                     spin: 0.0,
@@ -677,9 +735,14 @@ impl MaterialMissionPilot {
             } else {
                 raid.laser_conserving = false;
             }
+            let cannon_gate = if aim.kind == RaidTargetKind::Foundry {
+                FOUNDRY_CANNON_GATE
+            } else {
+                CANNON_GATE
+            };
             let cannon = c.cannon_ready
                 && aim.visible
-                && cannon_err.abs() < CANNON_GATE
+                && cannon_err.abs() < cannon_gate
                 && dist <= CANNON_RANGE;
             let laser_clear = raid.last_cannon_tick == 0
                 || p.tick.saturating_sub(raid.last_cannon_tick) >= SHELL_LASER_CLEARANCE_TICKS;
@@ -696,12 +759,6 @@ impl MaterialMissionPilot {
                 && laser_err.abs() < LASER_GATE
                 && dist <= LASER_RANGE;
 
-            if cannon {
-                raid.last_cannon_tick = p.tick;
-                raid.cannon_shots = raid.cannon_shots.saturating_add(1);
-                raid.jink_side = -raid.jink_side;
-            }
-            raid.firing_ticks += u64::from(laser || cannon);
             self.telemetry.raid = Some(raid);
             self.telemetry.reason = Some(aim.kind.label());
 

@@ -405,13 +405,15 @@ impl MaterialMissionPilot {
             .iter()
             .find(|s| s.hostile && s.owner == raid.target_owner && s.planet == raid.planet)?;
         let planet = o.planets.iter().find(|pl| pl.index == raid.planet)?;
-        let (aim_pos, aim_vel, visible, post_range) =
+        let center = planet.motion.position;
+        let (aim_pos, aim_vel, visible, post_range, is_foundry) =
             if let Some(turret) = site.turret.filter(|t| t.armed) {
                 (
                     turret.position,
                     turret.velocity,
                     turret.visible,
                     RAID_TURRET_POST_RANGE,
+                    false,
                 )
             } else if let Some(canopy) = site.canopy {
                 (
@@ -419,6 +421,7 @@ impl MaterialMissionPilot {
                     canopy.velocity,
                     canopy.visible,
                     RAID_CANOPY_POST_RANGE,
+                    false,
                 )
             } else if site.foundry_anchored {
                 (
@@ -426,15 +429,20 @@ impl MaterialMissionPilot {
                     site.foundry_velocity,
                     site.foundry_visible,
                     RAID_CANOPY_POST_RANGE,
+                    true,
                 )
             } else {
                 return None;
             };
-        let center = planet.motion.position;
         let up = if site.pad_up.length_squared() > 0.01 {
             site.pad_up.normalized()
         } else {
             (aim_pos - center).normalized()
+        };
+        let fire_pos = if is_foundry {
+            super::raid::foundry_footing_aim(aim_pos, up, raid.foundry_shots)
+        } else {
+            aim_pos
         };
         let bearing = signed_angle(up, (p.ship.position - aim_pos).normalized());
         let post = aim_pos
@@ -447,7 +455,7 @@ impl MaterialMissionPilot {
                 want_land: false,
                 weapons_free: true,
                 fire_target: Some(ShipFireTarget {
-                    position: aim_pos,
+                    position: fire_pos,
                     velocity: aim_vel,
                     health_fraction: 1.0,
                 }),
