@@ -1803,6 +1803,7 @@ fn clock_tank_exams_balance_real_combat_and_patrols_stay_in_their_own_tier() {
         assert_eq!(ClockTankCoursePattern::parse_slug(p.slug()), Some(p));
         let cases = creature_task::curriculum_graduation_cases(cfg.task, 1, 22, tier, 8).unwrap();
         let mut second = 0;
+        let mut range_cells = [0usize; 4];
         for [left, right] in cases {
             assert_eq!(left.seed(), right.seed());
             assert_eq!(left.seed() >> 62, 1);
@@ -1811,8 +1812,16 @@ fn clock_tank_exams_balance_real_combat_and_patrols_stay_in_their_own_tier() {
                 panic!()
             };
             second += usize::from(case.second_variant());
+            if p == ClockTankCoursePattern::TankRange {
+                let idx = usize::from(case.second_variant())
+                    | (usize::from(case.range_delayed_fire()) << 1);
+                range_cells[idx] += 1;
+            }
         }
         assert_eq!(second, 4, "{p:?}");
+        if p == ClockTankCoursePattern::TankRange {
+            assert_eq!(range_cells, [2, 2, 2, 2]);
+        }
         let thresholds = CurriculumThresholds::new(cfg.task, tier, cfg.cases_per_generation);
         let training = creature_task::curriculum_training_cases(
             cfg.task,
@@ -1830,6 +1839,84 @@ fn clock_tank_exams_balance_real_combat_and_patrols_stay_in_their_own_tier() {
             );
         }
     }
+
+    // T1 training covers all 4 (short/long x immediate/delayed) range cells
+    // every generation, rotates the 5th slot evenly across all 4 cells over 4
+    // consecutive generations, preserves all 4 cells in each robust sample,
+    // and cycles singleton T2 range reviews across all 4 cells.
+    let cell_of = |case: scenario_clock::tank_training::TankCase| {
+        usize::from(case.second_variant()) | (usize::from(case.range_delayed_fire()) << 1)
+    };
+    let mut fifth_slot_cells = [0usize; 4];
+    for generation in 1..=4u64 {
+        let training = creature_task::curriculum_training_cases(
+            cfg.task,
+            1,
+            generation,
+            1,
+            cfg.cases_per_generation,
+        )
+        .unwrap();
+        let mut gen_cells = [0usize; 4];
+        for pair in &training[..5] {
+            let CreatureCase::ClockTank(case) = pair[0] else {
+                panic!()
+            };
+            assert_eq!(case.pattern, ClockTankCoursePattern::TankRange);
+            gen_cells[cell_of(case)] += 1;
+        }
+        assert!(
+            gen_cells.iter().all(|&c| c >= 1),
+            "every T1 gen must hit all 4 range cells: gen={generation} cells={gen_cells:?}"
+        );
+        let CreatureCase::ClockTank(fifth) = training[4][0] else {
+            panic!()
+        };
+        fifth_slot_cells[cell_of(fifth)] += 1;
+    }
+    assert_eq!(fifth_slot_cells, [1, 1, 1, 1]);
+
+    for sample in 0..3usize {
+        let robust = creature_task::curriculum_robust_cases(
+            cfg.task,
+            1,
+            22,
+            sample,
+            1,
+            cfg.cases_per_generation,
+        )
+        .unwrap();
+        let mut sample_cells = [0usize; 4];
+        for pair in &robust[..5] {
+            let CreatureCase::ClockTank(case) = pair[0] else {
+                panic!()
+            };
+            assert_eq!(case.pattern, ClockTankCoursePattern::TankRange);
+            sample_cells[cell_of(case)] += 1;
+        }
+        assert!(
+            sample_cells.iter().all(|&c| c >= 1),
+            "every T1 robust sample must hit all 4 range cells: sample={sample} cells={sample_cells:?}"
+        );
+    }
+
+    let mut review_cells = [0usize; 4];
+    for generation in 1..=4u64 {
+        let t2 = creature_task::curriculum_training_cases(
+            cfg.task,
+            1,
+            generation,
+            2,
+            cfg.cases_per_generation,
+        )
+        .unwrap();
+        let CreatureCase::ClockTank(review) = t2[4][0] else {
+            panic!()
+        };
+        assert_eq!(review.pattern, ClockTankCoursePattern::TankRange);
+        review_cells[cell_of(review)] += 1;
+    }
+    assert_eq!(review_cells, [1, 1, 1, 1]);
 }
 
 #[test]
