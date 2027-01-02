@@ -285,7 +285,12 @@ impl Launcher {
             }
             crate::station_controls::LobbyLaunch::Nes { rom_id } => {
                 candidate.nes.selected_rom_id = Some(rom_id);
-                window.set_nes_linked(!window.get_nes_peer().is_empty());
+                let linked = !window.get_nes_peer().is_empty();
+                window.set_nes_linked(linked);
+                if linked {
+                    candidate.nes.smb_player_mode = engine_common::NesSmbPlayerMode::Human;
+                    candidate.creature_brains.nes_brain = None;
+                }
             }
             crate::station_controls::LobbyLaunch::Chess => {}
         }

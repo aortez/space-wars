@@ -2801,3 +2801,102 @@ fn multiplayer_lobby_and_launcher_fit_cabinet_and_clock_layouts() {
         }
     }
 }
+
+#[test]
+fn nes_settings_rows_and_buttons_do_not_overlap_on_desktop_and_cabinet_layouts() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use std::cell::Cell;
+
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    crate::install_ui_navigation(&ui);
+    crate::install_keyboard_navigation(&ui, crate::input::new_shared_input().0);
+    ui.show().unwrap();
+
+    let started = Rc::new(Cell::new(false));
+    let next_start = started.clone();
+    ui.on_launcher_start_game(move || next_start.set(true));
+
+    let click_at = |x: f32, y: f32| {
+        for event in [
+            WindowEvent::PointerPressed {
+                position: slint::LogicalPosition::new(x, y),
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position: slint::LogicalPosition::new(x, y),
+                button: PointerEventButton::Left,
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+    };
+
+    for (width, height) in [(1280u32, 720u32), (800u32, 480u32)] {
+        windows.borrow()[0].set_size(PhysicalSize::new(width, height));
+        reset_panels(&ui);
+        ui.set_launcher_visible(true);
+        ui.set_launcher_settings_visible(true);
+        ui.set_launcher_scenario("nes".into());
+        ui.set_launcher_nes_rom_name("Super Mario Bros.".into());
+        ui.set_launcher_nes_rom_supported(true);
+        ui.set_launcher_nes_smb_player("Human".into());
+        ui.set_launcher_nes_ai_overlay(true);
+        ui.set_launcher_settings_focus_index(0);
+        slint::platform::update_timers_and_animations();
+
+        // Launcher card geometry matches `ui/main.slint` (`width: min(w-32, 760)`,
+        // `height: min(h-24, 440)`, settings body at `(x: 24, y: 72)`).
+        let page_w = (width as f32 - 32.0).min(760.0);
+        let page_h = (height as f32 - 24.0).min(440.0);
+        let card_x = (width as f32 - page_w) / 2.0;
+        let card_y = (height as f32 - page_h) / 2.0;
+        let body_y = card_y + 72.0;
+        let row_next_x = card_x + page_w - 24.0 - 24.0;
+
+        // Render once so layout & hit testing settle cleanly.
+        let mut shot = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        windows.borrow()[0].request_redraw();
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(shot.make_mut_slice(), width as usize);
+        });
+
+        // Row 2: SMB1 Player (y=104..152) cycles Human -> Cadence without launching.
+        started.set(false);
+        click_at(row_next_x, body_y + 104.0 + 24.0);
+        assert!(
+            !started.get(),
+            "{width}x{height}: clicking SMB1 Player must not trigger Start Game"
+        );
+        assert_eq!(ui.get_launcher_nes_smb_player().as_str(), "Cadence");
+        assert_eq!(ui.get_launcher_settings_focus_index(), 2);
+
+        // Row 3: AI Overlay (y=156..204) toggles On -> Off without launching.
+        started.set(false);
+        click_at(row_next_x, body_y + 156.0 + 24.0);
+        assert!(
+            !started.get(),
+            "{width}x{height}: clicking AI Overlay must not trigger Start Game"
+        );
+        assert!(
+            !ui.get_launcher_nes_ai_overlay(),
+            "{width}x{height}: clicking AI Overlay right arrow must toggle overlay off"
+        );
+        assert_eq!(ui.get_launcher_settings_focus_index(), 3);
+
+        // Bottom bar: Start Game and Back sit cleanly below status text.
+        let bar_y = card_y + page_h - 16.0 - 22.0;
+        started.set(false);
+        click_at(card_x + page_w - 24.0 - 90.0, bar_y);
+        assert!(started.get(), "{width}x{height}: Start Game button click");
+
+        // Confirm at index 4 activates Back (closing settings cleanly).
+        ui.set_launcher_settings_focus_index(4);
+        ui.invoke_ui_action(4);
+        assert!(
+            !ui.get_launcher_settings_visible(),
+            "{width}x{height}: Back must sit at NES settings focus index 4"
+        );
+    }
+}

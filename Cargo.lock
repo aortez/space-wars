@@ -1654,6 +1654,8 @@ dependencies = [
  "sha2",
  "slint",
  "slint-build",
+ "smb-ai",
+ "smb-model",
  "spacewars-ai",
  "spacewars-control",
  "tempfile",
@@ -5857,6 +5859,25 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "smb-ai"
+version = "0.1.0"
+dependencies = [
+ "engine-nes",
+ "png 0.18.1",
+ "rayon",
+ "sha2",
+ "smb-model",
+]
+
+[[package]]
+name = "smb-model"
+version = "0.1.0"
+dependencies = [
+ "engine-nes",
+ "sha2",
+]
 
 [[package]]
 name = "smithay-client-toolkit"

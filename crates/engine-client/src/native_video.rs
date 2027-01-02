@@ -85,6 +85,9 @@ impl NativeVideoRenderer {
                     self.buffers[buffer_index].make_mut_slice(),
                 )?;
             }
+            NativePixelFormat::Rgb888 => {
+                copy_rgb888(frame.pixels, self.buffers[buffer_index].make_mut_slice());
+            }
         }
 
         Ok(NativeVideoPresentation {
@@ -140,6 +143,20 @@ impl NativeVideoRenderer {
                     );
                 }
             }
+            NativePixelFormat::Rgb888 => {
+                let dst = self.buffers[buffer_index].make_mut_slice();
+                for row in 0..crop_h {
+                    let src_start = ((crop_y + row) * stride + crop_x) * 3;
+                    let src_slice = &frame.pixels[src_start..src_start + crop_w * 3];
+                    let dst_slice = &mut dst[row * crop_w..(row + 1) * crop_w];
+                    copy_rgb888(src_slice, dst_slice);
+                }
+                if let Some(ov) = overlay {
+                    crate::goal_overlay::stamp_native_goal_overlay(
+                        dst, crop_w, crop_h, crop, ov, tick,
+                    );
+                }
+            }
         }
         Ok(Image::from_rgb8(self.buffers[buffer_index].clone()))
     }
@@ -160,6 +177,17 @@ impl NativeVideoRenderer {
 impl Default for NativeVideoRenderer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn copy_rgb888(src: &[u8], output: &mut [Rgb8Pixel]) {
+    debug_assert_eq!(src.len(), output.len() * 3);
+    for (chunk, destination) in src.chunks_exact(3).zip(output) {
+        *destination = Rgb8Pixel {
+            r: chunk[0],
+            g: chunk[1],
+            b: chunk[2],
+        };
     }
 }
 

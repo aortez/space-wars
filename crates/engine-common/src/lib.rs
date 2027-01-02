@@ -346,11 +346,64 @@ pub struct ControlBindings {
     pub player_2_device: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Player / AI mode when playing Super Mario Bros. in the NES Library.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesSmbPlayerMode {
+    /// Manual human play (or configured `creature_brains.nes_brain` if set).
+    #[default]
+    Human,
+    /// Real-time asynchronous Cadence predictive planner with live takeover.
+    Cadence,
+    /// Saved C3 neural network brain (configured `nes_brain` or highest-gen local SMB1 brain).
+    Neural,
+    /// Synchronized split-screen race: Cadence vs. Neural network.
+    RaceCadenceVsNeural,
+}
+
+impl NesSmbPlayerMode {
+    pub const ALL: [Self; 4] = [
+        Self::Human,
+        Self::Cadence,
+        Self::Neural,
+        Self::RaceCadenceVsNeural,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Human => "Human",
+            Self::Cadence => "Cadence",
+            Self::Neural => "Neural",
+            Self::RaceCadenceVsNeural => "Race: Cadence vs Neural",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.label().eq_ignore_ascii_case(label.trim()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NesSettings {
     /// SHA-256 identity of the last user cartridge selected in the launcher.
     pub selected_rom_id: Option<String>,
+    /// P1 controller / showcase mode for Super Mario Bros. cartridges.
+    pub smb_player_mode: NesSmbPlayerMode,
+    /// Show the live Cadence trajectory / Neural polar radar overlay.
+    pub smb_ai_overlay: bool,
+}
+
+impl Default for NesSettings {
+    fn default() -> Self {
+        Self {
+            selected_rom_id: None,
+            smb_player_mode: NesSmbPlayerMode::Human,
+            smb_ai_overlay: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

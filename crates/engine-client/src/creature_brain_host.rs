@@ -258,6 +258,11 @@ impl AmbientBrainEnvGuard {
         let prev = IGNORE_AMBIENT_BRAIN_ENV.with(|flag| flag.replace(true));
         Self(prev)
     }
+
+    pub(crate) fn disable_for_linked_nes() -> Self {
+        let prev = IGNORE_AMBIENT_BRAIN_ENV.with(|flag| flag.replace(true));
+        Self(prev)
+    }
 }
 
 impl Drop for AmbientBrainEnvGuard {
@@ -456,6 +461,102 @@ fn resolve_c3_ship_driver_uncached(
         "c3 ship controller selected with no SpacewarsShip brain installed; falling back to scripted MissionBot"
     );
     None
+}
+
+/// Optional `SPACEWARS_NES_BRAIN` override for SMB1 modes (`cadence`, `race`, `human`).
+pub(crate) fn env_nes_smb_mode_override() -> Option<engine_common::NesSmbPlayerMode> {
+    let raw = ambient_brain_env(ENV_NES_BRAIN)?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cadence" => Some(engine_common::NesSmbPlayerMode::Cadence),
+        "race" | "cadence-vs-neural" | "race-cadence-vs-neural" => {
+            Some(engine_common::NesSmbPlayerMode::RaceCadenceVsNeural)
+        }
+        "human" | "none" | "off" => Some(engine_common::NesSmbPlayerMode::Human),
+        _ => None,
+    }
+}
+
+/// Resolves an SMB1 C3 neural driver from explicit `SPACEWARS_NES_BRAIN` /
+/// `settings_spec`, or otherwise auto-selects the highest-generation compatible
+/// `NesSmb` / `NesSmbGym` brain from the local creature brain library.
+pub(crate) fn resolve_smb_neural_driver(settings_spec: Option<&str>) -> Option<LiveCreatureDriver> {
+    let env_val = ambient_brain_env(ENV_NES_BRAIN);
+    let lib_dir = library_dir();
+    resolve_smb_neural_driver_with_dir(lib_dir.as_deref(), settings_spec, env_val.as_deref())
+}
+
+pub(crate) fn resolve_smb_neural_driver_with_dir(
+    lib_dir: Option<&Path>,
+    settings_spec: Option<&str>,
+    env_override: Option<&str>,
+) -> Option<LiveCreatureDriver> {
+    let ignore_mode = |s: &str| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "cadence"
+                | "race"
+                | "cadence-vs-neural"
+                | "race-cadence-vs-neural"
+                | "human"
+                | "neural"
+                | "none"
+                | "off"
+                | "scripted"
+        )
+    };
+    let explicit = env_override
+        .filter(|s| !ignore_mode(s))
+        .or_else(|| settings_spec.filter(|s| !ignore_mode(s)));
+    if let Some(spec) = explicit {
+        // Resolve the filtered specifier directly without rereading the env var
+        // so `SPACEWARS_NES_BRAIN=race` never discards a pinned `settings_spec`.
+        match resolve_explicit_driver_with_dir(lib_dir, spec, None, BodyProfile::nes_smb()) {
+            Ok(Some(driver)) => return Some(driver),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    spec,
+                    %error,
+                    "failed to load configured SMB1 neural brain; checking local library"
+                );
+            }
+        }
+    }
+
+    if let Some(dir) = lib_dir {
+        let mut entries: Vec<CreatureBrainEntry> = creature_brains::list(dir)
+            .entries
+            .into_iter()
+            .filter(|entry| {
+                matches!(
+                    entry.origin.task,
+                    CreatureTask::NesSmb | CreatureTask::NesSmbGym
+                )
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.origin
+                .generation
+                .unwrap_or(0)
+                .cmp(&a.origin.generation.unwrap_or(0))
+                .then_with(|| b.slug.cmp(&a.slug))
+        });
+        for entry in entries {
+            if let Ok(driver) = LiveCreatureDriver::from_entry(&entry, BodyProfile::nes_smb()) {
+                tracing::info!(
+                    slug = driver.slug(),
+                    label = driver.label(),
+                    generation = entry.origin.generation,
+                    "auto-selected SMB1 C3 neural brain from library"
+                );
+                return Some(driver);
+            }
+        }
+    }
+
+    creature_brains::load_builtin_roster(Some(CreatureTask::NesSmb), BodyProfile::nes_smb())
+        .into_iter()
+        .next()
 }
 
 /// Resolves a live C3 brain roster for scenarios supporting multi-brain
@@ -867,5 +968,44 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn smb_neural_resolver_preserves_pinned_brain_under_race_env_override() {
+        let dir = tempfile::tempdir().unwrap();
+        for (slug, generation, seed, task) in [
+            ("smb-pinned", 50, 11, CreatureTask::NesSmb),
+            ("smb-latest", 250, 22, CreatureTask::NesSmbGym),
+        ] {
+            let entry = CreatureBrainEntry::new(
+                slug,
+                CreatureBrainOrigin {
+                    name: slug.into(),
+                    task,
+                    source_run_id: None,
+                    generation: Some(generation),
+                    recipe: None,
+                    notes: None,
+                },
+                C3Genome::random_for_binding(
+                    seed,
+                    0,
+                    engine_common::brain_controls::BrainBinding::creature(),
+                ),
+            )
+            .unwrap();
+            creature_brains::save(dir.path(), &entry, false).unwrap();
+        }
+
+        // Without settings override, auto-select picks the highest-generation SMB brain.
+        let auto = resolve_smb_neural_driver_with_dir(Some(dir.path()), None, Some("race"))
+            .expect("auto-select highest-gen SMB brain");
+        assert_eq!(auto.slug(), "smb-latest");
+
+        // Under `SPACEWARS_NES_BRAIN=race`, a pinned settings brain must NOT be discarded!
+        let pinned =
+            resolve_smb_neural_driver_with_dir(Some(dir.path()), Some("smb-pinned"), Some("race"))
+                .expect("pinned SMB brain preserved under race env override");
+        assert_eq!(pinned.slug(), "smb-pinned");
     }
 }

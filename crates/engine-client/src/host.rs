@@ -1166,14 +1166,31 @@ pub fn start_scenario_loop(
             }
         }
     }
-    let mut scenario = HostedScenario::new_with_asset(
-        &scenario_name,
-        seed,
-        &settings,
-        initial_viewport,
-        start_mode,
-        &asset,
-    )?;
+    // Linked NES sessions use Stations' lockstep/rollback input protocol and must
+    // run a manual, brain-free cartridge core regardless of saved AI settings or
+    // ambient `SPACEWARS_NES_BRAIN` overrides.
+    let linked_nes = window.get_nes_linked() && scenario_name == "nes";
+    let launch_settings = effective_nes_launch_settings(&settings, linked_nes);
+    let mut scenario = if linked_nes {
+        let _guard = crate::creature_brain_host::AmbientBrainEnvGuard::disable_for_linked_nes();
+        HostedScenario::new_with_asset(
+            &scenario_name,
+            seed,
+            &launch_settings,
+            initial_viewport,
+            start_mode,
+            &asset,
+        )?
+    } else {
+        HostedScenario::new_with_asset(
+            &scenario_name,
+            seed,
+            &launch_settings,
+            initial_viewport,
+            start_mode,
+            &asset,
+        )?
+    };
     scenario.set_viewport(initial_viewport);
     crate::gpu_scene::start_session(window, scenario.registration().capabilities.native_video)
         .map_err(|detail| HostError::Presentation {
@@ -3971,6 +3988,16 @@ fn brush_from_core_color(color: CoreColor) -> Brush {
     ))
 }
 
+fn effective_nes_launch_settings(settings: &Settings, linked_nes: bool) -> Settings {
+    if !linked_nes {
+        return settings.clone();
+    }
+    let mut manual_settings = settings.clone();
+    manual_settings.nes.smb_player_mode = engine_common::NesSmbPlayerMode::Human;
+    manual_settings.creature_brains.nes_brain = None;
+    manual_settings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6472,5 +6499,26 @@ mod tests {
                 .iter()
                 .any(|l| l.z >= crate::director::SPEECH_BUBBLE_LAYER)
         );
+    }
+
+    #[test]
+    fn linked_nes_launch_forces_manual_brain_free_settings() {
+        let mut settings = Settings::default();
+        settings.nes.smb_player_mode = engine_common::NesSmbPlayerMode::RaceCadenceVsNeural;
+        settings.creature_brains.nes_brain = Some("smb-v5".into());
+
+        let local = effective_nes_launch_settings(&settings, false);
+        assert_eq!(
+            local.nes.smb_player_mode,
+            engine_common::NesSmbPlayerMode::RaceCadenceVsNeural
+        );
+        assert_eq!(local.creature_brains.nes_brain.as_deref(), Some("smb-v5"));
+
+        let linked = effective_nes_launch_settings(&settings, true);
+        assert_eq!(
+            linked.nes.smb_player_mode,
+            engine_common::NesSmbPlayerMode::Human
+        );
+        assert_eq!(linked.creature_brains.nes_brain, None);
     }
 }

@@ -210,6 +210,8 @@ pub(crate) struct UiInventoryContext {
     pub(crate) pizza_event_status: String,
     pub(crate) nes_cartridge_name: String,
     pub(crate) nes_peer: String,
+    pub(crate) nes_smb_player: String,
+    pub(crate) nes_ai_overlay: bool,
     pub(crate) remote_guest_active: bool,
 }
 
@@ -930,9 +932,21 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 "launcher.settings.nes.peer",
                 &context.nes_peer,
             );
+            push_choice(
+                &mut controls,
+                "launcher.settings.nes.smb_player",
+                &context.nes_smb_player,
+            );
+            push_choice(
+                &mut controls,
+                "launcher.settings.nes.ai_overlay",
+                if context.nes_ai_overlay { "On" } else { "Off" },
+            );
             &[
                 "launcher.settings.nes.cartridge",
                 "launcher.settings.nes.peer",
+                "launcher.settings.nes.smb_player",
+                "launcher.settings.nes.ai_overlay",
                 "launcher.settings.back",
             ]
         }
@@ -1214,6 +1228,8 @@ mod tests {
             pizza_event_status: String::new(),
             nes_cartridge_name: "Demo Cartridge".into(),
             nes_peer: "Local".into(),
+            nes_smb_player: "Human".into(),
+            nes_ai_overlay: true,
             ..Default::default()
         }
     }
@@ -1470,7 +1486,7 @@ mod tests {
                 "launcher.settings.expedition.players",
             ),
             ("falling", 2, "launcher.settings.back"),
-            ("nes", 6, "launcher.settings.nes.cartridge"),
+            ("nes", 10, "launcher.settings.nes.cartridge"),
             (
                 "surface-expedition",
                 4,
