@@ -316,6 +316,7 @@ impl ClientScenario for SpacewarsClientScenario {
             paused: false,
             game_over: self.state.winner.is_some(),
             camera: None,
+            audio: None,
             clock: None,
             spacewars: Some(spacewars_control::SceneSpacewarsSummary {
                 planets,

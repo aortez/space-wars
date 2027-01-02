@@ -2748,6 +2748,7 @@ impl SurfaceSortieClientScenario {
             paused: false,
             game_over: snap.match_over,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: Some(spacewars_control::SceneSpacewarsSummary {
                 planets,

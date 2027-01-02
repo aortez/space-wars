@@ -145,6 +145,26 @@ impl SceneMutationPending {
             ));
             return;
         }
+        if let host::SceneMutationRequest::Sfx(ref sfx) = request
+            && let Err(error) = sfx.validate()
+        {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::InvalidRequest,
+                error.to_string(),
+                Some(ui),
+            ));
+            return;
+        }
+        if let host::SceneMutationRequest::Caption(ref caption) = request
+            && let Err(error) = caption.validate()
+        {
+            response.control_failure(ControlFailure::new(
+                ControlFailureCode::InvalidRequest,
+                error.to_string(),
+                Some(ui),
+            ));
+            return;
+        }
         let budget = request
             .timeout_ms()
             .map(|ms| Duration::from_millis(ms.max(1)).min(WAIT))
@@ -268,6 +288,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: None,
             actors: vec![SceneActor {

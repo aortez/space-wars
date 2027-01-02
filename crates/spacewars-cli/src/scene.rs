@@ -13,12 +13,15 @@ use clap::{ArgGroup, Subcommand, ValueEnum};
 use serde::Serialize;
 use spacewars_control::{
     ClockTriggerRequest, ControlClient, ControlFailure, ControlFailureCode, DirectorDirective,
-    DirectorEmote, DirectorGoal, DirectorTarget, SCENE_STATE_SCHEMA_VERSION,
-    STAGE_CAMERA_DEFAULT_EASE_SECONDS, SceneActorController, SceneBrainRequest, SceneBrainResult,
-    SceneCameraRequest, SceneCameraResult, SceneClearRequest, SceneClearResult, SceneCueRequest,
-    SceneCueResult, SceneDirectRequest, SceneDirectResult, SceneSayRequest, SceneSayResult,
-    SceneState, SceneStatePredicate, SpeechBubbleStyle, StageBeat, StageCameraMode,
-    StageLeaseBinding, StagePlayScript, StageWaitCondition,
+    DirectorEmote, DirectorGoal, DirectorTarget, LIVE_CAPTION_DEFAULT_DURATION_MS,
+    LIVE_CAPTION_MAX_DURATION_MS, LIVE_CAPTION_MIN_DURATION_MS, SCENE_STATE_SCHEMA_VERSION,
+    STAGE_CAMERA_DEFAULT_EASE_SECONDS, STAGE_SFX_DEFAULT_PITCH, STAGE_SFX_DEFAULT_VOLUME,
+    SceneActorController, SceneBrainRequest, SceneBrainResult, SceneCameraRequest,
+    SceneCameraResult, SceneCaptionRequest, SceneCaptionResult, SceneClearRequest,
+    SceneClearResult, SceneCueRequest, SceneCueResult, SceneDirectRequest, SceneDirectResult,
+    SceneSayRequest, SceneSayResult, SceneSfxRequest, SceneSfxResult, SceneState,
+    SceneStatePredicate, SpeechBubbleStyle, StageBeat, StageCameraMode, StageLeaseBinding,
+    StageNarrationConfig, StagePlayScript, StageSfxKind, StageWaitCondition,
 };
 
 use super::{CliError, control_error, human_error, parse_timeout};
@@ -131,6 +134,15 @@ pub enum SceneCommand {
         /// Visual bubble style (`speech`, `thought`, `shout`).
         #[arg(long, default_value = "speech")]
         style: String,
+        /// Optional Piper or `espeak:` voice to speak this line on the sequential live speech queue.
+        #[arg(long)]
+        voice: Option<String>,
+        /// Optional speaking rate in words per minute (requires `--voice`).
+        #[arg(long)]
+        rate_wpm: Option<u16>,
+        /// Flush active/queued voiced speech before speaking or clearing.
+        #[arg(long)]
+        interrupt: bool,
         /// Clear any active bubble on this actor.
         #[arg(long)]
         clear: bool,
@@ -194,7 +206,7 @@ pub enum SceneCommand {
     },
 
     /// Apply one or more instant stage beats (`trigger`, `direct`, `say`,
-    /// `clear`, `brain`, `camera`, `parallel`) atomically on a single 60 Hz tick.
+    /// `clear`, `brain`, `camera`, `sfx`, `caption`, `parallel`) atomically.
     #[command(group(
         ArgGroup::new("cue_source")
             .required(true)
@@ -221,6 +233,64 @@ pub enum SceneCommand {
         json: bool,
     },
 
+    /// Play a built-in deterministic procedural sound effect or sting live.
+    Sfx {
+        /// Built-in sound effect name (`rimshot`, `sad_trombone`, `boing`, `thunder`,
+        /// `chime`, `fanfare`, `dramatic_sting`, `whoosh`, `spotlight`, `quack`,
+        /// `caw`, `applause`).
+        sound: String,
+        /// Playback volume (`0.05..=1.5`).
+        #[arg(long, default_value_t = STAGE_SFX_DEFAULT_VOLUME)]
+        volume: f32,
+        /// Pitch multiplier (`0.5..=2.0`).
+        #[arg(long, default_value_t = STAGE_SFX_DEFAULT_PITCH)]
+        pitch: f32,
+        /// Reject if the active scenario instance changed.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
+        /// Maximum time to wait for the host to apply the SFX.
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        /// Emit the result or structured failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show, narrate, or clear the live bottom narrator caption bar.
+    Caption {
+        /// Caption text (up to 320 chars). Omit or pass `--clear` to dismiss the bar.
+        text: Option<String>,
+        /// Optional explicit display / minimum turn hold duration (250ms..=30s).
+        /// Defaults to 3500ms for unvoiced captions; when omitted with `--speak`,
+        /// the next queued line begins as soon as audio + breath gap finish.
+        #[arg(long, value_parser = parse_timeout)]
+        duration: Option<Duration>,
+        /// Synthesize spoken narration on the sequential live speech queue.
+        #[arg(long)]
+        speak: bool,
+        /// Optional Piper or `espeak:` narrator voice (implies `--speak`).
+        #[arg(long)]
+        voice: Option<String>,
+        /// Optional speaking rate in words per minute (requires `--speak` or `--voice`).
+        #[arg(long)]
+        rate_wpm: Option<u16>,
+        /// Flush active/queued speech before showing, speaking, or clearing.
+        #[arg(long)]
+        interrupt: bool,
+        /// Clear any active caption bar immediately.
+        #[arg(long)]
+        clear: bool,
+        /// Reject if the active scenario instance changed.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
+        /// Maximum time to wait for the host to apply the caption.
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        /// Emit the result or structured failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Poll `scene state` until all supplied conditions match.
     #[command(group(
         ArgGroup::new("condition")
@@ -234,6 +304,7 @@ pub enum SceneCommand {
                 "brain",
                 "event",
                 "event_idle",
+                "speech_idle",
                 "planet_owner",
                 "match_over",
                 "lease_id",
@@ -265,6 +336,9 @@ pub enum SceneCommand {
         /// Match Clock idle lifecycle with no active timed event.
         #[arg(long)]
         event_idle: bool,
+        /// Wait until live voiced dialogue and narration queue have drained.
+        #[arg(long)]
+        speech_idle: bool,
         /// Match Spacewars planet ownership as `<planet_id>:<seat|neutral>`
         /// (for example `0:1` or `1:neutral`).
         #[arg(long, value_parser = parse_planet_owner)]
@@ -294,9 +368,10 @@ pub enum SceneCommand {
 
     /// Rehearse a stage-play JSON cue sheet live over IPC against the active scenario.
     ///
-    /// Runs best-effort against the live running scenario (pinning its scenario
-    /// revision). Offline-only setup fields (Clock start time/date, seed, title
-    /// card, and spoken narration audio) require `engine-client --film`.
+    /// Runs against the live running scenario (pinning its scenario revision),
+    /// including live camera, procedural SFX, bottom captions, and voiced speech.
+    /// Offline-only setup fields (Clock start time/date, seed, and opening title
+    /// card) require `engine-client --film`.
     Play {
         /// Path to the stage-play JSON cue sheet.
         script: PathBuf,
@@ -451,6 +526,9 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             text,
             ttl,
             style,
+            voice,
+            rate_wpm,
+            interrupt,
             clear,
             expect_scenario_revision,
             timeout,
@@ -466,6 +544,9 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 .map_err(|_| human_error("ttl exceeds maximum supported duration"))?;
             let mut request = SceneSayRequest::new(actor, final_text, ttl_ms);
             request.style = parsed_style;
+            request.voice = voice;
+            request.rate_wpm = rate_wpm;
+            request.interrupt = interrupt;
             request.expected_scenario_revision = expect_scenario_revision;
             request.validate().map_err(human_error)?;
             let deadline = deadline(timeout)?;
@@ -586,6 +667,76 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 .map_err(|e| control_error(e, json))?;
             print_cue_result(&result, json)
         }
+        SceneCommand::Sfx {
+            sound,
+            volume,
+            pitch,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let parsed_sound = StageSfxKind::parse(&sound).ok_or_else(|| {
+                let valid: Vec<&str> = StageSfxKind::ALL.iter().map(|k| k.as_str()).collect();
+                human_error(format!(
+                    "unknown SFX {sound:?}; expected one of: {}",
+                    valid.join(", ")
+                ))
+            })?;
+            let mut request = SceneSfxRequest::new(parsed_sound);
+            request.volume = volume;
+            request.pitch = pitch;
+            request.expected_scenario_revision = expect_scenario_revision;
+            request.validate().map_err(human_error)?;
+            let deadline = deadline(timeout)?;
+            let result = client
+                .scene_sfx_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_sfx_result(&result, json)
+        }
+        SceneCommand::Caption {
+            text,
+            duration,
+            speak,
+            voice,
+            rate_wpm,
+            interrupt,
+            clear,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let final_text = if clear {
+                String::new()
+            } else {
+                text.unwrap_or_default()
+            };
+            let duration_ms = match duration {
+                Some(d) => Some(
+                    u32::try_from(d.as_millis())
+                        .map_err(|_| human_error("duration exceeds maximum supported range"))?,
+                ),
+                None => None,
+            };
+            let request = SceneCaptionRequest {
+                schema_version: SCENE_STATE_SCHEMA_VERSION,
+                text: final_text,
+                duration_ms,
+                speak,
+                voice,
+                rate_wpm,
+                pad_ms: None,
+                hide_bar: false,
+                interrupt,
+                expected_scenario_revision: expect_scenario_revision,
+                timeout_ms: None,
+            };
+            request.validate().map_err(human_error)?;
+            let deadline = deadline(timeout)?;
+            let result = client
+                .scene_caption_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_caption_result(&result, json)
+        }
         SceneCommand::Wait {
             scenario,
             actor,
@@ -594,6 +745,7 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
             brain,
             event,
             event_idle,
+            speech_idle,
             planet_owner,
             match_over,
             lease_id,
@@ -612,6 +764,7 @@ pub fn run(client: &ControlClient, command: SceneCommand) -> Result<(), CliError
                 brain,
                 event_kind: event,
                 event_idle,
+                speech_idle,
                 planet_owner,
                 match_over,
                 lease_id,
@@ -690,8 +843,15 @@ fn run_live_play(client: &ControlClient, path: &PathBuf, json: bool) -> Result<(
     let mut beats_completed = 0usize;
 
     for (beat_index, beat) in script.beats.iter().enumerate() {
-        let outcome =
-            execute_live_beat(client, revision, beat, &mut leases, overall_deadline, json);
+        let outcome = execute_live_beat(
+            client,
+            revision,
+            beat,
+            &script.narration,
+            &mut leases,
+            overall_deadline,
+            json,
+        );
         if let Err(err) = outcome {
             if json {
                 let detail = match &err {
@@ -759,24 +919,110 @@ fn capped_deadline(step_timeout: Duration, overall_deadline: Instant) -> Result<
     Ok(step_end.min(overall_deadline))
 }
 
-fn can_execute_parallel_as_live_cue(beats: &[StageBeat]) -> bool {
-    !beats.is_empty()
-        && beats.iter().all(|beat| match beat {
+fn narration_pad_ms(narration: &StageNarrationConfig) -> u32 {
+    ((narration.pad_seconds * 1000.0).round() as u32).min(spacewars_control::LIVE_SPEECH_MAX_PAD_MS)
+}
+
+/// Normalizes a `StageBeat::Parallel` sub-beat slice for atomic live `scene cue`
+/// execution: strips `voice`/`rate_wpm` when narration is disabled (B3), applies
+/// `narration.rate_wpm` as default onto voiced `Say` beats when narration is
+/// enabled (N6), and rejects non-atomic sub-beats before any IPC runs.
+fn normalize_parallel_beats_for_live_cue(
+    beats: &[StageBeat],
+    narration: &StageNarrationConfig,
+) -> Result<Vec<StageBeat>, String> {
+    if beats.is_empty() {
+        return Err("parallel beat must contain at least one sub-beat".into());
+    }
+    let mut normalized = Vec::with_capacity(beats.len());
+    for beat in beats {
+        match beat {
             StageBeat::Trigger { .. }
             | StageBeat::Brain { .. }
             | StageBeat::Direct { .. }
             | StageBeat::Clear { .. }
-            | StageBeat::Camera { .. } => true,
-            StageBeat::Say { wait, .. } => !wait,
-            StageBeat::Parallel { beats } => can_execute_parallel_as_live_cue(beats),
-            _ => false,
-        })
+            | StageBeat::Camera { .. } => normalized.push(beat.clone()),
+            StageBeat::Sfx { wait, .. } => {
+                if *wait {
+                    return Err("parallel sfx beat cannot set wait=true in atomic live cue".into());
+                }
+                normalized.push(beat.clone());
+            }
+            StageBeat::Say {
+                actor,
+                text,
+                ttl_ms,
+                style,
+                voice,
+                rate_wpm,
+                wait,
+                hold_seconds,
+            } => {
+                if *wait || hold_seconds.is_some() {
+                    return Err(
+                        "parallel say beat cannot set wait or hold_seconds in atomic live cue"
+                            .into(),
+                    );
+                }
+                let (live_voice, live_rate) = if narration.enabled {
+                    match voice {
+                        Some(v) => (
+                            Some(v.clone()),
+                            Some(rate_wpm.unwrap_or(narration.rate_wpm)),
+                        ),
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
+                normalized.push(StageBeat::Say {
+                    actor: actor.clone(),
+                    text: text.clone(),
+                    ttl_ms: *ttl_ms,
+                    style: *style,
+                    voice: live_voice,
+                    rate_wpm: live_rate,
+                    wait: false,
+                    hold_seconds: None,
+                });
+            }
+            other => {
+                return Err(format!(
+                    "parallel sub-beat `{}` cannot be executed atomically in live rehearsal",
+                    other.kind_name()
+                ));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+fn wait_for_speech_idle(
+    client: &ControlClient,
+    revision: u64,
+    overall_deadline: Instant,
+    json: bool,
+) -> Result<(), CliError> {
+    let remaining = overall_deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(max_duration_error(json));
+    }
+    let predicate = SceneStatePredicate {
+        scenario_revision: Some(revision),
+        speech_idle: true,
+        ..SceneStatePredicate::default()
+    };
+    client
+        .wait_for_scene_state(&predicate, remaining)
+        .map_err(|e| control_error(e, json))?;
+    Ok(())
 }
 
 fn execute_live_beat(
     client: &ControlClient,
     revision: u64,
     beat: &StageBeat,
+    narration: &StageNarrationConfig,
     leases: &mut BTreeMap<String, StageLeaseBinding>,
     overall_deadline: Instant,
     json: bool,
@@ -786,29 +1032,28 @@ fn execute_live_beat(
     }
     match beat {
         StageBeat::Parallel { beats } => {
-            if can_execute_parallel_as_live_cue(beats) {
-                let req = spacewars_control::SceneCueRequest {
-                    schema_version: SCENE_STATE_SCHEMA_VERSION,
-                    beat: None,
-                    beats: beats.clone(),
-                    camera_ttl_ms: None,
-                    expected_scenario_revision: Some(revision),
-                    timeout_ms: None,
-                };
-                if req.validate().is_ok() {
-                    let result = client
-                        .scene_cue_before(
-                            &req,
-                            capped_deadline(Duration::from_secs(5), overall_deadline)?,
-                        )
-                        .map_err(|e| control_error(e, json))?;
-                    leases.extend(result.leases);
-                    return Ok(());
-                }
-            }
-            for sub in beats {
-                execute_live_beat(client, revision, sub, leases, overall_deadline, json)?;
-            }
+            // B3: Always normalize & validate into ONE atomic `scene cue` rather
+            // than silently falling back to non-atomic sequential IPC calls.
+            let normalized =
+                normalize_parallel_beats_for_live_cue(beats, narration).map_err(human_error)?;
+            let req = spacewars_control::SceneCueRequest {
+                schema_version: SCENE_STATE_SCHEMA_VERSION,
+                beat: None,
+                beats: normalized,
+                camera_ttl_ms: None,
+                speech_pad_ms: narration.enabled.then(|| narration_pad_ms(narration)),
+                expected_scenario_revision: Some(revision),
+                timeout_ms: None,
+            };
+            req.validate()
+                .map_err(|e| human_error(format!("invalid parallel live cue: {e}")))?;
+            let result = client
+                .scene_cue_before(
+                    &req,
+                    capped_deadline(Duration::from_secs(5), overall_deadline)?,
+                )
+                .map_err(|e| control_error(e, json))?;
+            leases.extend(result.leases);
             Ok(())
         }
         StageBeat::Trigger {
@@ -871,24 +1116,45 @@ fn execute_live_beat(
             text,
             ttl_ms,
             style,
+            voice,
+            rate_wpm,
             wait,
             hold_seconds,
-            ..
         } => {
             let mut req = SceneSayRequest::new(actor.clone(), text.clone(), *ttl_ms);
             req.style = *style;
+            if narration.enabled && voice.is_some() {
+                req.voice = voice.clone();
+                // N6: apply script narration rate_wpm as actor default when omitted.
+                req.rate_wpm = Some(rate_wpm.unwrap_or(narration.rate_wpm));
+                // N4: enforce explicit hold_seconds & narration.pad_seconds on the host
+                // from actual playback start rather than pre-synthesis submission time.
+                req.hold_ms = hold_seconds.map(|s| {
+                    ((s * 1000.0).round() as u32).clamp(
+                        spacewars_control::LIVE_SPEECH_MIN_HOLD_MS,
+                        spacewars_control::LIVE_SPEECH_MAX_HOLD_MS,
+                    )
+                });
+                req.pad_ms = Some(narration_pad_ms(narration));
+            }
             req.expected_scenario_revision = Some(revision);
-            client
+            let result = client
                 .scene_say_before(
                     &req,
                     capped_deadline(Duration::from_secs(3), overall_deadline)?,
                 )
                 .map_err(|e| control_error(e, json))?;
             if *wait {
-                let dur = hold_seconds
-                    .map(Duration::from_secs_f32)
-                    .unwrap_or_else(|| Duration::from_millis(u64::from(*ttl_ms)));
-                sleep_checking_revision(client, revision, dur, overall_deadline, json)?;
+                if result.voiced {
+                    wait_for_speech_idle(client, revision, overall_deadline, json)?;
+                } else {
+                    let min_dur = hold_seconds
+                        .map(Duration::from_secs_f32)
+                        .unwrap_or_else(|| Duration::from_millis(u64::from(*ttl_ms)));
+                    if !min_dur.is_zero() {
+                        sleep_checking_revision(client, revision, min_dur, overall_deadline, json)?;
+                    }
+                }
             }
             Ok(())
         }
@@ -974,9 +1240,19 @@ fn execute_live_beat(
             pitch,
             wait,
         } => {
+            let mut req = SceneSfxRequest::new(*sound);
+            req.volume = *volume;
+            req.pitch = *pitch;
+            req.expected_scenario_revision = Some(revision);
+            client
+                .scene_sfx_before(
+                    &req,
+                    capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                )
+                .map_err(|e| control_error(e, json))?;
             if !json {
                 eprintln!(
-                    "[sfx] {} (vol={volume:.2}, pitch={pitch:.2}; rendered in --film/--stage-session)",
+                    "[sfx] {} (vol={volume:.2}, pitch={pitch:.2})",
                     sound.as_str()
                 );
             }
@@ -993,18 +1269,71 @@ fn execute_live_beat(
         }
         StageBeat::Caption {
             text,
+            voice,
+            rate_wpm,
             wait,
             hold_seconds,
-            ..
         } => {
-            if !json {
-                eprintln!("[narrator] {}", text.trim());
-            }
-            if *wait {
-                let dur = hold_seconds
-                    .map(Duration::from_secs_f32)
-                    .unwrap_or_else(|| readable_caption_hold(text));
-                sleep_checking_revision(client, revision, dur, overall_deadline, json)?;
+            let explicit_hold_ms = hold_seconds.map(|s| {
+                ((s * 1000.0).round() as u32)
+                    .clamp(LIVE_CAPTION_MIN_DURATION_MS, LIVE_CAPTION_MAX_DURATION_MS)
+            });
+            if narration.enabled {
+                // N4 & N6: host enforces explicit hold_seconds, pad_seconds, and
+                // subtitle_bar visibility from actual speech playback start.
+                let req = SceneCaptionRequest {
+                    schema_version: SCENE_STATE_SCHEMA_VERSION,
+                    text: text.clone(),
+                    duration_ms: explicit_hold_ms,
+                    speak: true,
+                    voice: voice.clone().or_else(|| Some(narration.voice.clone())),
+                    rate_wpm: Some(rate_wpm.unwrap_or(narration.rate_wpm)),
+                    pad_ms: Some(narration_pad_ms(narration)),
+                    hide_bar: !narration.subtitle_bar,
+                    interrupt: false,
+                    expected_scenario_revision: Some(revision),
+                    timeout_ms: None,
+                };
+                client
+                    .scene_caption_before(
+                        &req,
+                        capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                    )
+                    .map_err(|e| control_error(e, json))?;
+                if !json {
+                    eprintln!("[narrator] {}", text.trim());
+                }
+                if *wait {
+                    wait_for_speech_idle(client, revision, overall_deadline, json)?;
+                }
+            } else {
+                let display_ms = explicit_hold_ms.unwrap_or_else(|| {
+                    u32::try_from(readable_caption_hold(text).as_millis())
+                        .unwrap_or(LIVE_CAPTION_DEFAULT_DURATION_MS)
+                        .clamp(LIVE_CAPTION_MIN_DURATION_MS, LIVE_CAPTION_MAX_DURATION_MS)
+                });
+                if narration.subtitle_bar {
+                    let mut req = SceneCaptionRequest::new(text.clone(), display_ms);
+                    req.expected_scenario_revision = Some(revision);
+                    client
+                        .scene_caption_before(
+                            &req,
+                            capped_deadline(Duration::from_secs(3), overall_deadline)?,
+                        )
+                        .map_err(|e| control_error(e, json))?;
+                }
+                if !json {
+                    eprintln!("[narrator] {}", text.trim());
+                }
+                if *wait {
+                    sleep_checking_revision(
+                        client,
+                        revision,
+                        Duration::from_millis(u64::from(display_ms)),
+                        overall_deadline,
+                        json,
+                    )?;
+                }
             }
             Ok(())
         }
@@ -1234,6 +1563,10 @@ fn print_say_result(result: &SceneSayResult, json: bool) -> Result<(), CliError>
         return Ok(());
     }
     match &result.text {
+        Some(text) if result.voiced => println!(
+            "Queued voiced speech on {} [{} {}ms min]: {:?}",
+            result.actor, result.style, result.ttl_ms, text
+        ),
         Some(text) => println!(
             "Speech on {} [{} {}ms]: {:?}",
             result.actor, result.style, result.ttl_ms, text
@@ -1295,6 +1628,46 @@ fn print_cue_result(result: &SceneCueResult, json: bool) -> Result<(), CliError>
     Ok(())
 }
 
+fn print_sfx_result(result: &SceneSfxResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    let out_str = if result.output_available {
+        "live audio"
+    } else {
+        "virtual-clock (no speakers)"
+    };
+    println!(
+        "Played SFX {} ({}ms, vol={:.2}, pitch={:.2}, {out_str})",
+        result.sound.as_str(),
+        result.duration_ms,
+        result.volume,
+        result.pitch
+    );
+    Ok(())
+}
+
+fn print_caption_result(result: &SceneCaptionResult, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", result.to_json().map_err(human_error)?);
+        return Ok(());
+    }
+    match &result.text {
+        Some(text) if result.spoken => {
+            println!(
+                "Queued spoken caption ({}ms min): {text:?}",
+                result.duration_ms
+            );
+        }
+        Some(text) => {
+            println!("Displayed caption ({}ms): {text:?}", result.duration_ms);
+        }
+        None => println!("Cleared live caption bar"),
+    }
+    Ok(())
+}
+
 fn format_state_human(state: &SceneState) -> String {
     use std::fmt::Write;
     let mut out = String::new();
@@ -1317,6 +1690,31 @@ fn format_state_human(state: &SceneState) -> String {
             cam.center[1],
             cam.easing
         );
+    }
+    if let Some(audio) = &state.audio {
+        let speaker = audio
+            .active_speaker
+            .as_deref()
+            .map(|s| {
+                let rem = audio
+                    .active_speech_remaining_ms
+                    .map(|ms| format!("({ms}ms)"))
+                    .unwrap_or_default();
+                format!(" speaker={s}{rem}")
+            })
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "Audio: out={} tts={} queued_speech={} active_sfx={}{speaker}",
+            audio.output_available, audio.tts_backend, audio.queued_speech, audio.active_sfx
+        );
+        if let Some(caption) = &audio.caption {
+            let rem = audio
+                .caption_remaining_ms
+                .map(|ms| format!(" ({ms}ms)"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "Caption: {caption:?}{rem}");
+        }
     }
     if let Some(clock) = &state.clock {
         let _ = writeln!(
@@ -1676,6 +2074,7 @@ mod tests {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: Some(SceneClockSummary {
                 time_label: Some("12:34:56".into()),
                 theme: "normal".into(),
@@ -1859,11 +2258,38 @@ mod tests {
                 style: SpeechBubbleStyle::Speech,
                 wait: false,
                 hold_seconds: None,
-                voice: None,
+                voice: Some("espeak:en-us".into()),
                 rate_wpm: None,
             },
         ];
-        assert!(can_execute_parallel_as_live_cue(&live_parallel));
+        // N6: when narration is enabled, parallel voiced Say inherits narration.rate_wpm.
+        let mut enabled_narr = StageNarrationConfig::default();
+        enabled_narr.enabled = true;
+        enabled_narr.rate_wpm = 240;
+        let norm_on = normalize_parallel_beats_for_live_cue(&live_parallel, &enabled_narr).unwrap();
+        assert!(matches!(
+            &norm_on[1],
+            StageBeat::Say {
+                voice: Some(v),
+                rate_wpm: Some(240),
+                ..
+            } if v == "espeak:en-us"
+        ));
+
+        // B3: when narration is disabled, parallel voiced Say strips voice/rate so
+        // the entire group STILL executes as ONE atomic `scene cue`.
+        let mut disabled_narr = StageNarrationConfig::default();
+        disabled_narr.enabled = false;
+        let norm_off =
+            normalize_parallel_beats_for_live_cue(&live_parallel, &disabled_narr).unwrap();
+        assert!(matches!(
+            &norm_off[1],
+            StageBeat::Say {
+                voice: None,
+                rate_wpm: None,
+                ..
+            }
+        ));
 
         let blocking_parallel = vec![StageBeat::Say {
             actor: "clock.crow:0".into(),
@@ -1875,6 +2301,55 @@ mod tests {
             voice: None,
             rate_wpm: None,
         }];
-        assert!(!can_execute_parallel_as_live_cue(&blocking_parallel));
+        assert!(normalize_parallel_beats_for_live_cue(&blocking_parallel, &enabled_narr).is_err());
+
+        // SFX + voiced Say CLI argument parsing.
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            cmd: SceneCommand,
+        }
+        let sfx = Wrapper::try_parse_from([
+            "scene", "sfx", "rimshot", "--volume", "1.1", "--pitch", "0.9", "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            sfx.cmd,
+            SceneCommand::Sfx { sound, json: true, .. } if sound == "rimshot"
+        ));
+
+        let cap = Wrapper::try_parse_from([
+            "scene",
+            "caption",
+            "Act One",
+            "--speak",
+            "--voice",
+            "en_US-lessac-medium",
+            "--rate-wpm",
+            "170",
+            "--interrupt",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cap.cmd,
+            SceneCommand::Caption {
+                speak: true,
+                interrupt: true,
+                json: true,
+                ..
+            }
+        ));
+
+        let wait_idle =
+            Wrapper::try_parse_from(["scene", "wait", "--speech-idle", "--timeout", "5s"]).unwrap();
+        assert!(matches!(
+            wait_idle.cmd,
+            SceneCommand::Wait {
+                speech_idle: true,
+                ..
+            }
+        ));
     }
 }

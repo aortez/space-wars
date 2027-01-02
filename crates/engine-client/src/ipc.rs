@@ -23,10 +23,11 @@ use spacewars_control::{
     ControlFailureCode, HOST_LAUNCH_COMMAND, HOST_PAUSE_COMMAND, HOST_SCENARIOS_COMMAND,
     HOST_SCENARIOS_SCHEMA_VERSION, HOST_TRAINING_COMMAND, HostLaunchRequest, HostPauseRequest,
     HostScenarioInfo, HostScenariosState, HostTrainingRequest, ProtocolError, RuntimeStatus,
-    SCENE_BRAIN_COMMAND, SCENE_CAMERA_COMMAND, SCENE_CLEAR_COMMAND, SCENE_CUE_COMMAND,
-    SCENE_DIRECT_COMMAND, SCENE_SAY_COMMAND, SCENE_STATE_COMMAND, ScenarioCategory,
-    SceneBrainRequest, SceneCameraRequest, SceneClearRequest, SceneCueRequest, SceneDirectRequest,
-    SceneSayRequest, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND,
+    SCENE_BRAIN_COMMAND, SCENE_CAMERA_COMMAND, SCENE_CAPTION_COMMAND, SCENE_CLEAR_COMMAND,
+    SCENE_CUE_COMMAND, SCENE_DIRECT_COMMAND, SCENE_SAY_COMMAND, SCENE_SFX_COMMAND,
+    SCENE_STATE_COMMAND, ScenarioCategory, SceneBrainRequest, SceneCameraRequest,
+    SceneCaptionRequest, SceneClearRequest, SceneCueRequest, SceneDirectRequest, SceneSayRequest,
+    SceneSfxRequest, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND,
     UI_STATE_SCHEMA_VERSION, UiAction, UiActivateRequest, UiControl, UiPressRequest, UiScreen,
     UiState, parse_runtime_status,
 };
@@ -87,6 +88,8 @@ enum ControlCommand {
     SceneSay(SceneSayRequest),
     SceneCamera(SceneCameraRequest),
     SceneCue(SceneCueRequest),
+    SceneSfx(SceneSfxRequest),
+    SceneCaption(SceneCaptionRequest),
     HostBenchmark,
     RasterUpload(crate::raster::publication::UploadFormat),
     RasterTextures(crate::raster::texture_upload::Mode),
@@ -404,6 +407,8 @@ fn handle_stream(mut stream: std::os::unix::net::UnixStream, tx: &mpsc::Sender<C
             | ControlCommand::SceneSay(_)
             | ControlCommand::SceneCamera(_)
             | ControlCommand::SceneCue(_)
+            | ControlCommand::SceneSfx(_)
+            | ControlCommand::SceneCaption(_)
     );
     if let Err(err) = tx.send(ControlRequest {
         command,
@@ -681,6 +686,32 @@ fn parse_command(body: &str) -> Result<ControlCommand, CommandParseError> {
             }
             SceneCueRequest::from_json(payload)
                 .map(ControlCommand::SceneCue)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
+        Some(SCENE_SFX_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request("scene sfx requires a JSON request on the second line")
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "scene sfx accepts exactly one JSON request line",
+                ));
+            }
+            SceneSfxRequest::from_json(payload)
+                .map(ControlCommand::SceneSfx)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
+        Some(SCENE_CAPTION_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request("scene caption requires a JSON request on the second line")
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "scene caption accepts exactly one JSON request line",
+                ));
+            }
+            SceneCaptionRequest::from_json(payload)
+                .map(ControlCommand::SceneCaption)
                 .map_err(|error| invalid_mutation_request(error.to_string()))
         }
         Some("host benchmark") => {
@@ -1045,6 +1076,22 @@ fn handle_request(
         ),
         ControlCommand::SceneCue(cue) => scene_mutation_pending.ask(
             host::SceneMutationRequest::Cue(cue),
+            request.received_at,
+            request.response,
+            window,
+            scenario_controls,
+            ui_state_tracker,
+        ),
+        ControlCommand::SceneSfx(sfx) => scene_mutation_pending.ask(
+            host::SceneMutationRequest::Sfx(sfx),
+            request.received_at,
+            request.response,
+            window,
+            scenario_controls,
+            ui_state_tracker,
+        ),
+        ControlCommand::SceneCaption(caption) => scene_mutation_pending.ask(
+            host::SceneMutationRequest::Caption(caption),
             request.received_at,
             request.response,
             window,
@@ -3189,6 +3236,8 @@ mod tests {
             | ControlCommand::SceneSay(_)
             | ControlCommand::SceneCamera(_)
             | ControlCommand::SceneCue(_)
+            | ControlCommand::SceneSfx(_)
+            | ControlCommand::SceneCaption(_)
             | ControlCommand::HostBenchmark
             | ControlCommand::ClockBenchmark(_)
             | ControlCommand::RasterTextures(_)

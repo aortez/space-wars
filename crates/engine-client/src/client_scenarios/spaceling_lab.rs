@@ -533,6 +533,7 @@ impl ClientScenario for SpacelingLabClientScenario {
             paused: false,
             game_over: false,
             camera: None,
+            audio: None,
             clock: None,
             spacewars: None,
             actors: vec![spacewars_control::SceneActor {

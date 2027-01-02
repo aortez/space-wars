@@ -217,6 +217,11 @@ fn make_say_request(
         text: text.to_owned(),
         ttl_ms,
         style,
+        voice: None,
+        rate_wpm: None,
+        hold_ms: None,
+        pad_ms: None,
+        interrupt: false,
         expected_scenario_revision: None,
         timeout_ms: None,
     }

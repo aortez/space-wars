@@ -66,6 +66,7 @@ mod smb_overlay;
 mod sound_controls;
 #[cfg(test)]
 mod spider_visual_tests;
+mod stage_audio;
 mod station_controls;
 mod systemd_watchdog;
 mod timezone_controls;
