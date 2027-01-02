@@ -218,6 +218,32 @@ fn health_state(nonce: u64) -> spacewars_control::HealthState {
 }
 
 #[cfg(unix)]
+thread_local! {
+    static IPC_DRAIN_HOOK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+    static IPC_FAST_POLL_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(unix)]
+fn drain_ipc_on_ui_thread() {
+    let hook = IPC_DRAIN_HOOK.with(|slot| slot.borrow().clone());
+    if let Some(drain) = hook {
+        drain();
+    }
+}
+
+#[cfg(unix)]
+fn schedule_fast_ipc_followup() {
+    let already = IPC_FAST_POLL_ARMED.with(|flag| flag.replace(true));
+    if !already {
+        Timer::single_shot(Duration::from_millis(8), || {
+            IPC_FAST_POLL_ARMED.with(|flag| flag.set(false));
+            drain_ipc_on_ui_thread();
+        });
+    }
+}
+
+#[cfg(unix)]
 pub fn start_control_server(
     window: &MainWindow,
     socket_path: PathBuf,
@@ -235,31 +261,63 @@ pub fn start_control_server(
         return None;
     }
 
-    let timer = Timer::default();
+    struct IpcLoopState {
+        rx: mpsc::Receiver<ControlRequest>,
+        ui_state_tracker: UiStateTracker,
+        input_automation: InputAutomation,
+        chess_activation: ChessActivation,
+        scene_mutation_pending: SceneMutationPending,
+    }
+
+    let state = std::rc::Rc::new(std::cell::RefCell::new(IpcLoopState {
+        rx,
+        ui_state_tracker: UiStateTracker::default(),
+        input_automation: InputAutomation::new(input, gamepads),
+        chess_activation: ChessActivation::default(),
+        scene_mutation_pending: SceneMutationPending::default(),
+    }));
     let weak_window = window.as_weak();
-    let mut ui_state_tracker = UiStateTracker::default();
-    let mut input_automation = InputAutomation::new(input, gamepads);
-    let mut chess_activation = ChessActivation::default();
-    let mut scene_mutation_pending = SceneMutationPending::default();
-    timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+    let drain: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
         let Some(window) = weak_window.upgrade() else {
+            IPC_DRAIN_HOOK.with(|slot| *slot.borrow_mut() = None);
             return;
         };
-
-        input_automation.tick(&window, &scenario_controls, &mut ui_state_tracker);
-        chess_activation.tick(&window, &scenario_controls, &mut ui_state_tracker);
-        scene_mutation_pending.tick(&window, &scenario_controls, &mut ui_state_tracker);
+        let Ok(mut state) = state.try_borrow_mut() else {
+            return;
+        };
+        let IpcLoopState {
+            rx,
+            ui_state_tracker,
+            input_automation,
+            chess_activation,
+            scene_mutation_pending,
+        } = &mut *state;
+        input_automation.tick(&window, &scenario_controls, ui_state_tracker);
+        chess_activation.tick(&window, &scenario_controls, ui_state_tracker);
+        scene_mutation_pending.tick(&window, &scenario_controls, ui_state_tracker);
         while let Ok(request) = rx.try_recv() {
             handle_request(
                 &window,
                 request,
-                &mut ui_state_tracker,
+                ui_state_tracker,
                 &scenario_controls,
-                &mut input_automation,
-                &mut chess_activation,
-                &mut scene_mutation_pending,
+                input_automation,
+                chess_activation,
+                scene_mutation_pending,
             );
         }
+        if scene_mutation_pending.is_active() {
+            schedule_fast_ipc_followup();
+        }
+    });
+    IPC_DRAIN_HOOK.with(|slot| *slot.borrow_mut() = Some(std::rc::Rc::clone(&drain)));
+
+    // Idle fallback timer stays at 50 ms so quiescent windows incur zero extra
+    // wakeups; incoming socket traffic wakes the UI loop immediately via
+    // `invoke_from_event_loop` and fast-polls only while a mutation is pending.
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        drain();
     });
 
     Some(timer)
@@ -337,6 +395,16 @@ fn handle_stream(mut stream: std::os::unix::net::UnixStream, tx: &mpsc::Sender<C
         }
     };
 
+    let wake_immediately = matches!(
+        command,
+        ControlCommand::SceneState
+            | ControlCommand::SceneBrain(_)
+            | ControlCommand::SceneDirect(_)
+            | ControlCommand::SceneClear(_)
+            | ControlCommand::SceneSay(_)
+            | ControlCommand::SceneCamera(_)
+            | ControlCommand::SceneCue(_)
+    );
     if let Err(err) = tx.send(ControlRequest {
         command,
         response,
@@ -346,6 +414,8 @@ fn handle_stream(mut stream: std::os::unix::net::UnixStream, tx: &mpsc::Sender<C
             .response
             .error("control socket request dropped because UI loop is unavailable");
         tracing::warn!("control socket request dropped because UI loop is unavailable.");
+    } else if wake_immediately {
+        let _ = slint::invoke_from_event_loop(drain_ipc_on_ui_thread);
     }
 }
 

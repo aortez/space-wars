@@ -63,6 +63,10 @@ struct Waiting {
 }
 
 impl SceneMutationPending {
+    pub(super) fn is_active(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     pub(super) fn ask(
         &mut self,
         request: host::SceneMutationRequest,
