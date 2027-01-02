@@ -3026,3 +3026,126 @@ fn stale_v5_selection_contract_checkpoint_is_rejected_on_resume() {
     };
     assert_eq!(err, "Invalid trainer checkpoint");
 }
+
+#[test]
+fn smb_sim_backend_validation_and_serialization() {
+    let nes_cfg = TrainerConfig::nes_smb_gym(None);
+    let nes_json = serde_json::to_string(&nes_cfg).unwrap();
+    assert!(
+        !nes_json.contains("smb_sim"),
+        "default Nes backend must omit smb_sim from JSON for wire/checkpoint stability"
+    );
+    assert!(nes_cfg.validate().is_ok());
+
+    let sketch_cfg = TrainerConfig {
+        smb_sim: SmbSimBackend::Sketch,
+        ..TrainerConfig::nes_smb_gym(None)
+    };
+    let sketch_json = serde_json::to_string(&sketch_cfg).unwrap();
+    assert!(sketch_json.contains("\"smb_sim\":\"sketch\""));
+    assert!(sketch_cfg.validate().is_ok());
+
+    let invalid_duck = TrainerConfig {
+        smb_sim: SmbSimBackend::Sketch,
+        ..TrainerConfig::default()
+    };
+    assert!(
+        invalid_duck.validate().is_err(),
+        "smb_sim=sketch must be rejected on non-nes-smb-gym tasks"
+    );
+}
+
+#[test]
+fn smb_gym_sketch_backend_runs_with_authentic_nes_replays_and_shortlist() {
+    let rom_path = std::env::var(crate::nes_training::smb::ENV_SMB_ROM)
+        .ok()
+        .or_else(|| std::env::var("SPACEWARS_SMB_ROM").ok())
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            let local = PathBuf::from("/home/oldman/.config/spacewars/roms/smb.nes");
+            local.exists().then_some(local)
+        });
+    let Some(rom_path) = rom_path else {
+        return;
+    };
+    let rom = crate::nes_training::smb::load_rom_path(&rom_path).unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 8,
+        islands: 2,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 2,
+        smb_sim: SmbSimBackend::Sketch,
+        ..TrainerConfig::nes_smb_gym(Some(rom_path))
+    };
+
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let sampled_replays: Mutex<Vec<Replay>> = Mutex::new(Vec::new());
+    let g1 = job
+        .run_generation_with(|replay| sampled_replays.lock().unwrap().push(replay.clone()))
+        .unwrap();
+    let g2 = job
+        .run_generation_with(|replay| sampled_replays.lock().unwrap().push(replay.clone()))
+        .unwrap();
+    drop(job);
+
+    let sampled_replays = sampled_replays.into_inner().unwrap();
+    assert_eq!(sampled_replays.len(), 2);
+    // Resume verifies checkpoint, history, and `validate_replay()` on stored replays.
+    let resumed = Trainer::resume(dir.clone()).unwrap();
+    assert_eq!(resumed.completed(), 2);
+    assert_eq!(resumed.config().smb_sim, SmbSimBackend::Sketch);
+
+    // Confirm EVERY published/archived replay (`current`, `best`, `last_finished`,
+    // and `on_sample`) reproduces identical decisions on real `NesEpisode` at
+    // every single tick (matching `engine-client` `playback.rs` verification).
+    let verify_authentic_nes_replay = |label: &str, replay: &Replay| {
+        replay.validate_replay().unwrap();
+        let genome = store::load_genome(&dir, &replay.genome_id).unwrap();
+        let body = replay.case.body_profile();
+        let mut ep = creature_task::CreatureEpisode::new_with_rom(
+            replay.case,
+            creature_task::EpisodeDriver::External,
+            Some(Arc::clone(&rom)),
+        )
+        .unwrap();
+        let sensor = ep.shared_sensor().unwrap();
+        let mut obs = Default::default();
+        let mut state = spacewars_ai::c3::C3State::default();
+        let mut held = creature_task::CreatureAction::neutral_for(replay.case.task());
+        for tick in 0..replay.ticks() {
+            if tick.is_multiple_of(u64::from(replay.decision_ticks)) {
+                if ep.controls_active() {
+                    ep.observation_into(&sensor, &mut obs).unwrap();
+                    let (out, n) = genome.infer_actions(&obs, &mut state).unwrap();
+                    held = creature_task::CreatureAction::decode(&out[..n], &body).0;
+                }
+                assert_eq!(
+                    replay.action_at(tick),
+                    held,
+                    "{label}: recomputed real-NES decision differed at tick {tick}"
+                );
+            }
+            ep.step_headless_action(held);
+        }
+        assert_eq!(
+            ep.progress(),
+            replay.progress,
+            "{label}: real-NES final progress mismatch"
+        );
+    };
+
+    for (tag, gen_rec) in [("g1", &g1), ("g2", &g2)] {
+        verify_authentic_nes_replay(&format!("{tag}.current"), &gen_rec.current);
+        verify_authentic_nes_replay(&format!("{tag}.best"), &gen_rec.best);
+        verify_authentic_nes_replay(&format!("{tag}.last_finished"), &gen_rec.last_finished);
+    }
+    for (idx, sample) in sampled_replays.iter().enumerate() {
+        verify_authentic_nes_replay(&format!("sample[{idx}]"), sample);
+    }
+}

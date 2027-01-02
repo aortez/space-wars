@@ -1568,6 +1568,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smb-ai",
+ "smb-model",
  "spacewars-ai",
  "tempfile",
  "zstd",

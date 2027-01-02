@@ -7,7 +7,7 @@ use crate::{
     duck_analysis::{AnalysisConfig, AnalysisReport},
     trainer::{
         Champion, EditOutcome, Generation, GenerationSummary, Phase, Replay, RunSeedMode,
-        TrainerConfig, TrainerContract,
+        SmbSimBackend, TrainerConfig, TrainerContract,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerSnapshot},
 };
@@ -217,6 +217,8 @@ pub struct EditPatch {
     pub workers: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_cpu_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_sim: Option<SmbSimBackend>,
 }
 
 impl EditPatch {
@@ -259,6 +261,9 @@ impl EditPatch {
         }
         if let Some(v) = self.target_cpu_percent {
             config.target_cpu_percent = v;
+        }
+        if let Some(v) = self.smb_sim {
+            config.smb_sim = v;
         }
     }
 }

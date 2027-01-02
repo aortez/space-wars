@@ -12,6 +12,9 @@ pub struct HeadContact {
     pub last: Hit,
     /// Opt-in feet coin handling; head coins already follow the native path.
     pub feet_coins: bool,
+    /// Opt-in side-probe coin handling (`$DD9F -> $DDA9 -> $DE05`), clearing
+    /// `$C2`/`$C3` floating coins without a wall shove or speed reset.
+    pub side_coins: bool,
 }
 
 struct Map<'a, G>(&'a mut G);
@@ -40,6 +43,7 @@ impl<G: Ground> Sketch<G> {
             blocks: seen.world.blocks,
             last: Hit::default(),
             feet_coins: false,
+            side_coins: false,
         });
         self.blinds.retain(|blind| *blind != Blind::HeadBonk);
     }

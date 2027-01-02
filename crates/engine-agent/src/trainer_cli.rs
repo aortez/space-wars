@@ -10,7 +10,9 @@ use engine_agent::{
         RemoteRunState, RunCardSummary, RunSeedSource, ServeOptions, WatchServeOptions,
         WatchServer, format_slice_duration, normalize_remote_addr,
     },
-    trainer::{GenerationSummary, Phase, RunSeedMode, TankTotals, Trainer, TrainerConfig},
+    trainer::{
+        GenerationSummary, Phase, RunSeedMode, SmbSimBackend, TankTotals, Trainer, TrainerConfig,
+    },
     training_workers::{EpisodePool, WorkerConfig},
 };
 use engine_common::{CoursePattern, CreatureTask};
@@ -611,6 +613,21 @@ impl AttachServeArgs {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum SmbSimArg {
+    Nes,
+    Sketch,
+}
+
+impl From<SmbSimArg> for SmbSimBackend {
+    fn from(value: SmbSimArg) -> Self {
+        match value {
+            SmbSimArg::Nes => Self::Nes,
+            SmbSimArg::Sketch => Self::Sketch,
+        }
+    }
+}
+
 #[derive(Debug, Default, Args)]
 pub(super) struct Settings {
     /// Genomes kept each generation. Each generation also scores as many children.
@@ -643,6 +660,9 @@ pub(super) struct Settings {
     /// Number of semi-isolated island demes (`1` disables islands).
     #[arg(long)]
     islands: Option<usize>,
+    /// Simulator backend for `nes-smb-gym` population scoring (`nes` default, `sketch` opt-in).
+    #[arg(long, value_enum)]
+    smb_sim: Option<SmbSimArg>,
 }
 
 impl Settings {
@@ -687,6 +707,9 @@ impl Settings {
         }
         if let Some(islands) = self.islands {
             config.islands = islands;
+        }
+        if let Some(smb_sim) = self.smb_sim {
+            config.smb_sim = smb_sim.into();
         }
     }
 }
@@ -2935,6 +2958,28 @@ mod tests {
         settings.apply(&mut config);
         assert!(config.auto_curriculum);
         assert_eq!(config.case_mix, CreatureTask::ClockDuck.curriculum_tiers());
+    }
+
+    #[test]
+    fn cli_accepts_smb_sim_backend_flag() {
+        let parsed = crate::Args::try_parse_from([
+            "engine-agent",
+            "train",
+            "nes-smb-gym",
+            "--smb-sim",
+            "sketch",
+            "--out",
+            "/tmp/smb-sketch",
+        ])
+        .unwrap();
+        let Some(Command::Train { settings, .. }) = parsed.command else {
+            panic!("train")
+        };
+        let mut config = TrainerConfig::nes_smb_gym(None);
+        assert_eq!(config.smb_sim, SmbSimBackend::Nes);
+        settings.apply(&mut config);
+        assert_eq!(config.smb_sim, SmbSimBackend::Sketch);
+        assert!(config.validate().is_ok());
     }
 
     #[test]

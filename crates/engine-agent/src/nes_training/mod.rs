@@ -169,7 +169,7 @@ fn boot_cache() -> &'static Mutex<BootCache> {
     CACHE.get_or_init(|| Mutex::new(BootCache::default()))
 }
 
-fn cached_boot_slot(
+pub(in crate::nes_training) fn cached_boot_slot(
     image: &CartridgeImage,
     adapter: &dyn NesGameAdapter,
     seed: u64,

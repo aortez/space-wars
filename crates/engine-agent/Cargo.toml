@@ -22,6 +22,8 @@ scenario-clock = { workspace = true }
 scenario-scorched-earth = { workspace = true }
 scenario-falling = { workspace = true }
 scenario-spaceling-lab = { workspace = true }
+smb-ai = { workspace = true }
+smb-model = { workspace = true }
 spacewars-ai = { workspace = true, features = ["terrain-recovery"] }
 clap = { workspace = true }
 rayon = { workspace = true }
