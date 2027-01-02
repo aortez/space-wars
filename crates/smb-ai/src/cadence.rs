@@ -39,6 +39,16 @@ const TAKE_OFF_Y: u16 = 0x0708;
 const AREA_TYPE: u16 = 0x074E;
 const UNDER_WATER: u16 = 0x0704;
 
+/// Collision-map clause flags matching the validated 28-clear Cadence board:
+/// - `claimed_air`: treat ahead-of-camera `$00` ring entries as empty air rather
+///   than `Unknown` so treetop/bridge levels (1-3, 3-3, etc.) see upcoming gaps
+///   before reaching the ledge lip.
+/// - `land_veto`: prevent `$5F`/`$60` water tiles from reading as solid floors.
+const CANONICAL_CLAUSES: ClauseFlags = ClauseFlags {
+    land_veto: true,
+    claimed_air: true,
+};
+
 /// Configuration for live real-time Cadence play.
 #[derive(Clone, Debug)]
 pub struct CadenceConfig {
@@ -46,7 +56,7 @@ pub struct CadenceConfig {
     pub cadence_frames: usize,
     /// Search horizon in sketch frames (default: 240, 4.0 s).
     pub horizon: u64,
-    /// Nominal beam width when the lookahead buffer is healthy (default: 384).
+    /// Nominal beam width when the lookahead buffer is healthy (default: 192).
     pub beam: usize,
     /// Reduced beam width used automatically if the lookahead buffer runs low.
     pub low_buffer_beam: usize,
@@ -72,7 +82,7 @@ impl Default for CadenceConfig {
         Self {
             cadence_frames: 50,
             horizon: 240,
-            beam: 384,
+            beam: 192,
             low_buffer_beam: 128,
             target_buffer_frames: 120,
             prime_neutral_frames: 8,
@@ -690,7 +700,6 @@ struct PlannerRuntime {
     shadow: Option<Sketch<RingGround>>,
     visual: Option<Arc<CadencePlanVisual>>,
     plan_id: u64,
-    commit_run: usize,
     entry_fall: bool,
     map_observed: bool,
     title_idle_frames: u32,
@@ -711,9 +720,11 @@ impl PlannerRuntime {
                 ..MachineConfig::default()
             },
         );
+        let mut map = LiveMap::new("live cadence");
+        map.set_clauses(CANONICAL_CLAUSES);
         Self {
             machine,
-            map: LiveMap::new("live cadence"),
+            map,
             gate: TransitionGate::default(),
             journey: Journey {
                 forward_first: true,
@@ -725,7 +736,6 @@ impl PlannerRuntime {
             shadow: None,
             visual: None,
             plan_id: 0,
-            commit_run: 0,
             entry_fall: false,
             map_observed: false,
             title_idle_frames: 0,
@@ -739,15 +749,11 @@ impl PlannerRuntime {
 
     fn reset_area_state(&mut self, label: &str) {
         self.map = LiveMap::new(label);
-        self.map.set_clauses(ClauseFlags {
-            land_veto: false,
-            claimed_air: false,
-        });
+        self.map.set_clauses(CANONICAL_CLAUSES);
         self.tape.clear();
         self.played = 0;
         self.shadow = None;
         self.visual = None;
-        self.commit_run = 0;
         self.map_observed = false;
         self.previous_projectiles = None;
         self.previous_cannons = None;
@@ -1048,7 +1054,6 @@ fn step_lookahead_frame(
             rt.played = 0;
             rt.shadow = None;
             rt.visual = None;
-            rt.commit_run = 0;
             let snap = Snapshot::observe_on(&rt.machine);
             rt.previous_projectiles = Some(snap.world.projectiles);
             rt.previous_cannons = Some(snap.world.cannons);
@@ -1116,23 +1121,7 @@ fn step_lookahead_frame(
         || rt.played >= rt.tape.len()
         || (config.cadence_frames > 0 && rt.played >= config.cadence_frames);
 
-    // Finish airborne maneuvers cleanly before replanning unless a sudden hazard appeared.
-    let committing = !hazard_changed
-        && want_plan
-        && !rt.tape.is_empty()
-        && rt.commit_run < 90
-        && !st.is_grounded()
-        && !st.is_dying()
-        && st.field_y() < 224;
-    if committing {
-        let last = *rt.tape.last().unwrap();
-        rt.tape.push(last);
-        rt.commit_run += 1;
-    } else if want_plan {
-        rt.commit_run = 0;
-    }
-
-    if !committing && want_plan {
+    if want_plan {
         let prev_jump = rt
             .played
             .checked_sub(1)
@@ -1587,7 +1576,7 @@ mod tests {
     }
 
     #[test]
-    fn cadence_driver_clears_1_1_and_1_2_and_handles_human_takeover_resync() {
+    fn cadence_driver_clears_world_1_and_handles_human_takeover_resync() {
         let Some(rom) = find_local_smb_rom() else {
             return;
         };
@@ -1605,30 +1594,55 @@ mod tests {
         let mut cleared_1_1 = false;
         let mut entered_1_2 = false;
         let mut cleared_1_2 = false;
+        let mut entered_1_3 = false;
+        let mut cleared_1_3 = false;
+        let mut entered_1_4 = false;
+        let mut reached_world_2 = false;
         let mut tested_takeover = false;
         let mut saw_visuals = false;
         let mut max_plan_ms = 0.0_f32;
         let mut max_x_1_1 = 0u16;
         let mut max_x_1_2 = 0u16;
+        let mut max_x_1_3 = 0u16;
+        let mut max_x_1_4 = 0u16;
 
-        for frame in 0..4800u64 {
+        for frame in 0..9600u64 {
             let st = read_state(&machine);
-            if st.is_playing() && st.world == 0 {
-                if st.level == 0 {
-                    max_x_1_1 = max_x_1_1.max(st.absolute_x);
-                    if st.is_on_flagpole() {
-                        cleared_1_1 = true;
-                    }
-                } else if st.level == 2 {
-                    entered_1_2 = true;
-                    max_x_1_2 = max_x_1_2.max(st.absolute_x);
-                    if st.is_on_flagpole() {
-                        cleared_1_2 = true;
-                        break;
-                    }
-                } else if st.level >= 3 {
-                    cleared_1_2 = true;
+            if st.is_playing() {
+                if st.world >= 1 {
+                    reached_world_2 = true;
                     break;
+                }
+                if st.world == 0 {
+                    match st.level {
+                        0 => {
+                            max_x_1_1 = max_x_1_1.max(st.absolute_x);
+                            if st.is_on_flagpole() {
+                                cleared_1_1 = true;
+                            }
+                        }
+                        2 => {
+                            entered_1_2 = true;
+                            max_x_1_2 = max_x_1_2.max(st.absolute_x);
+                            if st.is_on_flagpole() {
+                                cleared_1_2 = true;
+                            }
+                        }
+                        3 => {
+                            cleared_1_2 = true;
+                            entered_1_3 = true;
+                            max_x_1_3 = max_x_1_3.max(st.absolute_x);
+                            if st.is_on_flagpole() {
+                                cleared_1_3 = true;
+                            }
+                        }
+                        4 => {
+                            cleared_1_3 = true;
+                            entered_1_4 = true;
+                            max_x_1_4 = max_x_1_4.max(st.absolute_x);
+                        }
+                        _ => {}
+                    }
                 }
             }
 
@@ -1676,8 +1690,9 @@ mod tests {
 
         let ov = driver.overlay_snapshot();
         eprintln!(
-            "cadence real-ROM test: 1-1 cleared={cleared_1_1} (max_x={max_x_1_1}), \
-             1-2 entered={entered_1_2} cleared={cleared_1_2} (max_x={max_x_1_2}), \
+            "cadence real-ROM World 1 test: 1-1={cleared_1_1} ({max_x_1_1}), \
+             1-2={cleared_1_2} ({max_x_1_2}), 1-3={cleared_1_3} ({max_x_1_3}), \
+             1-4->W2={reached_world_2} ({max_x_1_4}), \
              plans={} max_plan_ms={max_plan_ms:.1} underruns={} resyncs={} max_err={}px",
             ov.plans_computed, ov.underruns, ov.resyncs, ov.max_prediction_error_px
         );
@@ -1690,6 +1705,14 @@ mod tests {
         assert!(
             entered_1_2 && cleared_1_2,
             "CadenceDriver should continue seamlessly into 1-2 and clear it (max_x_1_2={max_x_1_2})"
+        );
+        assert!(
+            entered_1_3 && cleared_1_3,
+            "CadenceDriver should clear World 1-3 treetops (max_x_1_3={max_x_1_3})"
+        );
+        assert!(
+            entered_1_4 && reached_world_2,
+            "CadenceDriver should clear World 1-4 castle into World 2 (max_x_1_4={max_x_1_4})"
         );
         assert_eq!(ov.underruns, 0, "blocking test should have zero underruns");
         assert!(driver.take_error().is_none());
@@ -1843,10 +1866,7 @@ mod tests {
             },
         );
         let mut map = LiveMap::new("parity probe");
-        map.set_clauses(ClauseFlags {
-            land_veto: false,
-            claimed_air: false,
-        });
+        map.set_clauses(CANONICAL_CLAUSES);
         let mut prev_run_mode = None;
         let mut checked = 0usize;
 
