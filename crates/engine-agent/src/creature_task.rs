@@ -10,7 +10,8 @@ use crate::{
     evolution::EvolutionError,
     nes_training::{
         NesBubbleBobbleCase, NesContraCase, NesEpisode, NesFallingCase, NesLifeForceCase,
-        NesSmb2Case, NesSmb3Case, NesSmbCase, NesSmbGymCase,
+        NesSmb2Case, NesSmb3Case, NesSmbCase, NesSmbGymCase, smb,
+        smb::sketch_sim::SmbSketchEpisode,
     },
 };
 use engine_common::{
@@ -698,6 +699,7 @@ pub enum CreatureEpisode {
     NesFalling(Box<NesEpisode>),
     NesSmb(Box<NesEpisode>),
     NesSmbGym(Box<NesEpisode>),
+    NesSmbGymSketch(Box<SmbSketchEpisode>),
     NesContra(Box<NesEpisode>),
     NesSmb2(Box<NesEpisode>),
     NesBubbleBobble(Box<NesEpisode>),
@@ -707,7 +709,7 @@ pub enum CreatureEpisode {
 
 impl CreatureEpisode {
     pub fn new(case: CreatureCase, driver: EpisodeDriver) -> Result<Self, String> {
-        Self::new_with_video_and_rom(case, driver, VideoOutput::Disabled, None)
+        Self::new_with_video_rom_and_smb_sim(case, driver, VideoOutput::Disabled, None, false)
     }
 
     /// Constructs an episode with an explicit immutable SMB cartridge image
@@ -718,13 +720,32 @@ impl CreatureEpisode {
         driver: EpisodeDriver,
         smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
     ) -> Result<Self, String> {
-        Self::new_with_video_and_rom(case, driver, VideoOutput::Disabled, smb_rom)
+        Self::new_with_video_rom_and_smb_sim(case, driver, VideoOutput::Disabled, smb_rom, false)
+    }
+
+    /// Constructs a headless episode, optionally routing verified 1-screen
+    /// Small-Mario `NesSmbGym` rooms through `SmbSketchEpisode` when
+    /// `use_sketch` is true (transparently falling back to `NesEpisode` for
+    /// scrolling, Big-Mario, or non-gym cases).
+    pub fn new_with_rom_and_smb_sim(
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+        use_sketch: bool,
+    ) -> Result<Self, String> {
+        Self::new_with_video_rom_and_smb_sim(
+            case,
+            driver,
+            VideoOutput::Disabled,
+            smb_rom,
+            use_sketch,
+        )
     }
 
     /// Constructs an episode with PPU framebuffer output enabled for NES tasks,
     /// allowing the Training view to present crisp native NES frames directly.
     pub fn new_for_display(case: CreatureCase, driver: EpisodeDriver) -> Result<Self, String> {
-        Self::new_with_video_and_rom(case, driver, VideoOutput::Enabled, None)
+        Self::new_with_video_rom_and_smb_sim(case, driver, VideoOutput::Enabled, None, false)
     }
 
     /// Constructs a display episode using an explicit immutable SMB cartridge
@@ -734,14 +755,15 @@ impl CreatureEpisode {
         driver: EpisodeDriver,
         smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
     ) -> Result<Self, String> {
-        Self::new_with_video_and_rom(case, driver, VideoOutput::Enabled, smb_rom)
+        Self::new_with_video_rom_and_smb_sim(case, driver, VideoOutput::Enabled, smb_rom, false)
     }
 
-    fn new_with_video_and_rom(
+    fn new_with_video_rom_and_smb_sim(
         case: CreatureCase,
         driver: EpisodeDriver,
         video: VideoOutput,
         smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+        use_sketch: bool,
     ) -> Result<Self, String> {
         match case {
             CreatureCase::ClockDuck(c) => {
@@ -796,6 +818,20 @@ impl CreatureEpisode {
                 Ok(Self::NesSmb(Box::new(ep)))
             }
             CreatureCase::NesSmbGym(c) => {
+                if use_sketch
+                    && matches!(driver, EpisodeDriver::External)
+                    && matches!(video, VideoOutput::Disabled)
+                {
+                    let img = match smb_rom {
+                        Some(img) => img,
+                        None => smb::resolve_rom()?,
+                    };
+                    if let Some(sk) = SmbSketchEpisode::try_new_with_rom(c, Arc::clone(&img))? {
+                        return Ok(Self::NesSmbGymSketch(Box::new(sk)));
+                    }
+                    let ep = NesEpisode::new_smb_gym_with_rom(c, driver, video, img)?;
+                    return Ok(Self::NesSmbGym(Box::new(ep)));
+                }
                 let ep = match smb_rom {
                     Some(img) => NesEpisode::new_smb_gym_with_rom(c, driver, video, img)?,
                     None => NesEpisode::new_smb_gym(c, driver, video)?,
@@ -885,6 +921,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.detail_label(),
+            Self::NesSmbGymSketch(ep) => ep.detail_label(),
             _ => None,
         }
     }
@@ -1004,7 +1041,7 @@ impl CreatureEpisode {
             Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
             Self::NesFalling(_) => CreatureTask::NesFalling,
             Self::NesSmb(_) => CreatureTask::NesSmb,
-            Self::NesSmbGym(_) => CreatureTask::NesSmbGym,
+            Self::NesSmbGym(_) | Self::NesSmbGymSketch(_) => CreatureTask::NesSmbGym,
             Self::NesContra(_) => CreatureTask::NesContra,
             Self::NesSmb2(_) => CreatureTask::NesSmb2,
             Self::NesBubbleBobble(_) => CreatureTask::NesBubbleBobble,
@@ -1036,6 +1073,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.progress(),
+            Self::NesSmbGymSketch(ep) => ep.progress(),
         }
     }
 
@@ -1054,6 +1092,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.controls_active(),
+            Self::NesSmbGymSketch(ep) => ep.controls_active(),
         }
     }
 
@@ -1078,6 +1117,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.secondary_posture(),
+            Self::NesSmbGymSketch(ep) => ep.secondary_posture(),
         }
     }
 
@@ -1091,6 +1131,7 @@ impl CreatureEpisode {
             | Self::NesFalling(_)
             | Self::NesSmb(_)
             | Self::NesSmbGym(_)
+            | Self::NesSmbGymSketch(_)
             | Self::NesContra(_)
             | Self::NesSmb2(_)
             | Self::NesBubbleBobble(_)
@@ -1109,6 +1150,7 @@ impl CreatureEpisode {
             | Self::NesFalling(_)
             | Self::NesSmb(_)
             | Self::NesSmbGym(_)
+            | Self::NesSmbGymSketch(_)
             | Self::NesContra(_)
             | Self::NesSmb2(_)
             | Self::NesBubbleBobble(_)
@@ -1127,6 +1169,7 @@ impl CreatureEpisode {
             | Self::NesFalling(_)
             | Self::NesSmb(_)
             | Self::NesSmbGym(_)
+            | Self::NesSmbGymSketch(_)
             | Self::NesContra(_)
             | Self::NesSmb2(_)
             | Self::NesBubbleBobble(_)
@@ -1145,6 +1188,7 @@ impl CreatureEpisode {
             | Self::NesFalling(_)
             | Self::NesSmb(_)
             | Self::NesSmbGym(_)
+            | Self::NesSmbGymSketch(_)
             | Self::NesContra(_)
             | Self::NesSmb2(_)
             | Self::NesBubbleBobble(_)
@@ -1168,6 +1212,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.shared_sensor(),
+            Self::NesSmbGymSketch(ep) => ep.shared_sensor(),
         }
     }
 
@@ -1190,6 +1235,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.observation_into(out),
+            Self::NesSmbGymSketch(ep) => ep.observation_into(out),
         }
     }
 
@@ -1220,6 +1266,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.step_headless_action(action),
+            Self::NesSmbGymSketch(ep) => ep.step_headless_action(action),
             _ => self.step_action(action),
         }
     }
@@ -1294,6 +1341,7 @@ impl CreatureEpisode {
             (Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesSmbGym(ep), other) => {
                 ep.step(other.as_telemetry_controls())
             }
+            (Self::NesSmbGymSketch(ep), other) => ep.step_headless_action(other),
             (Self::ClockCrow(ep), other) => {
                 let c = other.as_telemetry_controls();
                 ep.step(CrowControls {
@@ -1338,7 +1386,8 @@ impl CreatureEpisode {
             | Self::ClockCrow(_)
             | Self::ClockTank(_)
             | Self::Spaceling(_)
-            | Self::SpacewarsShip(_) => None,
+            | Self::SpacewarsShip(_)
+            | Self::NesSmbGymSketch(_) => None,
         }
     }
 
@@ -1357,6 +1406,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.render_frame(),
+            Self::NesSmbGymSketch(_) => RenderFrame::default(),
         }
     }
 
@@ -1430,27 +1480,14 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.tick_sample(),
+            Self::NesSmbGymSketch(ep) => ep.tick_sample(),
         }
     }
 
     /// Purely viewer-side goal markers for playback rendering (never called
     /// during headless training or fed into neural observations).
     pub fn viewer_goal_overlay(&self) -> ViewerGoalOverlay {
-        let task = match self {
-            Self::ClockDuck(_) => CreatureTask::ClockDuck,
-            Self::ClockCrow(_) => CreatureTask::ClockCrow,
-            Self::ClockTank(_) => CreatureTask::ClockTank,
-            Self::Spaceling(_) => CreatureTask::Spaceling,
-            Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
-            Self::NesFalling(_) => CreatureTask::NesFalling,
-            Self::NesSmb(_) => CreatureTask::NesSmb,
-            Self::NesSmbGym(_) => CreatureTask::NesSmbGym,
-            Self::NesContra(_) => CreatureTask::NesContra,
-            Self::NesSmb2(_) => CreatureTask::NesSmb2,
-            Self::NesBubbleBobble(_) => CreatureTask::NesBubbleBobble,
-            Self::NesSmb3(_) => CreatureTask::NesSmb3,
-            Self::NesLifeForce(_) => CreatureTask::NesLifeForce,
-        };
+        let task = self.task();
         if !task.shows_viewer_goal_overlay() {
             return if task.is_nes() {
                 ViewerGoalOverlay::empty_native()
@@ -1467,6 +1504,7 @@ impl CreatureEpisode {
             | Self::NesBubbleBobble(ep)
             | Self::NesSmb3(ep)
             | Self::NesLifeForce(ep) => ep.viewer_goal_overlay(),
+            Self::NesSmbGymSketch(_) => ViewerGoalOverlay::empty_native(),
             Self::ClockDuck(_)
             | Self::ClockCrow(_)
             | Self::ClockTank(_)

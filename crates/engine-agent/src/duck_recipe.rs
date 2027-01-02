@@ -1583,12 +1583,32 @@ pub fn run_model_with_rom(
     capture: bool,
     smb_rom: Option<std::sync::Arc<engine_nes::CartridgeImage>>,
 ) -> Result<Visit, EvolutionError> {
+    run_model_with_rom_and_smb_sim(case, model, capture, smb_rom, false)
+}
+
+/// Runs `model` on `case`, optionally using Cadence's fast `Sketch` backend
+/// for verified 1-screen Small-Mario `NesSmbGym` rooms when `use_sketch` is
+/// true. Callers MUST pass `capture = false` when `use_sketch` is true; replay
+/// traces for playback and archival must always come from real NES episodes.
+pub fn run_model_with_rom_and_smb_sim(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    capture: bool,
+    smb_rom: Option<std::sync::Arc<engine_nes::CartridgeImage>>,
+    use_sketch: bool,
+) -> Result<Visit, EvolutionError> {
     let case = case.into();
+    let capture = capture && !use_sketch;
     let body = case.body_profile();
     let has_physical_ledge = case.task() == CreatureTask::ClockDuck;
     model.binding().bind(&body).map_err(EvolutionError)?;
-    let mut episode = CreatureEpisode::new_with_rom(case, EpisodeDriver::External, smb_rom)
-        .map_err(EvolutionError)?;
+    let mut episode = CreatureEpisode::new_with_rom_and_smb_sim(
+        case,
+        EpisodeDriver::External,
+        smb_rom,
+        use_sketch,
+    )
+    .map_err(EvolutionError)?;
     let sensor = episode
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;

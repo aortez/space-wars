@@ -1138,6 +1138,39 @@ fn carry_row(feet_y: i16) -> i16 {
     i16::try_from(cropped.div_euclid(8)).unwrap_or(i16::MAX)
 }
 
+/// Exact 6502 `$F1F6` (`GetXOffscreenBits`) for the player (`X = 0`), testing
+/// the right edge (`Y = 1`, `cam_right = cam_left + 255`) before the left edge
+/// (`Y = 0`, `cam_left`). Returns the first non-zero bitmask from `$F1E3[0..16]`:
+/// - bit 7 (`0x80`) set: at or west of `cam_left` (`$B009 ASL A / BCS $B013`)
+/// - bit 5 (`0x20`) set: within 16 px of or east of `cam_right` (`$B00F AND #$20`)
+fn player_x_offscreen_bits(player_x: u16, cam_left: u16, cam_right: u16) -> u8 {
+    const TABLE: [u8; 16] = [
+        0x7F, 0x3F, 0x1F, 0x0F, 0x07, 0x03, 0x01, 0x00, 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE,
+        0xFF,
+    ];
+    for (y, edge) in [(1usize, cam_right), (0usize, cam_left)] {
+        let diff = edge.wrapping_sub(player_x);
+        let lo = diff as u8;
+        let hi = (diff >> 8) as i8;
+        let idx = if hi < 0 {
+            if y == 1 { 0x0F } else { 0x07 }
+        } else if hi >= 1 {
+            if y == 1 { 0x07 } else { 0x0F }
+        } else if lo < 0x38 {
+            usize::from(lo >> 3) + if y == 0 { 8 } else { 0 }
+        } else if y == 1 {
+            0x07
+        } else {
+            0x0F
+        };
+        let bits = TABLE[idx];
+        if bits != 0 {
+            return bits;
+        }
+    }
+    0
+}
+
 /// The pixel his feet come to rest on when the cell on row `row` carries him.
 ///
 /// The inverse of [`carry_row`], written here rather than spelled out at the call site
@@ -2289,6 +2322,10 @@ pub struct SupportProbe {
 pub struct Sketch<G: Ground> {
     /// Apply raw-direction filtering and carry crouching posture through a flight.
     pub down_input: bool,
+    /// Opt-in native `$B000..$B037` horizontal screen-edge clamp (prevents
+    /// `u16` wrap-around west of `camera_left` and clamps east of `camera_right - 16`
+    /// while preserving `sub_x` and keeping `h_speed` during reversals away from the edge).
+    pub screen_edge_clamp: bool,
     pub lakitu: Option<crate::lakitu::Lakitu>,
     /// Player collision-box index, copied from the IR at a hand-over.
     pub player_box_row: u8,
@@ -2779,6 +2816,7 @@ impl<G: Ground> Sketch<G> {
         Sketch {
             player_box_row: 1,
             down_input: false,
+            screen_edge_clamp: false,
             lakitu: None,
             ground,
             x: 0,
@@ -3650,6 +3688,27 @@ impl<G: Ground> Sketch<G> {
             .x
             .wrapping_add_signed(i16::try_from(paid).unwrap_or(i16::MAX));
 
+        // Optional native `$B000..$B037` (`ChkLeftRightEdge`) screen-edge clamp,
+        // running after horizontal position integration (`$B620`) and before
+        // `$B157`/`$B15A` player box & terrain probes. Preserves `$0400` (`sub_x`)
+        // and retains `$0057` (`h_speed`) when the player steers away from the edge.
+        if self.screen_edge_clamp {
+            let cam_left = self.objects.as_ref().map_or(0, |o| o.camera_left);
+            let cam_right = cam_left.wrapping_add(255);
+            let offscreen = player_x_offscreen_bits(x, cam_left, cam_right);
+            if (offscreen & 0x80) != 0 {
+                x = cam_left;
+                if press.direction != 1 {
+                    self.h_speed = 0;
+                }
+            } else if (offscreen & 0x20) != 0 {
+                x = cam_right.wrapping_sub(0x10);
+                if press.direction != -1 {
+                    self.h_speed = 0;
+                }
+            }
+        }
+
         // Both passes use the position after horizontal movement. RomRow resolves
         // vertical motion and support first, as $DD44 does before $DD5E; Legacy
         // retains its original side-before-support order.
@@ -3695,7 +3754,9 @@ impl<G: Ground> Sketch<G> {
                     // $DD41 jumps to $DF4B with the motion direction in $00.
                     // That return ends the terrain pass; $DD5E is not asked.
                     x = self.impede(x, side);
-                } else if !self.head_ends_terrain() {
+                } else if !self.head_ends_terrain()
+                    && (!self.screen_edge_clamp || (8..0xcf).contains(&self.y))
+                {
                     // The two rows, on the same frame, so the disagreement is counted and not
                     // assumed. `side_row_wall` and `side_row_free` ask both edges once each,
                     // because `$DD5E` asks both edges and either one can be the block.
@@ -3723,6 +3784,14 @@ impl<G: Ground> Sketch<G> {
                         if self.spring_active()
                             && matches!(self.ground.probe_byte(column, row), Some(0x67 | 0x68))
                         {
+                            break;
+                        }
+                        if self.head_contact.as_ref().is_some_and(|h| h.side_coins)
+                            && (8..0xd0).contains(&self.y)
+                            && matches!(self.ground.probe_byte(column, row), Some(0xc2 | 0xc3))
+                        {
+                            // `$DDA9 -> $DE05 -> $DE1C`: collect floating coin and end the side pass.
+                            self.ground.write_probe_byte(column, row, 0);
                             break;
                         }
                         match self.ground.side_probe(column, row) {
@@ -8472,6 +8541,9 @@ pub struct Spawner {
     /// steps it by the cartridge's own `$AF93` law (SMB-211) rather than its being a quantity
     /// to predict, and a planner that chooses his path chooses the births it reveals.
     pub camera_left: u16,
+    /// Opt-in `$0723` scroll-lock flag (`$AF9D LDA $0723 / BNE $AFFB`), keeping
+    /// `camera_left` stationary on scroll-locked single-screen rooms.
+    pub scroll_lock: bool,
     wrapped_camera: bool,
     /// `$0755` **as the frame behind left it**: his screen X against the camera that frame
     /// ended with. `$EFC3` writes it after `$AFD4` stores the camera and `$AFA2` reads it a
@@ -8565,6 +8637,7 @@ impl Spawner {
             loader: Loader::fresh(),
             run_mode: 0,
             camera_left: 0,
+            scroll_lock: false,
             wrapped_camera: false,
             band: None,
             latch: 0,
@@ -8597,6 +8670,7 @@ impl Spawner {
         self.unmodelled_layout = 0;
         self.run_mode = 0;
         self.camera_left = 0;
+        self.scroll_lock = false;
         self.band = None;
         self.latch = 0;
         self.slots = [None; Self::SLOTS];
@@ -8830,7 +8904,8 @@ impl Spawner {
     fn scroll(&mut self, mario_x: u16, asked: i32, refused: bool, in_control: bool) {
         let ask = asked as u8;
         let band = self.band.unwrap_or_else(|| self.screen_x(mario_x));
-        let veto = (ask.wrapping_sub(1) as i8) < 0
+        let veto = self.scroll_lock
+            || (ask.wrapping_sub(1) as i8) < 0
             || band < Self::SCROLL_BAND_PX
             || self.run_mode < Self::MODE_PLAY
             || !in_control

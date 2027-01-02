@@ -695,15 +695,74 @@ pub fn encode_tile_grid_with_boxes_observation(
     }
     let dyn_boxes = &dyn_buf[..dyn_len];
 
-    // Grid bounds in local radial-unit coordinates for rapid band/cell culling.
-    let g_min_x_bl = -gx0 * tiles_to_radial;
-    let g_max_x_bl = (cols_f - gx0) * tiles_to_radial;
-    let g_min_y_bl = -gy0 * tiles_to_radial;
-    let g_max_y_bl = (rows_f - gy0) * tiles_to_radial;
-    let grid_max_r_bl = libm::hypotf(
-        g_min_x_bl.abs().max(g_max_x_bl.abs()),
-        g_min_y_bl.abs().max(g_max_y_bl.abs()),
+    // Tight solid-tile bounds padded by one tile (clamped to the original grid)
+    // in local radial-unit coordinates for rapid band/cell culling.
+    // - Inside the grid, 1-tile padding absorbs floating-point reciprocal rounding
+    //   between `tiles_to_radial` and `radial_in_tiles` plus inclusive `[c, c+1]`
+    //   tile boundaries.
+    // - At the grid edges (`0` / `cols` / `rows`), clamping reproduces the exact
+    //   full-grid `f32` expressions bit-for-bit.
+    // - Multiplying the padded solid radius by `1.06` (> `1 / sqrt(1 - sin(2π/64))`)
+    //   prevents 45° sector AABBs from being culled when their inner corners overlap
+    //   a solid tile while clamping `<= orig_grid_max_r_bl` preserves full-grid parity.
+    let orig_min_x_bl = -gx0 * tiles_to_radial;
+    let orig_max_x_bl = (cols_f - gx0) * tiles_to_radial;
+    let orig_min_y_bl = -gy0 * tiles_to_radial;
+    let orig_max_y_bl = (rows_f - gy0) * tiles_to_radial;
+    let orig_grid_max_r_bl = libm::hypotf(
+        orig_min_x_bl.abs().max(orig_max_x_bl.abs()),
+        orig_min_y_bl.abs().max(orig_max_y_bl.abs()),
     );
+    let valid_col_mask: u64 = if grid.cols >= 64 {
+        u64::MAX
+    } else {
+        (1_u64 << grid.cols) - 1
+    };
+    let mut union_cols = 0_u64;
+    let mut solid_r_min = grid.rows;
+    let mut solid_r_max = 0_usize;
+    for (r, &raw_mask) in grid.solid_rows.iter().take(grid.rows).enumerate() {
+        let mask = raw_mask & valid_col_mask;
+        if mask != 0 {
+            union_cols |= mask;
+            if solid_r_min == grid.rows {
+                solid_r_min = r;
+            }
+            solid_r_max = r;
+        }
+    }
+    let has_solid_tiles = union_cols != 0;
+    let (g_min_x_bl, g_max_x_bl, g_min_y_bl, g_max_y_bl, grid_max_r_bl) = if has_solid_tiles {
+        let pad_c_min = (union_cols.trailing_zeros() as usize).saturating_sub(1);
+        let pad_c_max = (63 - union_cols.leading_zeros() as usize + 1).min(max_col);
+        let pad_r_min = solid_r_min.saturating_sub(1);
+        let pad_r_max = (solid_r_max + 1).min(max_row);
+        let min_x = if pad_c_min == 0 {
+            orig_min_x_bl
+        } else {
+            (pad_c_min as f32 - gx0) * tiles_to_radial
+        };
+        let max_x = if pad_c_max == max_col {
+            orig_max_x_bl
+        } else {
+            ((pad_c_max + 1) as f32 - gx0) * tiles_to_radial
+        };
+        let min_y = if pad_r_min == 0 {
+            orig_min_y_bl
+        } else {
+            (pad_r_min as f32 - gy0) * tiles_to_radial
+        };
+        let max_y = if pad_r_max == max_row {
+            orig_max_y_bl
+        } else {
+            ((pad_r_max + 1) as f32 - gy0) * tiles_to_radial
+        };
+        let pad_max_r = libm::hypotf(min_x.abs().max(max_x.abs()), min_y.abs().max(max_y.abs()));
+        let max_r = (pad_max_r * 1.06).min(orig_grid_max_r_bl);
+        (min_x, max_x, min_y, max_y, max_r)
+    } else {
+        (0.0, 0.0, 0.0, 0.0, -1.0)
+    };
     let mut all_max_r_bl = grid_max_r_bl;
     for b in dyn_boxes {
         all_max_r_bl = all_max_r_bl.max(b.max_r);
@@ -738,7 +797,7 @@ pub fn encode_tile_grid_with_boxes_observation(
             }
         }
         let dyn_active = &dyn_band_idx[..dyn_band_len];
-        let grid_in_band = br.min_r <= grid_max_r_bl;
+        let grid_in_band = has_solid_tiles && br.min_r <= grid_max_r_bl;
         let sub_base = cell_base * 4;
         for (sector, dst) in row.iter_mut().enumerate() {
             let ca = tbl.cell_aabbs[cell_base + sector];
@@ -772,18 +831,20 @@ pub fn encode_tile_grid_with_boxes_observation(
                     // tile `c` spans `[c, c+1]` so `c` overlaps `[x0, x1]` iff `c + 1 >= x0`
                     // (`c >= ceil(x0) - 1`) and `c <= x1` (`c <= floor(x1)`).
                     if x1 >= 0.0 && x0 <= cols_f && y1 >= 0.0 && y0 <= rows_f {
+                        // IEEE-754 `f32::ceil`/`f32::floor` are exact hardware rounding ops
+                        // (bit-identical to `libm::ceilf`/`libm::floorf` across architectures).
                         let c0 = if x0 <= 0.0 {
                             0
                         } else {
-                            (libm::ceilf(x0) as i32 - 1).clamp(0, max_col as i32) as usize
+                            (x0.ceil() as i32 - 1).clamp(0, max_col as i32) as usize
                         };
-                        let c1 = (libm::floorf(x1) as i32).clamp(0, max_col as i32) as usize;
+                        let c1 = (x1.floor() as i32).clamp(0, max_col as i32) as usize;
                         let r0 = if y0 <= 0.0 {
                             0
                         } else {
-                            (libm::ceilf(y0) as i32 - 1).clamp(0, max_row as i32) as usize
+                            (y0.ceil() as i32 - 1).clamp(0, max_row as i32) as usize
                         };
-                        let r1 = (libm::floorf(y1) as i32).clamp(0, max_row as i32) as usize;
+                        let r1 = (y1.floor() as i32).clamp(0, max_row as i32) as usize;
                         let span = c1 - c0 + 1;
                         let col_mask: u64 = if span >= 64 {
                             u64::MAX
@@ -801,17 +862,15 @@ pub fn encode_tile_grid_with_boxes_observation(
                                 let pc0 = if px <= 0.0 {
                                     0
                                 } else {
-                                    (libm::ceilf(px) as i32 - 1).clamp(0, max_col as i32) as usize
+                                    (px.ceil() as i32 - 1).clamp(0, max_col as i32) as usize
                                 };
-                                let pc1 =
-                                    (libm::floorf(px) as i32).clamp(0, max_col as i32) as usize;
+                                let pc1 = (px.floor() as i32).clamp(0, max_col as i32) as usize;
                                 let pr0 = if py <= 0.0 {
                                     0
                                 } else {
-                                    (libm::ceilf(py) as i32 - 1).clamp(0, max_row as i32) as usize
+                                    (py.ceil() as i32 - 1).clamp(0, max_row as i32) as usize
                                 };
-                                let pr1 =
-                                    (libm::floorf(py) as i32).clamp(0, max_row as i32) as usize;
+                                let pr1 = (py.floor() as i32).clamp(0, max_row as i32) as usize;
                                 let pt_mask = ((1_u64 << (pc1 - pc0 + 1)) - 1) << pc0;
                                 if grid.solid_rows[pr0..=pr1]
                                     .iter()
@@ -1035,4 +1094,364 @@ pub fn encode_tile_grid_with_boxes_observation(
     };
     out.geometry.nearest_source = None;
     validate_finite(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Exact pre-optimization `libm` + full-grid-bounds reference for polar cell
+    /// occupancy, used to assert bit-identical output across adversarial grids.
+    fn reference_polar_cells(
+        self_state: &NesSelfState,
+        grid: &TileGrid,
+        dynamic_solids: &[SolidBox],
+    ) -> Vec<[f32; 2]> {
+        let mut scratch = CreatureObservation::default();
+        let (inv_radial_unit, radial_unit, _) =
+            encode_self_and_objects(self_state, &[], &mut scratch).unwrap();
+        let tbl = lookup();
+        let tile_size = grid.tile_size;
+        let inv_tile = 1.0 / tile_size;
+        let radial_in_tiles = radial_unit * inv_tile;
+        let tiles_to_radial = tile_size * inv_radial_unit;
+        let gx0 = (self_state.origin.x - grid.origin_x) * inv_tile;
+        let gy0 = (self_state.origin.y - grid.origin_y) * inv_tile;
+        let cols_f = grid.cols as f32;
+        let rows_f = grid.rows as f32;
+        let max_col = grid.cols - 1;
+        let max_row = grid.rows - 1;
+
+        let mut dyn_boxes = Vec::new();
+        for b in dynamic_solids.iter().take(MAX_DYNAMIC_BOXES) {
+            let min_x = (b.min_x - self_state.origin.x) * inv_radial_unit;
+            let max_x = (b.max_x - self_state.origin.x) * inv_radial_unit;
+            let min_y = (b.min_y - self_state.origin.y) * inv_radial_unit;
+            let max_y = (b.max_y - self_state.origin.y) * inv_radial_unit;
+            let cx = 0.0_f32.clamp(min_x, max_x);
+            let cy = 0.0_f32.clamp(min_y, max_y);
+            let min_r = libm::hypotf(cx, cy);
+            if min_r > DISTANCE_SCALE {
+                continue;
+            }
+            let max_r = libm::hypotf(min_x.abs().max(max_x.abs()), min_y.abs().max(max_y.abs()));
+            dyn_boxes.push(LocalBox {
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+                min_r,
+                max_r,
+                rel_vx: 0.0,
+                rel_vy: 0.0,
+            });
+        }
+
+        let g_min_x_bl = -gx0 * tiles_to_radial;
+        let g_max_x_bl = (cols_f - gx0) * tiles_to_radial;
+        let g_min_y_bl = -gy0 * tiles_to_radial;
+        let g_max_y_bl = (rows_f - gy0) * tiles_to_radial;
+        let grid_max_r_bl = libm::hypotf(
+            g_min_x_bl.abs().max(g_max_x_bl.abs()),
+            g_min_y_bl.abs().max(g_max_y_bl.abs()),
+        );
+        let mut all_max_r_bl = grid_max_r_bl;
+        for b in &dyn_boxes {
+            all_max_r_bl = all_max_r_bl.max(b.max_r);
+        }
+
+        let mut cells = vec![[0.0; 2]; CELLS];
+        for (band_idx, br) in tbl.bands.iter().enumerate() {
+            let cell_base = band_idx * SECTORS;
+            let row = &mut cells[cell_base..cell_base + SECTORS];
+            if br.min_r > all_max_r_bl {
+                row.fill([0.0; 2]);
+                continue;
+            }
+            let mut dyn_band_idx = Vec::new();
+            let mut d_min_x = f32::INFINITY;
+            let mut d_min_y = f32::INFINITY;
+            let mut d_max_x = f32::NEG_INFINITY;
+            let mut d_max_y = f32::NEG_INFINITY;
+            for (i, b) in dyn_boxes.iter().enumerate() {
+                if b.max_r >= br.min_r && b.min_r <= br.max_r {
+                    dyn_band_idx.push(i);
+                    d_min_x = d_min_x.min(b.min_x);
+                    d_min_y = d_min_y.min(b.min_y);
+                    d_max_x = d_max_x.max(b.max_x);
+                    d_max_y = d_max_y.max(b.max_y);
+                }
+            }
+            let grid_in_band = br.min_r <= grid_max_r_bl;
+            let sub_base = cell_base * 4;
+            for (sector, dst) in row.iter_mut().enumerate() {
+                let ca = tbl.cell_aabbs[cell_base + sector];
+                let cell_hits_grid = grid_in_band
+                    && !(ca.max_x < g_min_x_bl
+                        || ca.min_x > g_max_x_bl
+                        || ca.max_y < g_min_y_bl
+                        || ca.min_y > g_max_y_bl);
+                let cell_hits_dyn = !dyn_band_idx.is_empty()
+                    && !(ca.max_x < d_min_x
+                        || ca.min_x > d_max_x
+                        || ca.max_y < d_min_y
+                        || ca.min_y > d_max_y);
+                if !cell_hits_grid && !cell_hits_dyn {
+                    *dst = [0.0; 2];
+                    continue;
+                }
+                let mut pts = 0_u32;
+                let mut ovl = 0_u32;
+                let base = sub_base + sector * 4;
+                for sub in 0..4 {
+                    let sc = tbl.subcells[base + sub];
+                    let mut hit_pt = false;
+                    let mut hit_ovl = false;
+                    if cell_hits_grid {
+                        let x0 = gx0 + sc.min_x * radial_in_tiles;
+                        let x1 = gx0 + sc.max_x * radial_in_tiles;
+                        let y0 = gy0 + sc.min_y * radial_in_tiles;
+                        let y1 = gy0 + sc.max_y * radial_in_tiles;
+                        if x1 >= 0.0 && x0 <= cols_f && y1 >= 0.0 && y0 <= rows_f {
+                            let c0 = if x0 <= 0.0 {
+                                0
+                            } else {
+                                (libm::ceilf(x0) as i32 - 1).clamp(0, max_col as i32) as usize
+                            };
+                            let c1 = (libm::floorf(x1) as i32).clamp(0, max_col as i32) as usize;
+                            let r0 = if y0 <= 0.0 {
+                                0
+                            } else {
+                                (libm::ceilf(y0) as i32 - 1).clamp(0, max_row as i32) as usize
+                            };
+                            let r1 = (libm::floorf(y1) as i32).clamp(0, max_row as i32) as usize;
+                            let span = c1 - c0 + 1;
+                            let col_mask: u64 = if span >= 64 {
+                                u64::MAX
+                            } else {
+                                ((1_u64 << span) - 1) << c0
+                            };
+                            if grid.solid_rows[r0..=r1]
+                                .iter()
+                                .any(|&row_mask| (row_mask & col_mask) != 0)
+                            {
+                                hit_ovl = true;
+                                let px = gx0 + sc.dx * radial_in_tiles;
+                                let py = gy0 + sc.dy * radial_in_tiles;
+                                if px >= 0.0 && px <= cols_f && py >= 0.0 && py <= rows_f {
+                                    let pc0 = if px <= 0.0 {
+                                        0
+                                    } else {
+                                        (libm::ceilf(px) as i32 - 1).clamp(0, max_col as i32)
+                                            as usize
+                                    };
+                                    let pc1 =
+                                        (libm::floorf(px) as i32).clamp(0, max_col as i32) as usize;
+                                    let pr0 = if py <= 0.0 {
+                                        0
+                                    } else {
+                                        (libm::ceilf(py) as i32 - 1).clamp(0, max_row as i32)
+                                            as usize
+                                    };
+                                    let pr1 =
+                                        (libm::floorf(py) as i32).clamp(0, max_row as i32) as usize;
+                                    let pt_mask = ((1_u64 << (pc1 - pc0 + 1)) - 1) << pc0;
+                                    if grid.solid_rows[pr0..=pr1]
+                                        .iter()
+                                        .any(|&row_mask| (row_mask & pt_mask) != 0)
+                                    {
+                                        hit_pt = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !hit_pt && cell_hits_dyn {
+                        for &bi in &dyn_band_idx {
+                            let b = &dyn_boxes[bi];
+                            if !(sc.max_x < b.min_x
+                                || sc.min_x > b.max_x
+                                || sc.max_y < b.min_y
+                                || sc.min_y > b.max_y)
+                            {
+                                hit_ovl = true;
+                                if sc.dx >= b.min_x
+                                    && sc.dx <= b.max_x
+                                    && sc.dy >= b.min_y
+                                    && sc.dy <= b.max_y
+                                {
+                                    hit_pt = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    pts += u32::from(hit_pt);
+                    ovl += u32::from(hit_ovl);
+                }
+                *dst = [pts as f32 * 0.25, ovl as f32 * 0.25];
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn tile_grid_polar_matches_unoptimized_reference_on_boundary_grids() {
+        // Deterministic SplitMix64 suite covering 4,000 deliberately
+        // boundary-heavy synthetic grids: empty grids, single isolated
+        // interior/edge tiles, 45° corners, sparse islands, SMB-like rooms,
+        // exact tile-edge player positions, ±1e-6 jitter, exterior player
+        // positions, dynamic boxes, and varied `tile_size / sensor_range` scales.
+        let mut rng = 0x5EED_CAFE_1315_u64;
+        let mut next_u64 = || {
+            rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let mut out = CreatureObservation::default();
+        let tile_sizes = [16.0_f32, 8.0, 12.0, 2.0, 32.0];
+        let sensor_ranges = [NES_SENSOR_RANGE_PX, 0.0, 128.0, 512.0];
+        let body_lengths = [16.0_f32, 24.0, 32.0, 10.0];
+
+        for case in 0..4_000usize {
+            let cols = match case % 5 {
+                0 => 16,
+                1 => 17,
+                2 => 1,
+                3 => 32,
+                _ => 6 + (next_u64() % 24) as usize,
+            };
+            let rows = match (case / 5) % 4 {
+                0 => 13,
+                1 => 1,
+                2 => 15,
+                _ => 2 + (next_u64() % (MAX_TILE_GRID_ROWS as u64 - 2)) as usize,
+            };
+            let tile_size = tile_sizes[case % tile_sizes.len()];
+            let sensor_range = sensor_ranges[(case / 3) % sensor_ranges.len()];
+            let body_length = body_lengths[(case / 7) % body_lengths.len()];
+            let origin_x = ((next_u64() % 5) as f32 - 2.0) * tile_size;
+            let origin_y = ((next_u64() % 5) as f32 - 2.0) * tile_size;
+
+            let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
+            let col_mask = if cols >= 64 {
+                u64::MAX
+            } else {
+                (1_u64 << cols) - 1
+            };
+            match case % 6 {
+                0 => {}
+                1 => {
+                    let r = (next_u64() as usize) % rows;
+                    let c = (next_u64() as usize) % cols;
+                    solid_rows[r] = 1_u64 << c;
+                }
+                2 => {
+                    let r0 = (next_u64() as usize) % rows;
+                    let c0 = (next_u64() as usize) % cols;
+                    solid_rows[r0] |= 1_u64 << c0;
+                    let r1 = (next_u64() as usize) % rows;
+                    let c1 = (next_u64() as usize) % cols;
+                    solid_rows[r1] |= 1_u64 << c1;
+                }
+                3 => {
+                    let r0 = (next_u64() as usize) % rows;
+                    let r1 = (r0 + (next_u64() as usize % 3)).min(rows - 1);
+                    let c0 = (next_u64() as usize) % cols;
+                    let c1 = (c0 + (next_u64() as usize % 4)).min(cols - 1);
+                    let mask = ((1_u64 << (c1 - c0 + 1)) - 1) << c0;
+                    for slot in &mut solid_rows[r0..=r1] {
+                        *slot = mask;
+                    }
+                }
+                4 => {
+                    solid_rows[0] = col_mask;
+                    if rows > 1 {
+                        solid_rows[1] = col_mask & next_u64();
+                    }
+                    let mid = (next_u64() as usize) % rows;
+                    solid_rows[mid] |= (next_u64() & next_u64()) & col_mask;
+                }
+                _ => {
+                    for slot in &mut solid_rows[..rows] {
+                        *slot = next_u64() & col_mask;
+                    }
+                }
+            }
+
+            let frac_x = match case % 4 {
+                0 => (next_u64() % (cols as u64 + 1)) as f32,
+                1 => {
+                    let base = (next_u64() % (cols as u64 + 1)) as f32;
+                    base + if (next_u64() & 1) == 0 { 1e-6 } else { -1e-6 }
+                }
+                2 => -2.5 + ((next_u64() % 1000) as f32 / 1000.0) * (cols as f32 + 5.0),
+                _ => ((next_u64() % 1000) as f32 / 1000.0) * cols as f32,
+            };
+            let frac_y = match (case / 4) % 4 {
+                0 => (next_u64() % (rows as u64 + 1)) as f32,
+                1 => {
+                    let base = (next_u64() % (rows as u64 + 1)) as f32;
+                    base + if (next_u64() & 1) == 0 { 1e-6 } else { -1e-6 }
+                }
+                2 => -2.5 + ((next_u64() % 1000) as f32 / 1000.0) * (rows as f32 + 5.0),
+                _ => ((next_u64() % 1000) as f32 / 1000.0) * rows as f32,
+            };
+            let origin = Vec2::new(origin_x + frac_x * tile_size, origin_y + frac_y * tile_size);
+
+            let grid = TileGrid {
+                origin_x,
+                origin_y,
+                tile_size,
+                cols,
+                rows,
+                solid_rows,
+            };
+            let dyn_solids = if case % 9 == 0 {
+                vec![SolidBox {
+                    min_x: origin.x + tile_size * 1.25,
+                    min_y: origin.y - tile_size * 0.5,
+                    max_x: origin.x + tile_size * 3.0,
+                    max_y: origin.y + tile_size * 0.5,
+                    vx: 0.0,
+                    vy: 0.0,
+                }]
+            } else {
+                Vec::new()
+            };
+            let self_state = NesSelfState {
+                origin,
+                velocity: Vec2::ZERO,
+                goal: Vec2::new(origin_x + tile_size * cols as f32, origin_y),
+                goal_velocity: Vec2::ZERO,
+                gravity: Vec2::new(0.0, -900.0),
+                remaining_seconds: 20.0,
+                health_fraction: 1.0,
+                grounded: true,
+                energy_fraction: 1.0,
+                body_length,
+                sensor_range,
+                width: 12.0,
+                height: 16.0,
+                top_speed: 150.0,
+                jump_height: 64.0,
+                can_run: true,
+                can_dive: true,
+                prev_controls: CreatureControls::default(),
+            };
+
+            let expected = reference_polar_cells(&self_state, &grid, &dyn_solids);
+            encode_tile_grid_with_boxes_observation(&self_state, &grid, &dyn_solids, &[], &mut out)
+                .unwrap();
+            for (idx, (&got, &want)) in out.geometry.cells.iter().zip(expected.iter()).enumerate() {
+                assert_eq!(
+                    [got[0].to_bits(), got[1].to_bits()],
+                    [want[0].to_bits(), want[1].to_bits()],
+                    "case={case} cell={idx} (cols={cols} rows={rows} tile={tile_size} range={sensor_range} bl={body_length} pos={origin:?}): got {got:?} != ref {want:?}"
+                );
+            }
+        }
+    }
 }

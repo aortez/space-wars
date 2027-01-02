@@ -52,6 +52,37 @@ const ROBUST_SAMPLES: usize = 3;
 /// review courses cannot push an unmastered policy into the next tier.
 const GRADUATION_EXAM_CASES: usize = 8;
 
+/// Simulator backend for `nes-smb-gym` population evaluation.
+///
+/// Validation (`robust_check`, `graduation_exam`, `rebaseline_champion`),
+/// per-island shortlist refereeing, displayed/archived replays, and offline
+/// analysis always run on the authentic `Nes` emulator regardless of this setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SmbSimBackend {
+    /// Authentic cycle-accurate NES emulator for every visit (default).
+    #[default]
+    Nes,
+    /// Fast `Sketch` simulator for verified 1-screen dry Small-Mario SMB Gym
+    /// rooms (`T0`, `T1`, and Small-Mario `T3` overhang switchbacks), with
+    /// transparent real-NES fallback for unsupported cases, a per-island
+    /// real-NES shortlist referee before promotion, and authentic real-NES replays.
+    Sketch,
+}
+
+impl SmbSimBackend {
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Nes)
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Nes => "nes",
+            Self::Sketch => "sketch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrainerConfig {
@@ -97,6 +128,9 @@ pub struct TrainerConfig {
     /// the exact same ROM revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rom_identity: Option<String>,
+    /// Simulator backend for `nes-smb-gym` population scoring (`nes` by default).
+    #[serde(default, skip_serializing_if = "SmbSimBackend::is_default")]
+    pub smb_sim: SmbSimBackend,
 }
 
 fn default_target_cpu_percent() -> u8 {
@@ -139,6 +173,7 @@ impl Default for TrainerConfig {
             islands: default_islands(),
             rom_path: None,
             rom_identity: None,
+            smb_sim: SmbSimBackend::Nes,
         }
     }
 }
@@ -415,6 +450,9 @@ impl TrainerConfig {
         }
         if self.auto_curriculum && self.case_mix.iter().any(|p| p.curriculum_tier().is_none()) {
             return Err("Auto curriculum requires tiered curriculum course patterns".into());
+        }
+        if self.smb_sim == SmbSimBackend::Sketch && self.task != CreatureTask::NesSmbGym {
+            return Err("smb_sim=sketch is only supported for task nes-smb-gym".into());
         }
         creature_task::training_cases(self.task, self.seed, 0, &self.case_mix, 1)
             .map_err(reason)?;
@@ -1852,6 +1890,25 @@ impl Trainer {
         };
         let latest = LatestVisit::default();
         let smb_rom = self.smb_rom.clone();
+        let use_sketch = config.smb_sim == SmbSimBackend::Sketch
+            && config.task == CreatureTask::NesSmbGym
+            && cases.iter().any(|c| {
+                matches!(
+                    c,
+                    CreatureCase::NesSmbGym(g)
+                        if matches!(
+                            g.pattern,
+                            NesSmbGymCoursePattern::GymBasics
+                                | NesSmbGymCoursePattern::GymRooms
+                                | NesSmbGymCoursePattern::GymCombos
+                        )
+                )
+            });
+        // Rate-limits opportunistic real-NES live previews during Sketch
+        // population scoring so attached viewers keep receiving authentic
+        // replays without stalling Sketch workers.
+        let live_preview_gate: Mutex<Option<Instant>> = Mutex::new(None);
+        let live_preview_interval = std::time::Duration::from_millis(750);
         let Some(raw_results) = self.pool.map_with_start_cancellable(
             &tasks,
             cancel,
@@ -1862,7 +1919,16 @@ impl Trainer {
                 } else {
                     plan.children[slot - first_child].island
                 };
-                let visit = if let Some(opponent) = tank_league
+                let visit = if use_sketch {
+                    duck_recipe::run_model_with_rom_and_smb_sim(
+                        cases[case],
+                        &population[slot],
+                        false,
+                        smb_rom.clone(),
+                        true,
+                    )
+                    .map_err(reason)?
+                } else if let Some(opponent) = tank_league
                     .as_ref()
                     .and_then(|league| league.opponent_for(cand_island, case, generation))
                 {
@@ -1899,20 +1965,49 @@ impl Trainer {
                 let replay = Arc::new(Replay {
                     generation,
                     genome_id: population[slot].id().into(),
-                    live_genome: live.then(|| population[slot].clone()),
+                    live_genome: (!use_sketch && live).then(|| population[slot].clone()),
                     visit,
                 });
-                // Publish and select the archival replay at the same completion point.
-                *latest.0.lock().unwrap() = Completion {
-                    index: slot * cases.len() + case,
-                    pending: live.then(|| replay.clone()),
-                };
-                if slot == sample_slot
-                    && case == 0
-                    && let Some(on_sample) = on_sample
-                {
-                    store::save_genome(&self.dir, &population[slot])?;
-                    on_sample(&replay);
+                let flat_index = slot * cases.len() + case;
+                if use_sketch {
+                    // Always record the true completion identity so
+                    // `last_finished` recaptures the exact final visit on real
+                    // NES after the batch ends.
+                    latest.0.lock().unwrap().index = flat_index;
+                    if live
+                        && let Ok(mut gate) = live_preview_gate.try_lock()
+                        && gate.is_none_or(|t| t.elapsed() >= live_preview_interval)
+                        && latest.0.lock().unwrap().pending.is_none()
+                    {
+                        let preview_visit = duck_recipe::run_model_with_rom(
+                            cases[case],
+                            &population[slot],
+                            true,
+                            smb_rom.clone(),
+                        )
+                        .map_err(reason)?;
+                        let preview_replay = Arc::new(Replay {
+                            generation,
+                            genome_id: population[slot].id().into(),
+                            live_genome: Some(population[slot].clone()),
+                            visit: preview_visit,
+                        });
+                        latest.0.lock().unwrap().pending = Some(preview_replay);
+                        *gate = Some(Instant::now());
+                    }
+                } else {
+                    // Publish and select the archival replay at the same completion point.
+                    *latest.0.lock().unwrap() = Completion {
+                        index: flat_index,
+                        pending: live.then(|| replay.clone()),
+                    };
+                    if slot == sample_slot
+                        && case == 0
+                        && let Some(on_sample) = on_sample
+                    {
+                        store::save_genome(&self.dir, &population[slot])?;
+                        on_sample(&replay);
+                    }
                 }
                 Ok::<_, String>(replay)
             },
@@ -1923,7 +2018,7 @@ impl Trainer {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
         }
-        let fitness: Vec<Fitness> = results
+        let mut fitness: Vec<Fitness> = results
             .chunks(cases.len())
             .map(|visits| {
                 merged_for_tier(
@@ -1936,7 +2031,122 @@ impl Trainer {
             .collect();
         let active_order = fitness_order(config.task, active_tier, config.cases_per_generation);
         let ranked = selection::rank(&fitness, first_child, active_order);
-        let leader = ranked[0];
+        let mut checked = 0usize;
+
+        // When population scoring used `Sketch`, re-evaluate a per-island
+        // shortlist on the authentic real NES emulator on the exact same
+        // generation `cases` before `robust_check`, and recapture authentic
+        // real-NES traces for `current` (`sample_slot`, case 0) and the actual
+        // final completion (`last_finished`, `latest`).
+        let (leader, leader_replays_owned, sketch_current, sketch_last_finished) = if use_sketch {
+            let slot_island = |slot: usize| {
+                if slot < first_child {
+                    selection::island_of(&plan.parent_ranges, slot)
+                } else {
+                    plan.children[slot - first_child].island
+                }
+            };
+            let mut shortlist: Vec<usize> = Vec::new();
+            shortlist.push(ranked[0]);
+            for island_idx in 0..plan.parent_ranges.len() {
+                if let Some(&slot) = ranked.iter().find(|&&slot| slot_island(slot) == island_idx)
+                    && !shortlist.contains(&slot)
+                {
+                    shortlist.push(slot);
+                }
+            }
+            let min_shortlist = 4.min(ranked.len());
+            for &slot in &ranked {
+                if shortlist.len() >= min_shortlist {
+                    break;
+                }
+                if !shortlist.contains(&slot) {
+                    shortlist.push(slot);
+                }
+            }
+            let mut nes_tasks: Vec<(usize, usize)> = shortlist
+                .iter()
+                .flat_map(|&slot| (0..cases.len()).map(move |case| (slot, case)))
+                .collect();
+            let sample_task_idx =
+                if let Some(pos) = nes_tasks.iter().position(|&t| t == (sample_slot, 0)) {
+                    pos
+                } else {
+                    let pos = nes_tasks.len();
+                    nes_tasks.push((sample_slot, 0));
+                    pos
+                };
+            let last_index = latest.0.lock().unwrap().index;
+            let last_pair = (last_index / cases.len(), last_index % cases.len());
+            let last_task_idx = if let Some(pos) = nes_tasks.iter().position(|&t| t == last_pair) {
+                pos
+            } else {
+                let pos = nes_tasks.len();
+                nes_tasks.push(last_pair);
+                pos
+            };
+            let Some(nes_raw) = self.pool.map_with_start_cancellable(
+                &nes_tasks,
+                cancel,
+                || {},
+                |&(slot, case)| {
+                    let visit = duck_recipe::run_model_with_rom(
+                        cases[case],
+                        &population[slot],
+                        true,
+                        smb_rom.clone(),
+                    )
+                    .map_err(reason)?;
+                    Ok::<_, String>(Arc::new(Replay {
+                        generation,
+                        genome_id: population[slot].id().into(),
+                        live_genome: live.then(|| population[slot].clone()),
+                        visit,
+                    }))
+                },
+            ) else {
+                return Ok(None);
+            };
+            let nes_replays = nes_raw.into_iter().collect::<Result<Vec<_>, _>>()?;
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok(None);
+            }
+            checked += nes_replays.len();
+            for (idx, &slot) in shortlist.iter().enumerate() {
+                let slice = &nes_replays[idx * cases.len()..][..cases.len()];
+                fitness[slot] = merged_for_tier(
+                    slice.iter().map(|replay| &replay.visit),
+                    config.task,
+                    active_tier,
+                    config.cases_per_generation,
+                );
+            }
+            let nes_leader =
+                selection::rank_subset(&shortlist, &fitness, first_child, active_order)[0];
+            let leader_pos = shortlist
+                .iter()
+                .position(|&s| s == nes_leader)
+                .expect("shortlist winner present in shortlist");
+            let leader_slice = nes_replays[leader_pos * cases.len()..][..cases.len()].to_vec();
+            let sample_replay = nes_replays[sample_task_idx].as_ref().clone();
+            if let Some(on_sample) = on_sample {
+                store::save_genome(&self.dir, &population[sample_slot])?;
+                on_sample(&sample_replay);
+            }
+            let last_replay = nes_replays[last_task_idx].as_ref().clone();
+            *latest.0.lock().unwrap() = Completion {
+                index: last_index,
+                pending: live.then(|| Arc::new(last_replay.clone())),
+            };
+            (
+                nes_leader,
+                Some(leader_slice),
+                Some(sample_replay),
+                Some(last_replay),
+            )
+        } else {
+            (ranked[0], None, None, None)
+        };
         let (leader_island, leader_arm) = if leader < first_child {
             (selection::island_of(&plan.parent_ranges, leader), None)
         } else {
@@ -1944,7 +2154,6 @@ impl Trainer {
             (meta.island, Some(meta.arm))
         };
         let mut phase = self.state.phase.clone();
-        let mut checked = 0usize;
         let mut effective_override = self.state.champion_override;
         let mut rebaselined_best = None;
         if eval_changed && let Some(last) = self.latest.as_ref() {
@@ -1974,7 +2183,9 @@ impl Trainer {
         )?;
         checked += robust_checked;
         phase.update(robust.as_ref().map(|check| check.fitness), active_order);
-        let leader_visits = &results[leader * cases.len()..][..cases.len()];
+        let leader_visits = leader_replays_owned
+            .as_deref()
+            .unwrap_or(&results[leader * cases.len()..][..cases.len()]);
         let (mut champion, mut best) = match &robust {
             Some(check) if check.promoted => (
                 Champion {
@@ -2091,9 +2302,11 @@ impl Trainer {
         } else {
             (active_tier, None, None)
         };
-        let current = results[sample_slot * cases.len()].as_ref().clone();
         let last_index = latest.0.lock().unwrap().index;
-        let last_finished = results[last_index].as_ref().clone();
+        let current =
+            sketch_current.unwrap_or_else(|| results[sample_slot * cases.len()].as_ref().clone());
+        let last_finished =
+            sketch_last_finished.unwrap_or_else(|| results[last_index].as_ref().clone());
         let mean_terms = std::array::from_fn(|i| {
             fitness.iter().map(|f| f.worse.terms()[i]).sum::<f64>() / fitness.len() as f64
         });
@@ -2282,7 +2495,8 @@ impl Trainer {
         }
 
         // The kept genomes, and the children that the record replays.
-        let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
+        let last_finished_slot = last_index / cases.len();
+        let replayed = [sample_slot, last_finished_slot, leader].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
         let behavior = summarize_generation_behavior(results.iter().map(|r| &r.visit));
         let elapsed_seconds = start.elapsed().as_secs_f64();

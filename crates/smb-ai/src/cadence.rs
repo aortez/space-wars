@@ -1993,4 +1993,218 @@ mod tests {
             "should verify SearchVisuals parity across 12 real SMB1 seeds"
         );
     }
+
+    #[test]
+    fn screen_edge_clamp_matches_real_nes_on_hold_left_and_reversal() {
+        let Some(rom) = find_local_smb_rom() else {
+            return;
+        };
+        let cart = CartridgeImage::parse(&rom).expect("parse SMB1 ROM");
+
+        let boot_1_1 = || -> (NesMachine, LiveMap, Option<u8>) {
+            let mut machine = NesMachine::power_on(
+                cart.clone(),
+                MachineConfig {
+                    video: VideoOutput::Disabled,
+                    audio: AudioOutput::Disabled,
+                    ..MachineConfig::default()
+                },
+            );
+            let mut map = LiveMap::new("clamp-test");
+            map.set_clauses(CANONICAL_CLAUSES);
+            let mut prev_run_mode = None;
+            let mut ready = 0usize;
+            for frame in 0..400u64 {
+                let st = read_state(&machine);
+                if st.is_in_control() && st.is_grounded() {
+                    let _ = map.observe(&machine);
+                    ready += 1;
+                    if ready >= 8 {
+                        break;
+                    }
+                } else {
+                    ready = 0;
+                }
+                let btns = if !st.is_playing() && frame == 50 {
+                    ControllerButtons::START
+                } else {
+                    ControllerButtons::NONE
+                };
+                machine
+                    .run_frame_headless(FrameInput::new(0, [btns, ControllerButtons::NONE]))
+                    .unwrap();
+                prev_run_mode = Some(machine.bus().peek(objects::RUN_MODE));
+            }
+            assert!(read_state(&machine).is_in_control());
+            (machine, map, prev_run_mode)
+        };
+
+        // Sequence A: Hold LEFT+B from 1-1 spawn (x=40) past the left screen edge.
+        // Verifies x clamps at 0, h_speed zeroes when still steering west, AND sub_x ($0400)
+        // survives clamping without being cleared.
+        {
+            let (mut machine, map, prev_run_mode) = boot_1_1();
+            let mut sk = build_seed(&machine, &map, prev_run_mode, false);
+            sk.screen_edge_clamp = true;
+            let left_b = ControllerButtons::LEFT | ControllerButtons::B;
+            let mut hit_zero = false;
+            for f in 1..=60 {
+                machine
+                    .run_frame_headless(FrameInput::new(0, [left_b, ControllerButtons::NONE]))
+                    .unwrap();
+                let _ = sk.step(press_of(left_b));
+                let st = read_state(&machine);
+                let cam = read_camera_x(&machine);
+                let sk_cam = sk.objects.as_ref().map_or(0, |o| o.camera_left);
+                assert_eq!(sk.x, st.absolute_x, "seq A x mismatch at frame {f}");
+                assert_eq!(sk.y, st.field_y() as i16, "seq A y mismatch at frame {f}");
+                assert_eq!(sk.h_speed, st.h_speed, "seq A vx mismatch at frame {f}");
+                assert_eq!(sk.sub_x, st.sub_x, "seq A sub_x mismatch at frame {f}");
+                assert_eq!(sk_cam, cam, "seq A camera mismatch at frame {f}");
+                if st.absolute_x == 0 {
+                    hit_zero = true;
+                }
+            }
+            assert!(hit_zero, "seq A must reach and clamp at x = 0");
+        }
+
+        // Sequence B: RIGHT+B x55 (scrolls camera east), LEFT+B x77 (approaches scrolled
+        // left camera edge), then RIGHT+B x7 (reverses away from left edge while momentum
+        // still pushes west into camera_left). Verifies h_speed stays negative on reversal
+        // ($B025 CMP $B036,Y / BEQ $B02E) and sub_x survives intact.
+        {
+            let (mut machine, mut map, prev_run_mode) = boot_1_1();
+            // Pre-observe terrain along the short 55-frame rightward excursion so the ring
+            // map has all floor tiles for the unrefreshed Sketch run.
+            let mut probe = machine.clone();
+            let right_b = ControllerButtons::RIGHT | ControllerButtons::B;
+            let left_b = ControllerButtons::LEFT | ControllerButtons::B;
+            for _ in 0..60 {
+                probe
+                    .run_frame_headless(FrameInput::new(0, [right_b, ControllerButtons::NONE]))
+                    .unwrap();
+                let _ = map.observe(&probe);
+            }
+            let mut sk = build_seed(&machine, &map, prev_run_mode, false);
+            sk.screen_edge_clamp = true;
+
+            let mut saw_reversal_clamp = false;
+            for (step_idx, btns) in std::iter::repeat_n(right_b, 55)
+                .chain(std::iter::repeat_n(left_b, 77))
+                .chain(std::iter::repeat_n(right_b, 15))
+                .enumerate()
+            {
+                let f = step_idx + 1;
+                machine
+                    .run_frame_headless(FrameInput::new(0, [btns, ControllerButtons::NONE]))
+                    .unwrap();
+                let _ = sk.step(press_of(btns));
+                let st = read_state(&machine);
+                let cam = read_camera_x(&machine);
+                let sk_cam = sk.objects.as_ref().map_or(0, |o| o.camera_left);
+                assert_eq!(sk.x, st.absolute_x, "seq B x mismatch at frame {f}");
+                assert_eq!(sk.y, st.field_y() as i16, "seq B y mismatch at frame {f}");
+                assert_eq!(sk.h_speed, st.h_speed, "seq B vx mismatch at frame {f}");
+                assert_eq!(sk.sub_x, st.sub_x, "seq B sub_x mismatch at frame {f}");
+                assert_eq!(sk_cam, cam, "seq B camera mismatch at frame {f}");
+                if f > 132 && st.absolute_x == cam && st.h_speed < 0 {
+                    saw_reversal_clamp = true;
+                }
+            }
+            assert!(
+                saw_reversal_clamp,
+                "seq B must hit scrolled left edge with negative h_speed preserved during reversal"
+            );
+        }
+    }
+
+    #[test]
+    fn side_coins_and_scroll_lock_prevent_phantom_wall_and_camera_drift() {
+        #[derive(Clone)]
+        struct CoinRoomGround {
+            coin: std::cell::Cell<u8>,
+        }
+        impl Ground for CoinRoomGround {
+            fn support(&self, column: i16, row: i16) -> Support {
+                if row >= 25 {
+                    Support::Solid
+                } else if column >= 0 && row >= 0 {
+                    Support::Air
+                } else {
+                    Support::Unknown
+                }
+            }
+            fn probe_byte(&self, column: i16, row: i16) -> Option<u8> {
+                if row >= 25 {
+                    Some(0x54)
+                } else if (column == 12 || column == 13) && (row == 23 || row == 24) {
+                    Some(self.coin.get())
+                } else {
+                    Some(0x00)
+                }
+            }
+            fn write_probe_byte(&mut self, column: i16, row: i16, byte: u8) -> bool {
+                if (column == 12 || column == 13) && (row == 23 || row == 24) {
+                    self.coin.set(byte);
+                    true
+                } else {
+                    false
+                }
+            }
+            fn blocks_side(&self, column: i16, row: i16) -> bool {
+                self.probe_byte(column, row)
+                    .is_some_and(smb_model::ring::feet_solid)
+            }
+        }
+
+        let mut sk = Sketch::new(CoinRoomGround {
+            coin: std::cell::Cell::new(0xC2),
+        });
+        sk.x = 64;
+        sk.y = 176;
+        sk.prev_y = 176;
+        sk.take_off_y = 176;
+        sk.grounded = true;
+        sk.in_control = true;
+        sk.side_law = SideLaw::RomRow;
+        sk.screen_edge_clamp = true;
+        sk.head_contact = Some(crate::head_contact::HeadContact {
+            blocks: smb_model::blocks::State::default(),
+            last: smb_model::blocks::Hit::default(),
+            feet_coins: true,
+            side_coins: true,
+        });
+        let prg: crate::sketch::Prg = Arc::new(|_| 0xFF);
+        sk.load_area(
+            prg,
+            crate::sketch::Area {
+                base: 0x8000,
+                gate: 0,
+                flag: 0,
+            },
+        );
+        if let Some(sp) = sk.objects.as_mut() {
+            sp.run_mode = crate::sketch::Spawner::MODE_PLAY;
+            sp.scroll_lock = true;
+        }
+
+        for _ in 0..55 {
+            let _ = sk.step(Press::RUN_EAST);
+            assert_eq!(
+                sk.wall, None,
+                "floating coin must never trigger a side wall shove"
+            );
+            assert_eq!(
+                sk.objects.as_ref().unwrap().camera_left,
+                0,
+                "scroll_lock must keep camera_left anchored at 0"
+            );
+        }
+        assert_eq!(
+            sk.ground.coin.get(),
+            0x00,
+            "running through a $C2 coin must collect and erase it"
+        );
+        assert!(sk.x > 128, "Mario must pass straight through the coin");
+    }
 }
