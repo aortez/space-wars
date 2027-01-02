@@ -910,6 +910,76 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
         "distinct leader meeting grad_threshold must still run robust_check"
     );
 
+    // On T1 with review slots, a Band-2 challenger (`1/1 + 1/1`) against a
+    // review-failing Band-1 benchmark (`1/1 + 0/1` with faster primary ticks)
+    // must also run a robust check rather than staying locked out.
+    let review_failing_benchmark = duck_recipe::merged_with_review(
+        [[
+            Score {
+                exits: 1,
+                ticks: 18_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 18_000,
+                ..Default::default()
+            },
+        ]],
+        [[
+            Score {
+                exits: 0,
+                ticks: 200,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+        ]],
+    );
+    let review_passing_challenger = duck_recipe::merged_with_review(
+        [[
+            Score {
+                exits: 1,
+                ticks: 16_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 16_000,
+                ..Default::default()
+            },
+        ]],
+        [[
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+            Score {
+                exits: 1,
+                ticks: 2_000,
+                ..Default::default()
+            },
+        ]],
+    );
+    let (t1_check, t1_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(1),
+            &challenger,
+            review_passing_challenger,
+            Some(review_failing_benchmark),
+        )
+        .unwrap();
+    assert!(
+        t1_check.is_some() && t1_visits > 0,
+        "Band-2 review-passing challenger must run robust_check against review-failing Band-1 benchmark"
+    );
+
     // On the top tier (no graduation possible), the same slower challenger stays skipped.
     let max_tier = (config.task.tier_count() - 1) as u8;
     let (top_check, top_visits) = job
@@ -2694,24 +2764,38 @@ fn curriculum_thresholds_fitness_order_promotes_graduating_review_retention_in_s
     phase.update(Some(grad_four), order);
     assert_eq!(phase.phase(), Phase::Recovery);
 
-    // Non-tank runs keep plain Fitness::cmp ordering under `islands_pinned_nes_v5`,
-    // while ClockTank uses graduation-aligned review ranking on T1+ only.
-    for other_task in [
+    // All auto-curriculum tasks with review slots use graduation-aligned review
+    // ranking on T1+, while T0, non-curriculum runs (`None`), and single-case
+    // runs (zero review slots) retain plain Fitness::cmp ordering.
+    for task in [
+        CreatureTask::ClockTank,
+        CreatureTask::NesSmbGym,
         CreatureTask::ClockDuck,
         CreatureTask::SpacewarsShip,
         CreatureTask::NesSmb2,
         CreatureTask::Spaceling,
     ] {
         assert_eq!(
-            fitness_order(other_task, Some(1), 6),
+            fitness_order(task, None, 6),
             FitnessOrder::plain(),
-            "{other_task:?} must retain plain FitnessOrder"
+            "{task:?} non-curriculum must retain plain FitnessOrder"
+        );
+        assert_eq!(
+            fitness_order(task, Some(0), 6),
+            FitnessOrder::plain(),
+            "{task:?} T0 (no review slots) must retain plain FitnessOrder"
+        );
+        assert_eq!(
+            fitness_order(task, Some(1), 1),
+            FitnessOrder::plain(),
+            "{task:?} 1-case run (no review slots) must retain plain FitnessOrder"
+        );
+        assert_eq!(
+            fitness_order(task, Some(1), 6),
+            CurriculumThresholds::new(task, 1, 6).fitness_order(),
+            "{task:?} T1 with review slots must use graduation-aligned FitnessOrder"
         );
     }
-    assert_eq!(
-        fitness_order(CreatureTask::ClockTank, Some(0), 6),
-        FitnessOrder::plain()
-    );
     assert_eq!(fitness_order(CreatureTask::ClockTank, Some(1), 6), order);
 
     // Mixed-band 3-sample robust median: under plain ordering, A(3/5+1/1) < B(4/5+1/1) < C(5/5+0/1)
@@ -2800,4 +2884,54 @@ fn curriculum_thresholds_fitness_order_promotes_graduating_review_retention_in_s
         "24-way tournament across T1->T2 must pick T1 winner (slot 1), got {:?}",
         non_nes.iter().map(|c| c.parent_slot).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn smb_gym_t1_ranking_promotes_opposite_door_clear_and_review_recovery() {
+    let order = fitness_order(CreatureTask::NesSmbGym, Some(1), 6);
+    assert_eq!(order, FitnessOrder::curriculum(4, 1));
+
+    let make = |exits, crossings, gaps, gap_reached, progress, ticks| Score {
+        exits,
+        crossings,
+        gaps,
+        gap_reached,
+        progress,
+        ticks,
+    };
+
+    // Without synthetic 25% `gaps` on bidirectional geodesic rooms, a challenger
+    // that clears 5/5 on the better door (with 707 milli on the worse door)
+    // strictly beats a stuck 4/5+4/5 incumbent (even with 753 milli on the worse
+    // door and 2 crossings on the better door).
+    let stuck_incumbent = duck_recipe::merged_with_review(
+        [[make(4, 0, 0, 1, 753, 8294), make(4, 2, 0, 1, 560, 9312)]],
+        [[make(1, 0, 0, 0, 0, 2230), make(1, 0, 0, 0, 0, 2230)]],
+    );
+    let better_door_clear = duck_recipe::merged_with_review(
+        [[make(4, 0, 0, 1, 707, 8274), make(5, 0, 0, 0, 0, 10500)]],
+        [[make(1, 0, 0, 0, 0, 2230), make(1, 0, 0, 0, 0, 2230)]],
+    );
+    assert!(
+        order.gt(&better_door_clear, &stuck_incumbent),
+        "clearing 5/5 on the opposite door must outrank higher fractional geodesic milli on the weaker door"
+    );
+
+    // Under graduation-aligned T1 ordering, a review-retaining 4/5 + 1/1 brain
+    // strictly beats a review-failing 4/5 + 0/1 (or 5/5 + 0/1) overfitter.
+    let review_failing = duck_recipe::merged_with_review(
+        [[make(4, 0, 0, 1, 753, 8294), make(5, 0, 0, 0, 0, 10500)]],
+        [[make(0, 0, 0, 1, 275, 85), make(1, 0, 0, 0, 0, 2233)]],
+    );
+    assert!(
+        order.gt(&stuck_incumbent, &review_failing),
+        "T1 Band-2 (4/5 + 1/1) must strictly beat T1 Band-1 (5/5 + 0/1)"
+    );
+
+    // Preserves gen-1 anti-wall-hugger ordering: moving off spawn on both doors
+    // (`gap_reached = 1`) still beats exiting one door while stalling on the other.
+    let both_moving =
+        duck_recipe::merged([[make(0, 0, 0, 1, 150, 300), make(0, 0, 0, 1, 150, 300)]]);
+    let one_sided = duck_recipe::merged([[make(0, 0, 0, 0, 20, 300), make(1, 0, 0, 0, 0, 2200)]]);
+    assert!(order.gt(&both_moving, &one_sided));
 }

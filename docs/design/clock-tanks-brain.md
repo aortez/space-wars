@@ -302,7 +302,7 @@ memory. This check cannot isolate a single cause. The game and the default bench
 The `clock_tank_duel_v5` recipe keeps `tank_polar_v5` and `tank_controls_v1`
 unchanged while adding the walled `tank-range` terrain (central dirt berm plus
 Variant 1 ceasefire) to training and `tank-bench --range` benchmarks, alongside
-graduation-aligned review ranking for Clock Tank tiers with review slots. Start
+graduation-aligned review ranking on curriculum tiers with review slots. Start
 with a fresh tank training run (earlier tank checkpoints roll forward under the
 new recipe), while existing `tank_polar_v5` library brains remain compatible
 with live Clock, standalone Scorched, and `tank-bench`.

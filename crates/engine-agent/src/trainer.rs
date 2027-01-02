@@ -922,12 +922,6 @@ fn fitness_order(
     active_tier: Option<u8>,
     cases_per_generation: usize,
 ) -> FitnessOrder {
-    // Scoped to ClockTank (covered by `clock_tank_duel_v5`) so existing
-    // non-tank runs keep their exact `islands_pinned_nes_v5` selection and
-    // robust-median semantics across resumes.
-    if task != CreatureTask::ClockTank {
-        return FitnessOrder::plain();
-    }
     active_tier.map_or_else(FitnessOrder::plain, |tier| {
         CurriculumThresholds::new(task, tier, cases_per_generation).fitness_order()
     })
@@ -2426,21 +2420,14 @@ impl Trainer {
         fitness: Fitness,
         benchmark: Option<Fitness>,
     ) -> Result<(Option<RobustCheck>, usize), String> {
-        // When an incumbent already met the mixed graduation exit threshold on a
-        // prior draw without passing the pure-tier exam, still let distinct
-        // leaders that hit the same exit threshold run a robust check so a lucky
-        // tiebreaker cannot permanently block curriculum graduation.
+        // When a distinct leader meets both primary and review graduation
+        // thresholds on a non-final tier, let it run a robust check and exam
+        // even if a lucky tiebreaker (or an older review-failing benchmark)
+        // would otherwise tie or block ordinary promotion.
         let max_tier = (config.task.tier_count() - 1) as u8;
         let grad_retry_eligible = active_tier.is_some_and(|t| {
             t < max_tier
-                && benchmark.is_some_and(|best| {
-                    meets_curriculum_grad_threshold(
-                        best,
-                        config.task,
-                        t,
-                        config.cases_per_generation,
-                    )
-                })
+                && benchmark.is_some()
                 && meets_curriculum_grad_threshold(
                     fitness,
                     config.task,

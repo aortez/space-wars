@@ -1997,10 +1997,32 @@ impl SmbAdapter {
             None
         };
 
+        let is_bidir_gym = self.gym.as_ref().is_some_and(|g| {
+            matches!(
+                g.plan.goal,
+                gym::GymGoal::Waypoints {
+                    bidirectional: true,
+                    ..
+                }
+            )
+        });
         let crossings = self.max_progress_px / SMB_CHECKPOINT_PX;
         let rem = self.max_progress_px % SMB_CHECKPOINT_PX;
-        let crossing_cleared = rem / SMB_SUB_MILESTONE_PX;
-        let gap_reached = (rem % SMB_SUB_MILESTONE_PX) >= (SMB_SUB_MILESTONE_PX / 2);
+        // Bidirectional geodesic rooms have no discrete physical gaps within a
+        // leg; slicing continuous geodesic distance into 25% `gaps` buckets
+        // turns minor waypoint-column jitter (e.g. 753 vs 707 milli) into a
+        // milestone cliff that vetoes real full-room exits on the opposite door.
+        // Keep `crossing_cleared = 0` and a single monotonic off-spawn liveness
+        // milestone (`gap_reached`) so only real exits, completed waypoints, and
+        // smooth geodesic `crossing_milli` guide selection.
+        let (crossing_cleared, gap_reached) = if is_bidir_gym {
+            (0, self.max_progress_px >= SMB_SUB_MILESTONE_PX / 2)
+        } else {
+            (
+                rem / SMB_SUB_MILESTONE_PX,
+                (rem % SMB_SUB_MILESTONE_PX) >= (SMB_SUB_MILESTONE_PX / 2),
+            )
+        };
         let crossing_milli = ((rem * 1000) / SMB_CHECKPOINT_PX).min(999);
 
         DuckProgress {
